@@ -595,6 +595,11 @@ export interface FuturesSummary {
   value: FuturesSummaryValue | null;
   latest_daily: FuturesLatestDaily | null;
   month: FuturesMonth | null;
+  /**
+   * The last TW trading day before today (`YYYY-MM-DD`). Added by a later API change: missing, `undefined` and
+   * `null` all mean "unknown", which is never stale.
+   */
+  prev_trading_day?: string | null;
 }
 
 /** `GET /api/portfolio/futures/months`: month keys (`YYYY-MM`), newest first. */

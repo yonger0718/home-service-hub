@@ -105,6 +105,8 @@ export class PortfolioDashboardComponent implements OnInit {
 
   /** Bumped by every 刷新行情 so the futures card reads again; the first load is the card's own. */
   protected readonly futuresRefresh = signal(0);
+  /** The futures card's stale source date (C5), or null; marks 期貨權益 in the 總資產 legend. */
+  protected readonly futuresStaleSince = signal<string | null>(null);
   @ViewChild('netWorthChart') netWorthChart?: UIChart;
 
   readonly summary = signal<PortfolioSummary | null>(null);
@@ -542,6 +544,11 @@ export class PortfolioDashboardComponent implements OnInit {
 
   money(value: Amount, currency?: string | null, sign?: 'change'): string {
     return formatMoney(value, { currency, sign });
+  }
+
+  /** `YYYY-MM-DD` → `MM/DD` (the 期貨權益 stale mark). */
+  protected monthDay(date: string): string {
+    return `${date.slice(5, 7)}/${date.slice(8, 10)}`;
   }
 
   /** Hero total and legend: grouped TWD without the currency sign (the 總資產 · TWD label names it). */
