@@ -14,7 +14,7 @@
 
 - No migration. No change to the ack endpoints' existing behaviour except the response body named below.
 - Undo is refused when the row changed after the ack: the SPA shows 「這筆已經變動，沒有復原」.
-- An undo can only make a row pending again; it can never hide an incident (server-checked).
+- An undo can only make a row pending again; it can never hide an incident (the server writes no ack value from the request).
 - `prev_trading_day`: the latest `price_history.date` with `market = 'TW'` and `source` in (`TWSE`, `TPEx`) (exchange closes only, never a yfinance row) strictly before `as_of` (Asia/Taipei today by default); `null` when there is none. The SPA does not use it in this PR.
 - Copy is exact: 「今天 06:46 · 沒有新的對帳單」 (time from the run), toast 「已處理：<name>」 with action 復原, undo success 「已復原：<name>」, refusal 「這筆已經變動，沒有復原」.
 - Tests use fictional data only. Never run alembic or uvicorn from a worktree.
@@ -22,9 +22,9 @@
 
 ## Review Focus
 
-1. Two acks in a row on one futures row (conflict, then findings) share `ack_at`: undoing the second must restore exactly what it replaced and keep the first.
-2. An undo that arrives after a new statement or new findings changed the row: refused, nothing written.
-3. A forged undo body that would set the ack to the current sha (hiding the incident): refused.
+1. Two acks in a row on one futures row (conflict, then findings) share `ack_at`: undoing the second clears only the findings ack and puts `ack_at` back; undoing the first after the second is refused.
+2. An undo that arrives after anything on the row moved (a new statement, a same-sha resend, new findings for the other incident): refused, nothing written.
+3. A forged or replayed undo body: the server takes no ack value from it, so it can only make an incident pending again, never hide one.
 4. A latched or failed run still reports its counts the same way; a `--retry` / `--file-id` run counts the files it posts.
 5. A day with no `price_history` row before `as_of` (fresh install, or only US rows): `null`, no error.
 
@@ -44,13 +44,18 @@
 
 **Files:** `app/services/broker_cathay_statement_service.py`, `app/services/sinopac_futures_statement_service.py`, `app/routers/imports.py`, integration tests, README.
 
-- `POST /cathay-statement/days/{trade_date}/ack` keeps 200 and adds `undo: {ack_at, prev: {ack_sha256, ack_status, ack_at}}` (the values it replaced).
-- `POST /sinopac-futures-statement/days/{key}/ack?status=` changes 204 → 200 with `{undo: {status, ack_at, prev: {...}}}`; `prev` holds `ack_sha256`, `ack_status`, `ack_at` for a conflict ack and `ack_findings_sha`, `ack_at` for a findings ack.
-- New `POST …/ack/undo` (cathay: `/cathay-statement/days/{trade_date}/ack/undo`; futures: `/sinopac-futures-statement/days/{key}/ack/undo?status=`) with body = that `undo` object (extra=forbid, shas `^[0-9a-f]{64}$` or null).
-  - Under the row lock (cathay `with_for_update`, futures `futures_lock`): the row's ack still equals what this ack wrote (`ack_at` equal, and the acked sha / status still equal the row's current sha / status / findings_sha) — otherwise 409 `{"detail": "changed"}`.
-  - Restored values must leave the row pending (cathay: the `_pending_filter` conditions evaluated on the row in Python, one shared helper; futures: `_conflict_pending` / `_findings_pending` true) — otherwise 422, nothing written.
-  - Then write `prev` back; 200 `{}`.
-- Tests: ack → undo → pending again with the exact prior values; undo after a new import changed `last_sha256` / `findings_sha` → 409; undo twice → second 409; forged `prev` equal to current → 422; conflict then findings ack on one futures row, undo findings → conflict ack kept, `ack_at` back to the conflict ack's time.
+Design (AGENT-643 P1 ×2): the server never writes an ack value taken from the client. An undo only **clears** the ack it reverses, so the worst a forged or replayed body can do is make an incident pending again; it can never hide one. A full-row snapshot taken under the lock right after the ack decides whether the row changed since.
+
+- Snapshot fields (both tables): `last_sha256`, `last_status`, `last_at`, `ack_sha256`, `ack_status`, `ack_findings_sha` (futures only), `ack_at`, plus futures `findings_sha`; ISO strings or null. Any import attempt (a new sha, a same-sha resend that touches `last_at`, new findings for the other incident) or any later ack changes at least one of them.
+- `POST /cathay-statement/days/{trade_date}/ack` keeps 200 and adds `undo: {snapshot, ack_at_before}`; `ack_at_before` is the `ack_at` the ack replaced (informational, restored as is).
+- `POST /sinopac-futures-statement/days/{key}/ack?status=` changes 204 → 200 with `{undo: {status, snapshot, ack_at_before}}`.
+- New `POST …/ack/undo` (cathay: `/cathay-statement/days/{trade_date}/ack/undo`; futures: `/sinopac-futures-statement/days/{key}/ack/undo?status=`) with body = that `undo` object (extra=forbid; shas `^[0-9a-f]{64}$` or null; timestamps ISO or null; `ack_at_before` not later than now).
+  - Under the row lock (cathay `with_for_update`, futures `futures_lock`): the row's current snapshot must equal the body's `snapshot` field by field — otherwise 409 `{"detail": "changed"}`, nothing written.
+  - Then clear only the reversed ack: cathay `ack_sha256 = ack_status = null`; futures conflict `ack_sha256 = ack_status = null`, futures findings `ack_findings_sha = null`; `ack_at = ack_at_before`. The row is pending again by construction (a cleared ack never equals the current sha); the service asserts it.
+  - Why clearing is enough: an ack only happens on a pending row, so the value it replaced never matched the current sha / status / findings; every pending check (`_pending_filter`, `_conflict_pending`, `_findings_pending`, `_record_attempt`'s conflict rule) compares the ack to the current values only, so null behaves exactly like the replaced value today — and unlike a restored old sha, null can never match a future incident.
+  - 200 `{}`.
+- Tests: ack → undo → pending again, ack fields null, `ack_at` back to the earlier value; a forged body (any snapshot / `ack_at_before`) never leaves an incident hidden — the only reachable results are 409 or "pending again"; a same-sha resend after the ack (only `last_at` moves) → 409; on one futures row, conflict ack, then an import that changes `findings_sha` → conflict undo 409; conflict ack then findings ack, undo findings → conflict ack kept, `ack_at` back to the conflict ack's time; undo of the first (conflict) ack after the second ack → 409; undo twice → second 409.
+- Task 1 acceptance adds (AGENT-643): a terminal entry, then `--retry` answered held, then a plain run — the plain run re-posts the file and counts it as not new.
 
 ### Task 3: `prev_trading_day` on the futures summary
 
