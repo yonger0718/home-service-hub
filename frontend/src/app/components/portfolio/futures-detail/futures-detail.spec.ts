@@ -34,7 +34,7 @@ function fill(over: Partial<FuturesFill> = {}): FuturesFill {
     kind: 'future',
     order_no: 'sA1B2-01',
     product: '範例期貨',
-    month: '202603',
+    month: '2026/03',
     strike: null,
     right: null,
     action: '平賣',
@@ -217,10 +217,10 @@ describe('PortfolioFuturesDetailComponent', () => {
       const dec = fill({ price: '1234.50' });
       const { el } = loaded(detail({ days: [day({ fills: [closeFut, optIn, dec] })] }), {}, true);
       const [fut, opt, d] = cards(el);
-      expect(t(q(fut, 'fill-name'))).toBe('範例期貨 202603');
+      expect(t(q(fut, 'fill-name'))).toBe('範例期貨 2026/03');
       expect(t(q(fut, 'fill-trade'))).toBe('平賣 2 口 · 成交價 20,500');
       expect(t(q(fut, 'fill-costs'))).toBe('期交稅 $20 · 手續費 $10');
-      expect(t(q(opt, 'fill-name'))).toBe('範例選 202603 21000 Call');
+      expect(t(q(opt, 'fill-name'))).toBe('範例選 2026/03 21000 Call');
       expect(t(q(opt, 'fill-trade'))).toBe('新賣 2 口 · 成交價 150');
       expect(t(q(d, 'fill-trade'))).toBe('平賣 2 口 · 成交價 1,234.50');
       expect(el.querySelectorAll('table').length).toBe(0);
@@ -468,7 +468,7 @@ describe('PortfolioFuturesDetailComponent', () => {
     const lot = (over: Partial<FuturesPositions['items'][number]>): FuturesPositions['items'][number] => ({
       opened: '2026-01-20',
       product: '範例期貨',
-      month: '202603',
+      month: '2026/03',
       strike: null,
       right: null,
       side: '買',
@@ -505,7 +505,7 @@ describe('PortfolioFuturesDetailComponent', () => {
     it('lots group by contract and side in first-seen order, non-adjacent lots included; qty and 未平倉損益 summed', () => {
       const { el } = loaded(detail({ positions: positions() }), {}, true);
       const g = groups(el);
-      expect(g.map(x => t(q(x, 'pos-name')))).toEqual(['範例期貨 202603', '範例選 202603 21000 Call', '範例期貨 202603']);
+      expect(g.map(x => t(q(x, 'pos-name')))).toEqual(['範例期貨 2026/03', '範例選 2026/03 21000 Call', '範例期貨 2026/03']);
       const [fut, opt, short] = g;
       expect(t(q(fut, 'pos-line'))).toBe('買 2 口 · 行情價 20,100');
       expect(t(q(fut, 'pos-unrealized'))).toBe('+$50');
@@ -541,7 +541,7 @@ describe('PortfolioFuturesDetailComponent', () => {
       const kinds = Array.from(card.querySelectorAll('tbody tr')).map(r => r.getAttribute('data-testid'));
       expect(kinds).toEqual(['pos-group', 'pos-lot', 'pos-lot', 'pos-group', 'pos-lot', 'pos-group', 'pos-lot']);
       const [fut, futLot1] = Array.from(card.querySelectorAll('tbody tr')) as HTMLElement[];
-      expect(Array.from(fut.querySelectorAll('td')).map(t)).toEqual(['範例期貨 202603', '買', '2', '', '20,100', '+$50']);
+      expect(Array.from(fut.querySelectorAll('td')).map(t)).toEqual(['範例期貨 2026/03', '買', '2', '', '20,100', '+$50']);
       expect(q(fut, 'pos-unrealized').classList.contains('up')).toBe(true);
       expect(Array.from(futLot1.querySelectorAll('td')).map(t)).toEqual(['01/20 新倉', '', '1', '20,000', '', '+$100']);
       expect(coloured(q(futLot1, 'lot-unrealized'))).toBe(false);
@@ -625,6 +625,70 @@ describe('PortfolioFuturesDetailComponent', () => {
       expect(newer(s.el).disabled).toBe(false);
       older(s.el).click();
       expect(s.navigate).not.toHaveBeenCalled();
+    });
+
+    const focused = (s: { fixture: { nativeElement: HTMLElement } }) => (s.fixture.nativeElement.ownerDocument.activeElement as HTMLElement | null)?.getAttribute('data-testid');
+
+    it('no stepper while the months list is still loading', () => {
+      const s = setup();
+      expect(s.el.querySelector('[data-testid="month-picker"]')).toBeNull();
+      expect(s.text()).toContain('載入中…');
+      s.months(['2026-03']);
+      expect(s.el.querySelector('[data-testid="month-picker"]')).not.toBeNull();
+      s.detailReq('2026-03').flush(detail());
+    });
+
+    it('‹ landing on the oldest month moves focus to the month label; › stays focused when it remains enabled', () => {
+      const s = setup({ month: '2026-09' });
+      document.body.appendChild(s.el);
+      s.months(['2026-10', '2026-09', '2026-08']);
+      s.detailReq('2026-09').flush(detail({ month: '2026-09' }));
+      s.fixture.detectChanges();
+      older(s.el).focus();
+      older(s.el).click();
+      s.fixture.detectChanges();
+      s.detailReq('2026-08').flush(detail({ month: '2026-08' }));
+      s.fixture.detectChanges();
+      expect(older(s.el).disabled).toBe(true);
+      expect(focused(s)).toBe('month-label');
+      newer(s.el).focus();
+      newer(s.el).click();
+      s.fixture.detectChanges();
+      s.detailReq('2026-09').flush(detail({ month: '2026-09' }));
+      s.fixture.detectChanges();
+      expect(focused(s)).toBe('month-newer');
+      s.el.remove();
+    });
+
+    it('› landing on the newest month moves focus to the month label', () => {
+      const s = setup({ month: '2026-09' });
+      document.body.appendChild(s.el);
+      s.months(['2026-10', '2026-09', '2026-08']);
+      s.detailReq('2026-09').flush(detail({ month: '2026-09' }));
+      s.fixture.detectChanges();
+      newer(s.el).focus();
+      newer(s.el).click();
+      s.fixture.detectChanges();
+      s.detailReq('2026-10').flush(detail({ month: '2026-10' }));
+      s.fixture.detectChanges();
+      expect(newer(s.el).disabled).toBe(true);
+      expect(focused(s)).toBe('month-label');
+      s.el.remove();
+    });
+
+    it('‹ not reaching the oldest keeps focus on the button', () => {
+      const s = setup();
+      document.body.appendChild(s.el);
+      s.months(['2026-10', '2026-09', '2026-08']);
+      s.detailReq('2026-10').flush(detail({ month: '2026-10' }));
+      s.fixture.detectChanges();
+      older(s.el).focus();
+      older(s.el).click();
+      s.fixture.detectChanges();
+      s.detailReq('2026-09').flush(detail({ month: '2026-09' }));
+      s.fixture.detectChanges();
+      expect(focused(s)).toBe('month-older');
+      s.el.remove();
     });
 
     it('a ?month= not in the list steps to its nearest listed neighbours', () => {

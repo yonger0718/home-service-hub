@@ -1,5 +1,5 @@
 import { HttpErrorResponse } from '@angular/common/http';
-import { ChangeDetectionStrategy, Component, OnDestroy, OnInit, computed, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, ElementRef, Injector, OnDestroy, OnInit, afterNextRender, computed, inject, signal } from '@angular/core';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { Subscription } from 'rxjs';
 
@@ -84,6 +84,8 @@ export class PortfolioFuturesDetailComponent implements OnInit, OnDestroy {
   private readonly route = inject(ActivatedRoute);
   private readonly router = inject(Router);
   private readonly layoutMode = inject(LayoutModeService);
+  private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
+  private readonly injector = inject(Injector);
   private monthsSub?: Subscription;
   private detailSub?: Subscription;
 
@@ -210,6 +212,22 @@ export class PortfolioFuturesDetailComponent implements OnInit, OnDestroy {
     if (month === null || month === this.selected()) return;
     void this.router.navigate([], { relativeTo: this.route, queryParams: { month }, replaceUrl: true });
     this.loadDetail(month);
+  }
+
+  /**
+   * The stepper's ‹ / ›: when the step lands on an end, the pressed arrow becomes disabled and would drop keyboard
+   * focus, so focus moves to the month label once the view has updated.
+   */
+  protected step(direction: 'older' | 'newer'): void {
+    const target = direction === 'older' ? this.olderMonth() : this.newerMonth();
+    if (target === null) return;
+    this.pick(target);
+    const atEnd = (direction === 'older' ? this.olderMonth() : this.newerMonth()) === null;
+    if (!atEnd) return;
+    afterNextRender(
+      () => this.host.nativeElement.querySelector<HTMLElement>('[data-testid="month-label"]')?.focus(),
+      { injector: this.injector },
+    );
   }
 
   private loadDetail(month: string): void {
