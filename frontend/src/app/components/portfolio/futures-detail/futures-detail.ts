@@ -16,17 +16,17 @@ const MONTH_KEY = /^\d{4}-(0[1-9]|1[0-2])$/;
 
 type LoadState = 'loading' | 'ready' | 'no-months' | 'not-found' | 'error';
 
-interface SummaryRow {
+interface SummaryTile {
   label: string;
   key: string;
   value: string;
-  /** Trend sign for the up/down colour; 0 for rows that are not profit or loss. */
+  /** Trend sign for the up/down colour; 0 for tiles that are not profit or loss. */
   sign: -1 | 0 | 1;
 }
 
 /**
  * 期貨明細: one month of the 永豐期貨 statements (summary, per-day fills with their closing links, the open
- * positions). The month is the `month` query param, else the newest one; the picker keeps the URL in step.
+ * positions). The month is the `month` query param, else the newest one; the stepper keeps the URL in step.
  */
 @Component({
   selector: 'app-portfolio-futures-detail',
@@ -53,16 +53,38 @@ export class PortfolioFuturesDetailComponent implements OnInit, OnDestroy {
   protected readonly detail = signal<FuturesDetail | null>(null);
   private readonly expanded = signal<ReadonlySet<string>>(new Set());
 
-  protected readonly summaryRows = computed<SummaryRow[]>(() => {
+  /**
+   * The stepper's ‹: the nearest listed month older than the shown one (the shown month need not be listed, e.g. a
+   * `?month=` with no statement). Month keys are `YYYY-MM`, so string order is date order.
+   */
+  protected readonly olderMonth = computed<string | null>(() => {
+    const at = this.selected();
+    if (at === null) return null;
+    return this.months().reduce<string | null>((best, m) => (m < at && (best === null || m > best) ? m : best), null);
+  });
+
+  /** The stepper's ›: the nearest listed month newer than the shown one. */
+  protected readonly newerMonth = computed<string | null>(() => {
+    const at = this.selected();
+    if (at === null) return null;
+    return this.months().reduce<string | null>((best, m) => (m > at && (best === null || m < best) ? m : best), null);
+  });
+
+  protected readonly summaryTiles = computed<SummaryTile[]>(() => {
     const s = this.detail()?.summary;
     if (!s) return [];
-    // 手續費＋期交稅 is a cost (unsigned) and 存提淨額 is cash moved: neither takes the gain/loss colour.
-    const pnl = (label: string, key: string, value: string): SummaryRow => ({ label, key, value: this.money(value, true), sign: this.sign(value) });
+    // Only 期貨平倉損益 takes the gain/loss colour; 權利金收支 and 出入金 are signed, 手續費＋期交稅 is a plain cost.
+    const tile = (label: string, key: string, value: string, signed: boolean, coloured = false): SummaryTile => ({
+      label,
+      key,
+      value: this.money(value, signed),
+      sign: coloured ? this.sign(value) : 0,
+    });
     return [
-      pnl('本月期貨平倉損益', 'realized', s.futures_realized),
-      pnl('權利金收支', 'premium', s.premium_net),
-      { label: '手續費＋期交稅', key: 'fees', value: this.money(s.fees_and_tax), sign: 0 },
-      { label: '存提淨額', key: 'deposits', value: this.money(s.deposits_net, true), sign: 0 },
+      tile('期貨平倉損益', 'realized', s.futures_realized, true, true),
+      tile('權利金收支', 'premium', s.premium_net, true),
+      tile('手續費＋期交稅', 'fees', s.fees_and_tax, false),
+      tile('出入金', 'deposits', s.deposits_net, true),
     ];
   });
 
@@ -107,8 +129,8 @@ export class PortfolioFuturesDetailComponent implements OnInit, OnDestroy {
     this.detailSub?.unsubscribe();
   }
 
-  protected pick(month: string): void {
-    if (month === this.selected()) return;
+  protected pick(month: string | null): void {
+    if (month === null || month === this.selected()) return;
     void this.router.navigate([], { relativeTo: this.route, queryParams: { month }, replaceUrl: true });
     this.loadDetail(month);
   }

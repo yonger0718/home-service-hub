@@ -658,9 +658,13 @@ export interface FuturesDetailSummary {
   complete: boolean;
   reason: 'findings' | null;
   missing_days: number;
+  /** daily_sum: how many of this month's daily statements carry findings (acked or not); monthly: 0. */
+  findings_count: number;
 }
 
 export interface FuturesPosition {
+  /** The lot's 新倉 date, `YYYY-MM-DD`. */
+  opened: string;
   product: string;
   month: string;
   strike: string | null;

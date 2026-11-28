@@ -24,6 +24,7 @@ function summary(over: Partial<FuturesDetailSummary> = {}): FuturesDetailSummary
     complete: true,
     reason: null,
     missing_days: 0,
+    findings_count: 0,
     ...over,
   };
 }
@@ -108,27 +109,77 @@ describe('PortfolioFuturesDetailComponent', () => {
     TestBed.resetTestingModule();
   });
 
-  it('renders monthly summary with missing-days note', () => {
-    const { text, el } = loaded(detail({ summary: summary({ missing_days: 2 }) }));
-    const cell = (k: string) => el.querySelector(`[data-testid="summary-${k}"]`)!;
-    expect(cell('realized').classList.contains('up')).toBe(true);
-    expect(cell('fees').textContent).not.toContain('+');
-    expect(cell('fees').classList.contains('up') || cell('fees').classList.contains('down')).toBe(false);
-    expect(cell('deposits').textContent).toContain('+');
-    expect(cell('deposits').classList.contains('up') || cell('deposits').classList.contains('down')).toBe(false);
-    expect(text()).toContain('本月期貨平倉損益');
-    expect(text()).toContain('權利金收支');
-    expect(text()).toContain('手續費＋期交稅');
-    expect(text()).toContain('存提淨額');
-    expect(text()).toContain('缺 2 天日對帳單，明細不完整');
-    expect(text()).toContain('摘要以月對帳單為準');
-    expect(text()).not.toContain('日對帳單加總');
-  });
+  describe('本月摘要 (C8)', () => {
+    const tile = (el: HTMLElement, k: string) => el.querySelector(`[data-testid="summary-${k}"]`) as HTMLElement;
+    const coloured = (e: Element) => e.classList.contains('up') || e.classList.contains('down');
 
-  it('marks daily_sum incomplete', () => {
-    const { text } = loaded(detail({ summary: summary({ source: 'daily_sum', complete: false, reason: 'findings' }) }));
-    expect(text()).toContain('日對帳單加總');
-    expect(text()).toContain('可能不完整');
+    it('four tiles in order: 期貨平倉損益, 權利金收支, 手續費＋期交稅, 出入金', () => {
+      const { el } = loaded(detail());
+      const labels = Array.from(el.querySelectorAll('[data-testid="summary-tiles"] .fd-tile-label')).map(l => l.textContent!.trim());
+      expect(labels).toEqual(['期貨平倉損益', '權利金收支', '手續費＋期交稅', '出入金']);
+      expect(el.querySelector('select')).toBeNull();
+    });
+
+    it('期貨平倉損益 is signed with the gain/loss colour', () => {
+      const up = loaded(detail());
+      expect(tile(up.el, 'realized').textContent!.trim()).toBe('+$12,000');
+      expect(tile(up.el, 'realized').classList.contains('up')).toBe(true);
+      TestBed.inject(HttpTestingController).verify();
+      TestBed.resetTestingModule();
+      const down = loaded(detail({ summary: summary({ futures_realized: '-4000.0000' }) }));
+      expect(tile(down.el, 'realized').textContent!.trim()).toBe('−$4,000');
+      expect(tile(down.el, 'realized').classList.contains('down')).toBe(true);
+    });
+
+    it('權利金收支 and 出入金 are signed without colour; 手續費＋期交稅 has neither', () => {
+      const { el } = loaded(detail({ summary: summary({ premium_net: '3000.0000', deposits_net: '-20000.0000' }) }));
+      expect(tile(el, 'premium').textContent!.trim()).toBe('+$3,000');
+      expect(coloured(tile(el, 'premium'))).toBe(false);
+      expect(tile(el, 'deposits').textContent!.trim()).toBe('−$20,000');
+      expect(coloured(tile(el, 'deposits'))).toBe(false);
+      expect(tile(el, 'fees').textContent!.trim()).toBe('$450');
+      expect(coloured(tile(el, 'fees'))).toBe(false);
+    });
+
+    it('a negative 權利金收支 keeps its minus and still no colour', () => {
+      const { el } = loaded(detail());
+      expect(tile(el, 'premium').textContent!.trim()).toBe('−$300');
+      expect(coloured(tile(el, 'premium'))).toBe(false);
+    });
+
+    it('chip: 依月對帳單 for a monthly summary, 依日對帳單加總 for a daily sum', () => {
+      const m = loaded(detail());
+      expect(m.el.querySelector('[data-testid="summary-source"]')!.textContent!.trim()).toBe('依月對帳單');
+      TestBed.inject(HttpTestingController).verify();
+      TestBed.resetTestingModule();
+      const d = loaded(detail({ summary: summary({ source: 'daily_sum' }) }));
+      expect(d.el.querySelector('[data-testid="summary-source"]')!.textContent!.trim()).toBe('依日對帳單加總');
+    });
+
+    it('findings: a warning block with N and 到匯入頁 › to the 永豐期貨 card', () => {
+      const { el } = loaded(detail({ summary: summary({ source: 'daily_sum', complete: false, reason: 'findings', findings_count: 2 }) }));
+      const warn = el.querySelector('[data-testid="summary-findings"]')!;
+      expect(warn.getAttribute('role')).toBe('status');
+      expect(warn.textContent).toContain('有 2 份對帳單有差異，數字可能不完整。');
+      const link = warn.querySelector<HTMLAnchorElement>('a')!;
+      expect(link.textContent!.replace(/\s+/g, ' ').trim()).toBe('到匯入頁 ›');
+      expect(link.getAttribute('href')).toBe('/portfolio/import#sinopac-futures');
+    });
+
+    it('no warning block without findings', () => {
+      const daily = loaded(detail({ summary: summary({ source: 'daily_sum', complete: true, reason: null }) }));
+      expect(daily.el.querySelector('[data-testid="summary-findings"]')).toBeNull();
+      expect(daily.text()).not.toContain('數字可能不完整');
+    });
+
+    it('the 缺 N 天 note still shows under the tiles', () => {
+      const { el, text } = loaded(detail({ summary: summary({ missing_days: 2 }) }));
+      expect(text()).toContain('缺 2 天日對帳單，明細不完整');
+      expect(text()).toContain('摘要以月對帳單為準');
+      const tiles = el.querySelector('[data-testid="summary-tiles"]')!;
+      const note = el.querySelector('[data-testid="summary-missing"]')!;
+      expect(tiles.compareDocumentPosition(note) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    });
   });
 
   it('shows option pnl as 權利金 with sign', () => {
@@ -210,9 +261,9 @@ describe('PortfolioFuturesDetailComponent', () => {
       date: '2026-01-28',
       month_end_may_differ: true,
       items: [
-        { product: '範例期貨', month: '202603', strike: null, right: null, side: '買', qty: 1, entry_price: '20000', mark_price: '20100', unrealized: '100.0000', premium_value: '0.0000' },
-        { product: '範例選', month: '202603', strike: '21000', right: 'Call', side: '賣', qty: 1, entry_price: '6', mark_price: '5', unrealized: '-30.0000', premium_value: '-200.0000' },
-        { product: '範例選', month: '202603', strike: '21500', right: 'Put', side: '買', qty: 1, entry_price: '4', mark_price: '5', unrealized: '40.0000', premium_value: '150.0000' },
+        { opened: '2026-01-20', product: '範例期貨', month: '202603', strike: null, right: null, side: '買', qty: 1, entry_price: '20000', mark_price: '20100', unrealized: '100.0000', premium_value: '0.0000' },
+        { opened: '2026-01-22', product: '範例選', month: '202603', strike: '21000', right: 'Call', side: '賣', qty: 1, entry_price: '6', mark_price: '5', unrealized: '-30.0000', premium_value: '-200.0000' },
+        { opened: '2026-01-26', product: '範例選', month: '202603', strike: '21500', right: 'Put', side: '買', qty: 1, entry_price: '4', mark_price: '5', unrealized: '40.0000', premium_value: '150.0000' },
       ],
       ...over,
     });
@@ -262,16 +313,96 @@ describe('PortfolioFuturesDetailComponent', () => {
     b.detailReq('2026-02').flush(detail({ month: '2026-02' }));
   });
 
-  it('changing the picker reloads and updates the query param with replaceUrl', () => {
-    const s = setup();
-    s.months(['2026-03', '2026-02']);
-    s.detailReq('2026-03').flush(detail());
-    s.fixture.detectChanges();
-    const select = s.el.querySelector('[data-testid="month-picker"]') as HTMLSelectElement;
-    select.value = '2026-02';
-    select.dispatchEvent(new Event('change'));
-    s.detailReq('2026-02').flush(detail({ month: '2026-02' }));
-    expect(s.navigate).toHaveBeenCalledWith([], expect.objectContaining({ queryParams: { month: '2026-02' }, replaceUrl: true }));
+  describe('month stepper (C7)', () => {
+    const older = (el: HTMLElement) => el.querySelector('[data-testid="month-older"]') as HTMLButtonElement;
+    const newer = (el: HTMLElement) => el.querySelector('[data-testid="month-newer"]') as HTMLButtonElement;
+    const label = (el: HTMLElement) => el.querySelector('[data-testid="month-label"]')!.textContent!.trim();
+
+    it('shows 「2026 年 10 月」 between the arrows; the newest month has no newer one', () => {
+      const s = setup();
+      s.months(['2026-10', '2026-09', '2026-08']);
+      s.detailReq('2026-10').flush(detail({ month: '2026-10' }));
+      s.fixture.detectChanges();
+      expect(s.el.querySelector('select')).toBeNull();
+      expect(label(s.el)).toBe('2026 年 10 月');
+      expect(newer(s.el).disabled).toBe(true);
+      expect(newer(s.el).getAttribute('aria-label')).toBe('下個月（沒有資料）');
+      expect(older(s.el).disabled).toBe(false);
+      expect(older(s.el).getAttribute('aria-label')).toBe('上個月');
+    });
+
+    it('‹ goes to the next older month and › back, updating ?month= with replaceUrl', () => {
+      const s = setup();
+      s.months(['2026-10', '2026-09', '2026-08']);
+      s.detailReq('2026-10').flush(detail({ month: '2026-10' }));
+      s.fixture.detectChanges();
+      older(s.el).click();
+      s.fixture.detectChanges();
+      expect(s.navigate).toHaveBeenLastCalledWith([], expect.objectContaining({ queryParams: { month: '2026-09' }, replaceUrl: true }));
+      s.detailReq('2026-09').flush(detail({ month: '2026-09' }));
+      s.fixture.detectChanges();
+      expect(label(s.el)).toBe('2026 年 9 月');
+      expect(older(s.el).disabled).toBe(false);
+      expect(newer(s.el).disabled).toBe(false);
+      expect(newer(s.el).getAttribute('aria-label')).toBe('下個月');
+      newer(s.el).click();
+      s.fixture.detectChanges();
+      expect(s.navigate).toHaveBeenLastCalledWith([], expect.objectContaining({ queryParams: { month: '2026-10' }, replaceUrl: true }));
+      s.detailReq('2026-10').flush(detail({ month: '2026-10' }));
+    });
+
+    it('the oldest month has no older one', () => {
+      const s = setup({ month: '2026-08' });
+      s.months(['2026-10', '2026-09', '2026-08']);
+      s.detailReq('2026-08').flush(detail({ month: '2026-08' }));
+      s.fixture.detectChanges();
+      expect(older(s.el).disabled).toBe(true);
+      expect(older(s.el).getAttribute('aria-label')).toBe('上個月（沒有資料）');
+      expect(newer(s.el).disabled).toBe(false);
+      older(s.el).click();
+      expect(s.navigate).not.toHaveBeenCalled();
+    });
+
+    it('a ?month= not in the list steps to its nearest listed neighbours', () => {
+      const s = setup({ month: '2026-09' });
+      s.months(['2026-11', '2026-10', '2026-07', '2026-06']);
+      s.detailReq('2026-09').flush({ detail: 'x' }, { status: 404, statusText: 'Not Found' });
+      s.fixture.detectChanges();
+      expect(label(s.el)).toBe('2026 年 9 月');
+      older(s.el).click();
+      s.fixture.detectChanges();
+      expect(s.navigate).toHaveBeenLastCalledWith([], expect.objectContaining({ queryParams: { month: '2026-07' } }));
+      s.detailReq('2026-07').flush(detail({ month: '2026-07' }));
+      s.fixture.detectChanges();
+      TestBed.inject(HttpTestingController).verify();
+      TestBed.resetTestingModule();
+
+      const t = setup({ month: '2026-09' });
+      t.months(['2026-11', '2026-10', '2026-07', '2026-06']);
+      t.detailReq('2026-09').flush({ detail: 'x' }, { status: 404, statusText: 'Not Found' });
+      t.fixture.detectChanges();
+      newer(t.el).click();
+      expect(t.navigate).toHaveBeenLastCalledWith([], expect.objectContaining({ queryParams: { month: '2026-10' } }));
+      t.detailReq('2026-10').flush(detail({ month: '2026-10' }));
+    });
+
+    it('a ?month= older than every listed month: ‹ is disabled, › goes to the oldest listed', () => {
+      const s = setup({ month: '2025-01' });
+      s.months(['2026-03', '2026-02']);
+      s.detailReq('2025-01').flush({ detail: 'x' }, { status: 404, statusText: 'Not Found' });
+      s.fixture.detectChanges();
+      expect(older(s.el).disabled).toBe(true);
+      expect(older(s.el).getAttribute('aria-label')).toBe('上個月（沒有資料）');
+      newer(s.el).click();
+      expect(s.navigate).toHaveBeenLastCalledWith([], expect.objectContaining({ queryParams: { month: '2026-02' } }));
+      s.detailReq('2026-02').flush(detail({ month: '2026-02' }));
+    });
+
+    it('one listed month: both arrows are disabled', () => {
+      const { el } = loaded(detail());
+      expect(older(el).disabled).toBe(true);
+      expect(newer(el).disabled).toBe(true);
+    });
   });
 
   describe('states', () => {

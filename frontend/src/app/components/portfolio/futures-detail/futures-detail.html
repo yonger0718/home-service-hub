@@ -9,22 +9,31 @@
 } @else if (state() === 'error' && monthsFailed()) {
   <app-banner class="fd-banner" data-testid="fd-error" tone="error" heading="期貨資料載入失敗" actionLabel="重試" (action)="retryMonths()" />
 } @else {
-  <div class="fd-picker">
-    <label for="fd-month">月份</label>
-    <select
-      id="fd-month"
-      class="fd-select"
-      data-testid="month-picker"
-      [value]="selected()"
-      (change)="pick($any($event.target).value)"
+  <!-- C7: ‹ older · month · newer ›; an end has its arrow disabled with a 沒有資料 label. -->
+  @let older = olderMonth();
+  @let newer = newerMonth();
+  <div class="fd-stepper" data-testid="month-picker">
+    <button
+      type="button"
+      class="fd-step"
+      data-testid="month-older"
+      [disabled]="older === null"
+      [attr.aria-label]="older === null ? '上個月（沒有資料）' : '上個月'"
+      (click)="pick(older)"
     >
-      @if (selected() && !months().includes(selected()!)) {
-        <option [value]="selected()" selected>{{ monthLabel(selected()!) }}</option>
-      }
-      @for (m of months(); track m) {
-        <option [value]="m" [selected]="m === selected()">{{ monthLabel(m) }}</option>
-      }
-    </select>
+      <i class="pi pi-chevron-left" aria-hidden="true"></i>
+    </button>
+    <b class="fd-step-label" data-testid="month-label" aria-live="polite">{{ selected() ? monthLabel(selected()!) : '' }}</b>
+    <button
+      type="button"
+      class="fd-step"
+      data-testid="month-newer"
+      [disabled]="newer === null"
+      [attr.aria-label]="newer === null ? '下個月（沒有資料）' : '下個月'"
+      (click)="pick(newer)"
+    >
+      <i class="pi pi-chevron-right" aria-hidden="true"></i>
+    </button>
   </div>
 
   @if (state() === 'loading') {
@@ -34,25 +43,30 @@
   } @else if (state() === 'not-found') {
     <p class="fd-note" data-testid="fd-not-found">這個月份沒有期貨對帳單</p>
   } @else if (detail(); as d) {
+    <!-- C8: source chip, findings warning, four tiles, then the 缺 N 天 note. -->
     <app-bento class="fd-card" title="本月摘要">
-      <div class="fd-summary">
-        @for (row of summaryRows(); track row.label) {
-          <div class="fd-summary-row">
-            <span class="fd-label">{{ row.label }}</span>
-            <b class="fd-value" [attr.data-testid]="'summary-' + row.key" [class.up]="row.sign > 0" [class.down]="row.sign < 0">{{ row.value }}</b>
+      <span class="fd-source-chip" data-testid="summary-source">{{ d.summary.source === 'monthly' ? '依月對帳單' : '依日對帳單加總' }}</span>
+      @if (d.summary.reason === 'findings') {
+        <div class="fd-findings" role="status" data-testid="summary-findings">
+          <i class="fd-findings-icon pi pi-exclamation-triangle" aria-hidden="true"></i>
+          <div class="fd-findings-main">
+            <span class="fd-findings-text">有 {{ d.summary.findings_count }} 份對帳單有差異，數字可能不完整。</span>
+            <a class="fd-findings-link" routerLink="/portfolio/import" [fragment]="importCard">到匯入頁&ngsp;<span aria-hidden="true">›</span></a>
           </div>
-        }
-      </div>
-      @if (d.summary.source === 'daily_sum') {
-        <p class="fd-meta">
-          日對帳單加總
-          @if (!d.summary.complete && d.summary.reason === 'findings') {
-            <span class="fd-warn">可能不完整</span>
-          }
-        </p>
+        </div>
       }
+      <div class="fd-tiles-wrap">
+        <div class="fd-tiles" data-testid="summary-tiles">
+          @for (t of summaryTiles(); track t.key) {
+            <div class="fd-tile">
+              <span class="fd-tile-label">{{ t.label }}</span>
+              <b class="fd-tile-value" [attr.data-testid]="'summary-' + t.key" [class.up]="t.sign > 0" [class.down]="t.sign < 0">{{ t.value }}</b>
+            </div>
+          }
+        </div>
+      </div>
       @if (d.summary.missing_days > 0) {
-        <p class="fd-meta fd-warn">缺 {{ d.summary.missing_days }} 天日對帳單，明細不完整；摘要以月對帳單為準</p>
+        <p class="fd-meta fd-warn" data-testid="summary-missing">缺 {{ d.summary.missing_days }} 天日對帳單，明細不完整；摘要以月對帳單為準</p>
       }
     </app-bento>
 
