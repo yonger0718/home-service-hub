@@ -1848,6 +1848,20 @@ describe('Portfolio import controls', () => {
       fixture.nativeElement.remove();
     });
 
+    it('the fragment cleared or changed while the outline shows: the old card loses it at once', async () => {
+      spyScroll();
+      center.cathay.set(ANSWER);
+      const fixture = setup({}, 'cathay');
+      await vi.waitFor(async () => {
+        await rendered(fixture);
+        expect(card(fixture)!.classList.contains('card-arrived')).toBe(true);
+      });
+      fragment$.next(null);
+      await rendered(fixture);
+      expect(card(fixture)!.classList.contains('card-arrived')).toBe(false);
+      fixture.nativeElement.remove();
+    });
+
     it('leaving the page before the outline fades: no timer outlives the page', async () => {
       spyScroll();
       center.cathay.set(ANSWER);

@@ -280,11 +280,14 @@ export class PortfolioImportComponent implements OnInit, OnDestroy {
       if (!target) {
         this.shownFragment = null;
         this.stopWatchingUserMove();
+        this.clearArrival();
         return;
       }
       if (fragment === this.shownFragment) {
         return;
       }
+      // A new card fragment: the previous card's outline goes now, whether or not this one is shown (or answered yet).
+      this.clearArrival();
       if (!target.answered()) {
         // The answer can take seconds: a user who starts using the page meanwhile keeps their place.
         this.watchForUserMove();
