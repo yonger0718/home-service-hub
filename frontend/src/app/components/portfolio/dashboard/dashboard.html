@@ -117,7 +117,7 @@
               } @else { <span aria-label="預估含息損益率無法計算">—</span> }
             </div>
             <div class="kpi-card-footer">
-              <div class="meta">價差 {{ money(totals.total_unrealized_pnl, totals.currency, 'change') }} · 股利 {{ money(totals.total_dividends, totals.currency) }} · 待收 {{ money(totals.pending_dividends_net, totals.currency) }}</div>
+              <div class="meta">股票 · 價差 {{ money(totals.total_unrealized_pnl, totals.currency, 'change') }} · 股利 {{ money(totals.total_dividends, totals.currency) }} · 待收 {{ money(totals.pending_dividends_net, totals.currency) }}</div>
             </div>
           </div>
         </app-bento>
@@ -134,7 +134,7 @@
               }
             </div>
             <div class="kpi-card-footer">
-              <div class="meta">{{ range() }} · 全市場</div>
+              <div class="meta">{{ range() }} · 股票 · 全市場</div>
             </div>
           </div>
         </app-bento>

@@ -23,6 +23,12 @@ function tabLabels(hidden: NavGroupId[]) {
 }
 
 describe('navigation model', () => {
+  it('only the 期貨明細 item carries an inline svgPath (two candlesticks)', () => {
+    expect(NAV_ITEMS.filter(item => item.svgPath).map(item => [item.id, item.svgPath])).toEqual([
+      ['futures-detail', 'M7 3v4 M7 15v6 M5 7h4v8H5z M17 3v6 M17 17v4 M15 9h4v8h-4z'],
+    ]);
+  });
+
   it('portfolio sub-nav order and labels', () => {
     expect(portfolio.items.map(i => i.label)).toEqual(['概覽', '交易', '期貨', '股利', '已實現', '現金', '匯入']);
     expect(portfolio.items.map(i => i.sidebarLabel)).toEqual(['投資概覽', '交易紀錄', '期貨明細', '股利', '已實現損益', '現金帳戶', '匯入']);

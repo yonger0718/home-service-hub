@@ -268,6 +268,13 @@
   i {
     font-size: 0.95rem;
   }
+
+  /* The inline SVG takes the PrimeIcons glyph's box and the icon box's colour (`currentColor`, active state too). */
+  .item-svg {
+    display: block;
+    height: 0.95rem;
+    width: 0.95rem;
+  }
 }
 
 .item-label {
@@ -372,6 +379,11 @@
 
     i {
       font-size: 1.2rem;
+    }
+
+    .item-svg {
+      height: 1.2rem;
+      width: 1.2rem;
     }
   }
 

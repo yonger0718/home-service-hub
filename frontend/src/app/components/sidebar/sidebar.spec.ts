@@ -164,6 +164,25 @@ describe('SidebarComponent', () => {
     expect(items[2].style.getPropertyValue('--tip-y')).toMatch(/^-?[\d.]+px$/);
   });
 
+  it('期貨明細 renders an inline stroke svg; other items keep their PrimeIcons glyph', async () => {
+    const { host } = await render(1440, '/portfolio');
+    const items = Array.from(host.querySelectorAll<HTMLAnchorElement>('a.side-item:not(.side-notif)'));
+    const futures = items.find(item => item.getAttribute('href') === '/portfolio/futures')!;
+    const svg = futures.querySelector('.item-icon svg')!;
+    expect(svg).not.toBeNull();
+    expect(futures.querySelector('.item-icon i')).toBeNull();
+    expect(svg.getAttribute('viewBox')).toBe('0 0 24 24');
+    expect(svg.getAttribute('fill')).toBe('none');
+    expect(svg.getAttribute('stroke')).toBe('currentColor');
+    expect(svg.getAttribute('aria-hidden')).toBe('true');
+    expect(svg.querySelector('path')!.getAttribute('d')).toBe('M7 3v4 M7 15v6 M5 7h4v8H5z M17 3v6 M17 17v4 M15 9h4v8h-4z');
+    const others = items.filter(item => item !== futures);
+    for (const item of others) {
+      expect(item.querySelector('.item-icon svg'), item.getAttribute('href')!).toBeNull();
+      expect(item.querySelector('.item-icon i.pi'), item.getAttribute('href')!).not.toBeNull();
+    }
+  });
+
   it('active item marked', async () => {
     const { host } = await render(1440, '/portfolio/transactions');
 
