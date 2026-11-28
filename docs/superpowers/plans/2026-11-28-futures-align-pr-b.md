@@ -34,8 +34,9 @@
 
 **Files:** `services/accounting-service/worker/cathay.py`, `worker/sinopac_futures.py`, their tests, `deploy/statements/README.md`.
 
-- `files_seen` becomes the number of listed files that are not already settled in the state file (`self.known(item)` false), counted before the loop, so a run that stops early still reports the same number. `--file-id` and `--retry` keep their filters first. Validate mode (futures loads no state) counts every listed file, as today.
-- Tests: a run with 3 listed files of which 2 are known reports `files_seen: 1`; a run with all known reports `files_seen: 0, posted: 0`; a latched stop after the first new file still reports the full new count.
+- `files_seen` becomes the number of listed files that are **new to this run**: not settled in the state file (`self.known(item)` false) and, for 國泰, not a held file already posted before with the same Drive id and md5. Counted before the loop, so a run that stops early still reports the same number. `posted` counts only those new files. `--file-id` and `--retry` keep their filters first and count what they post. Validate mode (futures loads no state) counts every listed file, as today.
+- 國泰 held files (the only non-terminal outcome; 永豐期貨 has none): the worker still re-posts them every run (unchanged, so a fixed symbol map imports them), but it now records a non-terminal state entry `{"outcome": "held", "md5", "trade_date", "at"}` under the same `<drive_file_id>:<sha>` key, so the next run knows the file is not new. `known()` is unchanged (held is not in TERMINAL). A later terminal outcome overwrites the entry; the `--retry` path that today pops a terminal entry on a held answer writes the held entry instead.
+- Tests: a run with 3 listed files of which 2 are known reports `files_seen: 1`; a run with all known reports `files_seen: 0, posted: 0`; a held file: first run `files_seen: 1, posted: 1`, second run (same md5) re-posts it but reports `files_seen: 0, posted: 0`; a held file whose md5 changed counts as new; a latched stop after the first new file still reports the full new count.
 - README: `files_seen` = files the run had to look at (not yet settled).
 - The SPA rule is unchanged: `files_seen === 0 && posted === 0` → 「沒有新的對帳單」. A spec test pins the 06:46 line for both cards.
 
