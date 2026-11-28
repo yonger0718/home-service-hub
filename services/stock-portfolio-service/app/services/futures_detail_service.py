@@ -66,7 +66,7 @@ def _position(raw: dict) -> dict:
     return {
         "product": raw["product"], "month": raw["month"],
         "strike": None if raw.get("strike") is None else _price(raw["strike"]),
-        "right": raw.get("right"), "side": raw["side"], "qty": raw["qty"],
+        "right": raw.get("right"), "opened": str(raw["opened"]), "side": raw["side"], "qty": raw["qty"],
         "entry_price": _price(raw["entry_price"]), "mark_price": _price(raw["mark_price"]),
         "unrealized": _amount(raw["unrealized"]), "premium_value": _signed_premium(raw),
     }
@@ -108,9 +108,11 @@ def detail(db: Session, month: str) -> dict | None:
             "futures_realized": _amount(month_row.k), "premium_net": _amount(month_row.g),
             "fees_and_tax": _amount(month_row.h), "deposits_net": _amount(month_row.b),
             "source": "monthly", "complete": True, "reason": None, "missing_days": missing,
+            "findings_count": 0,
         }
     else:
-        findings = any(r.findings for r in rows)
+        findings_count = sum(1 for r in rows if r.findings)
+        findings = findings_count > 0
         summary = {
             **{
                 out: _amount(sum((getattr(r, col) for r in rows), Decimal(0)))
@@ -121,6 +123,7 @@ def detail(db: Session, month: str) -> dict | None:
             },
             "source": "daily_sum", "complete": not findings,
             "reason": "findings" if findings else None, "missing_days": 0,
+            "findings_count": findings_count,
         }
     return {
         "month": month, "summary": summary,

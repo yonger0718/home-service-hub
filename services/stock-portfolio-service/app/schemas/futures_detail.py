@@ -60,6 +60,7 @@ class DetailSummaryOut(BaseModel):
     complete: bool
     reason: Optional[Literal["findings"]]
     missing_days: int
+    findings_count: int
 
 
 class PositionOut(BaseModel):
@@ -67,6 +68,7 @@ class PositionOut(BaseModel):
     month: str
     strike: Optional[str]
     right: Optional[Literal["Call", "Put"]]
+    opened: str
     side: Literal["買", "賣"]
     qty: int
     entry_price: str
