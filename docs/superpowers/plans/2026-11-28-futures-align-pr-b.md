@@ -4,7 +4,7 @@
 
 **Goal:** Owner request 2026-11-28, the part that needs a deploy: (3) #446 「沒有新的對帳單」 on a quiet morning, (8) a 復原 on 已處理 for 國泰 and 永豐期貨 (#426), and a `prev_trading_day` field on the futures summary for the later stale-warning design.
 
-**Architecture:** The two statement workers (accounting-service) report only the files they had to look at. The portfolio API gains two undo endpoints that restore the ack fields an ack replaced, refusing when the row changed since, and one summary field read from `price_history`. The SPA adds 復原 to the four 已處理 call sites. No migration.
+**Architecture:** The two statement workers (accounting-service) report only the files they had to look at. The portfolio API gains two undo endpoints that clear the ack they reverse, refusing when the row changed since (full-row snapshot), and one summary field read from `price_history`. The SPA adds 復原 to the four 已處理 call sites. No migration.
 
 **Tech Stack:** FastAPI + SQLAlchemy (stock-portfolio-service), Python worker (accounting-service), Angular 21 + vitest (frontend).
 
@@ -53,6 +53,7 @@ Design (AGENT-643 P1 ×2): the server never writes an ack value taken from the c
   - Under the row lock (cathay `with_for_update`, futures `futures_lock`): the row's current snapshot must equal the body's `snapshot` field by field — otherwise 409 `{"detail": "changed"}`, nothing written.
   - Then clear only the reversed ack: cathay `ack_sha256 = ack_status = null`; futures conflict `ack_sha256 = ack_status = null`, futures findings `ack_findings_sha = null`; `ack_at = ack_at_before`. The row is pending again by construction (a cleared ack never equals the current sha); the service asserts it.
   - Why clearing is enough: an ack only happens on a pending row, so the value it replaced never matched the current sha / status / findings; every pending check (`_pending_filter`, `_conflict_pending`, `_findings_pending`, `_record_attempt`'s conflict rule) compares the ack to the current values only, so null behaves exactly like the replaced value today — and unlike a restored old sha, null can never match a future incident.
+  - Accepted cost: if the ack being undone had replaced an older ack of a different sha, and that older sha later comes back as `last_sha256`, it shows as pending again instead of staying acked. Fail-safe (shown, never hidden); rare (needs undo plus a re-sent old version).
   - 200 `{}`.
 - Tests: ack → undo → pending again, ack fields null, `ack_at` back to the earlier value; a forged body (any snapshot / `ack_at_before`) never leaves an incident hidden — the only reachable results are 409 or "pending again"; a same-sha resend after the ack (only `last_at` moves) → 409; on one futures row, conflict ack, then an import that changes `findings_sha` → conflict undo 409; conflict ack then findings ack, undo findings → conflict ack kept, `ack_at` back to the conflict ack's time; undo of the first (conflict) ack after the second ack → 409; undo twice → second 409.
 - Task 1 acceptance adds (AGENT-643): a terminal entry, then `--retry` answered held, then a plain run — the plain run re-posts the file and counts it as not new.
