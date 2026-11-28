@@ -71,10 +71,16 @@
 - Fictional-data shots (390 / 1100 / 1440, light / dark): both cards on a quiet morning, the ack toast with 復原, the changed toast.
 - READMEs: the two new routes, the ack response bodies, `prev_trading_day`.
 
+### Task 6: Discord notifier copy matches the app (owner ruling 2026-11-28: fold into PR B)
+
+**Files:** `services/accounting-service/notify/cathay.py`, `notify/sinopac_futures.py`, `tests/notify/test_cathay*.py`, `tests/notify/test_sinopac_futures.py`.
+
+- 國泰 conflict: 「收到內容不同的同日對帳單」; an unknown held reason: 「保留：需要確認」 (never the raw code).
+- 永豐期貨 conflict: 「收到內容不同的同日對帳單」 / 「收到內容不同的同月對帳單」.
+- 永豐期貨 findings use the app's words and rule (`frontend/.../sinopac-futures.ts` `futuresReasonText` after PR A): 前日餘額接不上（MM/DD）, 缺 N 份日對帳單, 月初餘額接不上, B/G/H/K 「…與日對帳單加總不符」, M 「月底餘額與最後一份日對帳單不符」, unknown 「對帳單有待確認的差異」 once; at most two, then ` 等 N 項` (N all reasons, a cut code counts as one). The notifier's kind check (a `prev` only on a day, the month codes only on a month) stays: a code on the wrong kind counts as unknown.
+- The notifier never renders `since`, so there is no 「自 MM/DD 起」 to change.
+- Tests: a table mirroring the SPA's `futuresReasonText` cases, the 國泰 held fallback, both conflict texts.
+
 ## Deploy (after owner go)
 
-Portfolio API first (new routes; the old SPA ignores the new body and still works with 200 instead of 204), then the SPA, then the two workers (accounting-service release; next 06:40 / 06:45 run shows the new count). Rollback: previous portfolio release dir, previous SPA, previous worker release.
-
-## Open question for the owner
-
-The Discord notifier still says 「收到不同版本的對帳單」 and 「自 MM/DD 起」. PR A changed the app only. Fold the notifier copy into this PR (one more deploy: the notifier) or leave it?
+Portfolio API first (new routes; the old SPA ignores the new body and still works with 200 instead of 204), then the SPA, then the accounting-service release for the two workers and the notifier (next 06:40 / 06:45 run shows the new count; next notify run the new copy). Rollback: previous portfolio release dir, previous SPA, previous worker / notifier release.
