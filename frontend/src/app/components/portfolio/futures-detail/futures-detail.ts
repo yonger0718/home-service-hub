@@ -3,7 +3,7 @@ import { ChangeDetectionStrategy, Component, OnDestroy, OnInit, computed, inject
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { Subscription } from 'rxjs';
 
-import { FuturesDay, FuturesDeposit, FuturesDetail, FuturesFill } from '../../../models/portfolio.model';
+import { FuturesClose, FuturesDay, FuturesDeposit, FuturesDetail, FuturesFill } from '../../../models/portfolio.model';
 import { LayoutModeService } from '../../../services/layout-mode.service';
 import { PortfolioService } from '../../../services/portfolio.service';
 import { FUTURES_CARD_FRAGMENT } from '../../notifications/sources/sinopac-futures';
@@ -15,6 +15,50 @@ import { Amount, displayedSign, formatMoney } from '../../ui/format';
 const MONTH_KEY = /^\d{4}-(0[1-9]|1[0-2])$/;
 
 type LoadState = 'loading' | 'ready' | 'no-months' | 'not-found' | 'error';
+
+/** Weekday text by `Date#getUTCDay()` (0 = Sunday); a fixed table, not locale APIs. */
+const WEEKDAYS = ['週日', '週一', '週二', '週三', '週四', '週五', '週六'] as const;
+
+/** One line of a quiet-day list (or a deposit row inside a fill day's card): 「MM/DD 週X　text　amount」. */
+export interface DayRow {
+  /** 「MM/DD 週X」. */
+  date: string;
+  /** 沒有成交 / 入金 / 出金. */
+  text: string;
+  /** Signed amount for a deposit, '' for 沒有成交. */
+  amount: string;
+}
+
+/** The days in API order: each day with fills is a card; a run of days without fills is one compact list. */
+export type DayBlock = { kind: 'fills'; day: FuturesDay } | { kind: 'quiet'; rows: DayRow[] };
+
+/** C9 fill kinds: the right-hand amount, its label, and the gain/loss sign (0 = plain text colour). */
+export interface FillKind {
+  label: '平倉損益' | '新倉' | '收權利金' | '付權利金';
+  amount: string;
+  sign: -1 | 0 | 1;
+}
+
+export interface PositionLot {
+  opened: string;
+  qty: number;
+  entry_price: string;
+  unrealized: string;
+}
+
+/** 留倉 lots of one contract and side (product, month, strike, right, side), in first-seen order. */
+export interface PositionGroup {
+  key: string;
+  name: string;
+  side: '買' | '賣';
+  /** Sum of the lots' qty. */
+  qty: number;
+  /** The lots' shared 行情價 (the first lot's). */
+  mark_price: string;
+  /** Sum of the lots' 未平倉損益. */
+  unrealized: number;
+  lots: PositionLot[];
+}
 
 interface SummaryTile {
   label: string;
@@ -86,6 +130,39 @@ export class PortfolioFuturesDetailComponent implements OnInit, OnDestroy {
       tile('手續費＋期交稅', 'fees', s.fees_and_tax, false),
       tile('出入金', 'deposits', s.deposits_net, true),
     ];
+  });
+
+  /** C11: fill days in order, consecutive days without fills merged into one list (API order kept, newest first). */
+  protected readonly dayBlocks = computed<DayBlock[]>(() => {
+    const blocks: DayBlock[] = [];
+    for (const day of this.detail()?.days ?? []) {
+      if (day.fills.length > 0) {
+        blocks.push({ kind: 'fills', day });
+        continue;
+      }
+      const rows = day.deposits.length > 0 ? this.depositRows(day) : [{ date: this.dayTitle(day.date), text: '沒有成交', amount: '' }];
+      const last = blocks.at(-1);
+      if (last?.kind === 'quiet') last.rows.push(...rows);
+      else blocks.push({ kind: 'quiet', rows });
+    }
+    return blocks;
+  });
+
+  /** 留倉 grouped by contract and side; only qty and 未平倉損益 are summed. */
+  protected readonly positionGroups = computed<PositionGroup[]>(() => {
+    const groups = new Map<string, PositionGroup>();
+    for (const p of this.detail()?.positions?.items ?? []) {
+      const key = [p.product, p.month, p.strike ?? '', p.right ?? '', p.side].join('|');
+      let g = groups.get(key);
+      if (!g) {
+        g = { key, name: this.contractName(p), side: p.side, qty: 0, mark_price: p.mark_price, unrealized: 0, lots: [] };
+        groups.set(key, g);
+      }
+      g.qty += p.qty;
+      g.unrealized += Number(p.unrealized);
+      g.lots.push({ opened: p.opened, qty: p.qty, entry_price: p.entry_price, unrealized: p.unrealized });
+    }
+    return [...groups.values()];
   });
 
   ngOnInit(): void {
@@ -168,13 +245,52 @@ export class PortfolioFuturesDetailComponent implements OnInit, OnDestroy {
     return displayedSign(value, formatMoney(value));
   }
 
-  /** A futures opening fill (新買 / 新賣) realizes nothing: no 平倉損益 label and a dash instead of $0. */
-  protected isFuturesOpening(fill: FuturesFill): boolean {
-    return fill.kind === 'future' && (fill.action === '新買' || fill.action === '新賣');
+  /** 「MM/DD 週X」. */
+  protected dayTitle(date: string): string {
+    const [y, m, d] = date.split('-').map(Number);
+    return `${this.md(date)} ${WEEKDAYS[new Date(Date.UTC(y, m - 1, d)).getUTCDay()]}`;
   }
 
-  protected pnlLabel(fill: FuturesFill): string {
-    return fill.kind === 'option' ? '權利金' : '平倉損益';
+  /** A price as stored, with thousands separators on the integer part; the decimals are left as they are. */
+  protected price(text: string): string {
+    const [int, frac] = text.split('.');
+    const grouped = int.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+    return frac === undefined ? grouped : `${grouped}.${frac}`;
+  }
+
+  /** `product month`, options add `strike Call|Put`. */
+  protected contractName(c: Pick<FuturesFill, 'product' | 'month' | 'strike' | 'right'>): string {
+    return [c.product, c.month, c.strike, c.right].filter(part => part !== null && part !== '').join(' ');
+  }
+
+  /** The C9 table: futures 平倉 coloured 平倉損益, futures 新倉 a dash, options 收／付權利金 by sign, never coloured. */
+  protected fillKind(fill: FuturesFill): FillKind {
+    if (fill.kind === 'option') {
+      return { label: Number(fill.pnl) < 0 ? '付權利金' : '收權利金', amount: this.money(fill.pnl, true), sign: 0 };
+    }
+    if (fill.action === '新買' || fill.action === '新賣') return { label: '新倉', amount: '—', sign: 0 };
+    return { label: '平倉損益', amount: this.money(fill.pnl, true), sign: this.sign(fill.pnl) };
+  }
+
+  /** One expanded line per closed lot; the lot's action is the opposite of the fill's (平賣 → 新買, 平買 → 新賣). */
+  protected closeLine(fill: FuturesFill, c: FuturesClose): string {
+    const opening = fill.action === '平賣' || fill.action === '新賣' ? '新買' : '新賣';
+    return `平掉 ${this.md(c.date)} ${opening} ${c.qty} 口 · 成交價 ${this.price(c.price)}`;
+  }
+
+  /** A day's deposits as rows: 入金 +$…, 出金 −$… (no colour). */
+  protected depositRows(day: FuturesDay): DayRow[] {
+    const date = this.dayTitle(day.date);
+    return day.deposits.map(d => ({ date, text: this.depositLabel(d), amount: this.depositAmount(d) }));
+  }
+
+  protected depositAmount(d: FuturesDeposit): string {
+    const n = Math.abs(Number(d.amount));
+    return this.money(d.direction === 'in' ? n : -n, true);
+  }
+
+  protected lotText(lot: PositionLot): string {
+    return `${this.md(lot.opened)} 新倉 · ${lot.qty} 口 · 成交價 ${this.price(lot.entry_price)}`;
   }
 
   protected strikeText(fill: { strike: string | null }): string {
