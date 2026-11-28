@@ -3,7 +3,7 @@ import { ChangeDetectionStrategy, Component, ElementRef, Injector, OnDestroy, On
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { Subscription } from 'rxjs';
 
-import { FuturesClose, FuturesDay, FuturesDeposit, FuturesDetail, FuturesFill } from '../../../models/portfolio.model';
+import { FuturesClose, FuturesDay, FuturesDeposit, FuturesDetail, FuturesDetailSummary, FuturesFill } from '../../../models/portfolio.model';
 import { LayoutModeService } from '../../../services/layout-mode.service';
 import { PortfolioService } from '../../../services/portfolio.service';
 import { FUTURES_CARD_FRAGMENT } from '../../notifications/sources/sinopac-futures';
@@ -19,7 +19,7 @@ type LoadState = 'loading' | 'ready' | 'no-months' | 'not-found' | 'error';
 /** Weekday text by `Date#getUTCDay()` (0 = Sunday); a fixed table, not locale APIs. */
 const WEEKDAYS = ['週日', '週一', '週二', '週三', '週四', '週五', '週六'] as const;
 
-/** One line of a quiet-day list (or a deposit row inside a fill day's card): 「MM/DD 週X　text　amount」. */
+/** One line of a quiet-day list: 「MM/DD 週X　text　amount」 (a deposit row inside a fill day's card shows no date). */
 export interface DayRow {
   /** 「MM/DD 週X」. */
   date: string;
@@ -40,7 +40,8 @@ export interface FillKind {
 }
 
 export interface PositionLot {
-  opened: string;
+  /** Missing from an older API (see FuturesPosition.opened). */
+  opened?: string;
   qty: number;
   entry_price: string;
   unrealized: string;
@@ -308,7 +309,19 @@ export class PortfolioFuturesDetailComponent implements OnInit, OnDestroy {
   }
 
   protected lotText(lot: PositionLot): string {
-    return `${this.md(lot.opened)} 新倉 · ${lot.qty} 口 · 成交價 ${this.price(lot.entry_price)}`;
+    return `${this.lotOpened(lot)} · ${lot.qty} 口 · 成交價 ${this.price(lot.entry_price)}`;
+  }
+
+  /** 「MM/DD 新倉」, or just 「新倉」 when an older API sends no `opened`. */
+  protected lotOpened(lot: PositionLot): string {
+    return lot.opened ? `${this.md(lot.opened)} 新倉` : '新倉';
+  }
+
+  /** The C8 warning; an older API without `findings_count` gets the line without the count. */
+  protected findingsText(s: FuturesDetailSummary): string {
+    return typeof s.findings_count === 'number'
+      ? `有 ${s.findings_count} 份對帳單有差異，數字可能不完整。`
+      : '有對帳單有差異，數字可能不完整。';
   }
 
   protected strikeText(fill: { strike: string | null }): string {

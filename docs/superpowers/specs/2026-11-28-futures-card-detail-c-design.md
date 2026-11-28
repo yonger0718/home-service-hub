@@ -89,7 +89,7 @@ Data: the existing summary (`value`, `latest_daily`, `month`) plus the optional 
 - **C11.** Days without fills get no card. A run of such days between two fill days is one compact list, one row
   per line: 「MM/DD 週X　沒有成交」, or for each deposit 「MM/DD 週X　入金　+$50,000」 / 「出金　−$…」 (no colour). A
   quiet day with deposits shows only its deposit rows.
-- A deposit on a day that has fills is a row inside that day's card, above 當日合計, in the same wording.
+- A deposit on a day that has fills is a row inside that day's card, above 當日合計: only 「入金」 / 「出金」 at the left (the card title already gives the day) and the signed amount at the right, phone and desktop.
   *(Builder's call; the draft has no such day.)*
 - **留倉 (replaces C12).** Card title 「留倉」, right 「MM/DD 日對帳單」. Lots are grouped by contract and side
   (`product, month, strike, right, side`), in first-seen order:

@@ -28,7 +28,7 @@ const OK_RUNS: CathayRuns = { latest: run(), latest_ok: run() };
 const HEALTHY = view([], OK_RUNS);
 const TWO_ON_ONE_DAY = view([item('2026-10-27', { reason: 'prev:10/23' }), item('2026-10-27', { status: 'conflict', reason: null })], OK_RUNS);
 
-const summary = (value: Partial<NonNullable<FuturesSummary['value']>> | null): FuturesSummary => ({
+const summary = (value: Partial<NonNullable<FuturesSummary['value']>> | null, prev?: string | null): FuturesSummary => ({
   as_of: '2026-10-29',
   value: value && {
     total_equity: '1250000.0000', balance: '1000000.0000', source_date: '2026-10-28', source_kind: 'daily',
@@ -36,6 +36,7 @@ const summary = (value: Partial<NonNullable<FuturesSummary['value']>> | null): F
   },
   latest_daily: null,
   month: null,
+  ...(prev === undefined ? {} : { prev_trading_day: prev }),
 });
 
 describe('FuturesStatusCardComponent', () => {
@@ -258,20 +259,26 @@ describe('FuturesStatusCardComponent', () => {
       expect(el.querySelector('.futures-frozen')).toBeNull();
     });
 
-    it('frozen note for an old source with open positions', () => {
-      summaryAnswer = of(summary({ source_date: '2026-10-23', positions_open: true, frozen: true }));
+    it('the 數字停在 note uses the dashboard stale rule: 留倉 and source date before prev_trading_day', () => {
+      // value.frozen is not read: false here, yet the source is older than the previous trading day.
+      summaryAnswer = of(summary({ source_date: '2026-10-23', positions_open: true, frozen: false }, '2026-10-28'));
       const el = mount();
       expect(text(el.querySelector('.futures-source'))).toContain('資料日 10/23');
       expect(text(el.querySelector('.futures-frozen'))).toBe('留倉中，數字停在 10/23');
     });
 
     it.each([
-      ['the source is today', { source_date: '2026-10-29', positions_open: true, frozen: false }],
-      ['flat', { source_date: '2026-10-23', positions_open: false, frozen: false }],
-    ])('no frozen note when %s', (_name, value) => {
-      summaryAnswer = of(summary(value));
+      ['留倉 overnight (frozen, source = prev_trading_day)', { source_date: '2026-10-28', positions_open: true, frozen: true }, '2026-10-28'],
+      ['frozen but prev_trading_day missing (older API)', { source_date: '2026-10-23', positions_open: true, frozen: true }, undefined],
+      ['frozen but prev_trading_day null', { source_date: '2026-10-23', positions_open: true, frozen: true }, null],
+      ['prev_trading_day malformed', { source_date: '2026-10-23', positions_open: true, frozen: true }, 'not-a-date'],
+      ['the source is today', { source_date: '2026-10-29', positions_open: true, frozen: false }, '2026-10-28'],
+      ['flat', { source_date: '2026-10-23', positions_open: false, frozen: false }, '2026-10-28'],
+    ] as const)('no 數字停在 note when %s', (_name, value, prev) => {
+      summaryAnswer = of(summary(value, prev));
       const el = mount();
       expect(el.querySelector('.futures-frozen')).toBeNull();
+      expect(text(el.querySelector('.futures-source'))).toBe(`資料日 ${value.source_date.slice(5, 7)}/${value.source_date.slice(8, 10)}`);
     });
 
     it('no statement yet: 尚無期貨對帳單; a failed read: 讀不到期貨權益', async () => {

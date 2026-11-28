@@ -242,6 +242,8 @@
   display: inline-flex;
   font-size: var(--fs-sm);
   font-weight: var(--fw-bold);
+  /* A flex container drops the &ngsp; space before ›; the gap restores about one space, as on 「明細 ›」. */
+  gap: 0.25em;
   min-height: 32px;
   text-decoration: none;
   white-space: nowrap;

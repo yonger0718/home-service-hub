@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import { of, throwError } from 'rxjs';
@@ -5,7 +7,8 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { FuturesSummary } from '../../../../models/portfolio.model';
 import { PortfolioService } from '../../../../services/portfolio.service';
-import { FuturesCardComponent, futuresStaleSince } from './futures-card';
+import { futuresStaleSince } from '../../futures-stale';
+import { FuturesCardComponent } from './futures-card';
 
 function summary(over: Partial<FuturesSummary> = {}): FuturesSummary {
   return {
@@ -320,6 +323,9 @@ describe('FuturesCardComponent', () => {
       [true, '2026-11-16', null],
       [true, '2026-11-13', null],
       [true, '2026-11-17', '2026-11-16'],
+      [true, 'not-a-date', null],
+      [true, '2026/11/17', null],
+      [true, '2026-11-17T00:00:00Z', null],
       [false, 'missing', null],
       [false, null, null],
       [false, '2026-11-16', null],
@@ -377,6 +383,15 @@ describe('FuturesCardComponent', () => {
       const grid = el.querySelector('.futures-grid')!;
       expect(line.compareDocumentPosition(grid) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     });
+  });
+
+  it('「到匯入頁 ›」 keeps a visible gap before ›: the flex link sets a gap (flex drops the &ngsp; space)', () => {
+    const css = readFileSync(join(process.cwd(), 'src/app/components/portfolio/dashboard/futures-card/futures-card.scss'), 'utf8');
+    const start = css.indexOf('\n.futures-stale-link {');
+    expect(start).toBeGreaterThan(-1);
+    const rule = css.slice(start, css.indexOf('\n}', start + 1)).replace(/\s+/g, ' ');
+    expect(rule).toContain('display: inline-flex;');
+    expect(rule).toMatch(/(?<![\w-])(column-)?gap: 0\.25em;/);
   });
 
   describe('C2 stale banner', () => {

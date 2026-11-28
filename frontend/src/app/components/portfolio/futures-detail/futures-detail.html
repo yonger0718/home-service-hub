@@ -52,7 +52,7 @@
         <div class="fd-findings" role="status" data-testid="summary-findings">
           <i class="fd-findings-icon pi pi-exclamation-triangle" aria-hidden="true"></i>
           <div class="fd-findings-main">
-            <span class="fd-findings-text">有 {{ d.summary.findings_count }} 份對帳單有差異，數字可能不完整。</span>
+            <span class="fd-findings-text">{{ findingsText(d.summary) }}</span>
             <a class="fd-findings-link" routerLink="/portfolio/import" [fragment]="importCard">到匯入頁&ngsp;<span aria-hidden="true">›</span></a>
           </div>
         </div>
@@ -108,9 +108,10 @@
                 </div>
               }
             </div>
+            <!-- The card title already gives the day: 入金 / 出金 and the amount only. -->
             @for (row of depositRows(day); track $index) {
               <div class="fd-row fd-day-deposit" data-testid="day-deposit">
-                <span class="fd-row-label"><b data-testid="row-date">{{ row.date }}</b>&ngsp;<span class="fd-row-text" data-testid="row-text">{{ row.text }}</span></span>&ngsp;
+                <span class="fd-row-label"><span class="fd-row-text" data-testid="row-text">{{ row.text }}</span></span>&ngsp;
                 <b class="fd-row-amount" data-testid="row-amount">{{ row.amount }}</b>
               </div>
             }
@@ -181,7 +182,7 @@
                   <tbody>
                     @for (row of depositRows(day); track $index) {
                       <tr class="fd-deposit-row" data-testid="day-deposit">
-                        <td colspan="9"><span class="fd-row-label"><b data-testid="row-date">{{ row.date }}</b>&ngsp;<span class="fd-row-text" data-testid="row-text">{{ row.text }}</span></span></td>
+                        <td colspan="9"><span class="fd-row-label"><span class="fd-row-text" data-testid="row-text">{{ row.text }}</span></span></td>
                         <td class="num"><b data-testid="row-amount">{{ row.amount }}</b></td>
                         <td></td>
                       </tr>
@@ -276,7 +277,7 @@
                   </tr>
                   @for (lot of g.lots; track $index) {
                     <tr class="fd-lot-row" data-testid="pos-lot">
-                      <td><span class="fd-lot-cell">{{ md(lot.opened) }} 新倉</span></td>
+                      <td><span class="fd-lot-cell">{{ lotOpened(lot) }}</span></td>
                       <td></td>
                       <td class="num">{{ lot.qty }}</td>
                       <td class="num">{{ price(lot.entry_price) }}</td>

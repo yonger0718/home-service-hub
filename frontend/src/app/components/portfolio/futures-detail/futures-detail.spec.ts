@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
@@ -170,6 +172,16 @@ describe('PortfolioFuturesDetailComponent', () => {
       expect(link.getAttribute('href')).toBe('/portfolio/import#sinopac-futures');
     });
 
+    it('an older API without findings_count: the warning drops the count, never 「undefined 份」', () => {
+      const s = summary({ source: 'daily_sum', complete: false, reason: 'findings' });
+      delete (s as Partial<FuturesDetailSummary>).findings_count;
+      const { el } = loaded(detail({ summary: s }));
+      const warn = el.querySelector('[data-testid="summary-findings"]')!;
+      expect(warn.querySelector('.fd-findings-text')!.textContent!.trim()).toBe('有對帳單有差異，數字可能不完整。');
+      expect(warn.textContent).not.toContain('undefined');
+      expect(warn.querySelector('a')!.getAttribute('href')).toBe('/portfolio/import#sinopac-futures');
+    });
+
     it('no warning block without findings', () => {
       const daily = loaded(detail({ summary: summary({ source: 'daily_sum', complete: true, reason: null }) }));
       expect(daily.el.querySelector('[data-testid="summary-findings"]')).toBeNull();
@@ -243,6 +255,22 @@ describe('PortfolioFuturesDetailComponent', () => {
       ]);
     });
 
+    it('a futures 平賣 with pnl 0.0000 shows $0, kind 平倉損益, no colour class', () => {
+      const flat = fill({ action: '平賣', pnl: '0.0000' });
+      const phone = loaded(detail({ days: [day({ fills: [flat] })] }), {}, true);
+      const card = cards(phone.el)[0];
+      expect(t(q(card, 'fill-pnl'))).toBe('$0');
+      expect(t(q(card, 'fill-kind'))).toBe('平倉損益');
+      expect(coloured(q(card, 'fill-pnl'))).toBe(false);
+      TestBed.inject(HttpTestingController).verify();
+      TestBed.resetTestingModule();
+      const desk = loaded(detail({ days: [day({ fills: [flat] })] }));
+      const row = rows(desk.el)[0];
+      expect(t(q(row, 'fill-pnl'))).toBe('$0');
+      expect(t(q(row, 'fill-kind'))).toBe('平倉損益');
+      expect(coloured(q(row, 'fill-pnl'))).toBe(false);
+    });
+
     it('an option fill with pnl 0 is 收權利金', () => {
       const { el } = loaded(detail({ days: [day({ fills: [fill({ ...optIn, pnl: '0.0000' })] })] }), {}, true);
       expect(t(q(cards(el)[0], 'fill-kind'))).toBe('收權利金');
@@ -269,10 +297,14 @@ describe('PortfolioFuturesDetailComponent', () => {
       expect(chevron().classList.contains('pi-chevron-down')).toBe(false);
       const lines = Array.from(cards(el)[0].querySelectorAll('[data-testid="close-line"]')).map(t);
       expect(lines).toEqual(['平掉 03/02 新買 1 口 · 成交價 20,400', '平掉 03/03 新買 1 口 · 成交價 20,450']);
-      // the expansion sits under line 3 (the costs line)
+      // the expansion sits under line 3 (the costs line), inside the fill's main column (not the amount side)
       const costs = q(cards(el)[0], 'fill-costs');
       const first = cards(el)[0].querySelector('[data-testid="close-line"]')!;
       expect(costs.compareDocumentPosition(first) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      const main = cards(el)[0].querySelector('.fd-fill-main')!;
+      expect(main.contains(costs)).toBe(true);
+      Array.from(cards(el)[0].querySelectorAll('[data-testid="close-line"]')).forEach(line => expect(main.contains(line)).toBe(true));
+      expect(cards(el)[0].querySelector('.fd-fill-side [data-testid="close-line"]')).toBeNull();
       btn().click();
       fixture.detectChanges();
       expect(btn().getAttribute('aria-expanded')).toBe('false');
@@ -386,8 +418,11 @@ describe('PortfolioFuturesDetailComponent', () => {
       const { el } = loaded(detail({ days: [day({ deposits })] }), {}, phoneMode);
       const card = q(el, 'fill-day');
       const deps = Array.from(card.querySelectorAll('[data-testid="day-deposit"]')) as HTMLElement[];
-      const parts = (d: Element) => ['row-date', 'row-text', 'row-amount'].map(k => t(q(d, k))).join(' ');
-      expect(deps.map(parts)).toEqual(['03/05 週四 入金 +$50,000', '03/05 週四 出金 −$20,000']);
+      // The card title already gives the day: only 入金 / 出金 at the left, the signed amount at the right.
+      const parts = (d: Element) => ['row-text', 'row-amount'].map(k => t(q(d, k))).join(' ');
+      expect(deps.map(parts)).toEqual(['入金 +$50,000', '出金 −$20,000']);
+      deps.forEach(d => expect(q(d, 'row-date')).toBeNull());
+      deps.forEach(d => expect(t(d)).not.toContain('03/05'));
       deps.forEach(d => expect(coloured(q(d, 'row-amount'))).toBe(false));
       const total = q(card, 'day-total');
       expect(deps[1].compareDocumentPosition(total) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -439,6 +474,13 @@ describe('PortfolioFuturesDetailComponent', () => {
       expect([part(none, 'row-date'), part(none, 'row-text'), part(none, 'row-amount')]).toEqual(['10/18 週日', '沒有成交', '']);
       expect(el.querySelector('[data-testid="fill-day"]')).toBeNull();
       expect(t(el)).not.toContain('當日無交易');
+    });
+
+    it('a day with no_trade false but no fills is a quiet day', () => {
+      const odd = day({ date: '2026-10-21', no_trade: false, fills: [], fills_total: null, deposits: [] });
+      const { el } = loaded(detail({ days: [fillDay('2026-10-22'), odd, quiet('2026-10-20')] }), {}, true);
+      expect(blocks(el)).toEqual(['F:10/22 週四', 'Q:10/21 週三 沒有成交 | 10/20 週二 沒有成交']);
+      expect(el.querySelectorAll('[data-testid="fill-day"]')).toHaveLength(1);
     });
 
     it('newest days all quiet: the runs keep every day once', () => {
@@ -531,6 +573,19 @@ describe('PortfolioFuturesDetailComponent', () => {
       expect(lots).toHaveLength(1);
       expect(t(q(lots[0], 'lot-text'))).toBe('01/22 新倉 · 2 口 · 成交價 150');
       expect(q(lots[0], 'lot-unrealized')).toBeNull();
+    });
+
+    it.each([['phone', true], ['desktop', false]] as const)('%s: an older API without opened: the lot line has no date part', (_, phoneMode) => {
+      const old = lot({ entry_price: '20980' });
+      delete (old as Partial<FuturesPositions['items'][number]>).opened;
+      const { el, text } = loaded(detail({ positions: positions({ items: [old] }) }), {}, phoneMode);
+      const row = q(el, 'pos-lot');
+      if (phoneMode) {
+        expect(t(q(row, 'lot-text'))).toBe('新倉 · 1 口 · 成交價 20,980');
+      } else {
+        expect(Array.from(row.querySelectorAll('td')).map(t)).toEqual(['新倉', '', '1', '20,980', '', '']);
+      }
+      expect(text()).not.toContain('undefined');
     });
 
     it('desktop: a table with the group row and its lot rows under it', () => {
@@ -798,5 +853,16 @@ describe('PortfolioFuturesDetailComponent', () => {
       expect(s.el.querySelector('app-banner')).toBeNull();
       expect(s.el.querySelector('[data-testid="month-picker"]')).not.toBeNull();
     });
+  });
+});
+
+describe('期貨明細 stylesheet', () => {
+  it('「到匯入頁 ›」 keeps a visible gap before ›: the flex link sets a gap (flex drops the &ngsp; space)', () => {
+    const css = readFileSync(join(process.cwd(), 'src/app/components/portfolio/futures-detail/futures-detail.scss'), 'utf8');
+    const start = css.indexOf('\n.fd-findings-link {');
+    expect(start).toBeGreaterThan(-1);
+    const rule = css.slice(start, css.indexOf('\n}', start + 1)).replace(/\s+/g, ' ');
+    expect(rule).toContain('display: inline-flex;');
+    expect(rule).toMatch(/(?<![\w-])(column-)?gap: 0\.25em;/);
   });
 });

@@ -658,13 +658,19 @@ export interface FuturesDetailSummary {
   complete: boolean;
   reason: 'findings' | null;
   missing_days: number;
-  /** daily_sum: how many of this month's daily statements carry findings (acked or not); monthly: 0. */
-  findings_count: number;
+  /**
+   * daily_sum: how many of this month's daily statements carry findings (acked or not); monthly: 0. Optional only so
+   * the SPA tolerates an older API (SPA released ahead of it, or an API rollback) that does not send it yet.
+   */
+  findings_count?: number;
 }
 
 export interface FuturesPosition {
-  /** The lot's 新倉 date, `YYYY-MM-DD`. */
-  opened: string;
+  /**
+   * The lot's 新倉 date, `YYYY-MM-DD`. Optional only so the SPA tolerates an older API (SPA released ahead of it, or
+   * an API rollback) that does not send it yet; the lot line then has no date part.
+   */
+  opened?: string;
   product: string;
   month: string;
   strike: string | null;

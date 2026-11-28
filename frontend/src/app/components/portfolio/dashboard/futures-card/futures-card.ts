@@ -7,21 +7,10 @@ import { FUTURES_CARD_FRAGMENT } from '../../../notifications/sources/sinopac-fu
 import { FuturesSummary } from '../../../../models/portfolio.model';
 import { PortfolioService } from '../../../../services/portfolio.service';
 import { BentoComponent } from '../../../ui/bento/bento';
+import { futuresStaleSince } from '../../futures-stale';
 import { Amount, displayedSign, formatMoney } from '../../../ui/format';
 
 type LoadState = 'loading' | 'ready' | 'error';
-
-/**
- * The one stale rule (spec C2 / C5): positions are open and the equity's source date is older than the previous
- * trading day. Returns that source date, else null. A missing, undefined or null `prev_trading_day` is never stale,
- * nor is 沒有留倉. Dates are `YYYY-MM-DD`, so the string order is the date order.
- */
-export function futuresStaleSince(summary: FuturesSummary | null): string | null {
-  const value = summary?.value;
-  const prev = summary?.prev_trading_day;
-  if (!value || !value.positions_open || typeof prev !== 'string' || !prev) return null;
-  return value.source_date < prev ? value.source_date : null;
-}
 
 /**
  * The 永豐期貨 dashboard card (spec §9, PR C C1–C5): a status line (留倉 chip and 資料到) or, when stale, a warning
