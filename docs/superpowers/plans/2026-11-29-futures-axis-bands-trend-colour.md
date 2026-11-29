@@ -65,7 +65,7 @@ Plus a property test over a few hundred seeded pseudo-random pairs (lo < hi, mag
 
 - [ ] **Step 4: failing chart tests** (`cumulative-chart.spec.ts`, two-label mode = `fit='data'` with every value above 0, and one with every value below 0):
   - no tick option has `showLabelBackdrop` true and none has `backdropColor` (on any y scale);
-  - `options.scales.x.ticks.padding` is 18 more than in zero mode (`fit='zero'` and `fit='data'` with $0 inside keep the old x tick padding);
+  - `options.scales.x.grid` equals `{ display: false, drawTicks: true, tickLength: 18 }` and `options.scales.x.ticks.padding` is unset (`fit='zero'` and `fit='data'` with $0 inside keep `{ display: false, drawTicks: false }`, padding unset);
   - the top label: scale `y` has exactly one tick, at `axis.max`, `labelOffset` −8, `mirror` true, callback text signed;
   - the bottom label: a second scale `yLow` (`position: 'left'`, same `min` / `max`, `grid` and `border` hidden, `mirror` true) has exactly one tick, at `axis.min`, `labelOffset` +9, callback text signed; it exists only in two-label mode;
   - the line dataset has `fill: 'start'`, uses scale `y`, and there is still exactly one dataset (no $0 dataset);
@@ -74,7 +74,7 @@ Plus a property test over a few hundred seeded pseudo-random pairs (lo < hi, mag
 
 - [ ] **Step 5: run** the chart spec — the new tests fail.
 
-- [ ] **Step 6: implement** in `cumulative-chart.ts`: `fittedY` returns the top-label scale for the two-label case without the backdrop options; `buildOptions` adds `yLow` and the x tick padding only in that case. A constant `LABEL_BAND = 18` next to `ZERO_LABEL_TOP`. Update the comments that describe the backdrop.
+- [ ] **Step 6: implement** in `cumulative-chart.ts`: `fittedY` returns the top-label scale for the two-label case without the backdrop options; `buildOptions` adds `yLow` and the x grid `tickLength` only in that case. A constant `LABEL_BAND = 18` next to `ZERO_LABEL_TOP`. Update the comments that describe the backdrop.
 
 - [ ] **Step 7: run** both specs, then the whole SPA suite (`cd frontend && npx ng test --watch=false`).
 
