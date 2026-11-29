@@ -264,6 +264,17 @@ describe('FuturesCumulativeChartComponent', () => {
       expect(y.ticks.callback(0)).toBe('$0');
     });
 
+    it('re-reads the two-tick backdrop colour when the theme switches', () => {
+      const { stub } = render(UP, 'data');
+      expect(stub.options.scales.y.ticks.backdropColor).toBe('#fafafa');
+      root.style.setProperty('--app-surface', ' #101010');
+
+      TestBed.inject(AppearanceService).dark$.next(true);
+      fixture.detectChanges();
+
+      expect(stub.options.scales.y.ticks.backdropColor).toBe('#101010');
+    });
+
     it('labels an all-negative range as formatMoney writes it', () => {
       const { stub } = render(DOWN, 'data');
       const y = stub.options.scales.y;

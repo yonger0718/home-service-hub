@@ -1339,15 +1339,30 @@ describe('PortfolioDashboardComponent', () => {
         expect(badge(fixture)).toBeNull();
       });
 
-      it('keeps the legend swatch colour following the unchanged period return', () => {
+      it('keeps the legend swatch following the period return, not the 區間損益 sign', () => {
+        // Total up 200,000 but 300,000 was deposited: 區間損益 is -100,000 while the return is positive.
         portfolioService.getNetworthHistory.mockReturnValue(of([
           flowPoint('2026-09-01', '1000000', '0', true),
-          flowPoint('2026-10-22', '900000', '0', true),
+          flowPoint('2026-10-22', '1200000', '300000', true),
         ]));
         const fixture = createFixture();
         const root = fixture.nativeElement as HTMLElement;
-        expect(root.querySelector('.chart-swatch.holdings')!.classList.contains('down')).toBe(true);
+        expect(fixture.componentInstance.periodReturn()).toBeGreaterThan(0);
+        expect(badge(fixture)!.querySelector('app-amount-badge')?.textContent?.trim()).toBe('−$100,000');
+        expect(root.querySelector('.chart-swatch.holdings')!.classList.contains('down')).toBe(false);
         expect(badge(fixture)!.querySelector('.pct-badge')!.classList.contains('down')).toBe(true);
+      });
+
+      it('reads 區間損益 from the last stock row when the last point is cash-only', () => {
+        const stockPoint = (date: string, market: string, flow: string) => flowPoint(date, market, flow, true);
+        portfolioService.getNetworthHistory.mockReturnValue(of([
+          stockPoint('2026-10-01', '1000000', '0'),
+          stockPoint('2026-10-08', '1200000', '80000'),
+          // a buy that morning: the cash fell by 300,000 and no stock data is written yet
+          { ...flowPoint('2026-10-15', '100000', '80000', true), total_market_value: '0', total_cash_twd: '100000' },
+        ]));
+        const fixture = createFixture();
+        expect(badge(fixture)!.querySelector('app-amount-badge')?.textContent?.trim()).toBe('+$120,000');
       });
 
       it('the stylesheet keeps the label and chip together as one wrapping item', () => {

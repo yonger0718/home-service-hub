@@ -248,22 +248,24 @@ export class FuturesCumulativeChartComponent {
     };
   }
 
-  /** Only 「$0」, inside the plot just above the dashed line (the draft); no grid, so the y axis takes no width. */
-  private zeroY(muted: string): any {
+  /** The parts all three y-axis variants share: no grid, border or tick marks, and the 「$0」-style label. */
+  private baseY(muted: string): any {
     return {
       grid: { display: false, drawTicks: false },
       border: { display: false },
+      ticks: { color: muted, font: { size: 11 }, mirror: true, padding: 0, labelOffset: -8 },
+    };
+  }
+
+  /** Only 「$0」, inside the plot just above the dashed line (the draft); no grid, so the y axis takes no width. */
+  private zeroY(muted: string): any {
+    const base = this.baseY(muted);
+    return {
+      ...base,
       afterBuildTicks: (scale: { ticks: { value: number }[] }) => {
         scale.ticks = [{ value: 0 }];
       },
-      ticks: {
-        color: muted,
-        font: { size: 11 },
-        mirror: true,
-        padding: 0,
-        labelOffset: -8,
-        callback: (value: number | string) => formatMoney(Number(value)),
-      },
+      ticks: { ...base.ticks, callback: (value: number | string) => formatMoney(Number(value)) },
     };
   }
 
@@ -273,20 +275,16 @@ export class FuturesCumulativeChartComponent {
    */
   private fittedY(axis: CumulativeAxis, muted: string): any {
     if (axis.zero) return { ...this.zeroY(muted), min: axis.min, max: axis.max };
+    const base = this.baseY(muted);
     return {
+      ...base,
       min: axis.min,
       max: axis.max,
-      grid: { display: false, drawTicks: false },
-      border: { display: false },
       afterBuildTicks: (scale: { ticks: { value: number }[] }) => {
         scale.ticks = [{ value: axis.max }, { value: axis.min }];
       },
       ticks: {
-        color: muted,
-        font: { size: 11 },
-        mirror: true,
-        padding: 0,
-        labelOffset: -8,
+        ...base.ticks,
         // Above the line, on the card's surface colour, so the amounts stay readable where the line passes behind them.
         z: 1,
         showLabelBackdrop: true,

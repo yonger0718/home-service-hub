@@ -224,18 +224,30 @@ export function isCashOnlyPoint(point: NetworthPoint): boolean {
   );
 }
 
+function flowOf(point: NetworthPoint): number | null {
+  const raw = point.net_flow_twd as unknown;
+  if (raw == null || (typeof raw === 'string' && raw.trim() === '')) return null;
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : null;
+}
+
 /**
- * 區間損益 (deposits taken out) between the first and last point. null = no badge;
- * amount null = 「—」 with the 期貨資料接不上 text.
+ * 區間損益 (deposits taken out) between the first and last RAW history point with stock data (all points when none
+ * has any). null = no badge; amount null = 「—」 with the 期貨資料接不上 text.
  */
 export function periodPnl(points: readonly NetworthPoint[]): { amount: number | null } | null {
   if (points.length < 2) return null;
-  const first = points[0];
-  const last = points[points.length - 1];
-  if (first.net_flow_twd == null || last.net_flow_twd == null) return null;
+  const withStock = points.filter(point => !isCashOnlyPoint(point));
+  const ends = withStock.length ? withStock : points;
+  const first = ends[0];
+  const last = ends[ends.length - 1];
+  if (first === last) return null;
+  const firstFlow = flowOf(first);
+  const lastFlow = flowOf(last);
+  if (firstFlow === null || lastFlow === null) return null;
   if (first.net_flow_known === false || last.net_flow_known === false) return { amount: null };
-  const amount = assetsTotal(last) - assetsTotal(first) - (Number(last.net_flow_twd) - Number(first.net_flow_twd));
-  return { amount: Number.isFinite(amount) ? amount : null };
+  const amount = assetsTotal(last) - assetsTotal(first) - (lastFlow - firstFlow);
+  return Number.isFinite(amount) ? { amount } : null;
 }
 
 /** D8: cash-only runs after a holdings point take that point's five stock columns; 帳戶總值 = carried market + own cash + own futures equity. */

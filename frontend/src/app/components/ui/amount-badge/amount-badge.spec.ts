@@ -38,6 +38,13 @@ describe('AmountBadgeComponent', () => {
     expect(badge.classList.contains('neutral')).toBe(true);
   });
 
+  it.each([0.4, -0.4])('shows %s, which rounds to $0, as an unsigned neutral $0', value => {
+    const badge = render(value);
+    expect(badge.textContent?.trim()).toBe('$0');
+    expect(badge.classList.contains('neutral')).toBe(true);
+    expect(badge.classList.contains('down')).toBe(false);
+  });
+
   it('shows null as 「—」 neutral', () => {
     const badge = render(null);
     expect(badge.textContent?.trim()).toBe('—');

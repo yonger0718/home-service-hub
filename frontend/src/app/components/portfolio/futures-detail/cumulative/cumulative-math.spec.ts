@@ -49,6 +49,12 @@ describe('cumulative math', () => {
       expect(fitAxis(values)).toEqual(axis);
     });
 
+    it('never returns a negative zero', () => {
+      const axis = fitAxis([-1150, -150]);
+      expect(Object.is(axis.max, -0)).toBe(false);
+      expect(axis).toEqual({ min: -1300, max: 0, zero: true });
+    });
+
     it('ignores the order of the values', () => {
       expect(fitAxis([22345, 12345, 17000])).toEqual({ min: 11000, max: 24000, zero: false });
     });

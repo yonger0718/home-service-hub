@@ -56,8 +56,9 @@ export function fitAxis(values: readonly number[]): CumulativeAxis {
   const pad = hi === lo ? Math.max(Math.abs(hi) / 10, 1) : (hi - lo) / 10;
   let step = 1;
   while (step * 10 <= pad) step *= 10;
-  const min = Math.floor((lo - pad) / step) * step;
-  const max = Math.ceil((hi + pad) / step) * step;
+  // `+ 0` turns a -0 (ceil of a small negative) into 0
+  const min = Math.floor((lo - pad) / step) * step + 0;
+  const max = Math.ceil((hi + pad) / step) * step + 0;
   return { min, max, zero: min <= 0 && 0 <= max };
 }
 

@@ -516,6 +516,18 @@ describe('periodPnl', () => {
     if (known !== undefined) p.net_flow_known = known;
     return p as NetworthPoint;
   };
+  const stock = (date: string, market: string, flow: string, known = true) => {
+    const p: any = row(date, { market, cost: '1', xirr: '0.1' });
+    p.net_flow_twd = flow;
+    p.net_flow_known = known;
+    return p as NetworthPoint;
+  };
+  const cashOnly = (date: string, cash: string, flow: string) => {
+    const p: any = row(date, { cash });
+    p.net_flow_twd = flow;
+    p.net_flow_known = true;
+    return p as NetworthPoint;
+  };
 
   it('is the asset change minus the net deposits in the range', () => {
     expect(periodPnl([at('1000000', '0', true), at('1200000', '80000', true)])).toEqual({ amount: 120000 });
@@ -531,6 +543,15 @@ describe('periodPnl', () => {
     expect(periodPnl([at('1000000', '0', true), at('1200000')])).toBeNull();
   });
 
+  it.each(['', '  ', 'abc'])('is null when net_flow_twd is %j at either end', bad => {
+    expect(periodPnl([at('1000000', bad, true), at('1200000', '0', true)])).toBeNull();
+    expect(periodPnl([at('1000000', '0', true), at('1200000', bad, true)])).toBeNull();
+  });
+
+  it('is null when the result is not a finite number', () => {
+    expect(periodPnl([at('1000000', '0', true), at('1200000', 'Infinity', true)])).toBeNull();
+  });
+
   it('has a null amount when either end is flagged unknown', () => {
     expect(periodPnl([at('1000000', '0', false), at('1200000', '0', true)])).toEqual({ amount: null });
     expect(periodPnl([at('1000000', '0', true), at('1200000', '0', false)])).toEqual({ amount: null });
@@ -538,6 +559,32 @@ describe('periodPnl', () => {
 
   it('ignores an unknown middle point', () => {
     expect(periodPnl([at('1000000', '0', true), at('1100000', '0', false), at('1200000', '80000', true)])).toEqual({ amount: 120000 });
+  });
+
+  it('reads a cash-only last point from the last stock row instead (a buy that morning)', () => {
+    const out = periodPnl([
+      stock('2026-01-02', '1000000', '0'),
+      stock('2026-01-09', '1200000', '80000'),
+      cashOnly('2026-01-16', '100000', '80000'),
+    ]);
+    expect(out).toEqual({ amount: 120000 });
+  });
+
+  it('reads a cash-only first point from the first stock row instead', () => {
+    const out = periodPnl([
+      cashOnly('2026-01-02', '5', '0'),
+      stock('2026-01-09', '1000000', '0'),
+      stock('2026-01-16', '1200000', '80000'),
+    ]);
+    expect(out).toEqual({ amount: 120000 });
+  });
+
+  it('uses the first and last of all points when none has stock data', () => {
+    expect(periodPnl([cashOnly('2026-01-02', '100', '0'), cashOnly('2026-01-09', '500', '300')])).toEqual({ amount: 100 });
+  });
+
+  it('is null when only one point has stock data', () => {
+    expect(periodPnl([cashOnly('2026-01-02', '100', '0'), stock('2026-01-09', '1000', '0'), cashOnly('2026-01-16', '5', '0')])).toBeNull();
   });
 });
 
