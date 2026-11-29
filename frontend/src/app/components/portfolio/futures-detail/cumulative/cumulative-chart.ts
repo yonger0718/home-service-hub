@@ -16,7 +16,7 @@ import { FuturesCumulativePoint } from '../../../../models/portfolio.model';
 import { AppearanceService } from '../../../../services/appearance.service';
 import { formatMoney } from '../../../ui/format';
 import { hoverGuidePlugin } from '../../dashboard/chart-guide.plugin';
-import { cumulativeAria, dayLabel, dayNumber } from './cumulative-math';
+import { CumulativeAxis, cumulativeAria, dayLabel, dayNumber, fitAxis } from './cumulative-math';
 
 declare module 'chart.js' {
   interface TooltipPositionerMap {
@@ -67,6 +67,14 @@ export class FuturesCumulativeChartComponent {
   private readonly cdr = inject(ChangeDetectorRef);
 
   readonly points = input.required<FuturesCumulativePoint[]>();
+  /** 'zero': the y axis always includes $0 (全部). 'data': it hugs the points (3M / 1Y); $0 only when inside. */
+  readonly fit = input<'zero' | 'data'>('zero');
+  /** The fitted axis, null for fit 'zero' or no points. */
+  private readonly axis = computed<CumulativeAxis | null>(() => {
+    const points = this.points();
+    if (this.fit() !== 'data' || points.length === 0) return null;
+    return fitAxis(points.map(point => Number(point.pnl)));
+  });
 
   @ViewChild('cumulativeChart') cumulativeChart?: UIChart;
 
@@ -74,11 +82,11 @@ export class FuturesCumulativeChartComponent {
   private readonly theme = signal(0);
   readonly chartData = computed(() => {
     this.theme();
-    return this.buildData(this.points());
+    return this.buildData(this.points(), this.axis());
   });
   readonly chartOptions = computed(() => {
     this.theme();
-    return this.buildOptions(this.points());
+    return this.buildOptions(this.points(), this.axis());
   });
   readonly chartPlugins = [hoverGuidePlugin];
   readonly ariaLabel = computed(() => cumulativeAria(this.points()));
@@ -145,7 +153,7 @@ export class FuturesCumulativeChartComponent {
     this.cumulativeChart?.chart?.update?.('none');
   }
 
-  private buildData(points: FuturesCumulativePoint[]): any {
+  private buildData(points: FuturesCumulativePoint[], axis: CumulativeAxis | null): any {
     const line = this.cssVar('--app-text');
     const fill = this.cssVar('--app-accent-soft');
     const muted = this.cssVar('--app-text-muted');
@@ -156,44 +164,42 @@ export class FuturesCumulativeChartComponent {
     const isLatest = (index: number) => index === data.length - 1;
     const borderWidth = data.map((_, i) => (isLatest(i) ? LATEST_DOT.ring : 1));
     const borderColor = data.map((_, i) => (isLatest(i) ? surface : line));
-    return {
-      datasets: [
-        {
-          label: '累計損益',
-          data,
-          borderColor: line,
-          backgroundColor: fill,
-          pointBackgroundColor: line,
-          pointBorderColor: borderColor,
-          pointBorderWidth: borderWidth,
-          pointHoverBackgroundColor: line,
-          pointHoverBorderColor: borderColor,
-          pointHoverBorderWidth: borderWidth,
-          borderWidth: 2,
-          tension: 0,
-          fill: 'origin',
-          pointRadius: data.map((_, i) => (isLatest(i) ? LATEST_DOT.radius : 0)),
-          pointHoverRadius: 4,
-          // The dot sits on the plot's right edge; layout padding gives it room, this stops the area clip cutting it.
-          clip: false,
-        },
-        {
-          label: '$0',
-          data: [{ x: first, y: 0 }, { x: last, y: 0 }],
-          borderColor: muted,
-          borderWidth: 1,
-          borderDash: [4, 4],
-          tension: 0,
-          fill: false,
-          pointRadius: 0,
-          pointHoverRadius: 0,
-          pointHitRadius: 0,
-        },
-      ],
+    const showZero = !axis || axis.zero;
+    const lineSet = {
+      label: '累計損益',
+      data,
+      borderColor: line,
+      backgroundColor: fill,
+      pointBackgroundColor: line,
+      pointBorderColor: borderColor,
+      pointBorderWidth: borderWidth,
+      pointHoverBackgroundColor: line,
+      pointHoverBorderColor: borderColor,
+      pointHoverBorderWidth: borderWidth,
+      borderWidth: 2,
+      tension: 0,
+      fill: showZero ? 'origin' : 'start',
+      pointRadius: data.map((_, i) => (isLatest(i) ? LATEST_DOT.radius : 0)),
+      pointHoverRadius: 4,
+      // The dot sits on the plot's right edge; layout padding gives it room, this stops the area clip cutting it.
+      clip: false,
     };
+    const zero = {
+      label: '$0',
+      data: [{ x: first, y: 0 }, { x: last, y: 0 }],
+      borderColor: muted,
+      borderWidth: 1,
+      borderDash: [4, 4],
+      tension: 0,
+      fill: false,
+      pointRadius: 0,
+      pointHoverRadius: 0,
+      pointHitRadius: 0,
+    };
+    return { datasets: showZero ? [lineSet, zero] : [lineSet] };
   }
 
-  private buildOptions(points: FuturesCumulativePoint[]): any {
+  private buildOptions(points: FuturesCumulativePoint[], axis: CumulativeAxis | null): any {
     const muted = this.cssVar('--app-text-muted');
     const first = points.length ? dayNumber(points[0].date) : 0;
     const last = points.length ? dayNumber(points[points.length - 1].date) : 0;
@@ -237,22 +243,54 @@ export class FuturesCumulativeChartComponent {
             callback: (value: number | string) => dayLabel(Number(value)),
           },
         },
-        // Only 「$0」, inside the plot just above the dashed line (the draft); no grid, so the y axis takes no width.
-        y: {
-          grid: { display: false, drawTicks: false },
-          border: { display: false },
-          afterBuildTicks: (scale: { ticks: { value: number }[] }) => {
-            scale.ticks = [{ value: 0 }];
-          },
-          ticks: {
-            color: muted,
-            font: { size: 11 },
-            mirror: true,
-            padding: 0,
-            labelOffset: -8,
-            callback: (value: number | string) => formatMoney(Number(value)),
-          },
-        },
+        y: axis ? this.fittedY(axis, muted) : this.zeroY(muted),
+      },
+    };
+  }
+
+  /** The parts all three y-axis variants share: no grid, border or tick marks, and the 「$0」-style label. */
+  private baseY(muted: string): any {
+    return {
+      grid: { display: false, drawTicks: false },
+      border: { display: false },
+      ticks: { color: muted, font: { size: 11 }, mirror: true, padding: 0, labelOffset: -8 },
+    };
+  }
+
+  /** Only 「$0」, inside the plot just above the dashed line (the draft); no grid, so the y axis takes no width. */
+  private zeroY(muted: string): any {
+    const base = this.baseY(muted);
+    return {
+      ...base,
+      afterBuildTicks: (scale: { ticks: { value: number }[] }) => {
+        scale.ticks = [{ value: 0 }];
+      },
+      ticks: { ...base.ticks, callback: (value: number | string) => formatMoney(Number(value)) },
+    };
+  }
+
+  /**
+   * Axis hugging the data. $0 inside it: as {@link zeroY}. Outside: the top and the bottom of the axis, signed, in
+   * the 「$0」 label's style.
+   */
+  private fittedY(axis: CumulativeAxis, muted: string): any {
+    if (axis.zero) return { ...this.zeroY(muted), min: axis.min, max: axis.max };
+    const base = this.baseY(muted);
+    return {
+      ...base,
+      min: axis.min,
+      max: axis.max,
+      afterBuildTicks: (scale: { ticks: { value: number }[] }) => {
+        scale.ticks = [{ value: axis.max }, { value: axis.min }];
+      },
+      ticks: {
+        ...base.ticks,
+        // Above the line, on the card's surface colour, so the amounts stay readable where the line passes behind them.
+        z: 1,
+        showLabelBackdrop: true,
+        backdropColor: this.cssVar('--app-surface'),
+        backdropPadding: 2,
+        callback: (value: number | string) => formatMoney(Number(value), { sign: 'change' }),
       },
     };
   }

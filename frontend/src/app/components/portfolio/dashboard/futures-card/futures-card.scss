@@ -107,9 +107,31 @@
   font-size: 12px;
 }
 
-/* D2: 「到 MM/DD」 after the 累計損益 label, small and muted. */
-.futures-label > .futures-label-cumulative-date {
-  margin-left: 6px;
+/* D3: 累計損益 row: bracket in small text; the amount keeps the first line, 「到 MM/DD」 wraps as a whole under the label. */
+.futures-row--cumulative {
+  flex-wrap: nowrap;
+}
+
+.futures-label--cumulative {
+  align-items: baseline;
+  column-gap: 6px;
+  display: flex;
+  flex: 1 1 0;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.futures-label-main {
+  white-space: nowrap;
+}
+
+.futures-label-cumulative-date {
+  white-space: nowrap;
+}
+
+.futures-row--cumulative > .futures-value {
+  flex: 0 0 auto;
+  white-space: nowrap;
 }
 
 /* C3: 其中期貨已平倉 is a part of 本月損益, indented behind a thin line. */

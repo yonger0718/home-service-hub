@@ -217,6 +217,7 @@ app-bento {
   align-items: center;
   display: inline-flex;
   gap: 6px;
+  white-space: nowrap;
 }
 
 .chart-return-label {

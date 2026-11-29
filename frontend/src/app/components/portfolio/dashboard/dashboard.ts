@@ -35,6 +35,7 @@ import { NativeAmountPipe } from '../../../pipes/native-amount.pipe';
 import { BtnComponent } from '../../ui/btn/btn';
 import { SegToggleComponent, SegToggleOption } from '../../ui/seg-toggle/seg-toggle';
 import { BentoComponent } from '../../ui/bento/bento';
+import { AmountBadgeComponent } from '../../ui/amount-badge/amount-badge';
 import { PctBadgeComponent } from '../../ui/pct-badge/pct-badge';
 import { PageHeaderComponent, PageMenuItem } from '../../shell/page-header/page-header';
 import {
@@ -51,6 +52,7 @@ import {
   quoteTimeLabel,
   todayChange,
   assetsTotal,
+  periodPnl,
 } from './dashboard-math';
 import { FuturesCardComponent } from './futures-card/futures-card';
 import { hoverGuidePlugin } from './chart-guide.plugin';
@@ -88,6 +90,7 @@ interface ChartSeriesValues {
     SegToggleComponent,
     BentoComponent,
     PctBadgeComponent,
+    AmountBadgeComponent,
     NativeAmountPipe,
   ],
   templateUrl: './dashboard.html',
@@ -114,6 +117,8 @@ export class PortfolioDashboardComponent implements OnInit {
   readonly loading = signal(false);
   readonly range = signal<PortfolioRange>('1Y');
   readonly chartPoints = signal<NetworthPoint[]>([]);
+  /** The history rows as the API sent them (before carryHoldings); 區間損益 reads its end points from these. */
+  private readonly rawPoints = signal<NetworthPoint[]>([]);
   readonly expandedHoldingKey = signal<string | null>(null);
   readonly marketFilter = signal<'ALL' | MarketCode>('ALL');
   /** `quote_refresh.finished_at` from the latest status read. */
@@ -158,6 +163,9 @@ export class PortfolioDashboardComponent implements OnInit {
     return points.length ? this.seriesValues(points[points.length - 1]) : null;
   });
 
+  readonly periodPnl = computed(() => periodPnl(this.rawPoints()));
+
+  /** No longer displayed; still drives the legend swatch and the line colour. */
   readonly periodReturn = computed(() => {
     const values = this.chartValues();
     if (values.length < 2 || values[0] === 0) return 0;
@@ -411,6 +419,7 @@ export class PortfolioDashboardComponent implements OnInit {
     this.range.set(range);
     const cached = this.networthCache.get(range);
     if (cached) {
+      this.rawPoints.set(cached);
       this.chartPoints.set(carryHoldings(cached));
       this.rebuildChart();
       return;
@@ -660,6 +669,7 @@ export class PortfolioDashboardComponent implements OnInit {
     const range = this.range();
     const cached = this.networthCache.get(range);
     if (cached) {
+      this.rawPoints.set(cached);
       this.chartPoints.set(carryHoldings(cached));
       this.rebuildChart();
       this.prefetchRemainingRanges(range);
@@ -670,6 +680,7 @@ export class PortfolioDashboardComponent implements OnInit {
       next: (points) => {
         this.networthCache.set(range, points);
         if (this.range() === range) {
+          this.rawPoints.set(points);
           this.chartPoints.set(carryHoldings(points));
           this.rebuildChart();
         }
@@ -678,6 +689,7 @@ export class PortfolioDashboardComponent implements OnInit {
       error: (err) => {
         console.error('Failed to load net-worth history', err);
         if (this.range() === range) {
+          this.rawPoints.set([]);
           this.chartPoints.set([]);
           this.rebuildChart();
         }

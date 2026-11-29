@@ -342,6 +342,9 @@ export interface NetworthPoint {
   total_dividends: string;
   total_realized_pnl: string;
   portfolio_xirr: string | null;
+  /** Σ external flows through this date, TWD (4-decimal string); absent on responses cached before D3. */
+  net_flow_twd?: string;
+  net_flow_known?: boolean;
 }
 
 export interface CorporateAction {

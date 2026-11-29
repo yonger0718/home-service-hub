@@ -58,8 +58,8 @@
               >{{ money(m.futures_realized, true) }}</span>
             </div>
           }
-          <div class="futures-row" data-cell="l4" data-testid="futures-cumulative-row">
-            <span class="futures-label">累計損益（扣掉出入金）@if (d.cumulative && d.cumulative.date !== v.source_date) {<small class="futures-label-note futures-label-cumulative-date" data-testid="futures-cumulative-date">到 {{ md(d.cumulative.date) }}</small>}</span>
+          <div class="futures-row futures-row--cumulative" data-cell="l4" data-testid="futures-cumulative-row">
+            <span class="futures-label futures-label--cumulative"><span class="futures-label-main">累計損益<small class="futures-label-note">（扣掉出入金）</small></span>@if (d.cumulative && d.cumulative.date !== v.source_date) {<small class="futures-label-note futures-label-cumulative-date" data-testid="futures-cumulative-date">到 {{ md(d.cumulative.date) }}</small>}</span>
             <span class="futures-value">
               @if (d.cumulative; as c) {
                 <span [class.up]="sign(c.pnl) > 0" [class.down]="sign(c.pnl) < 0">{{ money(c.pnl, true) }}</span>

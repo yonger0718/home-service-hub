@@ -20,6 +20,7 @@ import { BtnComponent } from '../../ui/btn/btn';
 import { PageHeaderComponent } from '../../shell/page-header/page-header';
 import { SegToggleComponent } from '../../ui/seg-toggle/seg-toggle';
 import { BentoComponent } from '../../ui/bento/bento';
+import { AmountBadgeComponent } from '../../ui/amount-badge/amount-badge';
 import { PctBadgeComponent } from '../../ui/pct-badge/pct-badge';
 import { TooltipModule } from 'primeng/tooltip';
 import { SkeletonModule } from 'primeng/skeleton';
@@ -161,6 +162,7 @@ describe('PortfolioDashboardComponent', () => {
             SegToggleComponent,
             BentoComponent,
             PctBadgeComponent,
+            AmountBadgeComponent,
             TooltipModule,
             FuturesCardComponent,
             SkeletonModule,
@@ -1289,14 +1291,120 @@ describe('PortfolioDashboardComponent', () => {
       expect((fixture.componentInstance.chartOptions as any).plugins.tooltip.callbacks.afterBody([{ dataIndex: 0 }])).toBe('現金 $250');
     });
 
-    it('labels the period badge 帳戶總值 beside the title', () => {
-      const fixture = createFixture();
-      const head = (fixture.nativeElement as HTMLElement).querySelector('.chart-head-left')!;
-      const ret = head.querySelector('.chart-return')!;
+    describe('區間損益 badge', () => {
+      function flowPoint(date: string, total: string, flow?: string, known?: boolean) {
+        const p: any = { ...point(date, total, '0', total) };
+        if (flow !== undefined) p.net_flow_twd = flow;
+        if (known !== undefined) p.net_flow_known = known;
+        return p;
+      }
+      const badge = (fixture: any) => (fixture.nativeElement as HTMLElement).querySelector('[data-testid="chart-period-pnl"]');
 
-      expect(head.querySelector('.card-title')?.textContent?.trim()).toBe('淨值走勢');
-      expect(ret.querySelector('.chart-return-label')?.textContent?.trim()).toBe('帳戶總值');
-      expect(ret.querySelector('app-pct-badge')?.textContent?.trim()).toBe('+25.0%');
+      it('reads 區間損益（扣掉出入金） with the amount chip beside the title, no percent', () => {
+        portfolioService.getNetworthHistory.mockReturnValue(of([
+          flowPoint('2026-09-01', '1000000', '0', true),
+          flowPoint('2026-10-22', '1200000', '80000', true),
+        ]));
+        const fixture = createFixture();
+        const head = (fixture.nativeElement as HTMLElement).querySelector('.chart-head')!;
+        const ret = badge(fixture)!;
+
+        expect(head.querySelector('.chart-head-left .card-title')?.textContent?.trim()).toBe('淨值走勢');
+        expect(ret.querySelector('.chart-return-label')?.textContent?.trim()).toBe('區間損益（扣掉出入金）');
+        expect(ret.querySelector('app-amount-badge')?.textContent?.trim()).toBe('+$120,000');
+        expect(head.textContent).not.toContain('%');
+        expect(head.textContent).not.toContain('帳戶總值');
+        expect(head.querySelector('.chart-head-left app-pct-badge')).toBeNull();
+      });
+
+      it('falls back to 期貨資料接不上 and 「—」 when an end is unknown', () => {
+        portfolioService.getNetworthHistory.mockReturnValue(of([
+          flowPoint('2026-09-01', '1000000', '0', true),
+          flowPoint('2026-10-22', '1200000', '80000', false),
+        ]));
+        const fixture = createFixture();
+        const ret = badge(fixture)!;
+
+        expect(ret.querySelector('.chart-return-label')?.textContent?.trim()).toBe('區間損益（期貨資料接不上）');
+        expect(ret.querySelector('app-amount-badge')?.textContent?.trim()).toBe('—');
+      });
+
+      it('shows no badge for one point or for points without the flow fields', () => {
+        portfolioService.getNetworthHistory.mockReturnValue(of([flowPoint('2026-10-22', '1200000', '0', true)]));
+        expect(badge(createFixture())).toBeNull();
+      });
+
+      it('shows no badge for old points without the flow fields', () => {
+        const fixture = createFixture();
+        expect(badge(fixture)).toBeNull();
+      });
+
+      it('keeps the legend swatch following the period return, not the 區間損益 sign', () => {
+        // Total up 200,000 but 300,000 was deposited: 區間損益 is -100,000 while the return is positive.
+        portfolioService.getNetworthHistory.mockReturnValue(of([
+          flowPoint('2026-09-01', '1000000', '0', true),
+          flowPoint('2026-10-22', '1200000', '300000', true),
+        ]));
+        const fixture = createFixture();
+        const root = fixture.nativeElement as HTMLElement;
+        expect(fixture.componentInstance.periodReturn()).toBeGreaterThan(0);
+        expect(badge(fixture)!.querySelector('app-amount-badge')?.textContent?.trim()).toBe('−$100,000');
+        expect(root.querySelector('.chart-swatch.holdings')!.classList.contains('down')).toBe(false);
+        expect(badge(fixture)!.querySelector('.pct-badge')!.classList.contains('down')).toBe(true);
+      });
+
+      it('reads 區間損益 from the last stock row when the last point is cash-only', () => {
+        const stockPoint = (date: string, market: string, flow: string) => flowPoint(date, market, flow, true);
+        portfolioService.getNetworthHistory.mockReturnValue(of([
+          stockPoint('2026-10-01', '1000000', '0'),
+          stockPoint('2026-10-08', '1200000', '80000'),
+          // a buy that morning: the cash fell by 300,000 and no stock data is written yet
+          { ...flowPoint('2026-10-15', '100000', '80000', true), total_market_value: '0', total_cash_twd: '100000' },
+        ]));
+        const fixture = createFixture();
+        expect(badge(fixture)!.querySelector('app-amount-badge')?.textContent?.trim()).toBe('+$120,000');
+      });
+
+      it('follows the range through a switch, the cache and a failed load', () => {
+        const history = (amount: number) => of([
+          flowPoint('2026-09-01', '1000000', '0', true),
+          flowPoint('2026-10-22', String(1000000 + amount), '0', true),
+        ]);
+        // fixture creation also prefetches the other ranges; answer each by its own `from`
+        const fromOf = (range: string): string => (PortfolioDashboardComponent.prototype as any).rangeQuery.call(PortfolioDashboardComponent.prototype, range).from;
+        portfolioService.getNetworthHistory.mockImplementation((from: string) => {
+          if (from === fromOf('3M')) return history(50000);
+          if (from === fromOf('1M')) return throwError(() => new Error('boom'));
+          return history(120000);
+        });
+        const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+        const fixture = createFixture();
+        const amount = () => badge(fixture)?.querySelector('app-amount-badge')?.textContent?.trim();
+        const click = (label: string) => {
+          const buttons = Array.from(fixture.nativeElement.querySelectorAll('.range-tabs button')) as HTMLButtonElement[];
+          buttons.find(button => button.textContent?.trim() === label)!.click();
+          fixture.detectChanges();
+        };
+        expect(amount()).toBe('+$120,000');
+
+        click('3M');
+        expect(amount()).toBe('+$50,000');
+
+        const requests = portfolioService.getNetworthHistory.mock.calls.length;
+        click('1Y');
+        expect(amount()).toBe('+$120,000');
+        expect(portfolioService.getNetworthHistory.mock.calls.length).toBe(requests);
+
+        click('1M');
+        expect(badge(fixture)).toBeNull();
+        errorSpy.mockRestore();
+      });
+
+      it('the stylesheet keeps the label and chip together as one wrapping item', () => {
+        const css = readFileSync(join(process.cwd(), 'src/app/components/portfolio/dashboard/dashboard.scss'), 'utf8');
+        const block = css.slice(css.indexOf('.chart-return {'));
+        expect(block.slice(0, block.indexOf('}'))).toContain('white-space: nowrap');
+      });
     });
 
     it('titles the chart 全市場 while a market filter is active', () => {

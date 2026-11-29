@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import logging
 from datetime import date as dt_date
 from typing import Optional
 
@@ -19,9 +20,13 @@ from ..database import get_db
 from ..services import (
     corporate_action_service,
     market_data_service,
+    net_flow_service,
     networth_backfill_service,
     portfolio_snapshot_service,
+    sinopac_futures_series,
 )
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/portfolio/price-history", tags=["Portfolio History"])
 snapshot_router = APIRouter(prefix="/api/portfolio/history", tags=["Portfolio Snapshot"])
@@ -80,6 +85,25 @@ def _serialize_snapshot(row) -> dict:
     }
 
 
+def _serialize_with_flows(db: Session, rows: list) -> list[dict]:
+    """Base points first; the net flow is an add-on that must never break the history answer."""
+    points = [_serialize_snapshot(row) for row in rows]
+    if not rows:
+        return points
+    try:
+        flows = net_flow_service.flows_at(db, [r.date for r in rows])
+        extra = [
+            {"net_flow_twd": f"{flows[r.date].amount:.4f}", "net_flow_known": flows[r.date].known} for r in rows
+        ]
+    except Exception:
+        db.rollback()
+        logger.exception("net flow computation failed; answering history without net_flow fields")
+        return points
+    for point, add in zip(points, extra):
+        point.update(add)
+    return points
+
+
 @snapshot_router.get("")
 def get_networth_history(
     from_date: Optional[dt_date] = Query(default=None, alias="from"),
@@ -87,16 +111,21 @@ def get_networth_history(
     interval: str = Query(default="day", pattern="^(day|week|month)$"),
     db: Session = Depends(get_db),
 ) -> list[dict]:
+    # Shared futures lock first: it is held to the end of this transaction, so the snapshots and the flows read
+    # below cannot straddle a futures import commit.
+    sinopac_futures_series.futures_lock(db, shared=True)
     rows = portfolio_snapshot_service.list_snapshots(
         db, from_date=from_date, to_date=to_date, interval=interval
     )
-    return [_serialize_snapshot(row) for row in rows]
+    return _serialize_with_flows(db, rows)
 
 
 @snapshot_router.post("/snapshot")
 def trigger_snapshot(db: Session = Depends(get_db)) -> dict:
-    row = portfolio_snapshot_service.write_today_snapshot(db)
-    return _serialize_snapshot(row)
+    row = portfolio_snapshot_service.write_today_snapshot(db)  # commits, releasing its own lock
+    sinopac_futures_series.futures_lock(db, shared=True)
+    db.refresh(row)
+    return _serialize_with_flows(db, [row])[0]
 
 
 class NetworthBackfillRequest(BaseModel):

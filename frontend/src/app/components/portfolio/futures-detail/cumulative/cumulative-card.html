@@ -56,7 +56,7 @@
     @if (shown().length >= 2) {
       <!-- Chart.js loads only when the card scrolls into view (or the browser is idle), as the 淨值走勢 chart does. -->
       @defer (on viewport; prefetch on idle) {
-        <app-futures-cumulative-chart [points]="shown()" />
+        <app-futures-cumulative-chart [points]="shown()" [fit]="range() === 'ALL' ? 'zero' : 'data'" />
       } @placeholder {
         <div class="fc-chart-placeholder" data-testid="fc-chart-placeholder" aria-hidden="true"></div>
       }

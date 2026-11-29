@@ -14,6 +14,7 @@ import {
   holdingAbbr,
   isCashOnlyPoint,
   millionsTick,
+  periodPnl,
   pendingRows,
   quoteTimeLabel,
   todayChange,
@@ -505,5 +506,101 @@ describe('millionsTick', () => {
   it('defaults to one decimal with a single or no tick', () => {
     expect(millionsTick(2_000_000, t(1))).toBe('2.0M');
     expect(millionsTick(2_000_000, [])).toBe('2.0M');
+  });
+});
+
+describe('periodPnl', () => {
+  const at = (total: string, flow?: string, known?: boolean) => {
+    const p: any = row('2026-01-05', { market: total });
+    if (flow !== undefined) p.net_flow_twd = flow;
+    if (known !== undefined) p.net_flow_known = known;
+    return p as NetworthPoint;
+  };
+  const stock = (date: string, market: string, flow: string, known = true) => {
+    const p: any = row(date, { market, cost: '1', xirr: '0.1' });
+    p.net_flow_twd = flow;
+    p.net_flow_known = known;
+    return p as NetworthPoint;
+  };
+  const cashOnly = (date: string, cash: string, flow: string) => {
+    const p: any = row(date, { cash });
+    p.net_flow_twd = flow;
+    p.net_flow_known = true;
+    return p as NetworthPoint;
+  };
+
+  it('is the asset change minus the net deposits in the range', () => {
+    expect(periodPnl([at('1000000', '0', true), at('1200000', '80000', true)])).toEqual({ amount: 120000 });
+  });
+
+  it('is null for fewer than two points', () => {
+    expect(periodPnl([])).toBeNull();
+    expect(periodPnl([at('1000000', '0', true)])).toBeNull();
+  });
+
+  it('is null when net_flow_twd is missing at either end', () => {
+    expect(periodPnl([at('1000000'), at('1200000', '0', true)])).toBeNull();
+    expect(periodPnl([at('1000000', '0', true), at('1200000')])).toBeNull();
+  });
+
+  it.each(['', '  ', 'abc'])('is null when net_flow_twd is %j at either end', bad => {
+    expect(periodPnl([at('1000000', bad, true), at('1200000', '0', true)])).toBeNull();
+    expect(periodPnl([at('1000000', '0', true), at('1200000', bad, true)])).toBeNull();
+  });
+
+  it.each([[false], [true], [[]], [[100]], [{}]])('is null when net_flow_twd is the non-string, non-number value %j', (bad: unknown) => {
+    expect(periodPnl([at('1000000', bad as any, true), at('1200000', '0', true)])).toBeNull();
+    expect(periodPnl([at('1000000', '0', true), at('1200000', bad as any, true)])).toBeNull();
+  });
+
+  it('still counts the number 0 and the string 0.0000 as valid flows', () => {
+    expect(periodPnl([at('1000000', 0 as any, true), at('1200000', '0.0000', true)])).toEqual({ amount: 200000 });
+  });
+
+  it('is null when the result is not a finite number', () => {
+    expect(periodPnl([at('1000000', '0', true), at('1200000', 'Infinity', true)])).toBeNull();
+  });
+
+  it('has a null amount when either end is flagged unknown', () => {
+    expect(periodPnl([at('1000000', '0', false), at('1200000', '0', true)])).toEqual({ amount: null });
+    expect(periodPnl([at('1000000', '0', true), at('1200000', '0', false)])).toEqual({ amount: null });
+  });
+
+  it('ignores an unknown middle point', () => {
+    expect(periodPnl([at('1000000', '0', true), at('1100000', '0', false), at('1200000', '80000', true)])).toEqual({ amount: 120000 });
+  });
+
+  it('reads a cash-only last point from the last stock row instead (a buy that morning)', () => {
+    const out = periodPnl([
+      stock('2026-01-02', '1000000', '0'),
+      stock('2026-01-09', '1200000', '80000'),
+      cashOnly('2026-01-16', '100000', '80000'),
+    ]);
+    expect(out).toEqual({ amount: 120000 });
+  });
+
+  it('reads a cash-only first point from the first stock row instead', () => {
+    const out = periodPnl([
+      cashOnly('2026-01-02', '5', '0'),
+      stock('2026-01-09', '1000000', '0'),
+      stock('2026-01-16', '1200000', '80000'),
+    ]);
+    expect(out).toEqual({ amount: 120000 });
+  });
+
+  it('uses the first and last of all points when none has stock data', () => {
+    expect(periodPnl([cashOnly('2026-01-02', '100', '0'), cashOnly('2026-01-09', '500', '300')])).toEqual({ amount: 100 });
+  });
+
+  it('is null when only one point has stock data', () => {
+    expect(periodPnl([cashOnly('2026-01-02', '100', '0'), stock('2026-01-09', '1000', '0'), cashOnly('2026-01-16', '5', '0')])).toBeNull();
+  });
+});
+
+describe('carryHoldings flow fields', () => {
+  it('keeps net_flow_twd and net_flow_known on a carried point', () => {
+    const cash: any = { ...row('2026-01-10', { cash: '10' }), net_flow_twd: '5000', net_flow_known: true };
+    const out = carryHoldings([FRIDAY(), cash]);
+    expect(out[1]).toMatchObject({ total_market_value: '2900000', net_flow_twd: '5000', net_flow_known: true });
   });
 });
