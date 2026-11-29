@@ -226,7 +226,8 @@ export function isCashOnlyPoint(point: NetworthPoint): boolean {
 
 function flowOf(point: NetworthPoint): number | null {
   const raw = point.net_flow_twd as unknown;
-  if (raw == null || (typeof raw === 'string' && raw.trim() === '')) return null;
+  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : null;
+  if (typeof raw !== 'string' || raw.trim() === '') return null;
   const n = Number(raw);
   return Number.isFinite(n) ? n : null;
 }

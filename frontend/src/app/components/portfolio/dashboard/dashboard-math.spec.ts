@@ -548,6 +548,15 @@ describe('periodPnl', () => {
     expect(periodPnl([at('1000000', '0', true), at('1200000', bad, true)])).toBeNull();
   });
 
+  it.each([[false], [true], [[]], [[100]], [{}]])('is null when net_flow_twd is the non-string, non-number value %j', (bad: unknown) => {
+    expect(periodPnl([at('1000000', bad as any, true), at('1200000', '0', true)])).toBeNull();
+    expect(periodPnl([at('1000000', '0', true), at('1200000', bad as any, true)])).toBeNull();
+  });
+
+  it('still counts the number 0 and the string 0.0000 as valid flows', () => {
+    expect(periodPnl([at('1000000', 0 as any, true), at('1200000', '0.0000', true)])).toEqual({ amount: 200000 });
+  });
+
   it('is null when the result is not a finite number', () => {
     expect(periodPnl([at('1000000', '0', true), at('1200000', 'Infinity', true)])).toBeNull();
   });

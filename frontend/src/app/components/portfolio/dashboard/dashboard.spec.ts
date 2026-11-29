@@ -1365,6 +1365,41 @@ describe('PortfolioDashboardComponent', () => {
         expect(badge(fixture)!.querySelector('app-amount-badge')?.textContent?.trim()).toBe('+$120,000');
       });
 
+      it('follows the range through a switch, the cache and a failed load', () => {
+        const history = (amount: number) => of([
+          flowPoint('2026-09-01', '1000000', '0', true),
+          flowPoint('2026-10-22', String(1000000 + amount), '0', true),
+        ]);
+        // fixture creation also prefetches the other ranges; answer each by its own `from`
+        const fromOf = (range: string): string => (PortfolioDashboardComponent.prototype as any).rangeQuery.call(PortfolioDashboardComponent.prototype, range).from;
+        portfolioService.getNetworthHistory.mockImplementation((from: string) => {
+          if (from === fromOf('3M')) return history(50000);
+          if (from === fromOf('1M')) return throwError(() => new Error('boom'));
+          return history(120000);
+        });
+        const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+        const fixture = createFixture();
+        const amount = () => badge(fixture)?.querySelector('app-amount-badge')?.textContent?.trim();
+        const click = (label: string) => {
+          const buttons = Array.from(fixture.nativeElement.querySelectorAll('.range-tabs button')) as HTMLButtonElement[];
+          buttons.find(button => button.textContent?.trim() === label)!.click();
+          fixture.detectChanges();
+        };
+        expect(amount()).toBe('+$120,000');
+
+        click('3M');
+        expect(amount()).toBe('+$50,000');
+
+        const requests = portfolioService.getNetworthHistory.mock.calls.length;
+        click('1Y');
+        expect(amount()).toBe('+$120,000');
+        expect(portfolioService.getNetworthHistory.mock.calls.length).toBe(requests);
+
+        click('1M');
+        expect(badge(fixture)).toBeNull();
+        errorSpy.mockRestore();
+      });
+
       it('the stylesheet keeps the label and chip together as one wrapping item', () => {
         const css = readFileSync(join(process.cwd(), 'src/app/components/portfolio/dashboard/dashboard.scss'), 'utf8');
         const block = css.slice(css.indexOf('.chart-return {'));
