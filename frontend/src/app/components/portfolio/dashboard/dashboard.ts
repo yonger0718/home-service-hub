@@ -35,6 +35,7 @@ import { NativeAmountPipe } from '../../../pipes/native-amount.pipe';
 import { BtnComponent } from '../../ui/btn/btn';
 import { SegToggleComponent, SegToggleOption } from '../../ui/seg-toggle/seg-toggle';
 import { BentoComponent } from '../../ui/bento/bento';
+import { AmountBadgeComponent } from '../../ui/amount-badge/amount-badge';
 import { PctBadgeComponent } from '../../ui/pct-badge/pct-badge';
 import { PageHeaderComponent, PageMenuItem } from '../../shell/page-header/page-header';
 import {
@@ -51,6 +52,7 @@ import {
   quoteTimeLabel,
   todayChange,
   assetsTotal,
+  periodPnl,
 } from './dashboard-math';
 import { FuturesCardComponent } from './futures-card/futures-card';
 import { hoverGuidePlugin } from './chart-guide.plugin';
@@ -88,6 +90,7 @@ interface ChartSeriesValues {
     SegToggleComponent,
     BentoComponent,
     PctBadgeComponent,
+    AmountBadgeComponent,
     NativeAmountPipe,
   ],
   templateUrl: './dashboard.html',
@@ -158,6 +161,9 @@ export class PortfolioDashboardComponent implements OnInit {
     return points.length ? this.seriesValues(points[points.length - 1]) : null;
   });
 
+  readonly periodPnl = computed(() => periodPnl(this.chartPoints()));
+
+  /** No longer displayed; still drives the legend swatch and the line colour. */
   readonly periodReturn = computed(() => {
     const values = this.chartValues();
     if (values.length < 2 || values[0] === 0) return 0;

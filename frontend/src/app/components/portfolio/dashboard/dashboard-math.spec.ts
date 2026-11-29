@@ -14,6 +14,7 @@ import {
   holdingAbbr,
   isCashOnlyPoint,
   millionsTick,
+  periodPnl,
   pendingRows,
   quoteTimeLabel,
   todayChange,
@@ -505,5 +506,45 @@ describe('millionsTick', () => {
   it('defaults to one decimal with a single or no tick', () => {
     expect(millionsTick(2_000_000, t(1))).toBe('2.0M');
     expect(millionsTick(2_000_000, [])).toBe('2.0M');
+  });
+});
+
+describe('periodPnl', () => {
+  const at = (total: string, flow?: string, known?: boolean) => {
+    const p: any = row('2026-01-05', { market: total });
+    if (flow !== undefined) p.net_flow_twd = flow;
+    if (known !== undefined) p.net_flow_known = known;
+    return p as NetworthPoint;
+  };
+
+  it('is the asset change minus the net deposits in the range', () => {
+    expect(periodPnl([at('1000000', '0', true), at('1200000', '80000', true)])).toEqual({ amount: 120000 });
+  });
+
+  it('is null for fewer than two points', () => {
+    expect(periodPnl([])).toBeNull();
+    expect(periodPnl([at('1000000', '0', true)])).toBeNull();
+  });
+
+  it('is null when net_flow_twd is missing at either end', () => {
+    expect(periodPnl([at('1000000'), at('1200000', '0', true)])).toBeNull();
+    expect(periodPnl([at('1000000', '0', true), at('1200000')])).toBeNull();
+  });
+
+  it('has a null amount when either end is flagged unknown', () => {
+    expect(periodPnl([at('1000000', '0', false), at('1200000', '0', true)])).toEqual({ amount: null });
+    expect(periodPnl([at('1000000', '0', true), at('1200000', '0', false)])).toEqual({ amount: null });
+  });
+
+  it('ignores an unknown middle point', () => {
+    expect(periodPnl([at('1000000', '0', true), at('1100000', '0', false), at('1200000', '80000', true)])).toEqual({ amount: 120000 });
+  });
+});
+
+describe('carryHoldings flow fields', () => {
+  it('keeps net_flow_twd and net_flow_known on a carried point', () => {
+    const cash: any = { ...row('2026-01-10', { cash: '10' }), net_flow_twd: '5000', net_flow_known: true };
+    const out = carryHoldings([FRIDAY(), cash]);
+    expect(out[1]).toMatchObject({ total_market_value: '2900000', net_flow_twd: '5000', net_flow_known: true });
   });
 });

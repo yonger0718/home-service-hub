@@ -158,10 +158,12 @@
             <div class="chart-head">
               <div class="chart-head-left">
                 <h3 class="card-title">淨值走勢{{ isMarketFiltered() ? ' · 全市場' : '' }}</h3>
-                <span class="chart-return">
-                  <span class="chart-return-label">帳戶總值</span>
-                  <app-pct-badge [value]="periodReturn()"></app-pct-badge>
-                </span>
+                @if (periodPnl(); as p) {
+                  <span class="chart-return" data-testid="chart-period-pnl">
+                    <span class="chart-return-label">{{ p.amount === null ? '區間損益（期貨資料接不上）' : '區間損益（扣掉出入金）' }}</span>
+                    <app-amount-badge [value]="p.amount"></app-amount-badge>
+                  </span>
+                }
               </div>
               <app-seg-toggle
                 class="range-tabs"

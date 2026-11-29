@@ -224,6 +224,20 @@ export function isCashOnlyPoint(point: NetworthPoint): boolean {
   );
 }
 
+/**
+ * 區間損益 (deposits taken out) between the first and last point. null = no badge;
+ * amount null = 「—」 with the 期貨資料接不上 text.
+ */
+export function periodPnl(points: readonly NetworthPoint[]): { amount: number | null } | null {
+  if (points.length < 2) return null;
+  const first = points[0];
+  const last = points[points.length - 1];
+  if (first.net_flow_twd == null || last.net_flow_twd == null) return null;
+  if (first.net_flow_known === false || last.net_flow_known === false) return { amount: null };
+  const amount = assetsTotal(last) - assetsTotal(first) - (Number(last.net_flow_twd) - Number(first.net_flow_twd));
+  return { amount: Number.isFinite(amount) ? amount : null };
+}
+
 /** D8: cash-only runs after a holdings point take that point's five stock columns; 帳戶總值 = carried market + own cash + own futures equity. */
 export function carryHoldings(points: readonly NetworthPoint[]): NetworthPoint[] {
   let last: NetworthPoint | null = null;
