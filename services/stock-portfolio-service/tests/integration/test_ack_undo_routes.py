@@ -87,6 +87,31 @@ def test_cathay_undo_makes_the_day_pending_again(client, db_session):
     assert _cathay_undo(client, token).status_code == 409  # undo twice: the row moved (ack_at)
 
 
+def test_cathay_ack_and_undo_take_the_import_date_lock_first(client, monkeypatch):
+    """AGENT-648 P1: the statement import reads the day under the per-date advisory lock with a plain SELECT, so an
+    ack / undo that only held the row lock could commit between that read and the import's write. Both take the same
+    date lock before they read the row (a no-op on SQLite; this pins the call and its order)."""
+    client.post(CATHAY, json=_held())
+    events: list[str] = []
+    real_query = broker_cathay_statement_service.Session.query
+
+    def lock(db, dates):
+        events.append(f"lock:{','.join(d.isoformat() for d in dates)}")
+
+    def query(self, *args, **kwargs):
+        if args and args[0] is CathayStatementDay:
+            events.append("read")
+        return real_query(self, *args, **kwargs)
+
+    monkeypatch.setattr(broker_cathay_statement_service, "lock_trade_dates", lock)
+    monkeypatch.setattr(broker_cathay_statement_service.Session, "query", query)
+    token = _cathay_ack(client)
+    assert events[:2] == [f"lock:{D.isoformat()}", "read"]
+    events.clear()
+    assert _cathay_undo(client, token).status_code == 200
+    assert events[:2] == [f"lock:{D.isoformat()}", "read"]
+
+
 def test_cathay_undo_puts_the_earlier_ack_time_back(client, db_session):
     client.post(CATHAY, json=_held())
     _cathay_ack(client)

@@ -517,6 +517,7 @@ def acknowledge_day(db: Session, trade_date: date) -> tuple[CathayStatementDay, 
     Also answers the signed undo token (#426): this ack, the row's snapshot right after it, and the ``ack_at`` it
     replaced.
     """
+    lock_trade_dates(db, [trade_date])  # the import's lock, before the read (AGENT-648)
     day = (
         db.query(CathayStatementDay)
         .filter(CathayStatementDay.trade_date == trade_date, _pending_filter())
@@ -549,6 +550,9 @@ def undo_ack(db: Session, trade_date: date, token: str) -> bool:
         ack_at_before = ack_undo_token.unstamp(data.get("ack_at_before"))
     except (TypeError, ValueError):
         return False
+    # The import reads the day under this date lock with a plain SELECT: take it before the read, or an undo could
+    # commit between that read and the import's write and the stale import would drop a pending conflict (AGENT-648).
+    lock_trade_dates(db, [trade_date])
     day = (
         db.query(CathayStatementDay)
         .filter(CathayStatementDay.trade_date == trade_date)
