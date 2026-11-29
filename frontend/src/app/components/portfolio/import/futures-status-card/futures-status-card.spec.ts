@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { HttpErrorResponse } from '@angular/common/http';
 import { computed, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
@@ -28,9 +30,11 @@ const OK_RUNS: CathayRuns = { latest: run(), latest_ok: run() };
 const HEALTHY = view([], OK_RUNS);
 const TWO_ON_ONE_DAY = view([item('2026-10-27', { reason: 'prev:10/23' }), item('2026-10-27', { status: 'conflict', reason: null })], OK_RUNS);
 
-/** `prev` omitted keeps the fixture's date; `'missing'` drops the key (an API before the field existed). */
-const summary = (value: Partial<NonNullable<FuturesSummary['value']>> | null, prev?: string | null | 'missing'): FuturesSummary => {
-  const s: FuturesSummary = {
+/** Passed as `prev` to leave `prev_trading_day` out of the answer, as an API from before the field existed does. */
+const MISSING = Symbol('missing');
+
+const summary = (value: Partial<NonNullable<FuturesSummary['value']>> | null, prev?: string | null | typeof MISSING): FuturesSummary => {
+  const answer: FuturesSummary = {
     as_of: '2026-10-29',
     prev_trading_day: '2026-10-28',
     value: value && {
@@ -39,10 +43,10 @@ const summary = (value: Partial<NonNullable<FuturesSummary['value']>> | null, pr
     },
     latest_daily: null,
     month: null,
+    ...(prev === undefined || prev === MISSING ? {} : { prev_trading_day: prev }),
   };
-  if (prev === 'missing') delete s.prev_trading_day;
-  else if (prev !== undefined) s.prev_trading_day = prev;
-  return s;
+  if (prev === MISSING) delete answer.prev_trading_day;
+  return answer;
 };
 
 describe('FuturesStatusCardComponent', () => {
@@ -301,7 +305,7 @@ describe('FuturesStatusCardComponent', () => {
     it('shows the equity with its source date', () => {
       const el = mount();
       expect(text(el.querySelector('[data-testid="futures-status-equity"]'))).toBe('$1,250,000');
-      expect(text(el.querySelector('.futures-source'))).toBe('資料日 10/28');
+      expect(text(el.querySelector('.futures-source'))).toBe('資料到 10/28');
       expect(el.querySelector('.futures-frozen')).toBeNull();
     });
 
@@ -309,13 +313,41 @@ describe('FuturesStatusCardComponent', () => {
       // value.frozen is not read: false here, yet the source is older than the previous trading day.
       summaryAnswer = of(summary({ source_date: '2026-10-23', positions_open: true, frozen: false }, '2026-10-28'));
       const el = mount();
-      expect(text(el.querySelector('.futures-source'))).toContain('資料日 10/23');
+      expect(text(el.querySelector('.futures-source'))).toContain('資料到 10/23');
       expect(text(el.querySelector('.futures-frozen'))).toBe('留倉中，10/23 之後沒有新對帳單');
+    });
+
+    it('the stale note is its own line with the warning icon, outside the muted <small>; no 資料日 anywhere', () => {
+      summaryAnswer = of(summary({ source_date: '2026-10-23', positions_open: true, frozen: false }, '2026-10-28'));
+      const el = mount();
+      const line = el.querySelector('[data-testid="futures-status-stale"]')!;
+      expect(line).not.toBeNull();
+      expect(line.querySelector('i.pi.pi-exclamation-triangle[aria-hidden="true"]')).not.toBeNull();
+      expect(text(line)).toBe('留倉中，10/23 之後沒有新對帳單');
+      expect(line.closest('small')).toBeNull();
+      expect(el.querySelector('.futures-source')!.contains(line)).toBe(false);
+      expect(text(el.querySelector('.futures-source'))).toBe('資料到 10/23');
+      expect(el.textContent).not.toContain('資料日');
+    });
+
+    it('not stale: no stale line and no 資料日', () => {
+      const el = mount();
+      expect(el.querySelector('[data-testid="futures-status-stale"]')).toBeNull();
+      expect(el.textContent).not.toContain('資料日');
+    });
+
+    it('the stale line is in the warning ink (--app-banner-warn), text only', () => {
+      const css = readFileSync(join(process.cwd(), 'src/app/components/portfolio/import/futures-status-card/futures-status-card.scss'), 'utf8');
+      const start = css.indexOf('\n.futures-frozen {');
+      expect(start).toBeGreaterThan(-1);
+      const rule = css.slice(start, css.indexOf('\n}', start + 1)).replace(/\s+/g, ' ');
+      expect(rule).toContain('color: var(--app-banner-warn);');
+      expect(rule).not.toContain('background');
     });
 
     it.each([
       ['留倉 overnight (frozen, source = prev_trading_day)', { source_date: '2026-10-28', positions_open: true, frozen: true }, '2026-10-28'],
-      ['frozen but prev_trading_day missing (older API)', { source_date: '2026-10-23', positions_open: true, frozen: true }, 'missing'],
+      ['frozen but prev_trading_day missing (older API)', { source_date: '2026-10-23', positions_open: true, frozen: true }, MISSING],
       ['frozen but prev_trading_day null', { source_date: '2026-10-23', positions_open: true, frozen: true }, null],
       ['prev_trading_day malformed', { source_date: '2026-10-23', positions_open: true, frozen: true }, 'not-a-date'],
       ['the source is today', { source_date: '2026-10-29', positions_open: true, frozen: false }, '2026-10-28'],
@@ -324,7 +356,7 @@ describe('FuturesStatusCardComponent', () => {
       summaryAnswer = of(summary(value, prev));
       const el = mount();
       expect(el.querySelector('.futures-frozen')).toBeNull();
-      expect(text(el.querySelector('.futures-source'))).toBe(`資料日 ${value.source_date.slice(5, 7)}/${value.source_date.slice(8, 10)}`);
+      expect(text(el.querySelector('.futures-source'))).toBe(`資料到 ${value.source_date.slice(5, 7)}/${value.source_date.slice(8, 10)}`);
     });
 
     it('no statement yet: 尚無期貨對帳單; a failed read: 讀不到期貨權益', async () => {

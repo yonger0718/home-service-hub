@@ -13,6 +13,8 @@
   @let older = olderMonth();
   @let newer = newerMonth();
   @if (selected(); as current) {
+  <!-- D1: 累計損益 since the account opened, above the month switcher; it loads (and fails) on its own. -->
+  <app-futures-cumulative-card />
   <div class="fd-stepper" data-testid="month-picker">
     <button
       type="button"

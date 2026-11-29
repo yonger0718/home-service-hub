@@ -6,6 +6,7 @@ import {
   FuturesPending,
   FuturesPendingStatus,
   FuturesRuns,
+  FuturesCumulative,
   FuturesDetail,
   FuturesMonths,
   FuturesSummary,
@@ -79,6 +80,11 @@ export class PortfolioService extends BaseApiService<Transaction> {
   getFuturesSummary(asOf?: string): Observable<FuturesSummary> {
     const params = asOf ? new HttpParams().set('as_of', asOf) : undefined;
     return this.http.get<FuturesSummary>('/api/portfolio/futures/summary', { params });
+  }
+
+  /** The 累計損益 series (one point per connectable statement); the SPA cuts the ranges itself. */
+  getFuturesCumulative(): Observable<FuturesCumulative> {
+    return this.http.get<FuturesCumulative>('/api/portfolio/futures/cumulative');
   }
 
   getFuturesMonths(): Observable<FuturesMonths> {

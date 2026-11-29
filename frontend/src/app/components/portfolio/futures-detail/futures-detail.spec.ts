@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
+import { Component } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { ActivatedRoute, Router, convertToParamMap, provideRouter } from '@angular/router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -14,7 +15,12 @@ import {
   FuturesPositions,
 } from '../../../models/portfolio.model';
 import { LayoutModeService } from '../../../services/layout-mode.service';
+import { FuturesCumulativeCardComponent } from './cumulative/cumulative-card';
 import { PortfolioFuturesDetailComponent } from './futures-detail';
+
+/** Stands in for the 累計損益 card, which loads its own series (its spec covers it). */
+@Component({ selector: 'app-futures-cumulative-card', template: '' })
+class CumulativeCardStubComponent {}
 
 function summary(over: Partial<FuturesDetailSummary> = {}): FuturesDetailSummary {
   return {
@@ -74,6 +80,9 @@ function setup(query: Record<string, string> = {}, phone = false) {
       provideRouter([]),
       { provide: ActivatedRoute, useValue: { snapshot: { queryParamMap: convertToParamMap(query) } } },
     ],
+  }).overrideComponent(PortfolioFuturesDetailComponent, {
+    remove: { imports: [FuturesCumulativeCardComponent] },
+    add: { imports: [CumulativeCardStubComponent] },
   });
   const router = TestBed.inject(Router);
   vi.spyOn(router, 'navigate').mockImplementation(navigate);
@@ -788,6 +797,54 @@ describe('PortfolioFuturesDetailComponent', () => {
     });
   });
 
+  describe('累計損益 card (D1)', () => {
+    const card = (el: HTMLElement) => el.querySelector('app-futures-cumulative-card');
+
+    it('renders above the month stepper once the months load', () => {
+      const s = setup();
+      expect(card(s.el)).toBeNull();
+      s.months(['2026-03']);
+      const picker = s.el.querySelector('[data-testid="month-picker"]')!;
+      expect(card(s.el)).not.toBeNull();
+      expect(card(s.el)!.compareDocumentPosition(picker) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(card(s.el)!.nextElementSibling).toBe(picker);
+      s.detailReq('2026-03').flush(detail());
+      s.fixture.detectChanges();
+      expect(card(s.el)).not.toBeNull();
+    });
+
+    it('stepping to another month keeps the same card instance (one series request per visit)', () => {
+      const s = setup();
+      s.months(['2026-03', '2026-02']);
+      s.detailReq('2026-03').flush(detail());
+      s.fixture.detectChanges();
+      const first = card(s.el);
+      expect(first).not.toBeNull();
+      s.el.querySelector<HTMLButtonElement>('[data-testid="month-older"]')!.click();
+      s.fixture.detectChanges();
+      expect(card(s.el)).toBe(first);
+      s.detailReq('2026-02').flush(detail({ month: '2026-02' }));
+      s.fixture.detectChanges();
+      expect(s.el.querySelector('[data-testid="month-label"]')!.textContent).toContain('2 月');
+      expect(card(s.el)).toBe(first);
+    });
+
+    it('is not rendered in the 尚無期貨對帳單 state', () => {
+      const s = setup();
+      s.months([]);
+      expect(s.el.querySelector('[data-testid="fd-empty"]')).not.toBeNull();
+      expect(card(s.el)).toBeNull();
+    });
+
+    it('is not rendered when the months request fails', () => {
+      const s = setup();
+      s.http.expectOne('/api/portfolio/futures/months').flush('boom', { status: 500, statusText: 'Server Error' });
+      s.fixture.detectChanges();
+      expect(s.el.querySelector('[data-testid="fd-error"]')).not.toBeNull();
+      expect(card(s.el)).toBeNull();
+    });
+  });
+
   describe('states', () => {
     it('404 month shows no-statement copy', () => {
       const s = setup({ month: '2025-01' });
@@ -864,5 +921,22 @@ describe('期貨明細 stylesheet', () => {
     const rule = css.slice(start, css.indexOf('\n}', start + 1)).replace(/\s+/g, ' ');
     expect(rule).toContain('display: inline-flex;');
     expect(rule).toMatch(/(?<![\w-])(column-)?gap: 0\.25em;/);
+  });
+
+  it('from 760px up the 摘要 warning is one row: text left, 「到匯入頁 ›」 pushed right and centred', () => {
+    const css = readFileSync(join(process.cwd(), 'src/app/components/portfolio/futures-detail/futures-detail.scss'), 'utf8');
+    const flat = css.replace(/\s+/g, ' ');
+    const m = /\.fd-findings-main \{[^}]*@media \(min-width: 760px\) \{([^}]*)\}/.exec(flat);
+    expect(m).not.toBeNull();
+    expect(m![1]).toContain('align-items: center;');
+    expect(m![1]).toContain('flex-direction: row;');
+    const l = /\.fd-findings-link \{[^}]*@media \(min-width: 760px\) \{([^}]*)\}/.exec(flat);
+    expect(l).not.toBeNull();
+    expect(l![1]).toContain('margin-left: auto;');
+    expect(/\.fd-findings-link \{[^}]*min-height: 32px;/.test(flat)).toBe(true);
+    // The icon is centred on the single row too, as on the dashboard card's wide banner.
+    const box = /\.fd-findings \{[^}]*@media \(min-width: 760px\) \{([^}]*)\}/.exec(flat);
+    expect(box).not.toBeNull();
+    expect(box![1]).toContain('align-items: center;');
   });
 });

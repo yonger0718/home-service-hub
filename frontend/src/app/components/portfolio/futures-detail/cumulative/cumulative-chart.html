@@ -1,0 +1,12 @@
+<div
+  class="cumulative-chart"
+  tabindex="0"
+  role="img"
+  [attr.aria-label]="ariaLabel()"
+  (focus)="onChartFocus()"
+  (blur)="onChartBlur()"
+  (keydown)="onChartKeydown($event)"
+>
+  <p-chart #cumulativeChart type="line" [data]="chartData()" [options]="chartOptions()" [plugins]="chartPlugins"></p-chart>
+</div>
+<span class="visually-hidden" aria-live="polite">{{ focusedPointText() }}</span>

@@ -1,0 +1,122 @@
+:host {
+  display: block;
+}
+
+/* The page's .fd-card spacing; set here because the card renders nothing at all without statements. */
+.fc-card {
+  display: block;
+  margin-bottom: 1.25rem;
+}
+
+/* Title + subtitle at the left, value + 到 MM/DD stacked at the right; wraps on narrow widths (no 390px scroll). */
+.fc-head {
+  align-items: flex-start;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-3);
+  justify-content: space-between;
+  margin-bottom: var(--space-3);
+}
+
+.fc-head-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.fc-title {
+  margin: 0;
+}
+
+.fc-subtitle,
+.fc-asof {
+  color: var(--app-text-muted);
+  font-size: var(--fs-label);
+}
+
+.fc-head-side {
+  align-items: flex-end;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-left: auto;
+  min-width: 0;
+  text-align: right;
+}
+
+/* The dashboard futures card's 權益總值 size. */
+.fc-value {
+  color: var(--app-text);
+  font-size: 22px;
+  font-variant-numeric: tabular-nums;
+  font-weight: var(--fw-heavy);
+  letter-spacing: var(--tracking-tight);
+  line-height: var(--lh-tight);
+  overflow-wrap: anywhere;
+
+  &.up {
+    color: var(--app-trend-positive);
+  }
+
+  &.down {
+    color: var(--app-trend-negative);
+  }
+}
+
+/* Holds the chart's height until the deferred chart renders: keep in step with cumulative-chart.scss
+   .cumulative-chart (150px on a phone, 220px from 760px up). */
+.fc-chart-placeholder {
+  height: 150px;
+
+  @media (min-width: 760px) {
+    height: 220px;
+  }
+}
+
+/* Same box as the chart (150px on a phone, 220px from 760px up), so the card keeps its height when a range leaves
+   fewer than two points. */
+.fc-few {
+  align-items: center;
+  color: var(--app-text-muted);
+  display: flex;
+  font-size: var(--fs-sm);
+  justify-content: center;
+  margin: 0;
+  min-height: 150px;
+  text-align: center;
+
+  @media (min-width: 760px) {
+    min-height: 220px;
+  }
+}
+
+.fc-gap {
+  color: var(--app-text-muted);
+  font-size: 0.8rem;
+  margin: var(--space-2) 0 0;
+}
+
+.fc-banner {
+  display: block;
+}
+
+/* Loading: holds the range row's height (app-seg-toggle = 44px buttons + 3px padding + 1px border, top and bottom),
+   drawn as the empty toggle frame. */
+.fc-range-shell {
+  background: var(--app-surface-soft);
+  border: 1px solid var(--app-border);
+  border-radius: 10px;
+  box-sizing: border-box;
+  height: 52px;
+  margin-top: var(--space-3);
+}
+
+/* Last row, full width, three equal columns; 44px buttons without touching app-seg-toggle (spec call 8). */
+.fc-range {
+  margin-top: var(--space-3);
+
+  ::ng-deep .seg-toggle button {
+    min-height: 44px;
+  }
+}

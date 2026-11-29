@@ -5,6 +5,8 @@ from typing import Literal, Optional
 
 from pydantic import BaseModel
 
+from .futures_cumulative import CumulativePointOut
+
 
 class FuturesValueOut(BaseModel):
     total_equity: str
@@ -38,3 +40,4 @@ class FuturesSummary(BaseModel):
     value: Optional[FuturesValueOut]
     latest_daily: Optional[LatestDailyOut]
     month: Optional[MonthOut]
+    cumulative: Optional[CumulativePointOut]

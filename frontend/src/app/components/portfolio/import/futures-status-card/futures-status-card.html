@@ -7,12 +7,13 @@
         <span class="futures-equity-label">權益總值</span>
         <b class="futures-equity-value" data-testid="futures-status-equity">{{ money(v.total_equity) }}</b>
       </div>
-      <small class="futures-source">
-        資料日 {{ md(v.source_date) }}
-        @if (staleSince(e.summary); as since) {
-          <span class="futures-frozen">留倉中，{{ md(since) }} 之後沒有新對帳單</span>
-        }
-      </small>
+      <small class="futures-source">資料到 {{ md(v.source_date) }}</small>
+      @if (staleSince(e.summary); as since) {
+        <p class="futures-frozen" data-testid="futures-status-stale">
+          <i class="pi pi-exclamation-triangle" aria-hidden="true"></i>
+          <span>留倉中，{{ md(since) }} 之後沒有新對帳單</span>
+        </p>
+      }
     } @else {
       <small class="futures-equity-none">尚無期貨對帳單</small>
     }
