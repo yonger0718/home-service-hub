@@ -9,6 +9,7 @@ import {
   signal,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { ActiveElement, ChartType, Point, Tooltip, TooltipPositionerFunction } from 'chart.js';
 import { ChartModule, UIChart } from 'primeng/chart';
 
 import { FuturesCumulativePoint } from '../../../../models/portfolio.model';
@@ -16,6 +17,35 @@ import { AppearanceService } from '../../../../services/appearance.service';
 import { formatMoney } from '../../../ui/format';
 import { hoverGuidePlugin } from '../../dashboard/chart-guide.plugin';
 import { cumulativeAria, dayLabel, dayNumber } from './cumulative-math';
+
+declare module 'chart.js' {
+  interface TooltipPositionerMap {
+    cumulativeLine: TooltipPositionerFunction<ChartType>;
+  }
+}
+
+/**
+ * Tooltip anchor on the line's own point. With `mode: 'nearest', axis: 'x'` the $0 dataset's point at the same x
+ * (the first and last day) joins the active elements, and the built-in 'average' positioner would put the tooltip
+ * halfway between the line and $0. False (no position) when no line point is active, as the built-ins do.
+ */
+export const cumulativeLinePositioner: TooltipPositionerFunction<ChartType> = function (
+  items: readonly ActiveElement[],
+  _eventPosition: Point,
+) {
+  const own = items.find(item => item.datasetIndex === 0)?.element;
+  if (!own) return false;
+  const { x, y } = own.tooltipPosition(false);
+  return { x, y };
+};
+
+// Chart.js 4's documented extension point: `Tooltip.positioners` is the one map every chart's tooltip reads, and
+// PrimeNG's `chart.js/auto` re-exports the same module, so assigning it once here covers every instance.
+Tooltip.positioners.cumulativeLine = cumulativeLinePositioner;
+
+/** Radius of the latest-point dot, plus its ring, in px: the layout padding keeps it inside the canvas. */
+const LATEST_DOT = { radius: 4, ring: 2 };
+const EDGE_PADDING = LATEST_DOT.radius + LATEST_DOT.ring;
 
 /**
  * The 累計損益 line (spec D1, builder's call 7): the 淨值走勢 chart approach on a true time axis. x = day number on a
@@ -73,8 +103,12 @@ export class FuturesCumulativeChartComponent {
     const active = this.cumulativeChart?.chart?.tooltip?.getActiveElements?.() as { datasetIndex: number; index: number }[] | undefined;
     const hovered = active?.find(element => element.datasetIndex === 0)?.index;
     const current = this.focused?.points === points ? this.focused.index : last;
+    const from = hovered ?? current;
     const step = event.key === 'ArrowLeft' ? -1 : 1;
-    this.showChartPoint(Math.min(last, Math.max(0, (hovered ?? current) + step)));
+    const target = Math.min(last, Math.max(0, from + step));
+    // Clamped at an end that is already shown and announced: nothing to redraw.
+    if (target === from && this.focused?.points === points && this.focused.index === from) return;
+    this.showChartPoint(target);
   }
 
   onChartBlur(): void {
@@ -113,8 +147,13 @@ export class FuturesCumulativeChartComponent {
     const line = this.cssVar('--app-text');
     const fill = this.cssVar('--app-accent-soft');
     const muted = this.cssVar('--app-text-muted');
+    const surface = this.cssVar('--app-surface');
     const data = points.map(point => ({ x: dayNumber(point.date), y: Number(point.pnl) }));
     const [first, last] = [data[0]?.x ?? 0, data[data.length - 1]?.x ?? 0];
+    // Only the latest point carries a dot (radius 4, ringed in the card surface); the others show on hover only.
+    const isLatest = (index: number) => index === data.length - 1;
+    const borderWidth = data.map((_, i) => (isLatest(i) ? LATEST_DOT.ring : 1));
+    const borderColor = data.map((_, i) => (isLatest(i) ? surface : line));
     return {
       datasets: [
         {
@@ -123,14 +162,18 @@ export class FuturesCumulativeChartComponent {
           borderColor: line,
           backgroundColor: fill,
           pointBackgroundColor: line,
-          pointBorderColor: line,
+          pointBorderColor: borderColor,
+          pointBorderWidth: borderWidth,
           pointHoverBackgroundColor: line,
-          pointHoverBorderColor: line,
+          pointHoverBorderColor: borderColor,
+          pointHoverBorderWidth: borderWidth,
           borderWidth: 2,
           tension: 0,
           fill: 'origin',
-          pointRadius: 0,
+          pointRadius: data.map((_, i) => (isLatest(i) ? LATEST_DOT.radius : 0)),
           pointHoverRadius: 4,
+          // The dot sits on the plot's right edge; layout padding gives it room, this stops the area clip cutting it.
+          clip: false,
         },
         {
           label: '$0',
@@ -150,18 +193,19 @@ export class FuturesCumulativeChartComponent {
 
   private buildOptions(points: FuturesCumulativePoint[]): any {
     const muted = this.cssVar('--app-text-muted');
-    const grid = this.cssVar('--app-border');
     const first = points.length ? dayNumber(points[0].date) : 0;
     const last = points.length ? dayNumber(points[points.length - 1].date) : 0;
     return {
       responsive: true,
       maintainAspectRatio: false,
       animation: false,
+      layout: { padding: { top: EDGE_PADDING, right: EDGE_PADDING, left: EDGE_PADDING } },
       // Not 'index': the two-point $0 dataset would line up with the line's first two points by index.
       interaction: { mode: 'nearest', axis: 'x', intersect: false },
       plugins: {
         legend: { display: false },
         tooltip: {
+          position: 'cumulativeLine',
           filter: (item: { datasetIndex: number }) => item.datasetIndex === 0,
           callbacks: {
             title: (items: { parsed: { x: number } }[]) => (items[0] ? dayLabel(items[0].parsed.x) : ''),
@@ -188,11 +232,19 @@ export class FuturesCumulativeChartComponent {
             callback: (value: number | string) => dayLabel(Number(value)),
           },
         },
+        // Only 「$0」, inside the plot just above the dashed line (the draft); no grid, so the y axis takes no width.
         y: {
-          grid: { color: grid },
+          grid: { display: false, drawTicks: false },
+          border: { display: false },
+          afterBuildTicks: (scale: { ticks: { value: number }[] }) => {
+            scale.ticks = [{ value: 0 }];
+          },
           ticks: {
             color: muted,
             font: { size: 11 },
+            mirror: true,
+            padding: 0,
+            labelOffset: -8,
             callback: (value: number | string) => formatMoney(Number(value)),
           },
         },

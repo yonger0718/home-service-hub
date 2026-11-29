@@ -67,6 +67,10 @@ describe('cumulative math', () => {
       expect(cumulativeAria(points)).toBe('累計損益走勢，2024/08 到 11/25，最低 −$1,000，最新 +$2,000，使用左右鍵檢視各點');
     });
 
+    it('returns an empty string for an empty series', () => {
+      expect(cumulativeAria([])).toBe('');
+    });
+
     it('never counts the $0 line as the low', () => {
       const points = [
         point('2026-01-31', '-500.0000'),

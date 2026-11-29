@@ -2,19 +2,31 @@
   display: block;
 }
 
-/* Fixed height, as .networth-chart: Chart.js (maintainAspectRatio: false) fills whatever box p-chart gets. */
+/* Fixed height (150px on a phone, 220px from the page's 760px breakpoint up). p-chart is out of flow, as in
+   .networth-chart, so a flex or grid parent can shrink the box and Chart.js (maintainAspectRatio: false) fills it. */
 .cumulative-chart {
   border-radius: 8px;
-  height: 220px;
+  height: 150px;
   position: relative;
+
+  @media (min-width: 760px) {
+    height: 220px;
+  }
 
   &:focus-visible {
     box-shadow: 0 0 0 4px var(--app-focus-ring);
     outline: none;
   }
 
+  /* !important: PrimeNG binds position: relative on the p-chart host itself. */
   p-chart {
-    display: block;
-    height: 100%;
+    inset: 0;
+    position: absolute !important;
+  }
+
+  /* ::ng-deep: the canvas is p-chart's own element, so an emulated-encapsulation selector would not reach it. */
+  p-chart ::ng-deep canvas {
+    height: 100% !important;
+    width: 100% !important;
   }
 }

@@ -39,9 +39,10 @@ export function cutRange(points: FuturesCumulativePoint[], range: CumulativeRang
 
 /**
  * Screen-reader summary of the chart: first point as `YYYY/MM`, last as `MM/DD`, the lowest point and the latest.
- * The low is taken over the points only; the $0 line is not a point.
+ * The low is taken over the points only; the $0 line is not a point. An empty series reads as ''.
  */
 export function cumulativeAria(points: FuturesCumulativePoint[]): string {
+  if (points.length === 0) return '';
   const first = points[0];
   const last = points[points.length - 1];
   const low = Math.min(...points.map(point => Number(point.pnl)));
