@@ -268,11 +268,18 @@ def test_snapshot_trigger_relocks_and_refreshes_before_the_flow_read(client, db_
         order.append("flows_at")
         return real_flows(*a, **k)
 
+    real_refresh = db_session.refresh
+
+    def refresh(*a, **k):
+        order.append("refresh")
+        return real_refresh(*a, **k)
+
     monkeypatch.setattr(portfolio_snapshot_service, "write_today_snapshot", write)
     monkeypatch.setattr(net_flow_service, "flows_at", flows_at)
+    monkeypatch.setattr(db_session, "refresh", refresh)
     r = client.post("/api/portfolio/history/snapshot")
     assert r.status_code == 200
-    assert order == ["write_today_snapshot", "lock:shared", "flows_at"]
+    assert order == ["write_today_snapshot", "lock:shared", "refresh", "flows_at"]
     body = r.json()
     assert body["date"] == "2026-03-03" and Decimal(body["total_market_value"]) == Decimal("1000")
 
