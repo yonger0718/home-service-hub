@@ -155,10 +155,14 @@ Flags (`python -m worker cathay`; the summary is one JSON line, exit 1 when `cod
 | `--unlatch` | clear the latch; see below |
 
 Settled states. `pre_cutover` is terminal like `imported`: a file dated before the cutover is skipped on later runs. If `STATEMENT_CATHAY_CUTOVER` is ever moved
-earlier, those dates must be re-posted one at a time with `--retry DATE`. `held` is never written and is posted again on every run.
+earlier, those dates must be re-posted one at a time with `--retry DATE`. `held` is not terminal: it is posted again on every run, and its state entry
+only marks the file (same Drive id and md5) as not new for the run report.
 
 Run report. Only a plain daily commit run (no `--file`, `--since`, `--until`, `--retry`, `--unlatch`, `--ack`, `--dry-run`, `--validate-history`) posts the run
 report. A plain daily run refused because the job is latched posts `result: latched` with the latch reason as `code` (`files_seen` and `posted` 0), then exits 1.
+`files_seen` counts the files new to the run (not settled in the state file and not a held re-post) and `posted` the new files it
+posted, so a morning without a new statement reports 0 / 0 and the import card reads 「沒有新的對帳單」 (#446). The 永豐期貨 job counts the same
+way (it has no held outcome).
 
 Latch rule. Only a commit run (no `--dry-run`, no `--validate-history`) latches. A non-transient failure writes the latch and
 every later run exits 1 (`cathay disabled`) until it is cleared: `decrypt` (no password fits), `pdf_malformed`,

@@ -402,7 +402,7 @@ class _Job:
             listed = [entry for entry in listed if entry[2].drive_file_id == self.file_id]
             if not listed:
                 raise FuturesError("file_not_found")
-        self.files_seen = len(listed)
+        self.files_seen = sum(1 for entry in listed if not self.known(entry[2]))  # new to this run only (#446)
         batch: list[_Parsed] = []
         for folder, folder_key, item in listed:
             if self.known(item):

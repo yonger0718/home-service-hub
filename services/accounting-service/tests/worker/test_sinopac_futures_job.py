@@ -291,7 +291,11 @@ def test_state_skips_known_sha(w):
     w.daily("id-2", 10)
     summary = w.go()  # the settled files are skipped without a download
     assert w.downloads() == ["id-1", "id-m", "id-2"] and w.portfolio.keys == ["2026-03-09", "2026-03", "2026-03-10"]
-    assert (summary["files_seen"], summary["posted"], summary["skipped"]) == (3, 1, 2)
+    assert (summary["files_seen"], summary["posted"], summary["skipped"]) == (1, 1, 2)  # only the new file is seen (#446)
+    assert w.portfolio.runs[-1] | {"run_at": ""} == {"run_at": "", "result": "ok", "code": None, "files_seen": 1, "posted": 1}
+    summary = w.go()  # a quiet morning: nothing new
+    assert (summary["files_seen"], summary["posted"], summary["skipped"]) == (0, 0, 3)
+    assert w.portfolio.runs[-1] | {"run_at": ""} == {"run_at": "", "result": "ok", "code": None, "files_seen": 0, "posted": 0}
 
 
 def test_conflict_is_terminal_and_retry_reposts(w):

@@ -233,6 +233,11 @@ describe('futuresView', () => {
       runDetails: null, lastOk: null, items: [], more: 0, dotLabel: null, pendingLabel: null });
   });
 
+  it('a quiet morning (#446: the job reports only new files) → 今天 06:46 · 沒有新的對帳單', () => {
+    const quiet = run({ files_seen: 0, posted: 0 });
+    expect(futuresView(NONE, { latest: quiet, latest_ok: quiet }, now).runLine).toBe('今天 06:46 · 沒有新的對帳單');
+  });
+
   it('failed / latched: error banner with run details and 上次成功; stale: warn banner', () => {
     const v = futuresView(NONE, { latest: run({ result: 'failed', code: 'password_file', files_seen: 2, posted: 1 }), latest_ok: run({ run_at: '2026-10-27T06:46:00+08:00' }) }, now);
     expect(v).toMatchObject({ state: 'failed', runLine: null, lastOk: '上次成功 昨天 06:46', dotLabel: '永豐期貨對帳單匯入失敗',
