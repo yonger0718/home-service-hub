@@ -922,4 +922,17 @@ describe('期貨明細 stylesheet', () => {
     expect(rule).toContain('display: inline-flex;');
     expect(rule).toMatch(/(?<![\w-])(column-)?gap: 0\.25em;/);
   });
+
+  it('from 760px up the 摘要 warning is one row: text left, 「到匯入頁 ›」 pushed right and centred', () => {
+    const css = readFileSync(join(process.cwd(), 'src/app/components/portfolio/futures-detail/futures-detail.scss'), 'utf8');
+    const flat = css.replace(/\s+/g, ' ');
+    const m = /\.fd-findings-main \{[^}]*@media \(min-width: 760px\) \{([^}]*)\}/.exec(flat);
+    expect(m).not.toBeNull();
+    expect(m![1]).toContain('align-items: center;');
+    expect(m![1]).toContain('flex-direction: row;');
+    const l = /\.fd-findings-link \{[^}]*@media \(min-width: 760px\) \{([^}]*)\}/.exec(flat);
+    expect(l).not.toBeNull();
+    expect(l![1]).toContain('margin-left: auto;');
+    expect(/\.fd-findings-link \{[^}]*min-height: 32px;/.test(flat)).toBe(true);
+  });
 });
