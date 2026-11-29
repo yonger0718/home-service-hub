@@ -490,21 +490,48 @@ describe('FuturesCardComponent', () => {
       expect(val(missing.el).textContent!.trim()).toBe('—');
     });
 
+    const note = (el: HTMLElement) => row(el).querySelector<HTMLElement>('[data-testid="futures-cumulative-date"]');
+
     it('adds 「到 MM/DD」 only when the point date differs from the equity source date', () => {
       const diff = render(summary({ cumulative: { date: '2026-11-20', pnl: '2000' } }));
-      expect(row(diff.el).textContent).toContain('到 11/20');
+      expect(note(diff.el)!.textContent!.trim()).toBe('到 11/20');
+      expect(note(diff.el)!.classList.contains('futures-label-cumulative-date')).toBe(true);
       TestBed.resetTestingModule();
       const same = render(summary({ cumulative: { date: '2026-11-23', pnl: '2000' } }));
-      expect(row(same.el).textContent).not.toContain('到 ');
+      expect(note(same.el)).toBeNull();
       TestBed.resetTestingModule();
       const none = render(summary({ cumulative: null }));
-      expect(row(none.el).textContent).not.toContain('到 ');
+      expect(note(none.el)).toBeNull();
     });
 
-    it('renders under the stale banner and with a monthly source too', () => {
+    it('shows a zero as $0 with no sign and no gain / loss colour', () => {
+      const { el } = render(summary({ cumulative: { date: '2026-11-23', pnl: '0.0000' } }));
+      expect(val(el).textContent!.trim()).toBe('$0');
+      expect(val(el).querySelector('.up, .down')).toBeNull();
+      expect(val(el).classList.contains('up') || val(el).classList.contains('down')).toBe(false);
+    });
+
+    it('renders under the stale banner', () => {
       const base = summary();
-      const { el } = render(summary({ value: { ...base.value!, positions_open: true, source_kind: 'monthly', source_date: '2026-11-30' }, cumulative: { date: '2026-11-30', pnl: '2000' } }));
+      const { el } = render(
+        summary({
+          value: { ...base.value!, positions_open: true, source_date: '2026-11-16' },
+          latest_daily: { ...base.latest_daily!, statement_date: '2026-11-16' },
+          prev_trading_day: '2026-11-23',
+          cumulative: { date: '2026-11-16', pnl: '2000' },
+        }),
+      );
+      expect(el.querySelector('[data-testid="futures-stale"]')).not.toBeNull();
       expect(val(el).textContent!.trim()).toBe('+$2,000');
+    });
+
+    it('renders with a monthly source too, noting the earlier point date', () => {
+      const base = summary();
+      const { el } = render(
+        summary({ value: { ...base.value!, positions_open: true, source_kind: 'monthly', source_date: '2026-11-30' }, cumulative: { date: '2026-11-27', pnl: '2000' } }),
+      );
+      expect(val(el).textContent!.trim()).toBe('+$2,000');
+      expect(note(el)!.textContent!.trim()).toBe('到 11/27');
     });
 
     it('the no-statement compact line is unchanged', () => {

@@ -115,6 +115,17 @@ describe('FuturesCumulativeChartComponent', () => {
       expect(stub.data.datasets[0].clip).toBe(false);
       expect(padding.right).toBeGreaterThanOrEqual(6);
       expect(padding.top).toBeGreaterThanOrEqual(6);
+      expect(padding.left).toBeGreaterThanOrEqual(6);
+    });
+
+    it('leaves room above the plot for the 「$0」 label when every value is negative (zero line at the top)', () => {
+      const { stub } = render();
+      const y = stub.options.scales.y;
+
+      // The label is mirrored into the plot and lifted 8px above the line; with the zero line at the top edge it needs
+      // that offset plus the 11px font's height inside the canvas.
+      expect(stub.options.layout.padding.top).toBeGreaterThanOrEqual(-y.ticks.labelOffset + 10);
+      expect(stub.options.layout.padding.top).toBeGreaterThanOrEqual(18);
     });
 
     it('rebuilds when the points change', () => {
@@ -146,6 +157,14 @@ describe('FuturesCumulativeChartComponent', () => {
       expect(scale.ticks).toEqual([{ value: FIRST }, { value: LAST }]);
       expect(x.ticks.callback(FIRST)).toBe('2024/08/31');
       expect(x.ticks.callback(LAST)).toBe('2026/11/25');
+    });
+
+    it('draws no axis line, grid or tick marks under the plot, only the two date labels', () => {
+      const { stub } = render();
+      const x = stub.options.scales.x;
+
+      expect(x.border.display).toBe(false);
+      expect(x.grid).toMatchObject({ display: false, drawTicks: false });
     });
 
     it('labels the y axis only with $0, drawn inside the plot, with no grid lines', () => {
@@ -184,6 +203,7 @@ describe('FuturesCumulativeChartComponent', () => {
 
       expect(tooltip.filter({ datasetIndex: 1 })).toBe(false);
       expect(tooltip.filter({ datasetIndex: 0 })).toBe(true);
+      expect(tooltip.displayColors).toBe(false);
       expect(tooltip.callbacks.title([item])).toBe('2026/11/25');
       expect(tooltip.callbacks.label(item)).toBe('累計損益 +$2,000');
     });

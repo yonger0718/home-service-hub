@@ -74,12 +74,21 @@
   }
 }
 
+/* Same box as the chart (150px on a phone, 220px from 760px up), so the card keeps its height when a range leaves
+   fewer than two points. */
 .fc-few {
+  align-items: center;
   color: var(--app-text-muted);
+  display: flex;
   font-size: var(--fs-sm);
+  justify-content: center;
   margin: 0;
-  padding: var(--space-4) 0;
+  min-height: 150px;
   text-align: center;
+
+  @media (min-width: 760px) {
+    min-height: 220px;
+  }
 }
 
 .fc-gap {

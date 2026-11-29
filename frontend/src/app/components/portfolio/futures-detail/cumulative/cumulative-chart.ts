@@ -46,6 +46,8 @@ Tooltip.positioners.cumulativeLine = cumulativeLinePositioner;
 /** Radius of the latest-point dot, plus its ring, in px: the layout padding keeps it inside the canvas. */
 const LATEST_DOT = { radius: 4, ring: 2 };
 const EDGE_PADDING = LATEST_DOT.radius + LATEST_DOT.ring;
+/** Room above the plot for the 「$0」 label (lifted 8px above the zero line, 11px text) when the zero line is at the top. */
+const ZERO_LABEL_TOP = 18;
 
 /**
  * The 累計損益 line (spec D1, builder's call 7): the 淨值走勢 chart approach on a true time axis. x = day number on a
@@ -199,13 +201,14 @@ export class FuturesCumulativeChartComponent {
       responsive: true,
       maintainAspectRatio: false,
       animation: false,
-      layout: { padding: { top: EDGE_PADDING, right: EDGE_PADDING, left: EDGE_PADDING } },
+      layout: { padding: { top: Math.max(EDGE_PADDING, ZERO_LABEL_TOP), right: EDGE_PADDING, left: EDGE_PADDING } },
       // Not 'index': the two-point $0 dataset would line up with the line's first two points by index.
       interaction: { mode: 'nearest', axis: 'x', intersect: false },
       plugins: {
         legend: { display: false },
         tooltip: {
           position: 'cumulativeLine',
+          displayColors: false,
           filter: (item: { datasetIndex: number }) => item.datasetIndex === 0,
           callbacks: {
             title: (items: { parsed: { x: number } }[]) => (items[0] ? dayLabel(items[0].parsed.x) : ''),
@@ -218,7 +221,9 @@ export class FuturesCumulativeChartComponent {
           type: 'linear',
           min: first,
           max: last,
-          grid: { display: false },
+          // No axis line, grid or tick marks: only the two date labels (the draft has no baseline under the plot).
+          grid: { display: false, drawTicks: false },
+          border: { display: false },
           // Only the first and last date are labelled (D1).
           afterBuildTicks: (scale: { min: number; max: number; ticks: { value: number }[] }) => {
             scale.ticks = [{ value: scale.min }, { value: scale.max }];

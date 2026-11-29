@@ -5,7 +5,7 @@
 /* The card's own width decides the columns (spec §9), not the viewport: the empty-portfolio host (28rem) and phones
    get one column, the full-width dashboard card two. The status line or the stale banner sits above the grid and
    uses the same container. One shared grid so the rows line up across the columns; the group wrappers are
-   display: contents and each cell names its two-column slot in data-cell (l1–l3, r1–r4; r1 is the 保證金 heading).
+   display: contents and each cell names its two-column slot in data-cell (l1–l4, r1–r4; r1 is the 保證金 heading).
    In one column the cells follow DOM order: equity rows, then the 保證金 heading and the margin rows. */
 .futures-body {
   container: futures-card / inline-size;
@@ -108,7 +108,7 @@
 }
 
 /* D2: 「到 MM/DD」 after the 累計損益 label, small and muted. */
-.futures-label > .futures-label-note[data-testid='futures-cumulative-date'] {
+.futures-label > .futures-label-cumulative-date {
   margin-left: 6px;
 }
 

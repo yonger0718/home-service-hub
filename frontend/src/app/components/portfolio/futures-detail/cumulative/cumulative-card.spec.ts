@@ -360,6 +360,19 @@ describe('FuturesCumulativeCardComponent', () => {
       expect(rule('.fc-range-shell')).toContain('margin-top: var(--space-3);');
       expect(rule('.fc-range')).toContain('margin-top: var(--space-3);');
     });
+
+    it('the few-points text holds the chart box height (150px / 220px), centred both ways', () => {
+      const css = readFileSync(join(process.cwd(), 'src/app/components/portfolio/futures-detail/cumulative/cumulative-card.scss'), 'utf8');
+      const start = css.indexOf('\n.fc-few {');
+      expect(start).toBeGreaterThan(-1);
+      const rule = css.slice(start, css.indexOf('\n}', start + 1)).replace(/\s+/g, ' ');
+      expect(rule).toContain('min-height: 150px;');
+      expect(rule).toMatch(/@media \(min-width: 760px\) \{ min-height: 220px; \}/);
+      expect(rule).toContain('display: flex;');
+      expect(rule).toContain('align-items: center;');
+      expect(rule).toContain('justify-content: center;');
+      expect(rule).toContain('text-align: center;');
+    });
   });
 
   describe('teardown', () => {
