@@ -934,5 +934,9 @@ describe('期貨明細 stylesheet', () => {
     expect(l).not.toBeNull();
     expect(l![1]).toContain('margin-left: auto;');
     expect(/\.fd-findings-link \{[^}]*min-height: 32px;/.test(flat)).toBe(true);
+    // The icon is centred on the single row too, as on the dashboard card's wide banner.
+    const box = /\.fd-findings \{[^}]*@media \(min-width: 760px\) \{([^}]*)\}/.exec(flat);
+    expect(box).not.toBeNull();
+    expect(box![1]).toContain('align-items: center;');
   });
 });
