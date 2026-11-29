@@ -86,35 +86,44 @@ def test_off_without_portfolio_base():
 def test_conflict_day_and_month():
     out, log = lines(healthy([item("2026-03", "month"), item("2026-11-03")]))
     assert out == [
-        FuturesLine("futures:2026-03:conflict", "2026-03 收到不同版本的月對帳單"),
-        FuturesLine("futures:2026-11-03:conflict", "11/03 收到不同版本的日對帳單"),
+        FuturesLine("futures:2026-03:conflict", "2026-03 收到內容不同的同月對帳單"),
+        FuturesLine("futures:2026-11-03:conflict", "11/03 收到內容不同的同日對帳單"),
     ]
     assert [r.url.path for r in log] == [PENDING, LATEST]
 
 
 def test_findings_prev():
     out, _ = lines(healthy([finding("2026-11-05", "prev:10/28")]))
-    assert out == [FuturesLine("futures:2026-11-05:findings", "11/05 前日餘額接不上 10/28（中間有一天沒有日對帳單）")]
+    assert out == [FuturesLine("futures:2026-11-05:findings", "11/05 前日餘額接不上（10/28）")]
+
+
+# The app's words and rule (frontend futuresReasonText, owner ruling 2026-11-28): plain words, never a code; at most two
+# reasons, then 「 等 N 項」 with N all of them; an unknown code reads 「對帳單有待確認的差異」 once.
+UNKNOWN = "對帳單有待確認的差異"
 
 
 @pytest.mark.parametrize("key,reason,text", [
-    ("2026-03", "gap:1", "2026-03 月對帳單有 1 天沒有日對帳單"),
-    ("2026-03", "gap:12", "2026-03 月對帳單有 12 天沒有日對帳單"),
-    ("2026-04", "carry", "2026-04 月初餘額接不上 3 月月底"),
-    ("2026-01", "carry", "2026-01 月初餘額接不上 12 月月底"),
-    ("2026-11", "carry", "2026-11 月初餘額接不上 10 月月底"),
-    ("2026-03", "diff:BK", "2026-03 月對帳單對不上：B K"),
-    ("2026-03", "diff:BGHKM", "2026-03 月對帳單對不上：B G H K M"),
+    ("2026-03", "gap:1", "2026-03 缺 1 份日對帳單"),
+    ("2026-03", "gap:12", "2026-03 缺 12 份日對帳單"),
+    ("2026-04", "carry", "2026-04 月初餘額接不上"),
+    ("2026-03", "diff:BK", "2026-03 出入金、期貨平倉損益與日對帳單加總不符"),
+    ("2026-03", "diff:GH", "2026-03 權利金、手續費與稅與日對帳單加總不符"),
+    ("2026-03", "diff:M", "2026-03 月底餘額與最後一份日對帳單不符"),
+    ("2026-03", "diff:BM", "2026-03 出入金與日對帳單加總不符；月底餘額與最後一份日對帳單不符"),
+    ("2026-03", "diff:XY", f"2026-03 {UNKNOWN}"),
+    ("2026-03", "diff:BX", f"2026-03 出入金與日對帳單加總不符；{UNKNOWN}"),
+    ("2026-03", "carry,gap:1", "2026-03 月初餘額接不上；缺 1 份日對帳單"),
+    ("2026-03", "carry,diff:BKM", "2026-03 月初餘額接不上；出入金、期貨平倉損益與日對帳單加總不符 等 3 項"),
 ])
 def test_findings_month_codes(key, reason, text):
     assert texts(healthy([finding(key, reason)])) == [text]
 
 
-def test_several_codes_on_one_key_make_one_line():
+def test_several_keys_make_one_line_each():
     out, _ = lines(healthy([finding("2026-04", "carry,gap:2"), finding("2026-05", "carry,diff:M")]))
     assert out == [
-        FuturesLine("futures:2026-04:findings", "2026-04 月初餘額接不上 3 月月底；月對帳單有 2 天沒有日對帳單"),
-        FuturesLine("futures:2026-05:findings", "2026-05 月初餘額接不上 4 月月底；月對帳單對不上：M"),
+        FuturesLine("futures:2026-04:findings", "2026-04 月初餘額接不上；缺 2 份日對帳單"),
+        FuturesLine("futures:2026-05:findings", "2026-05 月初餘額接不上；月底餘額與最後一份日對帳單不符"),
     ]
 
 
@@ -129,57 +138,47 @@ def test_items_follow_key_then_status_order():
         "futures:2026-03:conflict", "futures:2026-03-31:conflict", "futures:2026-11-05:findings"]
 
 
-# A reason is cut to 40 characters, so a reason of exactly 40 may end mid-code ("gap:3" cut from "gap:31"): its
-# last code is not trusted. The codes before it are rendered, and the line ends with the 「另有差異」 pointer.
-FALLBACK = "另有差異請到匯入頁查看"
-FALLBACK_ONLY = "有差異請到匯入頁查看"
+# A reason is cut to 40 characters, so a reason of exactly 40 may end mid-code ("gap:3" cut from "gap:31"): its last
+# code is not trusted and counts as one more reason.
 
 
-def test_reason_at_the_cap_drops_the_possibly_cut_last_code():
+def test_reason_at_the_cap_counts_the_cut_code():
     reason = "carry,diff:BGHKM,gap:12,diff:BGHKM,gap:3"
     assert len(reason) == 40
+    # carry, B G H K, M, gap:12 (the second diff repeats), the cut code: 5 reasons.
     assert texts(healthy([finding("2026-04", reason)])) == [
-        "2026-04 月初餘額接不上 3 月月底；月對帳單對不上：B G H K M；月對帳單有 12 天沒有日對帳單；"
-        f"月對帳單對不上：B G H K M；{FALLBACK}"]
+        "2026-04 月初餘額接不上；出入金、權利金、手續費與稅、期貨平倉損益與日對帳單加總不符 等 5 項"]
 
 
-def test_reason_cut_mid_code_renders_what_parses():
-    reason = "carry,diff:BGHKM,gap:12,diff:BGHKM,diff:"
-    assert len(reason) == 40
-    assert texts(healthy([finding("2026-04", reason)])) == [
-        "2026-04 月初餘額接不上 3 月月底；月對帳單對不上：B G H K M；月對帳單有 12 天沒有日對帳單；"
-        f"月對帳單對不上：B G H K M；{FALLBACK}"]
+def test_reason_cut_right_after_a_separator_cuts_nothing():
+    reason = "gap:12,".ljust(40, ",")
+    assert texts(healthy([finding("2026-04", reason)])) == ["2026-04 缺 12 份日對帳單"]
 
 
-def test_reason_at_the_cap_with_one_code_is_the_pointer_only():
+def test_reason_at_the_cap_with_one_code_is_the_unknown_reason():
     reason = "gap:" + "1" * 36
-    assert texts(healthy([finding("2026-04", reason)])) == [f"2026-04 {FALLBACK_ONLY}"]
+    assert texts(healthy([finding("2026-04", reason)])) == [f"2026-04 {UNKNOWN}"]
 
 
 def test_reason_of_39_keeps_its_last_code():
     reason = "carry,diff:BGHKM,gap:2,diff:BGHKM,gap:3"
     assert len(reason) == 39
-    assert texts(healthy([finding("2026-04", reason)]))[0].endswith("月對帳單有 3 天沒有日對帳單")
-
-
-def test_short_reason_keeps_its_last_code():
-    assert texts(healthy([finding("2026-03", "carry,gap:1")])) == [
-        "2026-03 月初餘額接不上 2 月月底；月對帳單有 1 天沒有日對帳單"]
+    assert texts(healthy([finding("2026-04", reason)])) == [
+        "2026-04 月初餘額接不上；出入金、權利金、手續費與稅、期貨平倉損益與日對帳單加總不符 等 5 項"]
 
 
 @pytest.mark.parametrize("key,reason,text", [
-    ("2026-03", "weird", f"2026-03 {FALLBACK_ONLY}"),
-    ("2026-03", "carry,weird", f"2026-03 月初餘額接不上 2 月月底；{FALLBACK}"),
-    ("2026-03", "weird,other", f"2026-03 {FALLBACK_ONLY}"),
-    ("2026-03", "carry,weird,gap:1", f"2026-03 月初餘額接不上 2 月月底；月對帳單有 1 天沒有日對帳單；{FALLBACK}"),
-    ("2026-03", "carry,,", f"2026-03 月初餘額接不上 2 月月底；{FALLBACK}"),
-    ("2026-03", "prev:02/27", f"2026-03 {FALLBACK_ONLY}"),  # prev belongs to a day
-    ("2026-11-05", "gap:1", f"11/05 {FALLBACK_ONLY}"),  # gap belongs to a month
-    ("2026-11-05", "prev:13/40", f"11/05 {FALLBACK_ONLY}"),
-    ("2026-03", "gap:0", f"2026-03 {FALLBACK_ONLY}"),
-    ("2026-03", "diff:BX", f"2026-03 {FALLBACK_ONLY}"),
-    ("2026-03", "diff:", f"2026-03 {FALLBACK_ONLY}"),
-    ("2026-03", "<@123>", f"2026-03 {FALLBACK_ONLY}"),
+    ("2026-03", "weird", f"2026-03 {UNKNOWN}"),
+    ("2026-03", "carry,weird", f"2026-03 月初餘額接不上；{UNKNOWN}"),
+    ("2026-03", "weird,other", f"2026-03 {UNKNOWN}"),  # two unknown codes are one reason
+    ("2026-03", "carry,weird,gap:1", f"2026-03 月初餘額接不上；{UNKNOWN} 等 3 項"),
+    ("2026-03", "carry,,", "2026-03 月初餘額接不上"),
+    ("2026-03", "prev:02/27", f"2026-03 {UNKNOWN}"),  # prev belongs to a day
+    ("2026-11-05", "gap:1", f"11/05 {UNKNOWN}"),  # gap belongs to a month
+    ("2026-11-05", "prev:13/40", f"11/05 {UNKNOWN}"),
+    ("2026-03", "gap:0", f"2026-03 {UNKNOWN}"),
+    ("2026-03", "diff:", f"2026-03 {UNKNOWN}"),
+    ("2026-03", "<@123>", f"2026-03 {UNKNOWN}"),
 ])
 def test_unknown_codes_never_print_the_raw_reason(key, reason, text):
     assert texts(healthy([finding(key, reason)])) == [text]
@@ -192,7 +191,7 @@ def test_cap_and_more():
     items = [item(f"2026-10-{d:02d}") for d in range(1, 13)]
     out, _ = lines(healthy(items, total=51))
     assert len(out) == 11
-    assert out[9].text == "10/10 收到不同版本的日對帳單"
+    assert out[9].text == "10/10 收到內容不同的同日對帳單"
     assert out[-1] == FuturesLine("futures:more", "另有 41 項")
 
 
@@ -413,10 +412,10 @@ def test_run_time_comes_from_config():
 
 def test_daily_futures_block_after_cathay(fx):
     rep = replace(sample_report(fx), cathay=[CathayLine("k", "10/28 對不上 CSV")],
-                  futures=[FuturesLine("f", "11/03 收到不同版本的日對帳單")])
+                  futures=[FuturesLine("f", "11/03 收到內容不同的同日對帳單")])
     out = "\n\n".join(render_daily(rep, fx.cfg()))
     cathay = out.index("**國泰對帳單**\n• 10/28 對不上 CSV")
-    futures = out.index("**永豐期貨對帳單**\n• 11/03 收到不同版本的日對帳單")
+    futures = out.index("**永豐期貨對帳單**\n• 11/03 收到內容不同的同日對帳單")
     assert cathay < futures
 
 
@@ -431,10 +430,10 @@ def test_weekly_futures_block_between_cathay_and_gaps(fx):
     from notify.digest import Gaps
     rep = replace(_cathay_weekly([("cathay:2026-10-27:held", "10/27 對不上 CSV")],
                                  skips=[fx.skip(7, card_id=100)], gaps=Gaps(["聯名卡"], [], [])),
-                  futures=[FuturesLine("f", "2026-03 月對帳單對不上：B K")])
+                  futures=[FuturesLine("f", "2026-03 出入金、期貨平倉損益與日對帳單加總不符")])
     (out,) = render_weekly(rep, fx.cfg())
     order = [out.index(s) for s in ("**自動扣繳本週跳過**", "**國泰對帳單待處理**",
-                                    "**永豐期貨對帳單待處理**\n• 2026-03 月對帳單對不上：B K", "**設定缺漏**")]
+                                    "**永豐期貨對帳單待處理**\n• 2026-03 出入金、期貨平倉損益與日對帳單加總不符", "**設定缺漏**")]
     assert order == sorted(order) and "本週沒有待處理" not in out
 
 
@@ -447,7 +446,7 @@ def test_weekly_futures_only_is_not_the_empty_digest(fx):
 # --- CLI -----------------------------------------------------------------------------------------------------------
 
 CONFLICT = pending([item("2026-11-03")])
-FUTURES_BLOCK = "**永豐期貨對帳單**\n• 11/03 收到不同版本的日對帳單"
+FUTURES_BLOCK = "**永豐期貨對帳單**\n• 11/03 收到內容不同的同日對帳單"
 
 
 def test_daily_only_futures_section_sends(cli_env_quiet):
@@ -494,7 +493,7 @@ def test_both_sections_render_independently(cli_env_quiet):
     assert main(["daily", "--as-of", "2026-11-20", "--send", "--config", cli_env_quiet.cfg]) == 0
     (text,) = [t for _, t in cli_env_quiet.sent]
     assert "**國泰對帳單**\n• 國泰對帳單狀態讀不到" in text
-    assert "**永豐期貨對帳單**\n• 2026-03 月對帳單對不上：B K" in text
+    assert "**永豐期貨對帳單**\n• 2026-03 出入金、期貨平倉損益與日對帳單加總不符" in text
     assert UNREADABLE_TEXT not in text
     # and the other way round
     cli_env_quiet.sent.clear()

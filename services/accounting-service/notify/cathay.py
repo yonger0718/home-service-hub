@@ -165,7 +165,7 @@ def _held_text(reason: str | None) -> str:
         return f"保留：名稱對不到代號 {reason.split(':', 1)[1]}"
     if reason == "unsupported_category":
         return "保留：含融資融券交易"
-    return f"保留：{reason}"
+    return "保留：需要確認"  # an unknown code is never printed (the app's wording)
 
 
 def _item_text(item: dict) -> str:
@@ -174,7 +174,7 @@ def _item_text(item: dict) -> str:
         return f"{stamp} {_held_text(item['reason'])}"
     if item["status"] == "mismatch":
         return f"{stamp} 對不上 CSV"
-    return f"{stamp} 收到不同版本的對帳單"
+    return f"{stamp} 收到內容不同的同日對帳單"
 
 
 def cathay_lines(
