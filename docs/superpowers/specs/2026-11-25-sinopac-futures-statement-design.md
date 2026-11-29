@@ -459,6 +459,9 @@ is set when `findings_sha` changes. A day or month with findings is pending (§8
   month's deposits come from daily statements and any of them, or the month, has a finding) and
   本月期貨平倉損益, the source date, and the frozen note of §6.3. Read from a new
   `GET /api/portfolio/futures/summary`.
+  The summary also carries `prev_trading_day` (2026-11-28): the latest `price_history` date with `market = 'TW'` and
+  source TWSE / TPEx strictly before `as_of`, null when none. For the later stale rule: equity `source_date` on or
+  after it is current, older warns, null is always current. The SPA does not read it yet.
 - Card layout: the card's own width decides the columns (a container query, not the viewport): from about 600px of
   content width two columns that fill the card, one shared three-row grid so the rows line up — left 權益總值 (large;
   the first row takes its height), 本月損益, 本月期貨平倉損益; right 可動用(出金)保證金, 原始 / 維持保證金, 超額 / 追繳保證金.
