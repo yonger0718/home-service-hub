@@ -438,6 +438,10 @@ is set when `findings_sha` changes. A day or month with findings is pending (§8
 - `POST …/days/<key>/ack?status=conflict|findings` acknowledges that one incident: `conflict` stores
   (`last_sha256`, `conflict`) as the 國泰 ack does; `findings` stores the current `findings_sha`. 404 when that
   incident is not pending. `POST …/runs` and `GET …/runs/latest` as for 國泰.
+- 復原 (#426, 2026-11-28): the ack answers 200 `{undo_token}` (was 204). `POST …/days/<key>/ack/undo?status=` with
+  `{undo_token}` clears that status's ack and puts `ack_at` back, only while the row equals the snapshot the token was
+  signed with (`last_*`, `findings_sha`, `findings_since`, every ack column); any other case is 409 `changed`. The token
+  is HMAC-signed with a per-process random key and bound to kind / key / status; an API restart makes open tokens stale.
 - Notifier: a new module (not `notify/cathay.py`, whose validator accepts only held / mismatch / conflict) with a
   section 「永豐期貨對帳單」 built the same way (own client, the statuses and kinds above, strict validation, one 「讀不到」 item on
   any failure, run deadline `sinopac_futures_run_time` 06:45 + grace 15): `11/03 收到不同版本的日對帳單`,

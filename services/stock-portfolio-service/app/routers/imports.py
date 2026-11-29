@@ -536,12 +536,31 @@ def cathay_statement_latest_run(db: Session = Depends(get_db)) -> dict:
     return broker_cathay_statement_service.latest_runs(db)
 
 
+class AckUndoBody(BaseModel):
+    """The undo token an ack answered (#426); opaque to the client."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    undo_token: str = Field(min_length=1, max_length=2048)
+
+
+_UNDO_CHANGED = "changed"  # one answer for every refusal: the SPA shows 「這筆已經變動，沒有復原」
+
+
 @router.post("/cathay-statement/days/{trade_date}/ack")
 def cathay_statement_ack(trade_date: dt_date, db: Session = Depends(get_db)) -> dict:
-    day = broker_cathay_statement_service.acknowledge_day(db, trade_date)
-    if day is None:
+    acked = broker_cathay_statement_service.acknowledge_day(db, trade_date)
+    if acked is None:
         raise HTTPException(status_code=404, detail="no pending statement for this date")
-    return {"trade_date": day.trade_date.isoformat(), "ack_status": day.ack_status}
+    day, token = acked
+    return {"trade_date": day.trade_date.isoformat(), "ack_status": day.ack_status, "undo_token": token}
+
+
+@router.post("/cathay-statement/days/{trade_date}/ack/undo")
+def cathay_statement_ack_undo(trade_date: dt_date, body: AckUndoBody, db: Session = Depends(get_db)) -> dict:
+    if not broker_cathay_statement_service.undo_ack(db, trade_date, body.undo_token):
+        raise HTTPException(status_code=409, detail=_UNDO_CHANGED)
+    return {}
 
 
 # --- 永豐期貨 statements (spec 8) -------------------------------------------
@@ -588,16 +607,32 @@ def sinopac_futures_latest_run(db: Session = Depends(get_db)) -> dict:
     return sinopac_futures_statement_service.latest_runs(db)
 
 
-@router.post("/sinopac-futures-statement/days/{key}/ack", status_code=204)
+@router.post("/sinopac-futures-statement/days/{key}/ack")
 def sinopac_futures_ack(
     key: str = Path(pattern=r"^\d{4}-\d{2}(-\d{2})?$"),
     status: Literal["conflict", "findings"] = Query(),
     db: Session = Depends(get_db),
-) -> Response:
+) -> dict:
     try:
-        acknowledged = sinopac_futures_statement_service.acknowledge(db, key, status)
+        token = sinopac_futures_statement_service.acknowledge(db, key, status)
     except ValueError:
         raise HTTPException(status_code=422, detail="bad key")
-    if not acknowledged:
+    if token is None:
         raise HTTPException(status_code=404, detail="nothing pending for this key")
-    return Response(status_code=204)
+    return {"undo_token": token}
+
+
+@router.post("/sinopac-futures-statement/days/{key}/ack/undo")
+def sinopac_futures_ack_undo(
+    body: AckUndoBody,
+    key: str = Path(pattern=r"^\d{4}-\d{2}(-\d{2})?$"),
+    status: Literal["conflict", "findings"] = Query(),
+    db: Session = Depends(get_db),
+) -> dict:
+    try:
+        undone = sinopac_futures_statement_service.undo_ack(db, key, status, body.undo_token)
+    except ValueError:
+        raise HTTPException(status_code=422, detail="bad key")
+    if not undone:
+        raise HTTPException(status_code=409, detail=_UNDO_CHANGED)
+    return {}

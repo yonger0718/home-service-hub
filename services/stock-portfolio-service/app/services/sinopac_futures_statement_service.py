@@ -25,7 +25,7 @@ from ..models.sinopac_futures_statement import (
     FuturesStatementRun,
 )
 from ..schemas.sinopac_futures_statement import DailyPayload, MonthlyPayload
-from . import portfolio_snapshot_service
+from . import ack_undo_token, portfolio_snapshot_service
 from .sinopac_futures_series import futures_lock
 
 Outcome = Literal["imported", "duplicate", "conflict"]
@@ -411,6 +411,18 @@ def pending(db: Session) -> dict:
     return {"items": items[:PENDING_LIMIT], "total": len(items), "truncated": len(items) > PENDING_LIMIT}
 
 
+class _UndoRefused(Exception):
+    pass
+
+
+def _parse_key(key: str) -> date:
+    if len(key) == 10:
+        return date.fromisoformat(key)
+    if len(key) == 7:
+        return _first_of(key)
+    raise ValueError(f"bad key: {key!r}")
+
+
 def _row_for_key(db: Session, key: str) -> Row | None:
     if len(key) == 10:
         return db.get(FuturesStatementDay, date.fromisoformat(key), populate_existing=True)
@@ -419,8 +431,22 @@ def _row_for_key(db: Session, key: str) -> Row | None:
     raise ValueError(f"bad key: {key!r}")
 
 
-def acknowledge(db: Session, key: str, status: Literal["conflict", "findings"]) -> bool:
-    """Acknowledge one pending incident of ``key`` (a date or ``YYYY-MM``); False when it is not pending."""
+def _snapshot(row: Row) -> dict:
+    """Every column an import attempt, a findings recompute or an ack writes that decides pending (AGENT-643)."""
+    stamp = ack_undo_token.stamp
+    return {
+        "last_sha256": row.last_sha256, "last_status": row.last_status, "last_at": stamp(row.last_at),
+        "findings_sha": row.findings_sha, "findings_since": stamp(row.findings_since),
+        "ack_sha256": row.ack_sha256, "ack_status": row.ack_status, "ack_findings_sha": row.ack_findings_sha,
+        "ack_at": stamp(row.ack_at),
+    }
+
+
+def acknowledge(db: Session, key: str, status: Literal["conflict", "findings"]) -> str | None:
+    """Acknowledge one pending incident of ``key`` (a date or ``YYYY-MM``); None when it is not pending.
+
+    Answers the signed undo token (#426): this ack, the row's snapshot right after it, and the ``ack_at`` it replaced.
+    """
     if status not in ("conflict", "findings"):
         raise ValueError(f"bad status: {status!r}")
     if db.in_transaction():
@@ -429,17 +455,60 @@ def acknowledge(db: Session, key: str, status: Literal["conflict", "findings"]) 
         futures_lock(db)
         row = _row_for_key(db, key)
         if row is None:
-            return False
+            return None
         if status == "conflict":
             if not _conflict_pending(row):
-                return False
+                return None
             row.ack_sha256 = row.last_sha256
             row.ack_status = "conflict"
         else:
             if not _findings_pending(row):
-                return False
+                return None
             row.ack_findings_sha = row.findings_sha
+        ack_at_before = ack_undo_token.stamp(row.ack_at)
         row.ack_at = _now()
+        token = ack_undo_token.mint({
+            "kind": "futures", "key": key, "status": status, "snapshot": _snapshot(row), "ack_at_before": ack_at_before,
+        })
+    return token
+
+
+def undo_ack(db: Session, key: str, status: Literal["conflict", "findings"], token: str) -> bool:
+    """Clear the ack ``token`` names while the row still equals its snapshot; False (nothing written) otherwise.
+
+    Only clears that status's ack and puts ``ack_at`` back: no ack value comes from the request, so at worst an incident
+    becomes pending again, never hidden.
+    """
+    if status not in ("conflict", "findings"):
+        raise ValueError(f"bad status: {status!r}")
+    _parse_key(key)  # a bad key is a 422 before any token check, as for the ack
+    data = ack_undo_token.read(token)
+    if not data or data.get("kind") != "futures" or data.get("key") != key or data.get("status") != status:
+        return False
+    try:
+        ack_at_before = ack_undo_token.unstamp(data.get("ack_at_before"))
+    except (TypeError, ValueError):
+        return False
+    if db.in_transaction():
+        db.rollback()
+    try:
+        with db.begin():
+            futures_lock(db)
+            row = _row_for_key(db, key)
+            if row is None or _snapshot(row) != data.get("snapshot"):
+                raise _UndoRefused
+            if status == "conflict":
+                row.ack_sha256 = None
+                row.ack_status = None
+                pending_again = _conflict_pending(row)
+            else:
+                row.ack_findings_sha = None
+                pending_again = _findings_pending(row)
+            row.ack_at = ack_at_before
+            if not pending_again:  # cannot happen for a snapshot taken right after an ack of a pending incident
+                raise _UndoRefused
+    except _UndoRefused:  # raised inside begin(): rolled back, nothing written
+        return False
     return True
 
 

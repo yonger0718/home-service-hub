@@ -46,7 +46,7 @@ class Portfolio:
         self.validates: list[dict] = []
         self.runs: list[dict] = []
         self.acks: list[tuple[str, dict]] = []
-        self.ack_status = 204
+        self.ack_status = 200  # the portfolio answers {undo_token} since #426
         self.timeouts: dict[str, list[float]] = {}
 
     @staticmethod
@@ -68,7 +68,7 @@ class Portfolio:
             return httpx.Response(204)
         if path.endswith("/ack"):
             self.acks.append((path, dict(request.url.params)))
-            return httpx.Response(self.ack_status)
+            return httpx.Response(self.ack_status, json={"undo_token": "fictional.token"} if self.ack_status == 200 else {})
         if path == f"{ENDPOINT}/validate":
             body = json.loads(request.content)
             self.validates.append(body)

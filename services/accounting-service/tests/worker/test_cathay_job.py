@@ -48,7 +48,8 @@ class Portfolio:
             return httpx.Response(204)
         if path.endswith("/ack"):
             self.acks.append(path)
-            return httpx.Response(self.ack_status, json={"trade_date": path.split("/")[-2], "ack_status": "acked"})
+            return httpx.Response(self.ack_status, json={"trade_date": path.split("/")[-2], "ack_status": "acked",
+                                                          "undo_token": "fictional.token"})
         assert path == "/api/portfolio/imports/cathay-statement"
         payload, params = json.loads(request.content), dict(request.url.params)
         self.posts.append((payload, params))

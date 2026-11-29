@@ -166,7 +166,7 @@ def test_findings_identity_same_count_other_dates(db_session):
     _imp(db_session, monthly("2026-03", b="100", activity=["2026-03-02", "2026-03-03"]))
     _imp(db_session, daily("2026-03-03", balance="100"))
     assert month_row(db_session, MAR).findings == [_gap("2026-03-02")]
-    assert acknowledge(db_session, "2026-03", "findings") is True
+    assert acknowledge(db_session, "2026-03", "findings") is not None  # the undo token
     assert pending(db_session)["items"] == []
     first_since = month_row(db_session, MAR).findings_since
 
@@ -212,11 +212,11 @@ def test_pending_conflict_and_findings_two_items(db_session):
     assert items[1]["since"] == row.findings_since.isoformat()
     assert items[0]["last_at"] == row.last_at.isoformat()
 
-    assert acknowledge(db_session, "2026-03-09", "conflict") is True
+    assert acknowledge(db_session, "2026-03-09", "conflict") is not None  # the undo token
     assert [i["status"] for i in pending(db_session)["items"]] == ["findings"]
-    assert acknowledge(db_session, "2026-03-09", "conflict") is False
+    assert acknowledge(db_session, "2026-03-09", "conflict") is None
 
-    assert acknowledge(db_session, "2026-03-09", "findings") is True
+    assert acknowledge(db_session, "2026-03-09", "findings") is not None  # the undo token
     assert pending(db_session)["items"] == []
     row = day_row(db_session, date(2026, 3, 9))
     assert (row.ack_sha256, row.ack_status) == ("b" * 64, "conflict")
@@ -226,7 +226,7 @@ def test_pending_conflict_and_findings_two_items(db_session):
 def test_new_conflicting_sha_after_ack_is_pending_again(db_session):
     _imp(db_session, daily("2026-03-09", balance="100"))
     _imp(db_session, daily("2026-03-09", balance="1", sha="b"))
-    assert acknowledge(db_session, "2026-03-09", "conflict") is True
+    assert acknowledge(db_session, "2026-03-09", "conflict") is not None  # the undo token
     _imp(db_session, daily("2026-03-09", balance="1", sha="b"))
     assert pending(db_session)["items"] == []
 
@@ -237,7 +237,7 @@ def test_new_conflicting_sha_after_ack_is_pending_again(db_session):
 
 def test_ack_findings_then_identical_recompute_stays_acked(db_session):
     _imp(db_session, monthly("2026-03", b="100", activity=["2026-03-02"]))
-    assert acknowledge(db_session, "2026-03", "findings") is True
+    assert acknowledge(db_session, "2026-03", "findings") is not None  # the undo token
     since = month_row(db_session, MAR).findings_since
 
     _imp(db_session, daily("2026-03-20", balance="7"))  # a day of the month that changes nothing
@@ -252,13 +252,13 @@ def test_ack_findings_then_identical_recompute_stays_acked(db_session):
 
 
 def test_ack_404_when_not_pending(db_session):
-    assert acknowledge(db_session, "2026-03-09", "conflict") is False
-    assert acknowledge(db_session, "2026-03", "findings") is False
+    assert acknowledge(db_session, "2026-03-09", "conflict") is None
+    assert acknowledge(db_session, "2026-03", "findings") is None
     _imp(db_session, daily("2026-03-09", balance="100"))
-    assert acknowledge(db_session, "2026-03-09", "conflict") is False
-    assert acknowledge(db_session, "2026-03-09", "findings") is False
+    assert acknowledge(db_session, "2026-03-09", "conflict") is None
+    assert acknowledge(db_session, "2026-03-09", "findings") is None
     _imp(db_session, monthly("2026-03", a="100"))
-    assert acknowledge(db_session, "2026-03", "conflict") is False
+    assert acknowledge(db_session, "2026-03", "conflict") is None
 
 
 def _raw_day(db, d: date, findings: list[dict]):

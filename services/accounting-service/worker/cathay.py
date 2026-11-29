@@ -162,9 +162,13 @@ def _ack(cfg: WorkerConfig, http: httpx.Client, day: date) -> dict:
     if response.status_code >= 400:
         return {"codes": ["failed", f"portfolio:{response.status_code}"]}
     try:
-        return {"ack": response.json(), "codes": []}
+        body = response.json()
     except ValueError:
         return {"codes": ["failed", "portfolio:body"]}
+    if not isinstance(body, dict):
+        return {"codes": ["failed", "portfolio:body"]}
+    # The answer also carries the SPA's undo token (#426): the printed summary keeps only the date and the status.
+    return {"ack": {k: body.get(k) for k in ("trade_date", "ack_status")}, "codes": []}
 
 
 class _Job:
