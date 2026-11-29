@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import itertools
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 
 from app.models.broker_account import BrokerAccount, BrokerEnum
@@ -173,7 +173,6 @@ def test_a_lone_fee_row_is_not_a_settlement_leg(db_session):
 
 
 def test_trade_date_is_the_stored_instants_date(db_session):
-    from datetime import timedelta
     when = datetime(2026, 3, 3, 0, 30, tzinfo=timezone(timedelta(hours=8)))
     t = _trade(db_session, TransactionType.BUY, 1, 100, D1, when=when)
     db_session.refresh(t)
@@ -187,7 +186,6 @@ def _cash_total(db, d):
 
 
 def test_value_and_flow_move_together_on_the_cash_side(db_session):
-    from datetime import timedelta
     acct = _account(db_session)
     off = _account(db_session, active=False, nickname="Old")
     day = date(2026, 5, 10)
@@ -228,7 +226,7 @@ def test_value_and_flow_move_together_on_the_cash_side(db_session):
     db_session.add(month)
     db_session.commit()
     dc, df = delta(day)
-    assert df == 0
+    assert dc == -20000 and df == 0
 
 
 def test_usd_deposit_converts_on_its_own_date(db_session):
@@ -263,3 +261,24 @@ def test_futures_part_and_unknown_flag(db_session):
     assert out[date(2026, 2, 1)].amount == 0 and out[date(2026, 2, 1)].known
     assert out[date(2026, 3, 31)].amount == 70000 and out[date(2026, 3, 31)].known
     assert out[date(2026, 4, 10)].known is False
+
+
+def test_first_later_rate_is_looked_up_once_per_currency(db_session, monkeypatch):
+    from app.services import net_flow_service
+
+    acct = _account(db_session, currency="USD")
+    _cash(db_session, acct, CashTxnType.DEPOSIT, D1, "100")
+    _cash(db_session, acct, CashTxnType.DEPOSIT, D2, "200")
+    _rate(db_session, D3, "30")
+    seen = []
+    real = db_session.execute
+
+    def spy(stmt, *a, **k):
+        text = str(stmt)
+        if "FROM fx_rate " in text and "<=" not in text:
+            seen.append(text)
+        return real(stmt, *a, **k)
+
+    monkeypatch.setattr(db_session, "execute", spy)
+    assert _amounts(db_session, [D2, D3]) == [D(0), D(9000)]
+    assert len(seen) == 1

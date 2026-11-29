@@ -1,7 +1,17 @@
-from datetime import date
+import itertools
+from datetime import date, datetime, timezone
 from decimal import Decimal
 
+from app.models.broker_account import BrokerAccount, BrokerEnum
+from app.models.cash_transaction import CashTransaction, CashTxnSource, CashTxnType
 from app.models.portfolio_snapshot import PortfolioSnapshot
+from app.models.sinopac_futures_statement import (
+    DAY_AMOUNTS,
+    MONTH_AMOUNTS,
+    FuturesStatementDay,
+    FuturesStatementMonth,
+)
+from app.services import net_flow_service, portfolio_snapshot_service
 
 
 def test_history_endpoint_items_include_cash_and_total_assets(client, db_session) -> None:
@@ -46,17 +56,6 @@ def test_price_history_endpoint_rejects_unknown_market(client) -> None:
 
 
 # ---- D3 Task 2: cumulative net flow on history points (fictional round amounts) ----
-from datetime import datetime, timezone
-
-from app.models.broker_account import BrokerAccount, BrokerEnum
-from app.models.cash_transaction import CashTransaction, CashTxnSource, CashTxnType
-from app.models.sinopac_futures_statement import (
-    DAY_AMOUNTS,
-    MONTH_AMOUNTS,
-    FuturesStatementDay,
-    FuturesStatementMonth,
-)
-from app.services import portfolio_snapshot_service
 
 OLD_KEYS = {
     "date", "total_market_value", "total_cash_twd", "futures_equity_twd", "total_assets_twd", "total_cost",
@@ -76,7 +75,10 @@ def _snap(db, d):
     return row
 
 
-def _deposit(db, d, amount, n=[0]):
+_deposit_seq = itertools.count(1)
+
+
+def _deposit(db, d, amount):
     acct = db.query(BrokerAccount).first()
     if acct is None:
         acct = BrokerAccount(
@@ -85,10 +87,9 @@ def _deposit(db, d, amount, n=[0]):
         )
         db.add(acct)
         db.commit()
-    n[0] += 1
     db.add(CashTransaction(
         account_id=acct.id, txn_date=d, type=CashTxnType.DEPOSIT, amount=Decimal(amount), currency="TWD",
-        source=CashTxnSource.MANUAL, import_fingerprint=f"hist{n[0]}",
+        source=CashTxnSource.MANUAL, import_fingerprint=f"hist{next(_deposit_seq)}",
     ))
     db.commit()
 
@@ -177,3 +178,47 @@ def test_snapshot_trigger_response_has_the_flow_fields(client, db_session, monke
     body = r.json()
     assert body["net_flow_twd"] == "10000.0000" and body["net_flow_known"] is True
     assert set(body) == OLD_KEYS | {"net_flow_twd", "net_flow_known"}
+
+
+def _boom(*_a, **_k):
+    raise RuntimeError("flow lookup exploded")
+
+
+def test_history_still_answers_when_the_flow_computation_fails(client, db_session, monkeypatch) -> None:
+    for d in (date(2026, 3, 2), date(2026, 3, 3)):
+        _snap(db_session, d)
+    expected = [p["date"] for p in _get(client)]
+    monkeypatch.setattr(net_flow_service, "flows_at", _boom)
+    body = _get(client)
+    assert [p["date"] for p in body] == expected
+    for p in body:
+        assert set(p) == OLD_KEYS
+
+
+def test_snapshot_trigger_still_answers_when_the_flow_computation_fails(client, db_session, monkeypatch) -> None:
+    monkeypatch.setattr(portfolio_snapshot_service, "write_today_snapshot", lambda db: _snap(db, date(2026, 3, 3)))
+    monkeypatch.setattr(net_flow_service, "flows_at", _boom)
+    r = client.post("/api/portfolio/history/snapshot")
+    assert r.status_code == 200
+    assert set(r.json()) == OLD_KEYS
+
+
+def test_flows_are_computed_once_per_request_and_not_for_an_empty_range(client, db_session, monkeypatch) -> None:
+    for d in (date(2026, 3, 2), date(2026, 3, 3), date(2026, 3, 10)):
+        _snap(db_session, d)
+    calls = []
+    real = net_flow_service.flows_at
+
+    def counting(db, dates):
+        calls.append(list(dates))
+        return real(db, dates)
+
+    monkeypatch.setattr(net_flow_service, "flows_at", counting)
+    _get(client)
+    assert len(calls) == 1
+    calls.clear()
+    _get(client, interval="week")
+    assert len(calls) == 1
+    calls.clear()
+    assert _get(client, **{"from": "2027-01-01", "to": "2027-01-31"}) == []
+    assert calls == []

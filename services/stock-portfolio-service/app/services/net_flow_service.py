@@ -69,14 +69,20 @@ def flows_at(db: Session, dates: Sequence[date]) -> dict[date, NetFlow]:
             )
         return memo[key]
 
-    def first_rate_after(d: date, currency: str) -> tuple[date, Decimal] | None:
-        row = db.execute(
-            select(FxRate.date, FxRate.rate)
-            .where(FxRate.base_currency == currency, FxRate.quote_currency == "TWD", FxRate.date > d)
-            .order_by(FxRate.date)
-            .limit(1)
-        ).first()
-        return None if row is None else (row[0], Decimal(row[1]))
+    first_later: dict[str, tuple[date, Decimal] | None] = {}
+
+    def first_rate_after(currency: str) -> tuple[date, Decimal] | None:
+        # A date with no cash rate on or before it has no direct row before it, so the first later row is
+        # simply the currency's first direct row: one lookup per currency.
+        if currency not in first_later:
+            row = db.execute(
+                select(FxRate.date, FxRate.rate)
+                .where(FxRate.base_currency == currency, FxRate.quote_currency == "TWD")
+                .order_by(FxRate.date)
+                .limit(1)
+            ).first()
+            first_later[currency] = None if row is None else (row[0], Decimal(row[1]))
+        return first_later[currency]
 
     events: list[tuple[date, Decimal]] = []
 
@@ -97,7 +103,7 @@ def flows_at(db: Session, dates: Sequence[date]) -> dict[date, NetFlow]:
         if r is not None:
             events.append((d, amount * r))
             continue
-        later = first_rate_after(d, currency)
+        later = first_rate_after(currency)
         if later is not None:
             events.append((later[0], amount * later[1]))
 
@@ -113,7 +119,7 @@ def flows_at(db: Session, dates: Sequence[date]) -> dict[date, NetFlow]:
     )
     trades = db.scalars(select(Transaction).where(Transaction.position_side == PositionSide.LONG, ~has_leg)).all()
     for t in trades:
-        d = t.trade_date.date() if hasattr(t.trade_date, "date") else t.trade_date
+        d = t.trade_date.date()
         gross = Decimal(t.quantity) * Decimal(t.price)
         fee, tax = Decimal(t.fee or 0), Decimal(t.tax or 0)
         amount = gross + fee + tax if t.type == TransactionType.BUY else -(gross - fee - tax)
