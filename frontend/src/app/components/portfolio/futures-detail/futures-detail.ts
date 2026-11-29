@@ -11,6 +11,7 @@ import { PageHeaderComponent } from '../../shell/page-header/page-header';
 import { BannerComponent } from '../../ui/banner/banner';
 import { BentoComponent } from '../../ui/bento/bento';
 import { Amount, displayedSign, formatMoney } from '../../ui/format';
+import { FuturesCumulativeCardComponent } from './cumulative/cumulative-card';
 
 const MONTH_KEY = /^\d{4}-(0[1-9]|1[0-2])$/;
 
@@ -75,7 +76,7 @@ interface SummaryTile {
  */
 @Component({
   selector: 'app-portfolio-futures-detail',
-  imports: [PageHeaderComponent, BentoComponent, BannerComponent, RouterLink],
+  imports: [PageHeaderComponent, BentoComponent, BannerComponent, RouterLink, FuturesCumulativeCardComponent],
   templateUrl: './futures-detail.html',
   styleUrl: './futures-detail.scss',
   changeDetection: ChangeDetectionStrategy.OnPush,

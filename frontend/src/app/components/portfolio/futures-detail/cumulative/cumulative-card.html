@@ -1,0 +1,64 @@
+<!-- D1: head row (title + subtitle | latest value + 到 MM/DD), chart, 缺月 line, range buttons last (owner's draft).
+     The head is drawn here, not through app-bento's title slot, so the value can sit at the title's right. -->
+@if (state() === 'error') {
+  <app-bento class="fc-card">
+    <div class="fc-head" data-testid="fc-head">
+      <div class="fc-head-main" data-testid="fc-head-main">
+        <h2 class="hh-card-title fc-title" data-testid="fc-title">累計損益</h2>
+      </div>
+    </div>
+    <app-banner
+      class="fc-banner"
+      data-testid="fc-error"
+      tone="error"
+      heading="累計損益載入失敗"
+      actionLabel="重試"
+      [actionDisabled]="retrying()"
+      (action)="retry()"
+    />
+  </app-bento>
+} @else if (state() === 'ready' && data()?.start; as start) {
+  @let d = data()!;
+  @let h = headline();
+  <app-bento class="fc-card">
+    <div class="fc-head" data-testid="fc-head">
+      <div class="fc-head-main" data-testid="fc-head-main">
+        <h2 class="hh-card-title fc-title" data-testid="fc-title">累計損益</h2>
+        <span class="fc-subtitle" data-testid="fc-subtitle">權益扣掉出入金 · {{ ym(start) }} 起</span>
+      </div>
+      <div class="fc-head-side" data-testid="fc-head-side">
+        @if (h) {
+          <b class="fc-value" data-testid="fc-value" [class.up]="h.sign > 0" [class.down]="h.sign < 0">{{ h.text }}</b>
+          <span class="fc-asof" data-testid="fc-asof">到 {{ h.asOf }}</span>
+        } @else {
+          <b class="fc-value" data-testid="fc-value">—</b>
+        }
+      </div>
+    </div>
+
+    @if (shown().length >= 2) {
+      <!-- Chart.js loads only when the card scrolls into view (or the browser is idle), as the 淨值走勢 chart does. -->
+      @defer (on viewport; prefetch on idle) {
+        <app-futures-cumulative-chart [points]="shown()" />
+      } @placeholder {
+        <div class="fc-chart-placeholder" data-testid="fc-chart-placeholder" aria-hidden="true"></div>
+      }
+    } @else {
+      <p class="fc-few" data-testid="fc-few">點數不足，還畫不出走勢</p>
+    }
+
+    @if (d.ends_early; as gap) {
+      <p class="fc-gap" data-testid="fc-gap">{{ ym(gap) }} 缺月對帳單，之後的累計損益無法計算</p>
+    }
+
+    <app-seg-toggle
+      class="fc-range"
+      data-testid="fc-range"
+      ariaLabel="累計損益區間"
+      [block]="true"
+      [options]="rangeOptions"
+      [value]="range()"
+      (change)="pickRange($event)"
+    />
+  </app-bento>
+}

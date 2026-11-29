@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
+import { Component } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { ActivatedRoute, Router, convertToParamMap, provideRouter } from '@angular/router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -14,7 +15,12 @@ import {
   FuturesPositions,
 } from '../../../models/portfolio.model';
 import { LayoutModeService } from '../../../services/layout-mode.service';
+import { FuturesCumulativeCardComponent } from './cumulative/cumulative-card';
 import { PortfolioFuturesDetailComponent } from './futures-detail';
+
+/** Stands in for the 累計損益 card, which loads its own series (its spec covers it). */
+@Component({ selector: 'app-futures-cumulative-card', template: '' })
+class CumulativeCardStubComponent {}
 
 function summary(over: Partial<FuturesDetailSummary> = {}): FuturesDetailSummary {
   return {
@@ -74,6 +80,9 @@ function setup(query: Record<string, string> = {}, phone = false) {
       provideRouter([]),
       { provide: ActivatedRoute, useValue: { snapshot: { queryParamMap: convertToParamMap(query) } } },
     ],
+  }).overrideComponent(PortfolioFuturesDetailComponent, {
+    remove: { imports: [FuturesCumulativeCardComponent] },
+    add: { imports: [CumulativeCardStubComponent] },
   });
   const router = TestBed.inject(Router);
   vi.spyOn(router, 'navigate').mockImplementation(navigate);
@@ -785,6 +794,38 @@ describe('PortfolioFuturesDetailComponent', () => {
       const { el } = loaded(detail());
       expect(older(el).disabled).toBe(true);
       expect(newer(el).disabled).toBe(true);
+    });
+  });
+
+  describe('累計損益 card (D1)', () => {
+    const card = (el: HTMLElement) => el.querySelector('app-futures-cumulative-card');
+
+    it('renders above the month stepper once the months load', () => {
+      const s = setup();
+      expect(card(s.el)).toBeNull();
+      s.months(['2026-03']);
+      const picker = s.el.querySelector('[data-testid="month-picker"]')!;
+      expect(card(s.el)).not.toBeNull();
+      expect(card(s.el)!.compareDocumentPosition(picker) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(card(s.el)!.nextElementSibling).toBe(picker);
+      s.detailReq('2026-03').flush(detail());
+      s.fixture.detectChanges();
+      expect(card(s.el)).not.toBeNull();
+    });
+
+    it('is not rendered in the 尚無期貨對帳單 state', () => {
+      const s = setup();
+      s.months([]);
+      expect(s.el.querySelector('[data-testid="fd-empty"]')).not.toBeNull();
+      expect(card(s.el)).toBeNull();
+    });
+
+    it('is not rendered when the months request fails', () => {
+      const s = setup();
+      s.http.expectOne('/api/portfolio/futures/months').flush('boom', { status: 500, statusText: 'Server Error' });
+      s.fixture.detectChanges();
+      expect(s.el.querySelector('[data-testid="fd-error"]')).not.toBeNull();
+      expect(card(s.el)).toBeNull();
     });
   });
 
