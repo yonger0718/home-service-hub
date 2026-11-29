@@ -1,4 +1,5 @@
-import { ChangeDetectionStrategy, Component, OnInit, computed, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, OnInit, computed, inject, signal } from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 
 import { FuturesCumulative, FuturesCumulativePoint } from '../../../../models/portfolio.model';
 import { PortfolioService } from '../../../../services/portfolio.service';
@@ -15,8 +16,9 @@ const RANGES: readonly CumulativeRange[] = ['3M', '1Y', 'ALL'];
 
 /**
  * The 累計損益 card on 期貨明細 (spec D1): loads the series itself, shows the latest point at the top right (it does
- * not follow the range), the chart for the chosen range, the 缺月 line, and the 3M / 1Y / 全部 buttons last. Renders
- * nothing while loading and when there are no statements (`start` null: the page has its own empty state); a load
+ * not follow the range), the chart for the chosen range, the 缺月 line, and the 3M / 1Y / 全部 buttons last. While
+ * loading it is an empty shell of the same height (aria-busy), so the stepper below does not move when the data
+ * arrives. Renders nothing when there are no statements (`start` null: the page has its own empty state); a load
  * failure is a banner with 重試 inside the card, the rest of the page is unaffected.
  */
 @Component({
@@ -28,6 +30,7 @@ const RANGES: readonly CumulativeRange[] = ['3M', '1Y', 'ALL'];
 })
 export class FuturesCumulativeCardComponent implements OnInit {
   private readonly portfolio = inject(PortfolioService);
+  private readonly destroyRef = inject(DestroyRef);
 
   readonly state = signal<LoadState>('loading');
   readonly data = signal<FuturesCumulative | null>(null);
@@ -76,16 +79,19 @@ export class FuturesCumulativeCardComponent implements OnInit {
   }
 
   private load(): void {
-    this.portfolio.getFuturesCumulative().subscribe({
-      next: data => {
-        this.data.set(data);
-        this.state.set('ready');
-        this.retrying.set(false);
-      },
-      error: () => {
-        this.state.set('error');
-        this.retrying.set(false);
-      },
-    });
+    this.portfolio
+      .getFuturesCumulative()
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: data => {
+          this.data.set(data);
+          this.state.set('ready');
+          this.retrying.set(false);
+        },
+        error: () => {
+          this.state.set('error');
+          this.retrying.set(false);
+        },
+      });
   }
 }

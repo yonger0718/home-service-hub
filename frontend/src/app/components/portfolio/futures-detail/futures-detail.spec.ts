@@ -813,6 +813,22 @@ describe('PortfolioFuturesDetailComponent', () => {
       expect(card(s.el)).not.toBeNull();
     });
 
+    it('stepping to another month keeps the same card instance (one series request per visit)', () => {
+      const s = setup();
+      s.months(['2026-03', '2026-02']);
+      s.detailReq('2026-03').flush(detail());
+      s.fixture.detectChanges();
+      const first = card(s.el);
+      expect(first).not.toBeNull();
+      s.el.querySelector<HTMLButtonElement>('[data-testid="month-older"]')!.click();
+      s.fixture.detectChanges();
+      expect(card(s.el)).toBe(first);
+      s.detailReq('2026-02').flush(detail({ month: '2026-02' }));
+      s.fixture.detectChanges();
+      expect(s.el.querySelector('[data-testid="month-label"]')!.textContent).toContain('2 月');
+      expect(card(s.el)).toBe(first);
+    });
+
     it('is not rendered in the 尚無期貨對帳單 state', () => {
       const s = setup();
       s.months([]);

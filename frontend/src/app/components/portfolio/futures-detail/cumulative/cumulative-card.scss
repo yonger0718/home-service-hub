@@ -92,6 +92,17 @@
   display: block;
 }
 
+/* Loading: holds the range row's height (app-seg-toggle = 44px buttons + 3px padding + 1px border, top and bottom),
+   drawn as the empty toggle frame. */
+.fc-range-shell {
+  background: var(--app-surface-soft);
+  border: 1px solid var(--app-border);
+  border-radius: 10px;
+  box-sizing: border-box;
+  height: 52px;
+  margin-top: var(--space-3);
+}
+
 /* Last row, full width, three equal columns; 44px buttons without touching app-seg-toggle (spec call 8). */
 .fc-range {
   margin-top: var(--space-3);

@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { Component, input } from '@angular/core';
 import { ComponentFixture, DeferBlockBehavior, DeferBlockState, TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
-import { of, throwError } from 'rxjs';
+import { Observable, Subject, isObservable, of, throwError } from 'rxjs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { FuturesCumulative, FuturesCumulativePoint } from '../../../../models/portfolio.model';
@@ -38,10 +38,12 @@ function single(point: FuturesCumulativePoint): FuturesCumulative {
   return series({ points: [point], latest: point });
 }
 
-async function render(...results: (FuturesCumulative | Error)[]) {
+async function render(...results: (FuturesCumulative | Error | Observable<FuturesCumulative>)[]) {
   const getFuturesCumulative = vi.fn();
   for (const result of results) {
-    getFuturesCumulative.mockReturnValueOnce(result instanceof Error ? throwError(() => result) : of(result));
+    getFuturesCumulative.mockReturnValueOnce(
+      isObservable(result) ? result : result instanceof Error ? throwError(() => result) : of(result),
+    );
   }
   TestBed.configureTestingModule({
     providers: [{ provide: PortfolioService, useValue: { getFuturesCumulative } }],
@@ -289,6 +291,102 @@ describe('FuturesCumulativeCardComponent', () => {
       const { el } = await render({ start: null, points: [], latest: null, ends_early: null });
       expect(el.querySelector('app-bento')).toBeNull();
       expect(el.textContent!.trim()).toBe('');
+    });
+  });
+
+  describe('loading', () => {
+    it('renders the card shell (title, chart placeholder, range-row block) with aria-busy and no data text', async () => {
+      const response = new Subject<FuturesCumulative>();
+      const { el, q, text } = await render(response);
+      const shell = q('fc-loading')!;
+      expect(shell).not.toBeNull();
+      expect(shell.tagName).toBe('APP-BENTO');
+      expect(shell.getAttribute('aria-busy')).toBe('true');
+      expect(q('fc-title')!.textContent!.trim()).toBe('累計損益');
+      expect(shell.querySelector('[data-testid="fc-chart-placeholder"]')).not.toBeNull();
+      expect(q('fc-range-shell')).not.toBeNull();
+      expect(shell.querySelector('section')!.lastElementChild).toBe(q('fc-range-shell'));
+      // The subtitle and value lines keep their height but say nothing.
+      expect(shell.querySelector('.fc-subtitle')).not.toBeNull();
+      expect(shell.querySelector('.fc-value')).not.toBeNull();
+      expect(q('fc-value')).toBeNull();
+      expect(q('fc-asof')).toBeNull();
+      expect(q('fc-subtitle')).toBeNull();
+      expect(q('fc-range')).toBeNull();
+      expect(text().trim()).toBe('累計損益');
+      expect(text()).not.toContain('—');
+      expect(text()).not.toContain('到');
+      expect(el.querySelector('app-banner')).toBeNull();
+    });
+
+    it('the shell is replaced by the real elements when the data arrives', async () => {
+      const response = new Subject<FuturesCumulative>();
+      const s = await render(response);
+      expect(s.q('fc-loading')).not.toBeNull();
+      response.next(series());
+      response.complete();
+      s.fixture.detectChanges();
+      await completeDeferred(s.fixture);
+      expect(s.q('fc-loading')).toBeNull();
+      expect(s.el.querySelector('[aria-busy]')).toBeNull();
+      expect(s.q('fc-range-shell')).toBeNull();
+      expect(s.q('fc-subtitle')!.textContent!.trim()).toBe('權益扣掉出入金 · 2024/08 起');
+      expect(s.q('fc-value')!.textContent!.trim()).toBe('+$2,000');
+      expect(s.q('fc-asof')!.textContent!.trim()).toBe('到 11/25');
+      expect(s.q('fc-range')).not.toBeNull();
+      expect(s.chart()!.points()).toEqual(POINTS);
+      expect(s.el.querySelectorAll('app-bento').length).toBe(1);
+    });
+
+    it('start null after loading still renders nothing', async () => {
+      const response = new Subject<FuturesCumulative>();
+      const s = await render(response);
+      response.next({ start: null, points: [], latest: null, ends_early: null });
+      s.fixture.detectChanges();
+      expect(s.el.querySelector('app-bento')).toBeNull();
+      expect(s.el.textContent!.trim()).toBe('');
+    });
+
+    it('the stylesheet sizes the shell like the real card: placeholder 150px / 220px, range block 44px + toggle frame', () => {
+      const css = readFileSync(join(process.cwd(), 'src/app/components/portfolio/futures-detail/cumulative/cumulative-card.scss'), 'utf8');
+      const rule = (selector: string) => {
+        const start = css.indexOf(`\n${selector} {`);
+        expect(start).toBeGreaterThan(-1);
+        return css.slice(start, css.indexOf('\n}', start + 1)).replace(/\s+/g, ' ');
+      };
+      expect(rule('.fc-chart-placeholder')).toMatch(/^ ?\S+ \{ height: 150px; @media \(min-width: 760px\) \{ height: 220px; \}/);
+      // seg-toggle: 44px buttons + 3px padding and 1px border on each side; same top margin as .fc-range.
+      expect(rule('.fc-range-shell')).toContain('height: 52px;');
+      expect(rule('.fc-range-shell')).toContain('margin-top: var(--space-3);');
+      expect(rule('.fc-range')).toContain('margin-top: var(--space-3);');
+    });
+  });
+
+  describe('teardown', () => {
+    it('destroying the card before the response arrives does not throw and sets nothing afterwards', async () => {
+      const response = new Subject<FuturesCumulative>();
+      const { fixture } = await render(response);
+      const card = fixture.componentInstance;
+      expect(response.observed).toBe(true);
+      fixture.destroy();
+      expect(response.observed).toBe(false);
+      expect(() => response.next(series())).not.toThrow();
+      expect(card.state()).toBe('loading');
+      expect(card.data()).toBeNull();
+    });
+
+    it('a 重試 in flight is dropped on destroy too', async () => {
+      const retryResponse = new Subject<FuturesCumulative>();
+      const s = await render(new Error('boom'), retryResponse);
+      s.el.querySelector<HTMLButtonElement>('.banner-action')!.click();
+      s.fixture.detectChanges();
+      expect(retryResponse.observed).toBe(true);
+      const card = s.fixture.componentInstance;
+      s.fixture.destroy();
+      expect(retryResponse.observed).toBe(false);
+      expect(() => retryResponse.next(series())).not.toThrow();
+      expect(card.state()).toBe('error');
+      expect(card.data()).toBeNull();
     });
   });
 

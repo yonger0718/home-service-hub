@@ -1,6 +1,23 @@
 <!-- D1: head row (title + subtitle | latest value + 到 MM/DD), chart, 缺月 line, range buttons last (owner's draft).
      The head is drawn here, not through app-bento's title slot, so the value can sit at the title's right. -->
-@if (state() === 'error') {
+@if (state() === 'loading') {
+  <!-- Same height as the loaded card (head lines, chart box, range row), so nothing below moves when it arrives.
+     The empty lines hold a non-breaking space only: no 「—」 or other text that reads as data. -->
+  <app-bento class="fc-card" data-testid="fc-loading" aria-busy="true">
+    <div class="fc-head" data-testid="fc-head">
+      <div class="fc-head-main" data-testid="fc-head-main">
+        <h2 class="hh-card-title fc-title" data-testid="fc-title">累計損益</h2>
+        <span class="fc-subtitle" aria-hidden="true">&nbsp;</span>
+      </div>
+      <div class="fc-head-side" aria-hidden="true">
+        <b class="fc-value">&nbsp;</b>
+        <span class="fc-asof">&nbsp;</span>
+      </div>
+    </div>
+    <div class="fc-chart-placeholder" data-testid="fc-chart-placeholder" aria-hidden="true"></div>
+    <div class="fc-range-shell" data-testid="fc-range-shell" aria-hidden="true"></div>
+  </app-bento>
+} @else if (state() === 'error') {
   <app-bento class="fc-card">
     <div class="fc-head" data-testid="fc-head">
       <div class="fc-head-main" data-testid="fc-head-main">
