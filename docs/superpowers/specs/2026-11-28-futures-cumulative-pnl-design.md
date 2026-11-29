@@ -22,13 +22,15 @@ this month; 權益總值 alone mixes gains with money moved in.
   - Line = 權益 − 累計淨入金 at each point; a dashed $0 line.
   - Top right: the latest point's value (gain/loss colour, as the futures card: red = up, green = down) and
     「到 MM/DD」 (that point's date) under it, **always shown**.
+  - Dates on the chart (first and last X label, tooltip, screen-reader text) read `YYYY/MM/DD`; the tooltip and
+    the live region read 「YYYY/MM/DD · 累計損益 +$2,000」. *(Builder's call.)*
   - Subtitle 「權益扣掉出入金 · YYYY/MM 起」, start = the month of the earliest statement.
   - The line uses the normal text colour (not gain/loss colour) with a faint area below it.
   - Range buttons 3M / 1Y / 全部, default 全部, each 44px high.
   - Points only on statement dates. The X axis is a true time axis (distance = days, not equal spacing); points are
     joined by straight lines, never forward-filled. X axis labels: only the first and last date.
 - **D2 — dashboard futures card** (`dashboard/futures-card/`): a new row 「累計損益（扣掉出入金）」 directly under
-  「其中期貨已平倉」 (the row PR #467 introduces; PR D is built on top of it). Value = D1's last point. 「—」 when it cannot be computed. When that point's date
+  「其中期貨已平倉」 (the row PR #467 introduces; PR D is built on top of it). Value = D1's last point. It takes the gain/loss colour like the rows above it *(builder's call)*. 「—」 when it cannot be computed. When that point's date
   differs from the equity's `source_date`, add small muted text 「到 MM/DD」 after the label; same date → nothing.
   The row does not exist before D1 ships (same PR).
 - The API returns each point's date.
@@ -115,7 +117,8 @@ a missing daily with activity almost always does. The rare miss — a missing da
 6. **Empty states.** No statements: the page already shows its own empty state, so the card is not rendered; the
    dashboard card is the compact 「尚無期貨對帳單」 line. One point: the value and 「到 MM/DD」 show, the chart area
    says 「點數不足，還畫不出走勢」. A range with fewer than 2 points: same text, range buttons stay. `latest` null
-   (sources exist but none is connectable): card row 「—」; page card shows 「—」 and the 「缺月對帳單」 line. Load
+   with statements present cannot happen (the first source is always a point, call 2); the SPA still renders 「—」
+   without 「到 MM/DD」 if it ever receives one. Load
    failure: the card alone shows 「累計損益載入失敗」 with 重試; the rest of the page loads as today.
 7. **Chart approach: reuse the 淨值走勢 approach** (`dashboard.ts` / `dashboard.html`, `networth-chart`): PrimeNG
    `p-chart` on Chart.js 4.5 (already a dependency; no new library). The existing chart **has keyboard support**
