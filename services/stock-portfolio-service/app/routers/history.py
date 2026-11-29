@@ -22,6 +22,7 @@ from ..services import (
     networth_backfill_service,
     portfolio_snapshot_service,
 )
+from ..services.net_flow_service import NetFlow, flows_at
 
 router = APIRouter(prefix="/api/portfolio/price-history", tags=["Portfolio History"])
 snapshot_router = APIRouter(prefix="/api/portfolio/history", tags=["Portfolio Snapshot"])
@@ -65,7 +66,7 @@ def backfill_price_history(
     return market_data_service.backfill_date(db, date, market=market)
 
 
-def _serialize_snapshot(row) -> dict:
+def _serialize_snapshot(row, flow: NetFlow) -> dict:
     return {
         "date": row.date.isoformat(),
         "total_market_value": str(row.total_market_value),
@@ -77,6 +78,8 @@ def _serialize_snapshot(row) -> dict:
         "total_dividends": str(row.total_dividends),
         "total_realized_pnl": str(row.total_realized_pnl),
         "portfolio_xirr": str(row.portfolio_xirr) if row.portfolio_xirr is not None else None,
+        "net_flow_twd": f"{flow.amount:.4f}",
+        "net_flow_known": flow.known,
     }
 
 
@@ -90,13 +93,14 @@ def get_networth_history(
     rows = portfolio_snapshot_service.list_snapshots(
         db, from_date=from_date, to_date=to_date, interval=interval
     )
-    return [_serialize_snapshot(row) for row in rows]
+    flows = flows_at(db, [r.date for r in rows]) if rows else {}
+    return [_serialize_snapshot(row, flows[row.date]) for row in rows]
 
 
 @snapshot_router.post("/snapshot")
 def trigger_snapshot(db: Session = Depends(get_db)) -> dict:
     row = portfolio_snapshot_service.write_today_snapshot(db)
-    return _serialize_snapshot(row)
+    return _serialize_snapshot(row, flows_at(db, [row.date])[row.date])
 
 
 class NetworthBackfillRequest(BaseModel):

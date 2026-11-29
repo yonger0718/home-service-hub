@@ -43,3 +43,137 @@ def test_price_history_endpoint_rejects_unknown_market(client) -> None:
     )
 
     assert response.status_code == 422
+
+
+# ---- D3 Task 2: cumulative net flow on history points (fictional round amounts) ----
+from datetime import datetime, timezone
+
+from app.models.broker_account import BrokerAccount, BrokerEnum
+from app.models.cash_transaction import CashTransaction, CashTxnSource, CashTxnType
+from app.models.sinopac_futures_statement import (
+    DAY_AMOUNTS,
+    MONTH_AMOUNTS,
+    FuturesStatementDay,
+    FuturesStatementMonth,
+)
+from app.services import portfolio_snapshot_service
+
+OLD_KEYS = {
+    "date", "total_market_value", "total_cash_twd", "futures_equity_twd", "total_assets_twd", "total_cost",
+    "total_unrealized_pnl", "total_dividends", "total_realized_pnl", "portfolio_xirr",
+}
+NOW = datetime(2026, 6, 1, tzinfo=timezone.utc)
+
+
+def _snap(db, d):
+    row = PortfolioSnapshot(
+        date=d, total_market_value=Decimal("1000"), total_cost=Decimal("900"), total_unrealized_pnl=Decimal("100"),
+        total_dividends=Decimal("0"), total_realized_pnl=Decimal("0"), total_cash_twd=Decimal("0"),
+        portfolio_xirr=None,
+    )
+    db.add(row)
+    db.commit()
+    return row
+
+
+def _deposit(db, d, amount, n=[0]):
+    acct = db.query(BrokerAccount).first()
+    if acct is None:
+        acct = BrokerAccount(
+            broker=BrokerEnum.CATHAY, nickname="Main", currency="TWD", opening_balance=Decimal(0),
+            opening_date=date(2026, 1, 1), is_active=True,
+        )
+        db.add(acct)
+        db.commit()
+    n[0] += 1
+    db.add(CashTransaction(
+        account_id=acct.id, txn_date=d, type=CashTxnType.DEPOSIT, amount=Decimal(amount), currency="TWD",
+        source=CashTxnSource.MANUAL, import_fingerprint=f"hist{n[0]}",
+    ))
+    db.commit()
+
+
+def _month(db, month_end, a, b):
+    m = FuturesStatementMonth(
+        month=month_end.replace(day=1), month_end=month_end, accepted_sha256="b" * 64, accepted_at=NOW,
+        open_positions=0, **{c: Decimal(0) for c in MONTH_AMOUNTS},
+    )
+    m.a, m.b, m.m, m.total_equity = Decimal(a), Decimal(b), Decimal(a) + Decimal(b), Decimal(a) + Decimal(b)
+    db.add(m)
+    db.commit()
+
+
+def _daily(db, d, prev, bal):
+    row = FuturesStatementDay(
+        statement_date=d, accepted_sha256="a" * 64, accepted_at=NOW, open_positions=0,
+        **{k: Decimal(0) for k in DAY_AMOUNTS},
+    )
+    row.prev_balance, row.balance, row.deposits_net, row.total_equity = Decimal(prev), Decimal(bal), Decimal(0), Decimal(bal)
+    db.add(row)
+    db.commit()
+
+
+def _get(client, **params):
+    r = client.get("/api/portfolio/history", params=params)
+    assert r.status_code == 200
+    return r.json()
+
+
+def test_history_points_carry_cumulative_net_flow(client, db_session) -> None:
+    for d in (date(2026, 3, 2), date(2026, 3, 3), date(2026, 3, 4)):
+        _snap(db_session, d)
+    _deposit(db_session, date(2026, 3, 3), "10000")
+    body = _get(client)
+    assert [p["net_flow_twd"] for p in body] == ["0.0000", "10000.0000", "10000.0000"]
+    assert all(p["net_flow_known"] is True for p in body)
+    assert set(body[0]) == OLD_KEYS | {"net_flow_twd", "net_flow_known"}
+
+
+def test_downsampling_keeps_the_kept_rows_own_cumulative_flow(client, db_session) -> None:
+    days = [date(2026, 3, 30), date(2026, 3, 31), date(2026, 4, 1), date(2026, 4, 2), date(2026, 4, 7), date(2026, 4, 8)]
+    for d in days:
+        _snap(db_session, d)
+    _deposit(db_session, date(2026, 3, 31), "1000")
+    _deposit(db_session, date(2026, 4, 2), "2000")
+    _deposit(db_session, date(2026, 4, 7), "4000")
+    daily = {p["date"]: p["net_flow_twd"] for p in _get(client, interval="day")}
+    assert daily["2026-04-08"] == "7000.0000"
+    for interval in ("week", "month"):
+        pts = _get(client, interval=interval)
+        assert 1 < len(pts) < len(days)
+        for p in pts:
+            assert p["net_flow_twd"] == daily[p["date"]]
+
+
+def test_unlinked_futures_source_marks_the_point_unknown(client, db_session) -> None:
+    for d in (date(2026, 3, 31), date(2026, 4, 10), date(2026, 4, 11), date(2026, 4, 12), date(2026, 4, 30)):
+        _snap(db_session, d)
+    _month(db_session, date(2026, 3, 31), 50000, 20000)
+    _daily(db_session, date(2026, 4, 10), 1, 2)  # prev_balance does not chain from the month's m
+    _month(db_session, date(2026, 4, 30), 70000, 0)  # the month-end row chains from March's m again
+    body = {p["date"]: p for p in _get(client)}
+    assert body["2026-03-31"]["net_flow_known"] is True
+    assert body["2026-03-31"]["net_flow_twd"] == "70000.0000"
+    for d in ("2026-04-10", "2026-04-11", "2026-04-12"):
+        assert body[d]["net_flow_known"] is False
+    assert body["2026-04-30"]["net_flow_known"] is True
+
+
+def test_range_starting_before_the_first_futures_statement(client, db_session) -> None:
+    _snap(db_session, date(2026, 2, 1))
+    _snap(db_session, date(2026, 3, 31))
+    _deposit(db_session, date(2026, 1, 15), "5000")
+    _month(db_session, date(2026, 3, 31), 50000, 20000)
+    first, later = _get(client)
+    assert first["net_flow_known"] is True and first["net_flow_twd"] == "5000.0000"
+    assert later["net_flow_known"] is True and later["net_flow_twd"] == "75000.0000"
+
+
+def test_snapshot_trigger_response_has_the_flow_fields(client, db_session, monkeypatch) -> None:
+    _deposit(db_session, date(2026, 3, 2), "10000")
+    monkeypatch.setattr(portfolio_snapshot_service, "write_today_snapshot", lambda db: _snap(db, date(2026, 3, 3)))
+    r = client.post("/api/portfolio/history/snapshot")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["net_flow_twd"] == "10000.0000" and body["net_flow_known"] is True
+    assert set(body) == OLD_KEYS | {"net_flow_twd", "net_flow_known"}
