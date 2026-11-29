@@ -4,6 +4,7 @@ from __future__ import annotations
 from datetime import date, datetime, timezone
 from decimal import Decimal
 
+from app.models.price_history import PriceHistory
 from app.models.sinopac_futures_statement import (
     DAY_AMOUNTS,
     MONTH_AMOUNTS,
@@ -50,7 +51,8 @@ def get(client, as_of="2026-03-20"):
 
 
 def test_summary_empty(client):
-    assert get(client) == {"as_of": "2026-03-20", "value": None, "latest_daily": None, "month": None}
+    assert get(client) == {"as_of": "2026-03-20", "prev_trading_day": None, "value": None, "latest_daily": None,
+                           "month": None}
 
 
 def test_summary_no_baseline_pnl_null(client, db_session):
@@ -129,3 +131,35 @@ def test_summary_frozen(client, db_session):
     assert latest["initial_margin"] == "10.0000"
     assert latest["withdrawable"] == "5.0000"
     assert get(client, "2026-03-05")["value"]["frozen"] is False
+
+
+# --- prev_trading_day: the latest TW exchange close strictly before as_of (owner ruling 2026-11-28) -------------------
+
+
+def _close(db, d, *, market="TW", source="TWSE", symbol="9999"):
+    db.add(PriceHistory(symbol=symbol, market=market, date=d, close=Decimal("12.3"), currency="TWD", source=source))
+    db.commit()
+
+
+def test_prev_trading_day_is_the_latest_tw_close_before_as_of(client, db_session):
+    _close(db_session, date(2026, 10, 22))
+    _close(db_session, date(2026, 10, 23), source="TPEx", symbol="9998")
+    _close(db_session, date(2026, 10, 23))
+    assert get(client, "2026-10-24")["prev_trading_day"] == "2026-10-23"
+    assert get(client, "2026-10-23")["prev_trading_day"] == "2026-10-22"  # today's close does not count
+
+
+def test_prev_trading_day_ignores_foreign_and_yfinance_rows(client, db_session):
+    _close(db_session, date(2026, 10, 23), market="US", source="yfinance", symbol="VT")
+    _close(db_session, date(2026, 10, 23), source="yfinance", symbol="0050.TW")
+    assert get(client, "2026-10-24")["prev_trading_day"] is None
+    _close(db_session, date(2026, 10, 21))
+    assert get(client, "2026-10-24")["prev_trading_day"] == "2026-10-21"
+
+
+def test_prev_trading_day_is_in_every_branch(client, db_session):
+    _close(db_session, date(2026, 3, 19))
+    assert get(client)["prev_trading_day"] == "2026-03-19"  # no futures data: value None
+    _day(db_session, date(2026, 3, 18), "100")
+    body = get(client)
+    assert body["value"] is not None and body["prev_trading_day"] == "2026-03-19"

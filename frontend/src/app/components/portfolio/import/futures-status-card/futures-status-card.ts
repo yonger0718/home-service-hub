@@ -9,6 +9,7 @@ import { injectToasts, toastText } from '../../../../services/toast.service';
 import { shortDate } from '../../../accounting/dates';
 import { knownWriteReason } from '../../../accounting/http-errors';
 import { focusPageIfLost, focusRetryIfLost } from '../../../accounting/retry-focus';
+import { undoAck } from '../../../notifications/sources/ack-undo';
 import { FuturesItemView } from '../../../notifications/sources/sinopac-futures';
 import { BannerComponent } from '../../../ui/banner/banner';
 import { BentoComponent } from '../../../ui/bento/bento';
@@ -117,7 +118,7 @@ export class FuturesStatusCardComponent {
     this.send(item);
   }
 
-  /** Sends the ack (204, no body); the item is captured for 重試 (the row may have left by then). */
+  /** Sends the ack; the item is captured for 重試 (the row may have left by then). */
   private send(item: FuturesItemView): void {
     const { id, key, status, name } = item;
     if (this.host.querySelector(ackSelector(id)) === document.activeElement) {
@@ -127,8 +128,13 @@ export class FuturesStatusCardComponent {
     }
     this.setWaiting(id, null);
     this.portfolio.ackFuturesItem(key, status).subscribe({
-      next: () => {
-        this.toasts.done(`已處理：${name}`);
+      next: body => {
+        const undo_token = body?.undo_token;
+        // 復原 (#426): the token names this ack; the incident comes back unless the row changed since.
+        const undo = undo_token
+          ? () => undoAck(this.toasts, name, () => this.portfolio.undoFuturesAck(key, status, undo_token), () => this.center.invalidate())
+          : undefined;
+        this.toasts.done(`已處理：${name}`, { undo });
         this.reread(id);
       },
       error: (err: unknown) => {

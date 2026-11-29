@@ -12,6 +12,9 @@ All routes are prefixed `/api/portfolio` (Angular dev proxies `/api/portfolio` h
 | `POST` | `/imports/transactions`, `/imports/dividends` | CSV upload (multipart, `dry_run=true` previews) |
 | `POST` | `/imports/recalc`, `/imports/refresh-quotes`, `/imports/verify-symbol` | post-import reconciliation |
 | `GET`  | `/imports/recalc/status` | recalc progress |
+| `POST` | `/imports/cathay-statement/days/{date}/ack`, `/imports/sinopac-futures-statement/days/{key}/ack?status=` | 已處理: 200 with an `undo_token` |
+| `POST` | `…/ack/undo` (same paths; body `{undo_token}`) | 復原: clears that ack while the row is unchanged, else 409 `changed` |
+| `GET`  | `/futures/summary?as_of=` | 永豐期貨 card data, incl. `prev_trading_day` (latest TW close before `as_of`) |
 | `GET`  | `/ex-dividends/upcoming` | TWT48U upcoming cash dividend feed |
 | `GET`  | `/dividend-events?year=YYYY` | merged TWSE TWT48U + TWT49U + TPEx OTC dividend rows |
 | `GET`  | `/price-history?symbol=&from=&to=` | per-symbol daily OHLC |

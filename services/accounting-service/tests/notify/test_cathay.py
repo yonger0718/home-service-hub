@@ -72,9 +72,9 @@ def test_lines_per_status():
     assert [l.text for l in out] == [
         "10/27 保留：名稱對不到代號 範例電子",
         "10/28 對不上 CSV",
-        "10/29 收到不同版本的對帳單",
+        "10/29 收到內容不同的同日對帳單",
         "10/30 保留：含融資融券交易",
-        "10/31 保留：odd_code",
+        "10/31 保留：需要確認",  # an unknown code is never printed
     ]
     assert [l.key for l in out][:3] == [
         "cathay:2026-10-27:held", "cathay:2026-10-28:mismatch", "cathay:2026-10-29:conflict"]

@@ -162,9 +162,13 @@ def _ack(cfg: WorkerConfig, http: httpx.Client, day: date) -> dict:
     if response.status_code >= 400:
         return {"codes": ["failed", f"portfolio:{response.status_code}"]}
     try:
-        return {"ack": response.json(), "codes": []}
+        body = response.json()
     except ValueError:
         return {"codes": ["failed", "portfolio:body"]}
+    if not isinstance(body, dict):
+        return {"codes": ["failed", "portfolio:body"]}
+    # The answer also carries the SPA's undo token (#426): the printed summary keeps only the date and the status.
+    return {"ack": {k: body.get(k) for k in ("trade_date", "ack_status")}, "codes": []}
 
 
 class _Job:
@@ -220,6 +224,18 @@ class _Job:
         self.state[f"{item.drive_file_id}:{sha}"] = {"outcome": outcome, "trade_date": trade_date.isoformat(),
                                                       "md5": item.md5, "at": datetime.now(timezone.utc).isoformat()}
         parser.write_private_json(self.cfg.state_dir, self.state_path, self.state)
+
+    def held_before(self, item: Listed) -> bool:
+        """A listed file already posted and answered held, same Drive id and md5: posted again, but not new (#446).
+
+        An explicit ``--file-id`` or a ``--retry`` of that date counts the file it posts (AGENT-648).
+        """
+        if self.validate or self.file_id:
+            return False
+        return any(key.rpartition(":")[0] == item.drive_file_id and isinstance(entry, dict)
+                   and entry.get("md5") == item.md5 and entry.get("outcome") == "held"
+                   and not (self.retry_date and entry.get("trade_date") == self.retry_date.isoformat())
+                   for key, entry in self.state.items())
 
     def known(self, item: Listed) -> bool:
         """A listed file already settled for this Drive id and md5 (the name decides nothing)."""
@@ -288,7 +304,8 @@ class _Job:
             if self.commit:
                 self.remember(item, sha, "pre_cutover", trade)
             return
-        self.posted += 1
+        if not self.held_before(item):  # a held re-post is not a new file
+            self.posted += 1
         body = _post_statement(self.cfg, self.http, payload, dry_run=not self.commit)
         outcome = body["outcome"]
         self.counts[outcome] = self.counts.get(outcome, 0) + 1
@@ -296,11 +313,10 @@ class _Job:
             self.history["mismatch_dates"].append(trade.isoformat())
         if self.validate and outcome == "held":
             self.history["held"].append({"trade_date": trade.isoformat(), "reason": _reason_code(body.get("reason"))})
-        if self.commit and outcome in TERMINAL:  # held is never written: it is posted again on every run
+        if self.commit and (outcome in TERMINAL or outcome == "held"):
+            # held is not terminal (known() skips only TERMINAL), so it is posted again on every run; its entry only
+            # marks the file as not new. A --retry re-post that comes back held replaces the old terminal entry.
             self.remember(item, sha, outcome, trade)
-        elif self.commit and self.state.pop(f"{item.drive_file_id}:{sha}", None) is not None:
-            # a --retry re-post that came back held: drop the old terminal entry so the daily runs keep posting it
-            parser.write_private_json(self.cfg.state_dir, self.state_path, self.state)
 
     def run(self) -> None:
         if not self.cfg.password_file.is_file():  # checked here, not in the CLI, so the daily run reports it
@@ -312,7 +328,9 @@ class _Job:
             items = [i for i in items if i.drive_file_id == self.file_id]
             if not items:
                 raise CathayError("file_not_found")
-        self.files_seen = len(items)
+        # files_seen counts the files new to this run (#446): not settled and not a held re-post. Counted up front, so a
+        # run that stops early reports the same number.
+        self.files_seen = sum(1 for i in items if not self.known(i) and not self.held_before(i))
         for item in items:
             if self.known(item):
                 self.skipped += 1

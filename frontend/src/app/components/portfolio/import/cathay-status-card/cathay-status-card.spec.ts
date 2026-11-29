@@ -64,10 +64,17 @@ describe('CathayStatusCardComponent', () => {
 
   /** One Subject per 已處理, in call order. */
   let acks: Subject<{ trade_date: string; ack_status: string }>[] = [];
+  /** One Subject per 復原, in call order. */
+  let undos: Subject<void>[] = [];
   const portfolio = {
     ackCathayDay: vi.fn((_tradeDate: string) => {
       const s = new Subject<{ trade_date: string; ack_status: string }>();
       acks.push(s);
+      return s.asObservable();
+    }),
+    undoCathayAck: vi.fn((_tradeDate: string, _token: string) => {
+      const s = new Subject<void>();
+      undos.push(s);
       return s.asObservable();
     }),
   };
@@ -89,7 +96,7 @@ describe('CathayStatusCardComponent', () => {
   const button = (label: string) =>
     Array.from(root().querySelectorAll<HTMLButtonElement>('button')).find(b => text(b) === label) ?? null;
   const answer = async (index = 0) => {
-    acks[index].next({ trade_date: '2026-10-28', ack_status: 'held' });
+    acks[index].next({ trade_date: '2026-10-28', ack_status: 'held', undo_token: 'fictional.token' } as never);
     acks[index].complete();
     await settle();
   };
@@ -116,7 +123,9 @@ describe('CathayStatusCardComponent', () => {
     refresh.mockClear();
     invalidate.mockClear();
     portfolio.ackCathayDay.mockClear();
+    portfolio.undoCathayAck.mockClear();
     acks = [];
+    undos = [];
     logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
   });
   afterEach(() => {
@@ -315,10 +324,49 @@ describe('CathayStatusCardComponent', () => {
     expect(ackButton()!.getAttribute('aria-label')).toBe('已處理：國泰對帳單 10/28，處理中');
     expect(invalidate).not.toHaveBeenCalled();
     await answer();
-    expect(toasts.current()).toEqual(expect.objectContaining({ kind: 'done', text: '已處理：國泰對帳單 10/28', action: null }));
+    expect(toasts.current()).toEqual(
+      expect.objectContaining({ kind: 'done', text: '已處理：國泰對帳單 10/28', action: expect.objectContaining({ label: '復原' }) }),
+    );
     expect(invalidate).toHaveBeenCalledTimes(1);
     expect(refresh).toHaveBeenCalledTimes(1); // the open only
     expect(logged).not.toHaveBeenCalled();
+  });
+
+  it('復原 (#426) sends the ack\'s token back, then 已復原：國泰對帳單 10/28 and a re-read', async () => {
+    cathay.set(WITH_HELD);
+    mount();
+    ackButton()!.click();
+    await answer();
+    toasts.runAction(toasts.current()!.id);
+    expect(portfolio.undoCathayAck).toHaveBeenCalledExactlyOnceWith('2026-10-28', 'fictional.token');
+    undos[0].next();
+    undos[0].complete();
+    await settle();
+    expect(toasts.current()).toEqual(expect.objectContaining({ kind: 'done', text: '已復原：國泰對帳單 10/28', action: null }));
+    expect(invalidate).toHaveBeenCalledTimes(2);
+  });
+
+  it('復原 refused (409): 這筆已經變動，沒有復原, and a re-read', async () => {
+    cathay.set(WITH_HELD);
+    mount();
+    ackButton()!.click();
+    await answer();
+    toasts.runAction(toasts.current()!.id);
+    undos[0].error(new HttpErrorResponse({ status: 409, url: '/api/portfolio/imports/cathay-statement/days/2026-10-28/ack/undo' }));
+    await settle();
+    expect(toasts.current()).toEqual(expect.objectContaining({ kind: 'error', text: '這筆已經變動，沒有復原', action: null }));
+    expect(invalidate).toHaveBeenCalledTimes(2);
+  });
+
+  it('復原 failing otherwise: 國泰對帳單 10/28 復原失敗', async () => {
+    cathay.set(WITH_HELD);
+    mount();
+    ackButton()!.click();
+    await answer();
+    toasts.runAction(toasts.current()!.id);
+    undos[0].error(new HttpErrorResponse({ status: 500, url: '/api/portfolio/imports/cathay-statement/days/2026-10-28/ack/undo' }));
+    await settle();
+    expect(toasts.current()).toEqual(expect.objectContaining({ kind: 'error', text: '國泰對帳單 10/28 復原失敗' }));
   });
 
   it('a successful ack keeps the row busy until settledRound() >= N, then the row is gone with the new view', async () => {

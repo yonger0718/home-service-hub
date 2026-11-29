@@ -83,7 +83,8 @@ def test_ack_by_status(client, db_session):
     client.post(BASE, json=_body(daily("2026-03-09", balance="100", deposits="100")))
     client.post(BASE, json=_body(daily("2026-03-10", prev="90", balance="100", deposits="10")))
     assert client.post(f"{BASE}/days/2026-03-10/ack", params={"status": "conflict"}).status_code == 404
-    assert client.post(f"{BASE}/days/2026-03-10/ack", params={"status": "findings"}).status_code == 204
+    acked = client.post(f"{BASE}/days/2026-03-10/ack", params={"status": "findings"})
+    assert acked.status_code == 200 and set(acked.json()) == {"undo_token"}
     assert client.get(f"{BASE}/pending").json()["total"] == 0
     assert client.post(f"{BASE}/days/2026-03-10/ack", params={"status": "findings"}).status_code == 404
     assert client.post(f"{BASE}/days/2026-03-11/ack", params={"status": "findings"}).status_code == 404

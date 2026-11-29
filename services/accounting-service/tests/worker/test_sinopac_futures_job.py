@@ -46,7 +46,7 @@ class Portfolio:
         self.validates: list[dict] = []
         self.runs: list[dict] = []
         self.acks: list[tuple[str, dict]] = []
-        self.ack_status = 204
+        self.ack_status = 200  # the portfolio answers {undo_token} since #426
         self.timeouts: dict[str, list[float]] = {}
 
     @staticmethod
@@ -68,7 +68,7 @@ class Portfolio:
             return httpx.Response(204)
         if path.endswith("/ack"):
             self.acks.append((path, dict(request.url.params)))
-            return httpx.Response(self.ack_status)
+            return httpx.Response(self.ack_status, json={"undo_token": "fictional.token"} if self.ack_status == 200 else {})
         if path == f"{ENDPOINT}/validate":
             body = json.loads(request.content)
             self.validates.append(body)
@@ -291,7 +291,11 @@ def test_state_skips_known_sha(w):
     w.daily("id-2", 10)
     summary = w.go()  # the settled files are skipped without a download
     assert w.downloads() == ["id-1", "id-m", "id-2"] and w.portfolio.keys == ["2026-03-09", "2026-03", "2026-03-10"]
-    assert (summary["files_seen"], summary["posted"], summary["skipped"]) == (3, 1, 2)
+    assert (summary["files_seen"], summary["posted"], summary["skipped"]) == (1, 1, 2)  # only the new file is seen (#446)
+    assert w.portfolio.runs[-1] | {"run_at": ""} == {"run_at": "", "result": "ok", "code": None, "files_seen": 1, "posted": 1}
+    summary = w.go()  # a quiet morning: nothing new
+    assert (summary["files_seen"], summary["posted"], summary["skipped"]) == (0, 0, 3)
+    assert w.portfolio.runs[-1] | {"run_at": ""} == {"run_at": "", "result": "ok", "code": None, "files_seen": 0, "posted": 0}
 
 
 def test_conflict_is_terminal_and_retry_reposts(w):

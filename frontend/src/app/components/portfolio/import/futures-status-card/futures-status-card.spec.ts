@@ -30,6 +30,7 @@ const TWO_ON_ONE_DAY = view([item('2026-10-27', { reason: 'prev:10/23' }), item(
 
 const summary = (value: Partial<NonNullable<FuturesSummary['value']>> | null): FuturesSummary => ({
   as_of: '2026-10-29',
+  prev_trading_day: '2026-10-28',
   value: value && {
     total_equity: '1250000.0000', balance: '1000000.0000', source_date: '2026-10-28', source_kind: 'daily',
     positions_open: false, frozen: false, ...value,
@@ -59,12 +60,18 @@ describe('FuturesStatusCardComponent', () => {
     invalidate,
   };
 
-  let acks: Subject<void>[] = [];
+  let acks: Subject<{ undo_token: string }>[] = [];
+  let undos: Subject<void>[] = [];
   let summaryAnswer: Observable<FuturesSummary> = of(summary({}));
   const portfolio = {
     ackFuturesItem: vi.fn((_key: string, _status: string) => {
-      const s = new Subject<void>();
+      const s = new Subject<{ undo_token: string }>();
       acks.push(s);
+      return s.asObservable();
+    }),
+    undoFuturesAck: vi.fn((_key: string, _status: string, _token: string) => {
+      const s = new Subject<void>();
+      undos.push(s);
       return s.asObservable();
     }),
     getFuturesSummary: vi.fn(() => summaryAnswer),
@@ -102,6 +109,8 @@ describe('FuturesStatusCardComponent', () => {
     refresh.mockClear();
     invalidate.mockClear();
     portfolio.ackFuturesItem.mockClear();
+    portfolio.undoFuturesAck.mockClear();
+    undos = [];
     portfolio.getFuturesSummary.mockClear();
     acks = [];
     summaryAnswer = of(summary({}));
@@ -183,6 +192,36 @@ describe('FuturesStatusCardComponent', () => {
     expect(text(q('.futures-more'))).toBe('還有 3 件未列出，處理完上面的會接著顯示');
   });
 
+  it('復原 (#426) sends that key, status and token back, then 已復原 and a re-read', async () => {
+    futures.set(TWO_ON_ONE_DAY);
+    mount();
+    ackButton('2026-10-27:conflict')!.click();
+    acks[0].next({ undo_token: 'fictional.token' });
+    acks[0].complete();
+    await settle();
+    toasts.runAction(toasts.current()!.id);
+    expect(portfolio.undoFuturesAck).toHaveBeenCalledExactlyOnceWith('2026-10-27', 'conflict', 'fictional.token');
+    undos[0].next();
+    undos[0].complete();
+    await settle();
+    expect(toasts.current()).toEqual(expect.objectContaining({ kind: 'done', text: '已復原：永豐期貨對帳單 10/27 · 不同版本', action: null }));
+    expect(invalidate).toHaveBeenCalledTimes(2);
+  });
+
+  it('復原 refused (409): 這筆已經變動，沒有復原, and a re-read', async () => {
+    futures.set(TWO_ON_ONE_DAY);
+    mount();
+    ackButton('2026-10-27:findings')!.click();
+    acks[0].next({ undo_token: 'fictional.token' });
+    acks[0].complete();
+    await settle();
+    toasts.runAction(toasts.current()!.id);
+    undos[0].error(new HttpErrorResponse({ status: 409, url: '/api/portfolio/imports/sinopac-futures-statement/days/2026-10-27/ack/undo' }));
+    await settle();
+    expect(toasts.current()).toEqual(expect.objectContaining({ kind: 'error', text: '這筆已經變動，沒有復原', action: null }));
+    expect(invalidate).toHaveBeenCalledTimes(2);
+  });
+
   it('已處理 posts that key and status once; on success the 已處理 toast and a re-read, the row busy until it settles', async () => {
     futures.set(TWO_ON_ONE_DAY);
     round.set(3);
@@ -196,10 +235,12 @@ describe('FuturesStatusCardComponent', () => {
     expect(ackButton('2026-10-27:conflict')!.disabled).toBe(true);
     // The other incident on the same day stays available.
     expect(ackButton('2026-10-27:findings')!.disabled).toBe(false);
-    acks[0].next(undefined);
+    acks[0].next({ undo_token: 'fictional.token' });
     acks[0].complete();
     await settle();
-    expect(toasts.current()).toEqual(expect.objectContaining({ kind: 'done', text: '已處理：永豐期貨對帳單 10/27 · 不同版本' }));
+    expect(toasts.current()).toEqual(
+      expect.objectContaining({ kind: 'done', text: '已處理：永豐期貨對帳單 10/27 · 不同版本', action: expect.objectContaining({ label: '復原' }) }),
+    );
     expect(invalidate).toHaveBeenCalledTimes(1);
     expect(ackButton('2026-10-27:conflict')!.disabled).toBe(true);
     settledRound.set(4);

@@ -241,6 +241,10 @@ the notifier as the owner's user, so both meet at the portfolio API.
   timer's run): `{"run_at", "result": "ok" | "latched" | "failed", "code", "files_seen", "posted"}`. Portfolio keeps the
   latest row overall and the latest `ok` row (`cathay_statement_run`, small table).
 - `GET /api/portfolio/imports/cathay-statement/runs/latest` → `{"latest": row | null, "latest_ok": row | null}`.
+- 復原 (#426, 2026-11-28): the ack also answers `undo_token`. `POST …/days/<date>/ack/undo` with `{undo_token}` clears
+  the ack (`ack_sha256` / `ack_status` null, `ack_at` back to its earlier value) only while the row equals the signed
+  snapshot (`last_sha256`, `last_status`, `last_at`, the ack columns): a re-post after the ack (the daily held re-post
+  too) makes it 409 `changed`. The worker's `--ack` prints only `trade_date` and `ack_status`, never the token.
 - Acknowledgement: `python -m worker cathay --ack <date>` posts `POST …/days/<date>/ack`, which stores the date's
   current (`last_sha256`, `last_status`) as the ack. An identical retry (same sha, same status — e.g. a `held` file
   re-posted every run after the owner imported that day by CSV) stays acknowledged; a new sha or a new status is a new

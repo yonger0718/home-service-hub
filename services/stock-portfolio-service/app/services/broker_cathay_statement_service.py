@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 from ..models import portfolio as models
 from ..models.cathay_statement import CathayStatementDay, CathayStatementRun
 from ..schemas.cathay_statement import Holding, StatementPayload
-from . import broker_cathay_service, cash_account_service
+from . import ack_undo_token, broker_cathay_service, cash_account_service
 from .broker_cathay_service import CATHAY_SIDE_MAP
 from .import_service import ParsedRow, _broker_transaction_fingerprint
 
@@ -495,8 +495,29 @@ def pending_days(db: Session) -> dict:
     return {"items": items, "total": total, "truncated": total > len(items)}
 
 
-def acknowledge_day(db: Session, trade_date: date) -> CathayStatementDay | None:
-    """Store the current (sha, status) as the ack; None when the date is not pending."""
+def _is_pending(day: CathayStatementDay) -> bool:
+    """``_pending_filter`` on one loaded row."""
+    return day.last_status in PENDING_STATUSES and (
+        day.ack_sha256 is None or day.ack_status is None
+        or day.ack_sha256 != day.last_sha256 or day.ack_status != day.last_status
+    )
+
+
+def _snapshot(day: CathayStatementDay) -> dict:
+    """Every column an import attempt or an ack writes that decides pending: any later change shows here."""
+    return {
+        "last_sha256": day.last_sha256, "last_status": day.last_status, "last_at": ack_undo_token.stamp(day.last_at),
+        "ack_sha256": day.ack_sha256, "ack_status": day.ack_status, "ack_at": ack_undo_token.stamp(day.ack_at),
+    }
+
+
+def acknowledge_day(db: Session, trade_date: date) -> tuple[CathayStatementDay, str] | None:
+    """Store the current (sha, status) as the ack; None when the date is not pending.
+
+    Also answers the signed undo token (#426): this ack, the row's snapshot right after it, and the ``ack_at`` it
+    replaced.
+    """
+    lock_trade_dates(db, [trade_date])  # the import's lock, before the read (AGENT-648)
     day = (
         db.query(CathayStatementDay)
         .filter(CathayStatementDay.trade_date == trade_date, _pending_filter())
@@ -505,11 +526,50 @@ def acknowledge_day(db: Session, trade_date: date) -> CathayStatementDay | None:
     )
     if day is None:
         return None
+    ack_at_before = ack_undo_token.stamp(day.ack_at)
     day.ack_sha256 = day.last_sha256
     day.ack_status = day.last_status
     day.ack_at = _now()
+    token = ack_undo_token.mint({
+        "kind": "cathay", "key": trade_date.isoformat(), "status": day.last_status,
+        "snapshot": _snapshot(day), "ack_at_before": ack_at_before,
+    })
     db.commit()
-    return day
+    return day, token
+
+
+def undo_ack(db: Session, trade_date: date, token: str) -> bool:
+    """Clear the ack ``token`` names while the row still equals its snapshot; False (nothing written) otherwise.
+
+    Only clears: no ack value comes from the request, so at worst a day becomes pending again, never hidden.
+    """
+    data = ack_undo_token.read(token)
+    if not data or data.get("kind") != "cathay" or data.get("key") != trade_date.isoformat():
+        return False
+    try:
+        ack_at_before = ack_undo_token.unstamp(data.get("ack_at_before"))
+    except (TypeError, ValueError):
+        return False
+    # The import reads the day under this date lock with a plain SELECT: take it before the read, or an undo could
+    # commit between that read and the import's write and the stale import would drop a pending conflict (AGENT-648).
+    lock_trade_dates(db, [trade_date])
+    day = (
+        db.query(CathayStatementDay)
+        .filter(CathayStatementDay.trade_date == trade_date)
+        .with_for_update()
+        .one_or_none()
+    )
+    if day is None or _snapshot(day) != data.get("snapshot") or day.last_status != data.get("status"):
+        db.rollback()
+        return False
+    day.ack_sha256 = None
+    day.ack_status = None
+    day.ack_at = ack_at_before
+    if not _is_pending(day):  # cannot happen for a snapshot taken right after an ack of a pending day
+        db.rollback()
+        return False
+    db.commit()
+    return True
 
 
 def _upsert_run(db: Session, kind: str, report: dict) -> None:

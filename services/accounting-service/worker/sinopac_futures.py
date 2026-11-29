@@ -187,7 +187,7 @@ def _latch_reason(latch: Path) -> str:
 
 
 def _ack(cfg: WorkerConfig, http: httpx.Client, key: str, status: str) -> dict:
-    """`POST …/days/<key>/ack?status=…`: 204 with no body; 404 when that incident is not pending."""
+    """`POST …/days/<key>/ack?status=…`: 200 with the SPA's undo token (never printed); 404 when not pending."""
     if not _KEY_RE.match(key) or status not in ACK_STATUSES:
         raise ValueError("ack key must be YYYY-MM-DD or YYYY-MM and status conflict or findings")
     failure = None
@@ -402,7 +402,7 @@ class _Job:
             listed = [entry for entry in listed if entry[2].drive_file_id == self.file_id]
             if not listed:
                 raise FuturesError("file_not_found")
-        self.files_seen = len(listed)
+        self.files_seen = sum(1 for entry in listed if not self.known(entry[2]))  # new to this run only (#446)
         batch: list[_Parsed] = []
         for folder, folder_key, item in listed:
             if self.known(item):

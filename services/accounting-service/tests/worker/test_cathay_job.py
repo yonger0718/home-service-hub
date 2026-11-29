@@ -48,7 +48,8 @@ class Portfolio:
             return httpx.Response(204)
         if path.endswith("/ack"):
             self.acks.append(path)
-            return httpx.Response(self.ack_status, json={"trade_date": path.split("/")[-2], "ack_status": "acked"})
+            return httpx.Response(self.ack_status, json={"trade_date": path.split("/")[-2], "ack_status": "acked",
+                                                          "undo_token": "fictional.token"})
         assert path == "/api/portfolio/imports/cathay-statement"
         payload, params = json.loads(request.content), dict(request.url.params)
         self.posts.append((payload, params))
@@ -211,12 +212,63 @@ def test_imports_and_records_state(w):
 
 
 def test_held_reposted_next_run(w):
-    w.add("id-1", "a.pdf", fx("unsupported.txt"))
+    data = w.add("id-1", "a.pdf", fx("unsupported.txt"))
     w.portfolio.reply = lambda payload, params: Portfolio.ok(payload, "held", reason="unsupported_category")
     w.go()
     w.go()
-    assert len(w.portfolio.posts) == 2 and w.state == {}
+    assert len(w.portfolio.posts) == 2
+    entry = w.state[f"id-1:{sha(data)}"]  # a non-terminal entry: the file is still posted every run, but not new
+    assert entry["outcome"] == "held" and entry["md5"] == hashlib.md5(data).hexdigest() and entry["trade_date"]
     assert w.portfolio.posts[0][0]["lines"] == [] and "unsupported_category" in w.portfolio.posts[0][0]["warnings"]
+
+
+def test_quiet_morning_counts_nothing_new(w):
+    """#446: files_seen / posted count only the files new to this run, so a morning without a new file reads 0 / 0."""
+    w.add("id-1", "a.pdf", fx("single.txt"))
+    w.add("id-2", "b.pdf", fx("pair.txt", (2026, 3, 10)))
+    w.add("id-3", "c.pdf", fx("two_pages.txt", (2026, 3, 11)))
+    w.portfolio.reply = lambda payload, params: Portfolio.ok(payload)
+    w.go()
+    assert w.portfolio.runs[-1] | {"run_at": ""} == {"run_at": "", "result": "ok", "code": None, "files_seen": 3, "posted": 3}
+    w.add("id-4", "d.pdf", fx("single.txt", (2026, 3, 12)))
+    summary = w.go()
+    assert (summary["files_seen"], summary["posted"], summary["skipped"]) == (1, 1, 3)
+    w.go()
+    assert w.portfolio.runs[-1] | {"run_at": ""} == {"run_at": "", "result": "ok", "code": None, "files_seen": 0, "posted": 0}
+
+
+def test_held_file_is_new_once(w):
+    """A held statement is re-posted every run (a fixed symbol map imports it) but counted only on the first run."""
+    w.add("id-1", "a.pdf", fx("unsupported.txt"))
+    w.portfolio.reply = lambda payload, params: Portfolio.ok(payload, "held", reason="unsupported_category")
+    w.go()
+    assert w.portfolio.runs[-1] | {"run_at": ""} == {"run_at": "", "result": "ok", "code": None, "files_seen": 1, "posted": 1}
+    summary = w.go()
+    assert len(w.portfolio.posts) == 2 and (summary["files_seen"], summary["posted"]) == (0, 0)
+    assert w.portfolio.runs[-1] | {"run_at": ""} == {"run_at": "", "result": "ok", "code": None, "files_seen": 0, "posted": 0}
+    w.portfolio.reply = lambda payload, params: Portfolio.ok(payload, "imported")
+    w.go()  # imported at last: the terminal entry replaces the held one and the file is skipped from now on
+    assert len(w.portfolio.posts) == 3 and next(iter(w.state.values()))["outcome"] == "imported"
+    w.go()
+    assert len(w.portfolio.posts) == 3
+
+
+def test_held_file_with_new_content_counts_as_new(w):
+    w.add("id-1", "a.pdf", fx("unsupported.txt"))
+    w.portfolio.reply = lambda payload, params: Portfolio.ok(payload, "held", reason="unsupported_category")
+    w.go()
+    w.files[0]["data"] = encrypt(make_pdf([["doc id-1 replaced"]]), PASSWORD)  # same Drive id, new md5
+    w.texts[w.files[0]["data"]] = fx("unsupported.txt")
+    summary = w.go()
+    assert (summary["files_seen"], summary["posted"]) == (1, 1)
+
+
+def test_latched_stop_reports_every_new_file(w):
+    w.add("id-1", "a.pdf", fx("single.txt"))
+    w.add("id-2", "b.pdf", fx("pair.txt", (2026, 3, 10)))
+    w.portfolio.reply = lambda payload, params: httpx.Response(422)
+    w.go()
+    assert w.portfolio.runs[-1] | {"run_at": ""} == {"run_at": "", "result": "latched", "code": "portfolio:422", "files_seen": 2, "posted": 1}
 
 
 def test_mismatch_not_reposted_without_retry(w):
@@ -447,7 +499,7 @@ def test_run_report_posted_on_ok_latched_failed(w):
     w.portfolio.reply = lambda payload, params: httpx.Response(422)
     w.add("id-3", "c.pdf", fx("two_pages.txt", (2026, 3, 11)))
     w.go()
-    assert w.portfolio.runs[-1] | {"run_at": ""} == {"run_at": "", "result": "latched", "code": "portfolio:422", "files_seen": 3, "posted": 1}
+    assert w.portfolio.runs[-1] | {"run_at": ""} == {"run_at": "", "result": "latched", "code": "portfolio:422", "files_seen": 1, "posted": 1}
     with pytest.raises(cathay.CathayDisabled):  # a plain run refused while latched still reports
         w.go()
     assert w.portfolio.runs[-1] | {"run_at": ""} == {"run_at": "", "result": "latched", "code": "portfolio:422", "files_seen": 0, "posted": 0}
@@ -575,9 +627,22 @@ def test_retry_that_comes_back_held_drops_the_old_entry(w):
     assert len(w.state) == 1
     w.portfolio.reply = lambda payload, params: Portfolio.ok(payload, "held", reason="symbol_unmapped")
     w.go(retry_date=date(2026, 3, 9))
-    assert w.state == {}
-    w.go()
+    assert next(iter(w.state.values()))["outcome"] == "held"  # the held entry replaces the terminal one
+    summary = w.go()
     assert len(w.portfolio.posts) == 3  # held is posted again on the daily run
+    assert (summary["files_seen"], summary["posted"]) == (0, 0)  # but it is not new (AGENT-643)
+
+
+def test_explicit_retry_of_a_held_file_counts_what_it_posts(w):
+    """AGENT-648 P2: a daily held re-post is not new, but an explicit --retry / --file-id counts the file it posts."""
+    w.add("id-1", "a.pdf", fx("single.txt"))
+    w.portfolio.reply = lambda payload, params: Portfolio.ok(payload, "held", reason="symbol_unmapped")
+    w.go()
+    assert (w.go()["files_seen"], w.portfolio.runs[-1]["posted"]) == (0, 0)  # the daily re-post stays quiet
+    summary = w.go(retry_date=date(2026, 3, 9))
+    assert len(w.portfolio.posts) == 3 and (summary["files_seen"], summary["posted"]) == (1, 1)
+    summary = w.go(file_id="id-1")
+    assert len(w.portfolio.posts) == 4 and (summary["files_seen"], summary["posted"]) == (1, 1)
 
 
 def test_validate_history_prints_counts_only(tmp_path, monkeypatch, capsys):

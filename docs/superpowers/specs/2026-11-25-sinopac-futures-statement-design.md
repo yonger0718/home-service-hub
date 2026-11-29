@@ -438,6 +438,10 @@ is set when `findings_sha` changes. A day or month with findings is pending (§8
 - `POST …/days/<key>/ack?status=conflict|findings` acknowledges that one incident: `conflict` stores
   (`last_sha256`, `conflict`) as the 國泰 ack does; `findings` stores the current `findings_sha`. 404 when that
   incident is not pending. `POST …/runs` and `GET …/runs/latest` as for 國泰.
+- 復原 (#426, 2026-11-28): the ack answers 200 `{undo_token}` (was 204). `POST …/days/<key>/ack/undo?status=` with
+  `{undo_token}` clears that status's ack and puts `ack_at` back, only while the row equals the snapshot the token was
+  signed with (`last_*`, `findings_sha`, `findings_since`, every ack column); any other case is 409 `changed`. The token
+  is HMAC-signed with a per-process random key and bound to kind / key / status; an API restart makes open tokens stale.
 - Notifier: a new module (not `notify/cathay.py`, whose validator accepts only held / mismatch / conflict) with a
   section 「永豐期貨對帳單」 built the same way (own client, the statuses and kinds above, strict validation, one 「讀不到」 item on
   any failure, run deadline `sinopac_futures_run_time` 06:45 + grace 15): `11/03 收到不同版本的日對帳單`,
@@ -455,6 +459,9 @@ is set when `findings_sha` changes. A day or month with findings is pending (§8
   month's deposits come from daily statements and any of them, or the month, has a finding) and
   本月期貨平倉損益, the source date, and the frozen note of §6.3. Read from a new
   `GET /api/portfolio/futures/summary`.
+  The summary also carries `prev_trading_day` (2026-11-28): the latest `price_history` date with `market = 'TW'` and
+  source TWSE / TPEx strictly before `as_of`, null when none. For the later stale rule: equity `source_date` on or
+  after it is current, older warns, null is always current. The SPA does not read it yet.
 - Card layout: the card's own width decides the columns (a container query, not the viewport): from about 600px of
   content width two columns that fill the card, one shared three-row grid so the rows line up — left 權益總值 (large;
   the first row takes its height), 本月損益, 本月期貨平倉損益; right 可動用(出金)保證金, 原始 / 維持保證金, 超額 / 追繳保證金.

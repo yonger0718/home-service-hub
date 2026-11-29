@@ -40,17 +40,32 @@ describe('PortfolioService', () => {
     runs.flush({ latest: null, latest_ok: null });
   });
 
-  it('acks one futures incident with ?status= and reads no body from the 204', () => {
+  it('acks one futures incident with ?status= and reads the undo token (#426)', () => {
     let done = 0;
     let value: unknown = 'unset';
     service.ackFuturesItem('2026-03', 'findings').subscribe({ next: v => (value = v), complete: () => done++ });
     const req = httpMock.expectOne(r => r.url === '/api/portfolio/imports/sinopac-futures-statement/days/2026-03/ack');
     expect(req.request.method).toBe('POST');
     expect(req.request.params.get('status')).toBe('findings');
-    expect(req.request.responseType).toBe('text');
-    req.flush('', { status: 204, statusText: 'No Content' });
-    expect(value).toBeUndefined();
+    req.flush({ undo_token: 'fictional.token' });
+    expect(value).toEqual({ undo_token: 'fictional.token' });
     expect(done).toBe(1);
+  });
+
+  it('復原 posts the undo token to …/ack/undo (futures: with the status; 國泰: by date)', () => {
+    let done = 0;
+    service.undoFuturesAck('2026-03', 'findings', 'fictional.token').subscribe({ complete: () => done++ });
+    const f = httpMock.expectOne(r => r.url === '/api/portfolio/imports/sinopac-futures-statement/days/2026-03/ack/undo');
+    expect(f.request.method).toBe('POST');
+    expect(f.request.params.get('status')).toBe('findings');
+    expect(f.request.body).toEqual({ undo_token: 'fictional.token' });
+    f.flush({});
+    service.undoCathayAck('2026-10-28', 'fictional.token').subscribe({ complete: () => done++ });
+    const c = httpMock.expectOne('/api/portfolio/imports/cathay-statement/days/2026-10-28/ack/undo');
+    expect(c.request.method).toBe('POST');
+    expect(c.request.body).toEqual({ undo_token: 'fictional.token' });
+    c.flush({});
+    expect(done).toBe(2);
   });
 
   it('reads the futures summary, sending as_of only when given', () => {
@@ -69,7 +84,7 @@ describe('PortfolioService', () => {
     const req = httpMock.expectOne('/api/portfolio/imports/cathay-statement/days/2026-10-28/ack');
     expect(req.request.method).toBe('POST');
     expect(req.request.body).toBeNull();
-    req.flush({ trade_date: '2026-10-28', ack_status: 'acked' });
+    req.flush({ trade_date: '2026-10-28', ack_status: 'acked', undo_token: 'fictional.token' });
   });
 
   it('caches same-symbol holdings by composite key', () => {

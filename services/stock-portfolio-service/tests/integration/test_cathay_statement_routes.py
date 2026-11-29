@@ -163,7 +163,8 @@ def test_ack_conflict_keeps_acceptance(client, db_session):
     assert [i["status"] for i in _pending(client)["items"]] == ["conflict"]
     response = _ack(client)
     assert response.status_code == 200
-    assert response.json() == {"trade_date": "2026-03-09", "ack_status": "conflict"}
+    body = response.json()
+    assert body.pop("undo_token") and body == {"trade_date": "2026-03-09", "ack_status": "conflict"}
     assert _pending(client)["total"] == 0
     day = _day(db_session)
     assert day.accepted_kind == "imported"
