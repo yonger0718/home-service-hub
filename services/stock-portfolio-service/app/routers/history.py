@@ -23,6 +23,7 @@ from ..services import (
     net_flow_service,
     networth_backfill_service,
     portfolio_snapshot_service,
+    sinopac_futures_series,
 )
 
 logger = logging.getLogger(__name__)
@@ -110,6 +111,9 @@ def get_networth_history(
     interval: str = Query(default="day", pattern="^(day|week|month)$"),
     db: Session = Depends(get_db),
 ) -> list[dict]:
+    # Shared futures lock first: it is held to the end of this transaction, so the snapshots and the flows read
+    # below cannot straddle a futures import commit.
+    sinopac_futures_series.futures_lock(db, shared=True)
     rows = portfolio_snapshot_service.list_snapshots(
         db, from_date=from_date, to_date=to_date, interval=interval
     )
@@ -118,7 +122,9 @@ def get_networth_history(
 
 @snapshot_router.post("/snapshot")
 def trigger_snapshot(db: Session = Depends(get_db)) -> dict:
-    row = portfolio_snapshot_service.write_today_snapshot(db)
+    row = portfolio_snapshot_service.write_today_snapshot(db)  # commits, releasing its own lock
+    sinopac_futures_series.futures_lock(db, shared=True)
+    db.refresh(row)
     return _serialize_with_flows(db, [row])[0]
 
 

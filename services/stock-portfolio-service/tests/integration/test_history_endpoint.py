@@ -11,7 +11,9 @@ from app.models.sinopac_futures_statement import (
     FuturesStatementDay,
     FuturesStatementMonth,
 )
-from app.services import net_flow_service, portfolio_snapshot_service
+from sqlalchemy import text
+
+from app.services import net_flow_service, portfolio_snapshot_service, sinopac_futures_series
 
 
 def test_history_endpoint_items_include_cash_and_total_assets(client, db_session) -> None:
@@ -222,3 +224,75 @@ def test_flows_are_computed_once_per_request_and_not_for_an_empty_range(client, 
     calls.clear()
     assert _get(client, **{"from": "2027-01-01", "to": "2027-01-31"}) == []
     assert calls == []
+
+
+def _record_lock(monkeypatch, order):
+    def fake_lock(db, *, shared=False):
+        order.append("lock:shared" if shared else "lock:exclusive")
+
+    monkeypatch.setattr(sinopac_futures_series, "futures_lock", fake_lock)
+
+
+def test_history_takes_the_shared_futures_lock_before_reading_snapshots(client, db_session, monkeypatch) -> None:
+    _snap(db_session, date(2026, 3, 2))
+    order: list[str] = []
+    _record_lock(monkeypatch, order)
+    real_list = portfolio_snapshot_service.list_snapshots
+    real_flows = net_flow_service.flows_at
+
+    def list_snapshots(*a, **k):
+        order.append("list_snapshots")
+        return real_list(*a, **k)
+
+    def flows_at(*a, **k):
+        order.append("flows_at")
+        return real_flows(*a, **k)
+
+    monkeypatch.setattr(portfolio_snapshot_service, "list_snapshots", list_snapshots)
+    monkeypatch.setattr(net_flow_service, "flows_at", flows_at)
+    _get(client)
+    assert order == ["lock:shared", "list_snapshots", "flows_at"]
+
+
+def test_snapshot_trigger_relocks_and_refreshes_before_the_flow_read(client, db_session, monkeypatch) -> None:
+    order: list[str] = []
+    _record_lock(monkeypatch, order)
+
+    def write(db):
+        order.append("write_today_snapshot")
+        return _snap(db, date(2026, 3, 3))
+
+    real_flows = net_flow_service.flows_at
+
+    def flows_at(*a, **k):
+        order.append("flows_at")
+        return real_flows(*a, **k)
+
+    monkeypatch.setattr(portfolio_snapshot_service, "write_today_snapshot", write)
+    monkeypatch.setattr(net_flow_service, "flows_at", flows_at)
+    r = client.post("/api/portfolio/history/snapshot")
+    assert r.status_code == 200
+    assert order == ["write_today_snapshot", "lock:shared", "flows_at"]
+    body = r.json()
+    assert body["date"] == "2026-03-03" and Decimal(body["total_market_value"]) == Decimal("1000")
+
+
+def _failing_sql_flows(db, dates):
+    db.execute(text("SELECT * FROM no_such_table_for_this_test"))
+
+
+def test_history_still_answers_after_a_failed_sql_statement_in_the_flow_read(client, db_session, monkeypatch) -> None:
+    for d in (date(2026, 3, 2), date(2026, 3, 3)):
+        _snap(db_session, d)
+    expected = [p["date"] for p in _get(client)]
+    monkeypatch.setattr(net_flow_service, "flows_at", _failing_sql_flows)
+    body = _get(client)
+    assert [p["date"] for p in body] == expected
+    for p in body:
+        assert set(p) == OLD_KEYS
+
+    monkeypatch.setattr(portfolio_snapshot_service, "write_today_snapshot", lambda db: _snap(db, date(2026, 3, 4)))
+    r = client.post("/api/portfolio/history/snapshot")
+    assert r.status_code == 200
+    assert set(r.json()) == OLD_KEYS
+    assert db_session.query(PortfolioSnapshot).filter_by(date=date(2026, 3, 4)).count() == 1
