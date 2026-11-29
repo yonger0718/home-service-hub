@@ -28,17 +28,22 @@ const OK_RUNS: CathayRuns = { latest: run(), latest_ok: run() };
 const HEALTHY = view([], OK_RUNS);
 const TWO_ON_ONE_DAY = view([item('2026-10-27', { reason: 'prev:10/23' }), item('2026-10-27', { status: 'conflict', reason: null })], OK_RUNS);
 
-const summary = (value: Partial<NonNullable<FuturesSummary['value']>> | null, prev?: string | null): FuturesSummary => ({
-  as_of: '2026-10-29',
-  prev_trading_day: '2026-10-28',
-  value: value && {
-    total_equity: '1250000.0000', balance: '1000000.0000', source_date: '2026-10-28', source_kind: 'daily',
-    positions_open: false, frozen: false, ...value,
-  },
-  latest_daily: null,
-  month: null,
-  ...(prev === undefined ? {} : { prev_trading_day: prev }),
-});
+/** `prev` omitted keeps the fixture's date; `'missing'` drops the key (an API before the field existed). */
+const summary = (value: Partial<NonNullable<FuturesSummary['value']>> | null, prev?: string | null | 'missing'): FuturesSummary => {
+  const s: FuturesSummary = {
+    as_of: '2026-10-29',
+    prev_trading_day: '2026-10-28',
+    value: value && {
+      total_equity: '1250000.0000', balance: '1000000.0000', source_date: '2026-10-28', source_kind: 'daily',
+      positions_open: false, frozen: false, ...value,
+    },
+    latest_daily: null,
+    month: null,
+  };
+  if (prev === 'missing') delete s.prev_trading_day;
+  else if (prev !== undefined) s.prev_trading_day = prev;
+  return s;
+};
 
 describe('FuturesStatusCardComponent', () => {
   const futures = signal<FuturesView | null>(HEALTHY);
@@ -310,7 +315,7 @@ describe('FuturesStatusCardComponent', () => {
 
     it.each([
       ['留倉 overnight (frozen, source = prev_trading_day)', { source_date: '2026-10-28', positions_open: true, frozen: true }, '2026-10-28'],
-      ['frozen but prev_trading_day missing (older API)', { source_date: '2026-10-23', positions_open: true, frozen: true }, undefined],
+      ['frozen but prev_trading_day missing (older API)', { source_date: '2026-10-23', positions_open: true, frozen: true }, 'missing'],
       ['frozen but prev_trading_day null', { source_date: '2026-10-23', positions_open: true, frozen: true }, null],
       ['prev_trading_day malformed', { source_date: '2026-10-23', positions_open: true, frozen: true }, 'not-a-date'],
       ['the source is today', { source_date: '2026-10-29', positions_open: true, frozen: false }, '2026-10-28'],

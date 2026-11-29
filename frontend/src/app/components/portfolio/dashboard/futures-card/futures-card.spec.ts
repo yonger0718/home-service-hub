@@ -313,7 +313,9 @@ describe('FuturesCardComponent', () => {
     const at = (positionsOpen: boolean, prev: string | null | undefined | 'missing') => {
       const base = summary();
       const s = summary({ value: { ...base.value!, source_date: '2026-11-16', positions_open: positionsOpen } });
-      if (prev !== 'missing') s.prev_trading_day = prev;
+      // The shared fixture carries the field (the API has it since PR B); an API before it has no such key.
+      if (prev === 'missing') delete s.prev_trading_day;
+      else s.prev_trading_day = prev;
       return s;
     };
 
