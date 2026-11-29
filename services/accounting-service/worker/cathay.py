@@ -226,11 +226,15 @@ class _Job:
         parser.write_private_json(self.cfg.state_dir, self.state_path, self.state)
 
     def held_before(self, item: Listed) -> bool:
-        """A listed file already posted and answered held, same Drive id and md5: posted again, but not new (#446)."""
-        if self.validate:
+        """A listed file already posted and answered held, same Drive id and md5: posted again, but not new (#446).
+
+        An explicit ``--file-id`` or a ``--retry`` of that date counts the file it posts (AGENT-648).
+        """
+        if self.validate or self.file_id:
             return False
         return any(key.rpartition(":")[0] == item.drive_file_id and isinstance(entry, dict)
                    and entry.get("md5") == item.md5 and entry.get("outcome") == "held"
+                   and not (self.retry_date and entry.get("trade_date") == self.retry_date.isoformat())
                    for key, entry in self.state.items())
 
     def known(self, item: Listed) -> bool:

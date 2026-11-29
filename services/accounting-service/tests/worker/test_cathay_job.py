@@ -633,6 +633,18 @@ def test_retry_that_comes_back_held_drops_the_old_entry(w):
     assert (summary["files_seen"], summary["posted"]) == (0, 0)  # but it is not new (AGENT-643)
 
 
+def test_explicit_retry_of_a_held_file_counts_what_it_posts(w):
+    """AGENT-648 P2: a daily held re-post is not new, but an explicit --retry / --file-id counts the file it posts."""
+    w.add("id-1", "a.pdf", fx("single.txt"))
+    w.portfolio.reply = lambda payload, params: Portfolio.ok(payload, "held", reason="symbol_unmapped")
+    w.go()
+    assert (w.go()["files_seen"], w.portfolio.runs[-1]["posted"]) == (0, 0)  # the daily re-post stays quiet
+    summary = w.go(retry_date=date(2026, 3, 9))
+    assert len(w.portfolio.posts) == 3 and (summary["files_seen"], summary["posted"]) == (1, 1)
+    summary = w.go(file_id="id-1")
+    assert len(w.portfolio.posts) == 4 and (summary["files_seen"], summary["posted"]) == (1, 1)
+
+
 def test_validate_history_prints_counts_only(tmp_path, monkeypatch, capsys):
     cfg = config.load({"STATEMENT_STATE_DIR": str(tmp_path / "s"), "STATEMENT_PASSWORD_FILE": str(tmp_path / "pw.env")})
     (tmp_path / "pw.env").write_text("x=y\n")
