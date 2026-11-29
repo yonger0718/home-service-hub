@@ -52,7 +52,7 @@ def get(client, as_of="2026-03-20"):
 
 def test_summary_empty(client):
     assert get(client) == {"as_of": "2026-03-20", "prev_trading_day": None, "value": None, "latest_daily": None,
-                           "month": None}
+                           "month": None, "cumulative": None}
 
 
 def test_summary_no_baseline_pnl_null(client, db_session):
@@ -163,3 +163,47 @@ def test_prev_trading_day_is_in_every_branch(client, db_session):
     _day(db_session, date(2026, 3, 18), "100")
     body = get(client)
     assert body["value"] is not None and body["prev_trading_day"] == "2026-03-19"
+
+
+def _linked(db, d, prev, bal, *, dep="0"):
+    """A daily with explicit link fields (the cumulative rule reads prev_balance / balance / deposits_net)."""
+    _day(db, d, bal, deposits=dep, balance=bal)
+    row = db.get(FuturesStatementDay, d)
+    row.prev_balance = Decimal(prev)
+    db.commit()
+
+
+def _linked_month(db, month_end, a, b, m):
+    _month(db, month_end, m, b=b)
+    row = db.get(FuturesStatementMonth, month_end.replace(day=1))
+    row.a, row.m = Decimal(a), Decimal(m)
+    db.commit()
+
+
+def test_summary_cumulative_latest(client, db_session):
+    _linked(db_session, date(2026, 3, 5), "0", "100000", dep="100000")
+    _linked(db_session, date(2026, 3, 9), "100000", "101500")
+    _linked(db_session, date(2026, 3, 12), "999", "101700")  # broken link: skipped, but still the value source
+    body = get(client, "2026-03-20")
+    assert body["value"]["source_date"] == "2026-03-12"
+    assert body["cumulative"] == {"date": "2026-03-09", "pnl": "1500.0000"}
+
+
+def test_summary_cumulative_as_of_uses_sources_up_to_it(client, db_session):
+    _linked(db_session, date(2026, 3, 5), "0", "100000", dep="100000")
+    _linked(db_session, date(2026, 3, 9), "100000", "101500")
+    _linked(db_session, date(2026, 3, 12), "101500", "101700")
+    assert get(client, "2026-03-10")["cumulative"] == {"date": "2026-03-09", "pnl": "1500.0000"}
+    assert get(client, "2026-03-12")["cumulative"] == {"date": "2026-03-12", "pnl": "1700.0000"}
+    assert get(client, "2026-03-04")["cumulative"] is None
+
+
+def test_summary_cumulative_as_of_inside_bridge(client, db_session):
+    _linked_month(db_session, date(2026, 1, 30), "0", "100000", "100000")
+    _linked(db_session, date(2026, 2, 5), "100000", "100200")  # L+1, no monthly row
+    _linked(db_session, date(2026, 2, 20), "100200", "100300")
+    _linked(db_session, date(2026, 3, 4), "100300", "100400")  # L+2, bridged from L+1's last daily
+    assert get(client, "2026-03-10")["cumulative"] == {"date": "2026-03-04", "pnl": "400.0000"}
+    _linked(db_session, date(2026, 4, 3), "100400", "100500")  # L+3 daily: the bridge no longer applies
+    assert get(client, "2026-04-10")["cumulative"] == {"date": "2026-02-20", "pnl": "300.0000"}
+    assert get(client, "2026-03-10")["cumulative"] == {"date": "2026-03-04", "pnl": "400.0000"}

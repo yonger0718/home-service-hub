@@ -385,3 +385,61 @@ def test_series_loads_sources_on_or_before_as_of(db_session):
         D(2024, 8, 5), D(2024, 8, 30), D(2024, 9, 5),
     ]
     assert svc.series(db_session, as_of=D(2024, 8, 4)).points == ()
+
+
+def _seed_two_months(db_session):
+    db_session.add_all([
+        _row_month(D(2024, 8, 30), "0", "100000", "100000"),
+        _row_day(D(2024, 8, 5), "0", "100000", dep="100000"),
+        _row_day(D(2024, 9, 5), "100000", "100200"),
+        _row_month(D(2024, 9, 30), "100000", "0", "100400"),
+    ])
+    db_session.commit()
+
+
+def test_series_as_of_equal_to_daily_date_includes_it(db_session):
+    _seed_two_months(db_session)
+    assert [p.date for p in svc.series(db_session, as_of=D(2024, 9, 5)).points] == [
+        D(2024, 8, 5), D(2024, 8, 30), D(2024, 9, 5),
+    ]
+    assert [p.date for p in svc.series(db_session, as_of=D(2024, 9, 4)).points] == [
+        D(2024, 8, 5), D(2024, 8, 30),
+    ]
+
+
+def test_series_as_of_equal_to_month_end_includes_it(db_session):
+    _seed_two_months(db_session)
+    assert svc.series(db_session, as_of=D(2024, 9, 30)).latest.date == D(2024, 9, 30)
+    assert svc.series(db_session, as_of=D(2024, 8, 30)).latest.date == D(2024, 8, 30)
+    assert svc.series(db_session, as_of=D(2024, 8, 29)).latest.date == D(2024, 8, 5)
+
+
+NOV = _m(D(2024, 11, 29), "0", "100000", "100000")
+DEC_DAILIES = [
+    _d(D(2024, 12, 5), "100000", "100200", dep="0"),
+    _d(D(2024, 12, 20), "100200", "100300"),
+]
+
+
+def test_bridge_across_year_boundary():
+    jan = _d(D(2025, 1, 3), "100300", "100400")
+    s = svc.build(DEC_DAILIES + [jan], [NOV])
+    assert s.ends_early is None
+    assert [p.date for p in s.points] == [D(2024, 11, 29), D(2024, 12, 5), D(2024, 12, 20), D(2025, 1, 3)]
+    assert s.latest.pnl == Decimal("400")
+
+
+def test_year_boundary_bridge_refused_with_february_daily():
+    jan = _d(D(2025, 1, 3), "100300", "100400")
+    feb = _d(D(2025, 2, 3), "100400", "100500")
+    s = svc.build(DEC_DAILIES + [jan, feb], [NOV])
+    assert s.ends_early == D(2024, 12, 1)
+    assert [p.date for p in s.points] == [D(2024, 11, 29), D(2024, 12, 5), D(2024, 12, 20)]
+
+
+def test_unlinked_monthly_hides_daily_on_its_month_end():
+    # September's monthly a != August's m: the daily dated on month_end gives way to a monthly that is unusable.
+    days = AUG[1:] + [_d(D(2024, 9, 30), "100000", "100200")]
+    s = svc.build(days, [AUG[0], _m(D(2024, 9, 30), "99999", "0", "100200")])
+    assert _pts(s) == _e(*AUG_PTS)
+    assert s.ends_early == D(2024, 9, 1)

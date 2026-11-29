@@ -5,9 +5,15 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
 from ..database import get_db
+from ..schemas.futures_cumulative import FuturesCumulative
 from ..schemas.futures_detail import FuturesDetail, FuturesMonths
 from ..schemas.futures_summary import FuturesSummary
-from ..services import futures_detail_service, futures_summary_service, portfolio_snapshot_service
+from ..services import (
+    futures_cumulative_service,
+    futures_detail_service,
+    futures_summary_service,
+    portfolio_snapshot_service,
+)
 
 router = APIRouter(prefix="/api/portfolio/futures", tags=["futures"])
 
@@ -17,6 +23,11 @@ def get_futures_summary(
     as_of: Optional[date_type] = Query(default=None), db: Session = Depends(get_db)
 ) -> dict:
     return futures_summary_service.summary(db, as_of or portfolio_snapshot_service._today_tw())
+
+
+@router.get("/cumulative", response_model=FuturesCumulative)
+def get_futures_cumulative(db: Session = Depends(get_db)) -> dict:
+    return futures_cumulative_service.response(futures_cumulative_service.series(db))
 
 
 @router.get("/months", response_model=FuturesMonths)

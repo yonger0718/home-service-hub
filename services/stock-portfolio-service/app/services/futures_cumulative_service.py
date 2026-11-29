@@ -121,3 +121,17 @@ def series(db: Session, as_of: date | None = None) -> CumulativeSeries:
         day_q = day_q.where(FuturesStatementDay.statement_date <= as_of)
         month_q = month_q.where(FuturesStatementMonth.month_end <= as_of)
     return build(db.scalars(day_q).all(), db.scalars(month_q).all())
+
+
+def point_out(p: CumulativePoint | None) -> dict | None:
+    return None if p is None else {"date": p.date.isoformat(), "pnl": f"{Decimal(p.pnl):.4f}"}
+
+
+def response(s: CumulativeSeries) -> dict:
+    """The ``/futures/cumulative`` body: months as ``YYYY-MM``, amounts as 4-decimal strings."""
+    return {
+        "start": None if s.start is None else s.start.strftime("%Y-%m"),
+        "points": [point_out(p) for p in s.points],
+        "latest": point_out(s.latest),
+        "ends_early": None if s.ends_early is None else s.ends_early.strftime("%Y-%m"),
+    }

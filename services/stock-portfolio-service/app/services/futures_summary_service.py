@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from ..models.price_history import PriceHistory
 from ..models.sinopac_futures_statement import FuturesStatementDay, FuturesStatementMonth
-from . import sinopac_futures_series as series
+from . import futures_cumulative_service, sinopac_futures_series as series
 
 
 def _amount(value: Decimal) -> str:
@@ -74,7 +74,7 @@ def summary(db: Session, as_of: date) -> dict:
     value = series.equity_at(db, as_of)
     if value is None:
         return {"as_of": as_of.isoformat(), "prev_trading_day": prev_text, "value": None, "latest_daily": None,
-                "month": None}
+                "month": None, "cumulative": None}
     latest = db.scalars(
         select(FuturesStatementDay)
         .where(FuturesStatementDay.statement_date <= as_of)
@@ -95,4 +95,5 @@ def summary(db: Session, as_of: date) -> dict:
                ("withdrawable", "initial_margin", "maintenance_margin", "excess_margin", "margin_call")},
         },
         "month": _month_block(db, as_of, value),
+        "cumulative": futures_cumulative_service.point_out(futures_cumulative_service.series(db, as_of).latest),
     }
