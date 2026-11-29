@@ -38,13 +38,19 @@ describe('cumulative math', () => {
 
   describe('fitAxis', () => {
     it.each([
-      [[12345, 22345], { min: 11000, max: 24000, zero: false }],
-      [[-500, 1500], { min: -700, max: 1700, zero: true }],
-      [[5000, 5000], { min: 4500, max: 5500, zero: false }],
+      [[30100, 40900], { min: 30000, max: 42000, zero: false }],
+      [[18000, 38000], { min: 18000, max: 38000, zero: false }],
+      [[-40000, -31000], { min: -40000, max: -31000, zero: false }],
+      [[100, 1100], { min: 100, max: 1100, zero: false }],
+      [[-500, 1200], { min: -600, max: 1200, zero: true }],
+      [[-1150, -150], { min: -1200, max: 0, zero: true }],
+      [[30000, 30000], { min: 28000, max: 32000, zero: false }],
+      [[31000, 31000], { min: 28000, max: 34000, zero: false }],
+      [[-31000, -31000], { min: -34000, max: -28000, zero: false }],
       [[0, 0], { min: -1, max: 1, zero: true }],
-      [[100, 1000], { min: 10, max: 1090, zero: false }],
-      [[-22345, -12345], { min: -24000, max: -11000, zero: false }],
-      [[100, 1100], { min: 0, max: 1200, zero: true }],
+      [[7], { min: 6, max: 8, zero: false }],
+      [[100.2, 100.7], { min: 100, max: 101, zero: false }],
+      [[1234567, 9876543], { min: 1000000, max: 10000000, zero: false }],
     ])('%j gives %j', (values, axis) => {
       expect(fitAxis(values)).toEqual(axis);
     });
@@ -52,11 +58,52 @@ describe('cumulative math', () => {
     it('never returns a negative zero', () => {
       const axis = fitAxis([-1150, -150]);
       expect(Object.is(axis.max, -0)).toBe(false);
-      expect(axis).toEqual({ min: -1300, max: 0, zero: true });
+      expect(axis).toEqual({ min: -1200, max: 0, zero: true });
     });
 
     it('ignores the order of the values', () => {
-      expect(fitAxis([22345, 12345, 17000])).toEqual({ min: 11000, max: 24000, zero: false });
+      expect(fitAxis([40900, 30100, 35000])).toEqual({ min: 30000, max: 42000, zero: false });
+    });
+
+    it('fits a few hundred seeded pairs on whole 1-2-5 units with 1 to 10 cells', () => {
+      let seed = 20261129;
+      const random = () => {
+        // mulberry32
+        seed = (seed + 0x6d2b79f5) | 0;
+        let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      };
+      // the smallest 1, 2 or 5 x 10^k (k >= 0) with at most 10 cells, recomputed here independently of fitAxis
+      const unitFor = (lo: number, hi: number): number => {
+        for (let k = 0; ; k++) {
+          for (const m of [1, 2, 5]) {
+            const u = m * 10 ** k;
+            if (Math.ceil(hi / u) - Math.floor(lo / u) <= 10) return u;
+          }
+        }
+      };
+      for (let i = 0; i < 400; i++) {
+        const magnitude = 10 ** (random() * 9);
+        const sign = random() < 0.5 ? -1 : 1;
+        const a = Math.round(sign * magnitude * (0.1 + random()) * 100) / 100;
+        const b = Math.round((a + (random() < 0.5 ? -1 : 1) * magnitude * random()) * 100) / 100;
+        const [lo, hi] = a < b ? [a, b] : [b, a];
+        if (lo === hi) continue;
+
+        const { min, max } = fitAxis([lo, hi]);
+        const unit = unitFor(lo, hi);
+        const cells = (max - min) / unit;
+
+        expect(min).toBeLessThanOrEqual(lo);
+        expect(max).toBeGreaterThanOrEqual(hi);
+        expect(Number.isInteger(min / unit)).toBe(true);
+        expect(Number.isInteger(max / unit)).toBe(true);
+        expect(Number.isInteger(cells)).toBe(true);
+        expect(cells).toBeGreaterThanOrEqual(1);
+        expect(cells).toBeLessThanOrEqual(10);
+        if (hi - lo >= 10) expect(cells).toBeGreaterThanOrEqual(4);
+      }
     });
   });
 

@@ -48,6 +48,14 @@ const LATEST_DOT = { radius: 4, ring: 2 };
 const EDGE_PADDING = LATEST_DOT.radius + LATEST_DOT.ring;
 /** Room above the plot for the 「$0」 label (lifted 8px above the zero line, 11px text) when the zero line is at the top. */
 const ZERO_LABEL_TOP = 18;
+/**
+ * Two-label mode ($0 outside the axis): the top amount sits in a band of this height above the plot (the layout's top
+ * padding), the bottom amount in a band of the same height below it, between the plot and the date labels.
+ */
+const LABEL_BAND = 18;
+
+/** Tick text of the two-label scales: the amount with its sign. */
+const signedMoney = (value: number | string): string => formatMoney(Number(value), { sign: 'change' });
 
 /**
  * The 累計損益 line (spec D1, builder's call 7): the 淨值走勢 chart approach on a true time axis. x = day number on a
@@ -190,6 +198,8 @@ export class FuturesCumulativeChartComponent {
       borderColor: muted,
       borderWidth: 1,
       borderDash: [4, 4],
+      // With round-unit axes an end is often exactly 0: the line then sits on the plot edge and would lose half its stroke.
+      clip: false,
       tension: 0,
       fill: false,
       pointRadius: 0,
@@ -207,7 +217,7 @@ export class FuturesCumulativeChartComponent {
       responsive: true,
       maintainAspectRatio: false,
       animation: false,
-      layout: { padding: { top: Math.max(EDGE_PADDING, ZERO_LABEL_TOP), right: EDGE_PADDING, left: EDGE_PADDING } },
+      layout: { padding: { top: Math.max(EDGE_PADDING, ZERO_LABEL_TOP, LABEL_BAND), right: EDGE_PADDING, left: EDGE_PADDING } },
       // Not 'index': the two-point $0 dataset would line up with the line's first two points by index.
       interaction: { mode: 'nearest', axis: 'x', intersect: false },
       plugins: {
@@ -228,7 +238,11 @@ export class FuturesCumulativeChartComponent {
           min: first,
           max: last,
           // No axis line, grid or tick marks: only the two date labels (the draft has no baseline under the plot).
-          grid: { display: false, drawTicks: false },
+          // Two-label mode: the bottom amount sits in a LABEL_BAND-high band between the plot and the date labels. The
+          // band is the tick length, not `ticks.padding`: Chart.js adds the tick-mark length once to the axis height
+          // and puts the labels below it (no mark is drawn, `display` is false), whereas `ticks.padding` counts twice
+          // in the height and also insets the plot sideways.
+          grid: axis && !axis.zero ? { display: false, drawTicks: true, tickLength: LABEL_BAND } : { display: false, drawTicks: false },
           border: { display: false },
           // Only the first and last date are labelled (D1).
           afterBuildTicks: (scale: { min: number; max: number; ticks: { value: number }[] }) => {
@@ -244,6 +258,7 @@ export class FuturesCumulativeChartComponent {
           },
         },
         y: axis ? this.fittedY(axis, muted) : this.zeroY(muted),
+        ...(axis && !axis.zero ? { yLow: this.bottomY(axis, muted) } : {}),
       },
     };
   }
@@ -270,8 +285,9 @@ export class FuturesCumulativeChartComponent {
   }
 
   /**
-   * Axis hugging the data. $0 inside it: as {@link zeroY}. Outside: the top and the bottom of the axis, signed, in
-   * the 「$0」 label's style.
+   * Axis hugging the data. $0 inside it: as {@link zeroY}. Outside: the top of the axis, signed, in the 「$0」 label's
+   * style, in the band above the plot (the bottom amount is on {@link bottomY}); no backdrop, the line never reaches
+   * either band.
    */
   private fittedY(axis: CumulativeAxis, muted: string): any {
     if (axis.zero) return { ...this.zeroY(muted), min: axis.min, max: axis.max };
@@ -281,16 +297,30 @@ export class FuturesCumulativeChartComponent {
       min: axis.min,
       max: axis.max,
       afterBuildTicks: (scale: { ticks: { value: number }[] }) => {
-        scale.ticks = [{ value: axis.max }, { value: axis.min }];
+        scale.ticks = [{ value: axis.max }];
+      },
+      ticks: { ...base.ticks, callback: signedMoney },
+    };
+  }
+
+  /**
+   * Two-label mode only: a second, invisible scale over the same range whose one tick (the axis minimum) is pushed
+   * down into the band under the plot. `labelOffset` is one number per scale, so the bottom label needs its own scale.
+   */
+  private bottomY(axis: CumulativeAxis, muted: string): any {
+    const base = this.baseY(muted);
+    return {
+      ...base,
+      position: 'left',
+      min: axis.min,
+      max: axis.max,
+      afterBuildTicks: (scale: { ticks: { value: number }[] }) => {
+        scale.ticks = [{ value: axis.min }];
       },
       ticks: {
         ...base.ticks,
-        // Above the line, on the card's surface colour, so the amounts stay readable where the line passes behind them.
-        z: 1,
-        showLabelBackdrop: true,
-        backdropColor: this.cssVar('--app-surface'),
-        backdropPadding: 2,
-        callback: (value: number | string) => formatMoney(Number(value), { sign: 'change' }),
+        labelOffset: LABEL_BAND / 2,
+        callback: signedMoney,
       },
     };
   }

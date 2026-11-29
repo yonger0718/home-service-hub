@@ -61,6 +61,7 @@ describe('FuturesCumulativeChartComponent', () => {
     root.style.removeProperty('--app-text');
     root.style.removeProperty('--app-accent-soft');
     root.style.removeProperty('--app-surface');
+    root.style.removeProperty('--app-text-muted');
     vi.restoreAllMocks();
   });
 
@@ -216,24 +217,44 @@ describe('FuturesCumulativeChartComponent', () => {
       expect(stub.data.datasets).toHaveLength(2);
     });
 
-    it('with $0 outside the range: y.min / y.max hug the data, one dataset filled to the bottom, ticks are the top and bottom', () => {
+    it('with $0 outside the range: y.min / y.max hug the data, one dataset filled to the start, y holds the top label only', () => {
       const { stub } = render(UP, 'data');
       const y = stub.options.scales.y;
-      const scale = { ticks: [{ value: 11000 }, { value: 15000 }, { value: 24000 }] };
+      const scale = { ticks: [{ value: 12000 }, { value: 15000 }, { value: 24000 }] };
 
-      expect(y.min).toBe(11000);
+      expect(y.min).toBe(12000);
       expect(y.max).toBe(24000);
       expect(stub.data.datasets).toHaveLength(1);
       expect(stub.data.datasets[0].fill).toBe('start');
       expect(stub.data.datasets[0].label).toBe('累計損益');
+      expect(stub.data.datasets[0].yAxisID ?? 'y').toBe('y');
       y.afterBuildTicks(scale);
-      expect(scale.ticks).toEqual([{ value: 24000 }, { value: 11000 }]);
+      expect(scale.ticks).toEqual([{ value: 24000 }]);
       expect(y.ticks.callback(24000)).toBe('+$24,000');
-      expect(y.ticks.callback(11000)).toBe('+$11,000');
       expect(y.ticks.callback(24000)).toBe(formatMoney(24000, { sign: 'change' }));
     });
 
-    it('draws the two amounts in the 「$0」 label style', () => {
+    it('puts the bottom amount on its own scale yLow, same range, no grid or border, one tick at the axis min', () => {
+      const { stub } = render(UP, 'data');
+      const { y, yLow } = stub.options.scales;
+      const scale = { ticks: [{ value: 12000 }, { value: 15000 }, { value: 24000 }] };
+
+      expect(yLow).toMatchObject({ position: 'left', min: y.min, max: y.max });
+      expect(yLow.grid.display).toBe(false);
+      expect(yLow.border.display).toBe(false);
+      expect(yLow.ticks).toMatchObject({ mirror: true, labelOffset: 9, font: { size: 11 } });
+      yLow.afterBuildTicks(scale);
+      expect(scale.ticks).toEqual([{ value: 12000 }]);
+      expect(yLow.ticks.callback(12000)).toBe('+$12,000');
+      expect(yLow.ticks.callback(12000)).toBe(formatMoney(12000, { sign: 'change' }));
+    });
+
+    it('has no yLow in $0 mode or for fit zero', () => {
+      expect('yLow' in render(CROSS, 'data').stub.options.scales).toBe(false);
+      expect('yLow' in render(UP).stub.options.scales).toBe(false);
+    });
+
+    it('draws the top amount in the 「$0」 label style', () => {
       const { stub } = render(UP, 'data');
       const y = stub.options.scales.y;
 
@@ -242,17 +263,48 @@ describe('FuturesCumulativeChartComponent', () => {
       expect(y.grid).toMatchObject({ display: false, drawTicks: false });
     });
 
-    it('two-tick mode lifts the labels above the line on the surface colour; $0 mode and fit zero get none of that', () => {
-      const two = render(UP, 'data').stub.options.scales.y.ticks;
-      expect(two).toMatchObject({ z: 1, showLabelBackdrop: true, backdropColor: '#fafafa', backdropPadding: 2 });
+    it('two-label mode has no backdrop on either label; $0 mode and fit zero never had any', () => {
+      const two = render(UP, 'data').stub.options.scales;
+      const all = [
+        two.y.ticks,
+        two.yLow.ticks,
+        render(DOWN, 'data').stub.options.scales.y.ticks,
+        render(CROSS, 'data').stub.options.scales.y.ticks,
+        render(UP).stub.options.scales.y.ticks,
+      ];
+      for (const ticks of all) {
+        expect(ticks.showLabelBackdrop).toBeFalsy();
+        expect('backdropColor' in ticks).toBe(false);
+      }
+    });
 
-      for (const ticks of [render(CROSS, 'data').stub.options.scales.y.ticks, render(UP).stub.options.scales.y.ticks]) {
-        for (const key of ['z', 'showLabelBackdrop', 'backdropColor', 'backdropPadding']) expect(key in ticks).toBe(false);
+    it('opens an 18px band under the plot from the x tick length, only in two-label mode, with no x tick padding', () => {
+      const x = (points: FuturesCumulativePoint[], fit?: 'zero' | 'data') => render(points, fit).stub.options.scales.x;
+
+      for (const scale of [x(UP, 'data'), x(DOWN, 'data')]) {
+        expect(scale.grid).toEqual({ display: false, drawTicks: true, tickLength: 18 });
+        expect(scale.ticks.padding).toBeUndefined();
+      }
+      for (const scale of [x(UP, 'zero'), x(UP), x(CROSS, 'data')]) {
+        expect(scale.grid).toEqual({ display: false, drawTicks: false });
+        expect(scale.ticks.padding).toBeUndefined();
+      }
+    });
+
+    it('keeps the 18px band above the plot for the top label', () => {
+      expect(render(UP, 'data').stub.options.layout.padding.top).toBe(18);
+      expect(render(DOWN, 'data').stub.options.layout.padding.top).toBe(18);
+    });
+
+    it('does not clip the dashed $0 line, which can sit on a plot edge', () => {
+      for (const { stub } of [render(UP), render(CROSS, 'data'), render(series(0, 600, 1100), 'data')]) {
+        expect(stub.data.datasets[1].label).toBe('$0');
+        expect(stub.data.datasets[1].clip).toBe(false);
       }
     });
 
     it('takes the $0 branch when $0 is exactly the axis end', () => {
-      const { stub } = render(series(100, 600, 1100), 'data');
+      const { stub } = render(series(0, 600, 1100), 'data');
       const y = stub.options.scales.y;
       const scale = { ticks: [{ value: 0 }, { value: 1200 }] };
 
@@ -264,15 +316,18 @@ describe('FuturesCumulativeChartComponent', () => {
       expect(y.ticks.callback(0)).toBe('$0');
     });
 
-    it('re-reads the two-tick backdrop colour when the theme switches', () => {
+    it('re-reads the two labels\' colour when the theme switches', () => {
+      root.style.setProperty('--app-text-muted', ' #777777');
       const { stub } = render(UP, 'data');
-      expect(stub.options.scales.y.ticks.backdropColor).toBe('#fafafa');
-      root.style.setProperty('--app-surface', ' #101010');
+      expect(stub.options.scales.y.ticks.color).toBe('#777777');
+      expect(stub.options.scales.yLow.ticks.color).toBe('#777777');
+      root.style.setProperty('--app-text-muted', ' #999999');
 
       TestBed.inject(AppearanceService).dark$.next(true);
       fixture.detectChanges();
 
-      expect(stub.options.scales.y.ticks.backdropColor).toBe('#101010');
+      expect(stub.options.scales.y.ticks.color).toBe('#999999');
+      expect(stub.options.scales.yLow.ticks.color).toBe('#999999');
     });
 
     it('labels an all-negative range as formatMoney writes it', () => {
@@ -281,23 +336,26 @@ describe('FuturesCumulativeChartComponent', () => {
       const scale = { ticks: [] as { value: number }[] };
 
       expect(y.min).toBe(-24000);
-      expect(y.max).toBe(-11000);
+      expect(y.max).toBe(-12000);
       expect(stub.data.datasets).toHaveLength(1);
       expect(stub.data.datasets[0].fill).toBe('start');
       y.afterBuildTicks(scale);
-      expect(scale.ticks).toEqual([{ value: -11000 }, { value: -24000 }]);
-      expect(y.ticks.callback(-11000)).toBe(formatMoney(-11000, { sign: 'change' }));
-      expect(y.ticks.callback(-24000)).toBe(formatMoney(-24000, { sign: 'change' }));
-      expect(y.ticks.callback(-11000)).toContain('11,000');
+      expect(scale.ticks).toEqual([{ value: -12000 }]);
+      expect(y.ticks.callback(-12000)).toBe(formatMoney(-12000, { sign: 'change' }));
+      expect(y.ticks.callback(-12000)).toContain('12,000');
+      const low = { ticks: [] as { value: number }[] };
+      stub.options.scales.yLow.afterBuildTicks(low);
+      expect(low.ticks).toEqual([{ value: -24000 }]);
+      expect(stub.options.scales.yLow.ticks.callback(-24000)).toBe(formatMoney(-24000, { sign: 'change' }));
     });
 
-    it('with $0 inside the range: still the $0 line, fill to origin, the single 「$0」 tick, padded min / max', () => {
+    it('with $0 inside the range: still the $0 line, fill to origin, the single 「$0」 tick, round-unit min / max', () => {
       const { stub } = render(CROSS, 'data');
       const y = stub.options.scales.y;
-      const scale = { ticks: [{ value: -700 }, { value: 0 }, { value: 1700 }] };
+      const scale = { ticks: [{ value: -500 }, { value: 0 }, { value: 1500 }] };
 
-      expect(y.min).toBe(-700);
-      expect(y.max).toBe(1700);
+      expect(y.min).toBe(-500);
+      expect(y.max).toBe(1500);
       expect(stub.data.datasets).toHaveLength(2);
       expect(stub.data.datasets[0].fill).toBe('origin');
       expect(stub.data.datasets[1].label).toBe('$0');
@@ -332,7 +390,7 @@ describe('FuturesCumulativeChartComponent', () => {
       fixture.componentRef.setInput('fit', 'data');
       fixture.detectChanges();
 
-      expect(stub.options.scales.y.min).toBe(11000);
+      expect(stub.options.scales.y.min).toBe(12000);
       expect(stub.data.datasets).toHaveLength(1);
     });
   });

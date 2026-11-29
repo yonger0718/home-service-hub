@@ -181,7 +181,7 @@
                   <b class="chart-legend-value">{{ money(legendData.total) }}</b>
                 </span>
                 <span class="chart-legend-item">
-                  <span class="chart-legend-label"><span class="chart-swatch holdings" [class.down]="periodReturn() < 0" aria-hidden="true"></span>持股淨值</span>
+                  <span class="chart-legend-label"><span class="chart-swatch holdings" [class.down]="!trendUp()" aria-hidden="true"></span>持股淨值</span>
                   <b class="chart-legend-value">{{ money(legendData.holdings) }}</b>
                 </span>
                 @if (!isPhone()) {
