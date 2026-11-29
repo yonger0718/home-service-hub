@@ -259,12 +259,12 @@ describe('FuturesStatusCardComponent', () => {
       expect(el.querySelector('.futures-frozen')).toBeNull();
     });
 
-    it('the 數字停在 note uses the dashboard stale rule: 留倉 and source date before prev_trading_day', () => {
+    it('the 留倉中 note uses the dashboard stale rule: 留倉 and source date before prev_trading_day', () => {
       // value.frozen is not read: false here, yet the source is older than the previous trading day.
       summaryAnswer = of(summary({ source_date: '2026-10-23', positions_open: true, frozen: false }, '2026-10-28'));
       const el = mount();
       expect(text(el.querySelector('.futures-source'))).toContain('資料日 10/23');
-      expect(text(el.querySelector('.futures-frozen'))).toBe('留倉中，數字停在 10/23');
+      expect(text(el.querySelector('.futures-frozen'))).toBe('留倉中，10/23 之後沒有新對帳單');
     });
 
     it.each([
@@ -274,7 +274,7 @@ describe('FuturesStatusCardComponent', () => {
       ['prev_trading_day malformed', { source_date: '2026-10-23', positions_open: true, frozen: true }, 'not-a-date'],
       ['the source is today', { source_date: '2026-10-29', positions_open: true, frozen: false }, '2026-10-28'],
       ['flat', { source_date: '2026-10-23', positions_open: false, frozen: false }, '2026-10-28'],
-    ] as const)('no 數字停在 note when %s', (_name, value, prev) => {
+    ] as const)('no 留倉中 note when %s', (_name, value, prev) => {
       summaryAnswer = of(summary(value, prev));
       const el = mount();
       expect(el.querySelector('.futures-frozen')).toBeNull();

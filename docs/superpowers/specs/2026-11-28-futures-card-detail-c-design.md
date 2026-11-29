@@ -32,7 +32,8 @@ Data: the existing summary (`value`, `latest_daily`, `month`) plus the optional 
 
 - **Stale** (one shared rule, used by C2 and C5): `value.positions_open` and `prev_trading_day` is a date and
   `value.source_date < prev_trading_day`. A missing or null `prev_trading_day` is never stale. 沒有留倉 is never
-  stale. `value.frozen` is no longer read by the SPA.
+  stale. `value.frozen` is no longer read by the SPA. The import page's 永豐期貨對帳單 card uses the same rule and shows
+  「留倉中，MM/DD 之後沒有新對帳單」.
 - **C1.** The first line under the title, when not stale: a chip 「留倉中」 (primary tint) or 「沒有留倉」 (neutral),
   then 「資料到 MM/DD」 (`value.source_date`); when `source_kind` is `monthly`: 「資料到 MM/DD · 月對帳單」. It
   replaces 「資料日 …」 and 「留倉中，數字停在 …」.
@@ -90,7 +91,7 @@ Data: the existing summary (`value`, `latest_daily`, `month`) plus the optional 
   per line: 「MM/DD 週X　沒有成交」, or for each deposit 「MM/DD 週X　入金　+$50,000」 / 「出金　−$…」 (no colour). A
   quiet day with deposits shows only its deposit rows.
 - A deposit on a day that has fills is a row inside that day's card, above 當日合計: only 「入金」 / 「出金」 at the left (the card title already gives the day) and the signed amount at the right, phone and desktop.
-  *(Builder's call; the draft has no such day.)*
+  當日合計 does not include deposits.
 - **留倉 (replaces C12).** Card title 「留倉」, right 「MM/DD 日對帳單」. Lots are grouped by contract and side
   (`product, month, strike, right, side`), in first-seen order:
   - line 1: product name; right: the group's 未平倉損益 sum (gain/loss colour) with small 「未平倉損益」 under it
@@ -99,7 +100,7 @@ Data: the existing summary (`value`, `latest_daily`, `month`) plus the optional 
     the lot's own 未平倉損益 in normal text colour, signed. A group with one lot still shows the lot row, with no
     amount at the right.
   - Only qty and 未平倉損益 are summed; nothing else is computed. 權利金市值 is no longer shown on the page (it
-    would need a sum per group); the API keeps the field. *(Builder's call, flagged to the owner.)*
+    would need a sum per group); the API keeps the field. *(Owner approved 2026-11-29; if it comes back it goes on the lot rows, never summed.)*
   - 「月底留倉可能不同」 and the empty text stay.
   - Desktop: a table with the group row and its lot rows under it (商品／買賣／口數／成交價／行情價／未平倉損益).
 - States from PR A (load failure banner, no statement yet, not-found) are unchanged.

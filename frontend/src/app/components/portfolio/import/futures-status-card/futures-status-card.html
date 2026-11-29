@@ -1,5 +1,5 @@
 <app-bento class="futures-status-card" title="永豐期貨對帳單">
-  <!-- 權益總值 from GET /futures/summary (spec §9), with its source date; the 數字停在 note follows the dashboard's stale rule. -->
+  <!-- 權益總值 from GET /futures/summary (spec §9), with its source date; the 留倉中 note follows the dashboard's stale rule. -->
   @let e = equity();
   @if (e.state === 'ready') {
     @if (e.summary.value; as v) {
@@ -10,7 +10,7 @@
       <small class="futures-source">
         資料日 {{ md(v.source_date) }}
         @if (staleSince(e.summary); as since) {
-          <span class="futures-frozen">留倉中，數字停在 {{ md(since) }}</span>
+          <span class="futures-frozen">留倉中，{{ md(since) }} 之後沒有新對帳單</span>
         }
       </small>
     } @else {

@@ -25,7 +25,7 @@ type EquityState = { readonly state: 'loading' } | { readonly state: 'error' } |
 
 /**
  * 永豐期貨對帳單 on the import page (spec §9): 權益總值 with its source date and, when stale (the dashboard card's rule,
- * futuresStaleSince), the 「留倉中，數字停在 MM/DD」 note; then the notification centre's `futures()` view — the
+ * futuresStaleSince), the 「留倉中，MM/DD 之後沒有新對帳單」 note; then the notification centre's `futures()` view — the
  * latest run and the pending incidents with 已處理 each (records the incident as known; changes no data). Built as
  * the 國泰 card.
  */
@@ -86,7 +86,7 @@ export class FuturesStatusCardComponent {
     });
   }
 
-  /** The 數字停在 note's date: the shared stale rule, never `value.frozen`. */
+  /** The 留倉中 note's date: the shared stale rule, never `value.frozen`. */
   protected staleSince(summary: FuturesSummary): string | null {
     return futuresStaleSince(summary);
   }
