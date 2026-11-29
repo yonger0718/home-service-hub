@@ -671,6 +671,63 @@ describe('PortfolioDashboardComponent', () => {
       expect(el.querySelectorAll('.legend-value')[2].textContent?.trim()).toBe('−100');
     });
 
+    describe('期貨權益 stale mark', () => {
+      const futuresSummary = (positionsOpen: boolean, prev: string | null | undefined) => ({
+        as_of: '2026-11-23',
+        value: { total_equity: '200', balance: '200', source_date: '2026-11-16', source_kind: 'daily', positions_open: positionsOpen, frozen: false },
+        latest_daily: null,
+        month: { month: '2026-11', pnl: '0', pnl_complete: true, pnl_reason: null, futures_realized: '0' },
+        ...(prev === undefined ? {} : { prev_trading_day: prev }),
+      });
+      const withFutures = () => buildSummary({
+        total_market_value: 600, total_cash_twd: '200', futures_equity_twd: '200', total_assets_twd: '1000',
+      });
+      const futuresItem = (el: HTMLElement) =>
+        Array.from(el.querySelectorAll('.legend-item')).find(i => i.querySelector('.legend-label')?.textContent?.includes('期貨權益'))!;
+
+      it('shows 「停在 MM/DD」 under 期貨權益 when the card reports stale data', () => {
+        portfolioService.getSummary.mockReturnValue(of(withFutures()));
+        portfolioService.getFuturesSummary.mockReturnValue(of(futuresSummary(true, '2026-11-23')));
+        const el = hero(createFixture())!;
+        const item = futuresItem(el);
+        const chip = item.querySelector('[data-testid="futures-legend-stale"]')!;
+        expect(chip.textContent!.replace(/\s+/g, ' ').trim()).toBe('停在 11/16');
+        expect(chip.querySelector('.pi-exclamation-triangle')!.getAttribute('aria-hidden')).toBe('true');
+        expect(item.querySelector('.legend-value')!.compareDocumentPosition(chip) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        expect(el.querySelectorAll('[data-testid="futures-legend-stale"]').length).toBe(1);
+      });
+
+      it.each([
+        ['current data', true, '2026-11-16'],
+        ['no prev_trading_day', true, undefined],
+        ['a null prev_trading_day', true, null],
+        ['沒有留倉', false, '2026-11-23'],
+      ] as const)('has no mark for %s', (_name, open, prev) => {
+        portfolioService.getSummary.mockReturnValue(of(withFutures()));
+        portfolioService.getFuturesSummary.mockReturnValue(of(futuresSummary(open, prev)));
+        const el = hero(createFixture())!;
+        expect(futuresItem(el)).toBeDefined();
+        expect(el.querySelector('[data-testid="futures-legend-stale"]')).toBeNull();
+      });
+
+      it('has no mark when the futures summary fails', () => {
+        portfolioService.getSummary.mockReturnValue(of(withFutures()));
+        portfolioService.getFuturesSummary.mockReturnValue(throwError(() => new Error('boom')));
+        expect(hero(createFixture())!.querySelector('[data-testid="futures-legend-stale"]')).toBeNull();
+      });
+
+      it('clears the mark when a reload reports current data', () => {
+        portfolioService.getSummary.mockReturnValue(of(withFutures()));
+        portfolioService.getFuturesSummary.mockReturnValue(of(futuresSummary(true, '2026-11-23')));
+        const fixture = createFixture();
+        expect(hero(fixture)!.querySelector('[data-testid="futures-legend-stale"]')).not.toBeNull();
+        portfolioService.getFuturesSummary.mockReturnValue(of(futuresSummary(true, '2026-11-16')));
+        fixture.componentInstance.loadSummary();
+        fixture.detectChanges();
+        expect(hero(fixture)!.querySelector('[data-testid="futures-legend-stale"]')).toBeNull();
+      });
+    });
+
     it('is hidden while a market filter is active', () => {
       portfolioService.getSummary.mockReturnValue(of(buildSummary({
         holdings: [buildHolding(), { ...buildHolding(), symbol: 'AAPL', market: 'US', native_currency: 'USD' }],
@@ -774,7 +831,7 @@ describe('PortfolioDashboardComponent', () => {
     expect(root.querySelector('.stock-pnl')?.textContent).toContain('+93.8%');
     expect(root.querySelector('details')).toBeNull();
     const f = fixture.componentInstance;
-    expect(footnote(root, 1)).toBe('價差 +$1,500 · 股利 $100 · 待收 $3,090');
+    expect(footnote(root, 1)).toBe('股票 · 價差 +$1,500 · 股利 $100 · 待收 $3,090');
     (root.querySelector('.stock-row') as HTMLElement).click();
     fixture.detectChanges();
     expect(root.querySelector('.detail-panel')?.textContent).toContain('待收股利');
@@ -901,7 +958,7 @@ describe('PortfolioDashboardComponent', () => {
     const fixture = createFixture();
     const root = fixture.nativeElement as HTMLElement;
     const formatted = price === 0 ? '$0' : price > 0 ? '+$1,500' : '−$1,500';
-    expect(footnote(root, 1)).toContain('價差 ' + formatted);
+    expect(footnote(root, 1)).toContain('股票 · 價差 ' + formatted);
     expect(root.querySelector('.estimated-total')?.textContent?.trim()).toBe('—');
     expect(root.querySelector('[aria-label="預估含息損益率無法計算"]')).not.toBeNull();
     (root.querySelector('.stock-row') as HTMLElement).click();
@@ -969,8 +1026,8 @@ describe('PortfolioDashboardComponent', () => {
       const f = fixture.componentInstance;
       expect(kpi(root).map(label)).toEqual(['總市值', '預估含息損益', '年化報酬率 XIRR', '已記錄股利']);
       expect(footnote(root, 0)).toBe('總成本 $900');
-      expect(footnote(root, 1)).toBe('價差 +$100 · 股利 $20 · 待收 —');
-      expect(footnote(root, 2)).toBe('1Y · 全市場');
+      expect(footnote(root, 1)).toBe('股票 · 價差 +$100 · 股利 $20 · 待收 —');
+      expect(footnote(root, 2)).toBe('1Y · 股票 · 全市場');
       expect(footnote(root, 3)).toBe('含舊資料 · 不代表已核實收款');
     });
 
@@ -988,7 +1045,7 @@ describe('PortfolioDashboardComponent', () => {
       expect(card.querySelector('[title]')).toBeNull();
       expect(card.querySelector('.value')?.classList.contains('up')).toBe(true);
       expect(card.querySelector('app-pct-badge')).not.toBeNull();
-      expect(footnote(root, 1)).toBe('價差 +$100 · 股利 $20 · 待收 $5');
+      expect(footnote(root, 1)).toBe('股票 · 價差 +$100 · 股利 $20 · 待收 $5');
       expect(kpi(root)[3].querySelector('.value')?.classList.contains('dividend')).toBe(true);
     });
 
@@ -1011,10 +1068,10 @@ describe('PortfolioDashboardComponent', () => {
     it('keeps XIRR portfolio-wide and updates its range footnote', () => {
       const fixture = createFixture();
       const root = fixture.nativeElement as HTMLElement;
-      expect(footnote(root, 2)).toBe('1Y · 全市場');
+      expect(footnote(root, 2)).toBe('1Y · 股票 · 全市場');
       fixture.componentInstance.selectRange('3M');
       fixture.detectChanges();
-      expect(footnote(root, 2)).toBe('3M · 全市場');
+      expect(footnote(root, 2)).toBe('3M · 股票 · 全市場');
     });
 
     it('suffixes market on scoped cards but not XIRR, which is marked 全市場', () => {
@@ -1030,11 +1087,11 @@ describe('PortfolioDashboardComponent', () => {
       fixture.detectChanges();
       expect(kpi(root).map(label)).toEqual(['總市值 · 美股', '預估含息損益 · 美股', '年化報酬率 XIRR', '已記錄股利 · 美股']);
       expect(footnote(root, 0)).toBe('總成本 500.00 USD');
-      expect(footnote(root, 1)).toBe('價差 +20.00 USD · 股利 5.00 USD · 待收 2.00 USD');
-      expect(footnote(root, 2)).toBe('1Y · 全市場');
+      expect(footnote(root, 1)).toBe('股票 · 價差 +20.00 USD · 股利 5.00 USD · 待收 2.00 USD');
+      expect(footnote(root, 2)).toBe('1Y · 股票 · 全市場');
       f.selectRange('3M');
       fixture.detectChanges();
-      expect(footnote(root, 2)).toBe('3M · 全市場');
+      expect(footnote(root, 2)).toBe('3M · 股票 · 全市場');
       expect(root.querySelector('.chart-head .card-title')?.textContent?.trim()).toBe('淨值走勢 · 全市場');
     });
   });

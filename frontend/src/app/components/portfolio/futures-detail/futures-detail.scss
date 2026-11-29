@@ -48,38 +48,174 @@
   }
 }
 
-.fd-picker {
+/* C7: the month stepper. Phone: a full-width bar, arrows at the ends; wider: the same bar at its natural width. */
+.fd-stepper {
   align-items: center;
-  display: flex;
-  gap: 0.5rem;
-  margin-bottom: 1rem;
-}
-
-.fd-select {
-  background: var(--app-surface, transparent);
+  background: var(--app-surface);
   border: 1px solid var(--app-border);
-  border-radius: 8px;
-  color: inherit;
-  font: inherit;
-  padding: 0.35rem 0.6rem;
-}
-
-.fd-summary {
-  display: grid;
-  gap: 0.25rem 2rem;
-  grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
-}
-
-.fd-summary-row {
+  border-radius: var(--radius-lg);
   display: flex;
-  gap: 1rem;
   justify-content: space-between;
-  padding: 4px 0;
+  margin-bottom: 1rem;
+  padding: 2px 4px;
+
+  @media (min-width: 760px) {
+    display: inline-flex;
+    gap: var(--space-2);
+  }
 }
 
-.fd-label,
-.fd-meta,
-.fd-pnl-label {
+.fd-step {
+  align-items: center;
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-md);
+  color: var(--app-text);
+  cursor: pointer;
+  display: inline-flex;
+  flex: none;
+  font-size: 1rem;
+  height: 44px;
+  justify-content: center;
+  width: 44px;
+
+  &:hover:not(:disabled) {
+    background: var(--app-surface-soft);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--app-primary);
+    outline-offset: -2px;
+  }
+
+  &:disabled {
+    color: var(--app-text-muted);
+    cursor: default;
+    opacity: 0.4;
+  }
+}
+
+.fd-step-label {
+  font-size: 1rem;
+  font-weight: var(--fw-heavy);
+  text-align: center;
+  white-space: nowrap;
+
+  @media (min-width: 760px) {
+    min-width: 8.5rem;
+  }
+}
+
+/* C8: the source chip sits on the 本月摘要 title's line, pinned to the bento's top-right corner (the bento is
+   position: relative), as the dashboard card does with its 明細 link. */
+.fd-source-chip {
+  background: var(--app-surface-soft);
+  border-radius: var(--radius-pill);
+  color: var(--app-text-muted);
+  font-size: var(--fs-label);
+  font-weight: var(--fw-heavy);
+  padding: 2px 9px;
+  position: absolute;
+  right: var(--bento-pad, var(--space-6));
+  top: var(--bento-pad, var(--space-6));
+  z-index: 1;
+}
+
+/* C8 findings warning: --app-banner-warn ink on its soft fill, as the dashboard card's stale banner. */
+.fd-findings {
+  align-items: flex-start;
+  background: var(--app-banner-warn-soft);
+  border-radius: var(--radius-md);
+  color: var(--app-banner-warn);
+  display: flex;
+  gap: 10px;
+  margin: 0 0 var(--space-3);
+  padding: 10px 12px;
+}
+
+.fd-findings-icon {
+  flex: none;
+  font-size: 16px;
+  line-height: 1.4;
+}
+
+.fd-findings-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.fd-findings-text {
+  font-size: var(--fs-sm);
+  line-height: 1.5;
+}
+
+.fd-findings-link {
+  align-items: center;
+  align-self: flex-start;
+  border-radius: var(--radius-sm);
+  color: var(--app-primary);
+  display: inline-flex;
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-bold);
+  /* A flex container drops the &ngsp; space before ›; the gap restores about one space, as on 「明細 ›」. */
+  gap: 0.25em;
+  min-height: 32px;
+  text-decoration: none;
+  white-space: nowrap;
+
+  &:hover {
+    text-decoration: underline;
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--app-primary);
+    outline-offset: 2px;
+  }
+}
+
+/* C8 tiles: 2×2 in a narrow card (phone), four in a row once the card is wide enough. */
+.fd-tiles-wrap {
+  container: fd-tiles / inline-size;
+}
+
+.fd-tiles {
+  display: grid;
+  gap: var(--space-2);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+@container fd-tiles (min-width: 560px) {
+  .fd-tiles {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+.fd-tile {
+  background: var(--app-surface-soft);
+  border-radius: var(--radius-md);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: var(--space-3);
+}
+
+.fd-tile-label {
+  color: var(--app-text-muted);
+  font-size: var(--fs-label);
+  font-weight: var(--fw-bold);
+}
+
+.fd-tile-value {
+  font-size: 1.125rem;
+  font-weight: var(--fw-heavy);
+  overflow-wrap: anywhere;
+}
+
+.fd-meta {
   color: var(--app-text-muted);
   font-size: 0.8rem;
 }
@@ -128,47 +264,259 @@
   }
 }
 
-.fd-pnl-label {
-  margin-right: 0.4rem;
+/* C9–C11 and 留倉 cards: a little less padding on a phone, the title's right-hand note pinned like the 本月摘要 chip. */
+.fd-day,
+.fd-positions-card {
+  @media (max-width: 759px) {
+    --bento-pad: var(--space-4);
+  }
 }
 
+.fd-card-aside {
+  color: var(--app-text-muted);
+  font-size: var(--fs-sm);
+  position: absolute;
+  right: var(--bento-pad, var(--space-6));
+  top: var(--bento-pad, var(--space-6));
+  z-index: 1;
+}
+
+/* C9 phone fill: three lines at the left, amount / kind / 平倉明細 at the right. */
+.fd-fill,
+.fd-group {
+  border-top: 1px solid var(--app-border);
+  padding: var(--space-3) 0;
+}
+
+.fd-fill,
+.fd-group-head {
+  display: flex;
+  gap: var(--space-3);
+}
+
+.fd-fill-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.fd-fill-name {
+  font-size: var(--fs-body);
+  font-weight: var(--fw-bold);
+  overflow-wrap: anywhere;
+}
+
+.fd-fill-trade {
+  font-size: var(--fs-sm);
+}
+
+.fd-fill-costs,
+.fd-day-total-costs,
+.fd-kind {
+  color: var(--app-text-muted);
+  font-size: var(--fs-label);
+}
+
+.fd-fill-side {
+  align-items: flex-end;
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 2px;
+  text-align: right;
+}
+
+.fd-amount {
+  font-size: var(--fs-body);
+  font-weight: var(--fw-heavy);
+  white-space: nowrap;
+}
+
+.fd-amount-lg {
+  font-size: 1rem;
+}
+
+/* 平倉明細: fixed label and a chevron (down closed, up open); 44px hit height. */
 .fd-toggle {
+  align-items: center;
   background: none;
   border: 0;
+  border-radius: var(--radius-sm);
   color: var(--app-primary);
   cursor: pointer;
+  display: inline-flex;
   font: inherit;
-  font-size: 0.85rem;
-  padding: 0.25rem 0;
+  font-size: var(--fs-label);
+  font-weight: var(--fw-bold);
+  gap: 4px;
+  min-height: 44px;
+  padding: 0;
+  white-space: nowrap;
+
+  i {
+    font-size: 0.7rem;
+  }
+
+  &:hover {
+    text-decoration: underline;
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--app-primary);
+    outline-offset: 2px;
+  }
+}
+
+.fd-fill-side .fd-toggle {
+  margin-bottom: calc(-1 * var(--space-2));
+}
+
+/* The expansion: one line per closed lot, a thin line at the left. */
+.fd-closes,
+.fd-lots {
+  border-left: 2px solid var(--app-border);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-left: 10px;
+}
+
+.fd-fill-main .fd-closes {
+  margin-top: 6px;
 }
 
 .fd-close {
-  font-size: 0.85rem;
-  margin: 0.15rem 0;
+  color: var(--app-text-muted);
+  font-size: var(--fs-label);
+  line-height: 1.5;
 }
 
-.fd-fill-card {
-  border-bottom: 1px solid var(--app-border);
-  padding: 0.5rem 0;
-}
-
-.fd-fill-head {
+/* A row of a quiet-day list, or a deposit row inside a fill day's card: date, text, amount (never coloured). */
+.fd-row {
+  align-items: center;
+  border-top: 1px solid var(--app-border);
   display: flex;
+  gap: var(--space-3);
+  justify-content: space-between;
+  min-height: 44px;
+  padding: var(--space-2) 0;
+}
+
+.fd-row-label {
+  align-items: baseline;
+  display: inline-flex;
   flex-wrap: wrap;
-  gap: 0.5rem;
-  margin-bottom: 0.25rem;
+  gap: 0 10px;
+  min-width: 0;
 }
 
-.fd-fill-line {
-  display: flex;
-  justify-content: space-between;
-  padding: 2px 0;
+.fd-row-text {
+  color: var(--app-text-muted);
+  font-size: var(--fs-sm);
 }
 
-.fd-deposit {
+.fd-row-amount {
+  flex: none;
+  font-weight: var(--fw-heavy);
+  white-space: nowrap;
+}
+
+.fd-quiet {
+  --bento-pad: var(--space-1) var(--space-6);
+
+  @media (max-width: 759px) {
+    --bento-pad: var(--space-1) var(--space-4);
+  }
+
+  .fd-row:first-child {
+    border-top: 0;
+  }
+}
+
+/* C10 當日合計: the card's last row, on the soft fill, edge to edge. */
+.fd-day-total {
+  align-items: center;
+  background: var(--app-surface-soft);
   display: flex;
+  gap: var(--space-3);
   justify-content: space-between;
-  margin: 0.5rem 0 0;
+  margin: var(--space-3) calc(-1 * var(--bento-pad, var(--space-6))) calc(-1 * var(--bento-pad, var(--space-6)));
+  padding: var(--space-3) var(--bento-pad, var(--space-6));
+}
+
+.fd-day-total-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+/* Desktop cells that stack an amount over its label. */
+.fd-cell-stack {
+  align-items: flex-end;
+  display: inline-flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.fd-table .fd-toggle-cell {
+  padding-bottom: 0;
+  padding-top: 0;
+}
+
+.fd-close-row td {
+  background: var(--app-surface-soft);
+}
+
+.fd-table tfoot .fd-kind {
+  font-weight: normal;
+}
+
+/* 留倉 */
+.fd-positions-note {
+  margin: 0 0 var(--space-2);
+}
+
+.fd-groups .fd-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.fd-lot {
+  align-items: baseline;
+  color: var(--app-text-muted);
+  display: flex;
+  font-size: var(--fs-label);
+  gap: var(--space-2);
+  justify-content: space-between;
+}
+
+.fd-lot-amount {
+  color: var(--app-text);
+  flex: none;
+  font-weight: var(--fw-bold);
+}
+
+.fd-positions {
+  .fd-lot-row td {
+    border-bottom-style: dashed;
+    color: var(--app-text-muted);
+    font-size: var(--fs-sm);
+  }
+
+  .fd-lot-row td:last-child {
+    color: var(--app-text);
+  }
+}
+
+.fd-lot-cell {
+  border-left: 2px solid var(--app-border);
+  display: inline-block;
+  margin-left: var(--space-2);
+  padding-left: 10px;
 }
 
 .up {

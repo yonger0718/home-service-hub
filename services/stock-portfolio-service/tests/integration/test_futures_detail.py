@@ -73,6 +73,7 @@ def test_detail_monthly_source(client, db_session):
     assert _detail(client)["summary"] == {
         "futures_realized": "50.0000", "premium_net": "-12.0000", "fees_and_tax": "30.0000",
         "deposits_net": "200.0000", "source": "monthly", "complete": True, "reason": None, "missing_days": 1,
+        "findings_count": 0,
     }
 
 
@@ -96,6 +97,7 @@ def test_detail_daily_sum_complete(client, db_session):
     assert _detail(client)["summary"] == {
         "futures_realized": "50.0000", "premium_net": "-5.0000", "fees_and_tax": "6.0000",
         "deposits_net": "200.0000", "source": "daily_sum", "complete": True, "reason": None, "missing_days": 0,
+        "findings_count": 0,
     }
 
 
@@ -214,3 +216,30 @@ def test_positions_null_without_earlier_daily(client, db_session):
 def test_positions_null_json(client, db_session):
     _day(db_session, date(2026, 3, 5), positions=None)
     assert _detail(client)["positions"] == {"date": "2026-03-05", "month_end_may_differ": False, "items": []}
+
+
+def test_positions_carry_opened_date(client, db_session):
+    _day(db_session, date(2026, 3, 5), positions=[_pos(opened="2026-02-27"), _pos(product="範例選", opened="2026-03-04")])
+    items = _detail(client)["positions"]["items"]
+    assert [i["opened"] for i in items] == ["2026-02-27", "2026-03-04"]
+
+
+def test_findings_count_daily_sum(client, db_session):
+    f = [{"code": "prev", "dates": ["2026-03-05"], "letters": []}]
+    _day(db_session, date(2026, 3, 5), findings=f)
+    _day(db_session, date(2026, 3, 9), findings=f, acked=True)
+    _day(db_session, date(2026, 3, 10))
+    summary = _detail(client)["summary"]
+    assert summary["findings_count"] == 2
+    assert summary["complete"] is False
+
+
+def test_findings_count_zero_without_findings(client, db_session):
+    _two_days(db_session)
+    assert _detail(client)["summary"]["findings_count"] == 0
+
+
+def test_findings_count_monthly_is_zero(client, db_session):
+    _month(db_session, date(2026, 3, 31), activity_dates=["2026-03-05"])
+    _day(db_session, date(2026, 3, 5), findings=[{"code": "prev", "dates": [], "letters": []}])
+    assert _detail(client)["summary"]["findings_count"] == 0

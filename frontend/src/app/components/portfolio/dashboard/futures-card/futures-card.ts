@@ -1,18 +1,22 @@
-import { ChangeDetectionStrategy, Component, OnChanges, OnInit, SimpleChanges, inject, input, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, OnChanges, OnInit, SimpleChanges, inject, input, output, signal } from '@angular/core';
 
 import { RouterLink } from '@angular/router';
+
+import { FUTURES_CARD_FRAGMENT } from '../../../notifications/sources/sinopac-futures';
 
 import { FuturesSummary } from '../../../../models/portfolio.model';
 import { PortfolioService } from '../../../../services/portfolio.service';
 import { BentoComponent } from '../../../ui/bento/bento';
+import { futuresStaleSince } from '../../futures-stale';
 import { Amount, displayedSign, formatMoney } from '../../../ui/format';
 
 type LoadState = 'loading' | 'ready' | 'error';
 
 /**
- * The 永豐期貨 dashboard card (spec §9): equity, month P&L and the frozen note on the left, the printed margins on
- * the right of one shared row grid; the card's own width picks one or two columns (container query, spec §9).
- * Loading, error and no statement yet are one compact line.
+ * The 永豐期貨 dashboard card (spec §9, PR C C1–C5): a status line (留倉 chip and 資料到) or, when stale, a warning
+ * banner; equity and month P&L on the left, the printed margins on the right of one shared row grid; the card's own
+ * width picks one or two columns (container query). Loading, error and no statement yet are one compact line.
+ * After every load it tells the dashboard the stale source date (or null) for the 總資產 legend mark.
  */
 @Component({
   selector: 'app-futures-card',
@@ -29,6 +33,11 @@ export class FuturesCardComponent implements OnInit, OnChanges {
 
   /** A changing value asks for a fresh read (the first value is the initial load's). */
   readonly refresh = input(0);
+  /** After every load: the stale source date (see futuresStaleSince), or null (current, no data, load error). */
+  readonly staleSince = output<string | null>();
+
+  protected readonly importCard = FUTURES_CARD_FRAGMENT;
+  protected readonly stale = signal<string | null>(null);
 
   ngOnInit(): void {
     this.load();
@@ -41,10 +50,17 @@ export class FuturesCardComponent implements OnInit, OnChanges {
   private load(): void {
     this.portfolio.getFuturesSummary().subscribe({
       next: summary => {
+        const since = futuresStaleSince(summary);
         this.data.set(summary);
+        this.stale.set(since);
         this.state.set('ready');
+        this.staleSince.emit(since);
       },
-      error: () => this.state.set('error'),
+      error: () => {
+        this.stale.set(null);
+        this.state.set('error');
+        this.staleSince.emit(null);
+      },
     });
   }
 

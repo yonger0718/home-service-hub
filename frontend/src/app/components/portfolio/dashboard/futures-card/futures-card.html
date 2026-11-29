@@ -4,8 +4,27 @@
   @let daily = d.latest_daily;
   <app-bento class="futures-card" title="永豐期貨">
     <a class="futures-detail-link" routerLink="/portfolio/futures">明細&ngsp;<span aria-hidden="true">›</span></a>
-    <!-- One shared grid; the group wrappers are display: contents. DOM order = the one-column order. -->
     <div class="futures-body">
+      @if (stale(); as since) {
+        <!-- C2: positions open and no statement since the previous trading day; replaces the status line. -->
+        <div class="futures-stale" role="status" data-testid="futures-stale">
+          <i class="futures-stale-icon pi pi-exclamation-triangle" aria-hidden="true"></i>
+          <div class="futures-stale-main">
+            <p class="futures-stale-text">
+              <b class="futures-stale-title">留倉中，{{ md(since) }} 之後沒有新對帳單</b>
+              <span class="futures-stale-body">權益和本月損益停在 {{ md(since) }}，總資產裡的期貨權益也是。</span>
+            </p>
+            <a class="futures-stale-link" routerLink="/portfolio/import" [fragment]="importCard">到匯入頁&ngsp;<span aria-hidden="true">›</span></a>
+          </div>
+        </div>
+      } @else {
+        <!-- C1: 留倉 chip, then the equity's source date. -->
+        <p class="futures-status" data-testid="futures-status">
+          <span class="futures-chip" [class.futures-chip--open]="v.positions_open">{{ v.positions_open ? '留倉中' : '沒有留倉' }}</span>
+          <span>資料到 {{ md(v.source_date) }}{{ v.source_kind === 'monthly' ? ' · 月對帳單' : '' }}</span>
+        </p>
+      }
+      <!-- One shared grid; the group wrappers are display: contents. DOM order = the one-column order. -->
       <div class="futures-grid">
         <div class="futures-group" data-testid="futures-col-main">
           <div class="futures-row futures-equity-row" data-cell="l1">
@@ -18,20 +37,20 @@
           </div>
           @if (d.month; as m) {
             <div class="futures-row" data-cell="l2">
-              <span class="futures-label">本月損益</span>
-              @if (m.pnl === null) {
-                <span class="futures-value">—（沒有上月底基準）</span>
-              } @else {
-                <span class="futures-value">
+              <span class="futures-label">本月損益<small class="futures-label-note">（含未平倉）</small></span>
+              <span class="futures-value" data-testid="futures-pnl">
+                @if (m.pnl === null) {
+                  —
+                } @else {
                   <span [class.up]="sign(m.pnl) > 0" [class.down]="sign(m.pnl) < 0">{{ money(m.pnl, true) }}</span>
                   @if (!m.pnl_complete && m.pnl_reason === 'findings') {
                     <span class="futures-muted">可能不完整</span>
                   }
-                </span>
-              }
+                }
+              </span>
             </div>
-            <div class="futures-row" data-cell="l3">
-              <span class="futures-label">本月期貨平倉損益</span>
+            <div class="futures-row futures-row--sub" data-cell="l3" data-testid="futures-realized-row">
+              <span class="futures-label">其中期貨已平倉</span>
               <span
                 class="futures-value"
                 [class.up]="sign(m.futures_realized) > 0"
@@ -39,25 +58,25 @@
               >{{ money(m.futures_realized, true) }}</span>
             </div>
           }
-          <p class="futures-meta" data-cell="l4">
-            資料日 {{ md(v.source_date) }}
-            @if (v.frozen) {
-              <span class="futures-frozen">留倉中，數字停在 {{ md(v.source_date) }}</span>
-            }
-          </p>
         </div>
         <div class="futures-group" data-testid="futures-col-margin">
-          <div class="futures-row" data-cell="r1">
-            <span class="futures-label">可動用(出金)保證金</span>
-            <span class="futures-value">{{ daily ? money(daily.withdrawable) : '—' }}</span>
+          <div class="futures-margin-head" data-cell="r1" data-testid="futures-margin-head">
+            <h3 class="futures-margin-title">保證金</h3>
+            @if (showMarginDate(d)) {
+              <span class="futures-margin-date" data-testid="futures-margin-date">資料到 {{ md(daily!.statement_date) }}</span>
+            }
           </div>
           <div class="futures-row" data-cell="r2">
-            <span class="futures-label">原始 / 維持保證金</span>
+            <span class="futures-label">可動用（可出金）</span>
+            <span class="futures-value">{{ daily ? money(daily.withdrawable) : '—' }}</span>
+          </div>
+          <div class="futures-row" data-cell="r3">
+            <span class="futures-label">原始 / 維持</span>
             <span class="futures-value">{{ daily ? money(daily.initial_margin) + ' / ' + money(daily.maintenance_margin) : '—' }}</span>
           </div>
           @let warn = daily ? marginWarning(daily) : null;
-          <div class="futures-row" data-cell="r3" data-testid="futures-margin-row" [class.futures-row--warn]="warn !== null">
-            <span class="futures-label">超額 / 追繳保證金</span>
+          <div class="futures-row" data-cell="r4" data-testid="futures-margin-row" [class.futures-row--warn]="warn !== null">
+            <span class="futures-label">超額 / 追繳</span>
             @if (daily) {
               <span class="futures-value">
                 @if (warn) {
@@ -69,9 +88,6 @@
               <span class="futures-value">—</span>
             }
           </div>
-          @if (showMarginDate(d)) {
-            <p class="futures-meta" data-cell="r4" data-testid="futures-margin-date">保證金資料日 {{ md(daily!.statement_date) }}</p>
-          }
         </div>
       </div>
     </div>

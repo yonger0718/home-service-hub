@@ -597,6 +597,11 @@ export interface FuturesSummary {
   value: FuturesSummaryValue | null;
   latest_daily: FuturesLatestDaily | null;
   month: FuturesMonth | null;
+  /**
+   * The last TW trading day before today (`YYYY-MM-DD`). Added by a later API change: missing, `undefined` and
+   * `null` all mean "unknown", which is never stale.
+   */
+  prev_trading_day?: string | null;
 }
 
 /** `GET /api/portfolio/futures/months`: month keys (`YYYY-MM`), newest first. */
@@ -655,9 +660,19 @@ export interface FuturesDetailSummary {
   complete: boolean;
   reason: 'findings' | null;
   missing_days: number;
+  /**
+   * daily_sum: how many of this month's daily statements carry findings (acked or not); monthly: 0. Optional only so
+   * the SPA tolerates an older API (SPA released ahead of it, or an API rollback) that does not send it yet.
+   */
+  findings_count?: number;
 }
 
 export interface FuturesPosition {
+  /**
+   * The lot's 新倉 date, `YYYY-MM-DD`. Optional only so the SPA tolerates an older API (SPA released ahead of it, or
+   * an API rollback) that does not send it yet; the lot line then has no date part.
+   */
+  opened?: string;
   product: string;
   month: string;
   strike: string | null;

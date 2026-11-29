@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import { of, throwError } from 'rxjs';
@@ -5,6 +7,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { FuturesSummary } from '../../../../models/portfolio.model';
 import { PortfolioService } from '../../../../services/portfolio.service';
+import { futuresStaleSince } from '../../futures-stale';
 import { FuturesCardComponent } from './futures-card';
 
 function summary(over: Partial<FuturesSummary> = {}): FuturesSummary {
@@ -29,9 +32,16 @@ function render(result: FuturesSummary | Error) {
   const getFuturesSummary = vi.fn(() => (result instanceof Error ? throwError(() => result) : of(result)));
   TestBed.configureTestingModule({ providers: [provideRouter([]), { provide: PortfolioService, useValue: { getFuturesSummary } }] });
   const fixture = TestBed.createComponent(FuturesCardComponent);
+  const emitted: (string | null)[] = [];
+  fixture.componentInstance.staleSince.subscribe(v => emitted.push(v));
   fixture.detectChanges();
   const el = fixture.nativeElement as HTMLElement;
-  return { fixture, el, text: () => el.textContent!.replace(/\s+/g, ' ') };
+  return { fixture, el, emitted, text: () => el.textContent!.replace(/\s+/g, ' ') };
+}
+
+/** An element's child texts joined by one space (inter-element whitespace is not rendered; the gap is CSS). */
+function parts(n: Element): string {
+  return Array.from(n.children).map(c => c.textContent!.replace(/\s+/g, ' ').trim()).join(' ');
 }
 
 describe('FuturesCardComponent', () => {
@@ -52,14 +62,20 @@ describe('FuturesCardComponent', () => {
     expect(detailLink(render(new Error('x')).el)).toBeUndefined();
   });
 
-  it('dates the margins when the latest daily is older than the monthly source', () => {
+  it('dates the margins at the right of the 保證金 heading when the latest daily is older than the monthly source', () => {
     const base = summary();
-    const { text } = render(summary({ value: { ...base.value!, source_kind: 'monthly', source_date: '2026-11-30' }, latest_daily: { ...base.latest_daily!, statement_date: '2026-11-23' } }));
-    expect(text()).toContain('保證金資料日 11/23');
+    const { el, text } = render(summary({ value: { ...base.value!, source_kind: 'monthly', source_date: '2026-11-30' }, latest_daily: { ...base.latest_daily!, statement_date: '2026-11-23' } }));
+    const head = el.querySelector('[data-testid="futures-margin-head"]')!;
+    expect(head.querySelector('.futures-margin-title')!.textContent!.trim()).toBe('保證金');
+    expect(head.querySelector('[data-testid="futures-margin-date"]')!.textContent!.trim()).toBe('資料到 11/23');
+    expect(text()).not.toContain('保證金資料日');
   });
 
   it('shows no margin date when the daily is the source date', () => {
-    expect(render(summary()).text()).not.toContain('保證金資料日');
+    const { el, text } = render(summary());
+    expect(el.querySelector('[data-testid="futures-margin-head"]')!.textContent!.trim()).toBe('保證金');
+    expect(el.querySelector('[data-testid="futures-margin-date"]')).toBeNull();
+    expect(text()).not.toContain('保證金資料日');
   });
 
   it('does not colour a positive equity red, keeps the negative style', () => {
@@ -90,25 +106,31 @@ describe('FuturesCardComponent', () => {
     expect(t).toContain('永豐期貨');
     expect(t).toContain('權益總值');
     expect(t).toContain('$500,000');
-    expect(t).toContain('可動用(出金)保證金');
+    expect(t).toContain('保證金');
+    expect(t).toContain('可動用（可出金）');
     expect(t).toContain('$300,000');
-    expect(t).toContain('原始 / 維持保證金');
+    expect(t).toContain('原始 / 維持');
     expect(t).toContain('$100,000 / $80,000');
-    expect(t).toContain('超額 / 追繳保證金');
+    expect(t).toContain('超額 / 追繳');
     expect(t).toContain('$120,000 / $0');
-    expect(t).toContain('本月損益');
+    expect(t).toContain('本月損益（含未平倉）');
     expect(t).toContain('+$12,000');
-    expect(t).toContain('本月期貨平倉損益');
+    expect(t).toContain('其中期貨已平倉');
     expect(t).toContain('+$8,000');
-    expect(t).toContain('11/23');
+    expect(t).toContain('資料到 11/23');
     expect(t).not.toContain('留倉中');
+    expect(t).not.toContain('本月期貨平倉損益');
+    expect(t).not.toContain('保證金資料日');
+    expect(t).not.toContain('資料日 ');
     expect(t).not.toContain('風險指標');
   });
 
-  it('frozen note shows source date', () => {
+  it('no longer reads value.frozen: no 數字停在 note, no banner', () => {
     const base = summary();
-    const { text } = render(summary({ value: { ...base.value!, frozen: true, source_date: '2026-10-31', source_kind: 'monthly' } }));
-    expect(text()).toContain('留倉中，數字停在 10/31');
+    const { el, text } = render(summary({ value: { ...base.value!, frozen: true, source_date: '2026-10-31', source_kind: 'monthly' } }));
+    expect(text()).not.toContain('數字停在');
+    expect(el.querySelector('[data-testid="futures-stale"]')).toBeNull();
+    expect(parts(el.querySelector('[data-testid="futures-status"]')!)).toBe('沒有留倉 資料到 10/31 · 月對帳單');
   });
 
   it('empty state is one compact line: title and text on one row, no full card title block', () => {
@@ -129,10 +151,11 @@ describe('FuturesCardComponent', () => {
     expect(el.querySelector('[data-testid="futures-equity"]')!.classList.contains('down')).toBe(true);
   });
 
-  it('no baseline shows dash', () => {
+  it('a null month P&L shows 「—」 and nothing else', () => {
     const base = summary();
-    const { text } = render(summary({ month: { ...base.month!, pnl: null, pnl_complete: false, pnl_reason: 'no_baseline' } }));
-    expect(text()).toContain('—（沒有上月底基準）');
+    const { el, text } = render(summary({ month: { ...base.month!, pnl: null, pnl_complete: false, pnl_reason: 'no_baseline' } }));
+    expect(el.querySelector('[data-testid="futures-pnl"]')!.textContent!.trim()).toBe('—');
+    expect(text()).not.toContain('沒有上月底基準');
   });
 
   it('findings marks incomplete', () => {
@@ -144,8 +167,9 @@ describe('FuturesCardComponent', () => {
 
   it('margin rows show dash without a daily statement', () => {
     const { text } = render(summary({ latest_daily: null }));
-    expect(text()).toContain('可動用(出金)保證金—');
-    expect(text()).toContain('原始 / 維持保證金—');
+    expect(text()).toContain('可動用（可出金）—');
+    expect(text()).toContain('原始 / 維持—');
+    expect(text()).toContain('超額 / 追繳—');
   });
 
   function marginRow(el: HTMLElement): HTMLElement {
@@ -198,11 +222,11 @@ describe('FuturesCardComponent', () => {
     expect(el.querySelector('[data-testid="futures-margin-warn"]')).toBeNull();
   });
 
-  it('two groups in order: equity, month P&L and 資料日 first; margins and 保證金資料日 second', () => {
+  it('two groups in order: equity and month P&L first; the 保證金 heading and margins second', () => {
     const base = summary();
     const { el } = render(
       summary({
-        value: { ...base.value!, frozen: true, source_kind: 'monthly', source_date: '2026-11-30' },
+        value: { ...base.value!, positions_open: true, source_kind: 'monthly', source_date: '2026-11-30' },
         latest_daily: { ...base.latest_daily!, statement_date: '2026-11-23' },
       }),
     );
@@ -211,20 +235,19 @@ describe('FuturesCardComponent', () => {
     expect(main.compareDocumentPosition(margin) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     const mainText = main.textContent!.replace(/\s+/g, ' ');
     expect(mainText).toContain('權益總值');
-    expect(mainText).toContain('本月損益');
-    expect(mainText).toContain('本月期貨平倉損益');
-    expect(mainText).toContain('資料日 11/30');
-    expect(mainText).toContain('留倉中，數字停在 11/30');
+    expect(mainText).toContain('本月損益（含未平倉）');
+    expect(mainText).toContain('其中期貨已平倉');
     expect(mainText).not.toContain('保證金');
+    expect(mainText).not.toContain('資料到');
     const marginText = margin.textContent!.replace(/\s+/g, ' ');
-    expect(marginText).toContain('可動用(出金)保證金');
-    expect(marginText).toContain('原始 / 維持保證金');
-    expect(marginText).toContain('超額 / 追繳保證金');
-    // 保證金資料日 sits in the margin column, after the margin rows.
-    const date = margin.querySelector('[data-testid="futures-margin-date"]')!;
-    expect(date.textContent!.replace(/\s+/g, ' ').trim()).toBe('保證金資料日 11/23');
-    expect(marginRow(el).compareDocumentPosition(date) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(margin.lastElementChild).toBe(date);
+    expect(marginText).toContain('可動用（可出金）');
+    expect(marginText).toContain('原始 / 維持');
+    expect(marginText).toContain('超額 / 追繳');
+    // The heading (with its 資料到 note) comes first in the margin column.
+    const head = margin.querySelector('[data-testid="futures-margin-head"]')!;
+    expect(margin.firstElementChild).toBe(head);
+    expect(parts(head)).toBe('保證金 資料到 11/23');
+    expect(margin.lastElementChild).toBe(marginRow(el));
   });
 
   it('a negative excess of −1 warns (注意追繳) and a call of 1 warns (追繳)', () => {
@@ -243,8 +266,9 @@ describe('FuturesCardComponent', () => {
     expect(el.querySelector('[data-testid="futures-margin-warn"]')).toBeNull();
   });
 
-  it('has no 保證金資料日 foot when there is no daily statement', () => {
+  it('has no margin date note when there is no daily statement', () => {
     const { el, text } = render(summary({ latest_daily: null }));
+    expect(el.querySelector('[data-testid="futures-margin-head"]')!.textContent!.trim()).toBe('保證金');
     expect(el.querySelector('[data-testid="futures-margin-date"]')).toBeNull();
     expect(text()).not.toContain('保證金資料日');
   });
@@ -253,22 +277,21 @@ describe('FuturesCardComponent', () => {
     const base = summary();
     const { el } = render(
       summary({
-        value: { ...base.value!, frozen: true, source_kind: 'monthly', source_date: '2026-11-30' },
+        value: { ...base.value!, source_kind: 'monthly', source_date: '2026-11-30' },
         latest_daily: { ...base.latest_daily!, statement_date: '2026-11-23' },
       }),
     );
     const grid = el.querySelector('.futures-grid')!;
     const cells = [...grid.querySelectorAll<HTMLElement>('[data-cell]')];
-    expect(cells.map(c => c.dataset['cell'])).toEqual(['l1', 'l2', 'l3', 'l4', 'r1', 'r2', 'r3', 'r4']);
+    expect(cells.map(c => c.dataset['cell'])).toEqual(['l1', 'l2', 'l3', 'r1', 'r2', 'r3', 'r4']);
     const text = (c: HTMLElement) => c.textContent!.replace(/\s+/g, ' ').trim();
     expect(text(cells[0])).toContain('權益總值');
-    expect(text(cells[1])).toContain('本月損益');
-    expect(text(cells[2])).toContain('本月期貨平倉損益');
-    expect(text(cells[3])).toContain('資料日 11/30');
-    expect(text(cells[4])).toContain('可動用(出金)保證金');
-    expect(text(cells[5])).toContain('原始 / 維持保證金');
-    expect(text(cells[6])).toContain('超額 / 追繳保證金');
-    expect(text(cells[7])).toBe('保證金資料日 11/23');
+    expect(text(cells[1])).toContain('本月損益（含未平倉）');
+    expect(text(cells[2])).toContain('其中期貨已平倉');
+    expect(parts(cells[3])).toBe('保證金 資料到 11/23');
+    expect(text(cells[4])).toContain('可動用（可出金）');
+    expect(text(cells[5])).toContain('原始 / 維持');
+    expect(text(cells[6])).toContain('超額 / 追繳');
     // Every cell belongs to the one grid (the group wrappers are display: contents), and nothing caps its width.
     for (const c of cells) expect(c.closest('.futures-grid')).toBe(grid);
     expect(el.querySelector('.futures-cols, .futures-cols--wide')).toBeNull();
@@ -284,5 +307,182 @@ describe('FuturesCardComponent', () => {
     const line = el.querySelector('[data-testid="futures-compact"]')!;
     expect(line.textContent!.replace(/\s+/g, ' ').trim()).toBe('永豐期貨 · 期貨資料載入失敗');
     expect(line.querySelector('[role="alert"]')!.textContent).toContain('期貨資料載入失敗');
+  });
+
+  describe('stale rule (futuresStaleSince)', () => {
+    const at = (positionsOpen: boolean, prev: string | null | undefined | 'missing') => {
+      const base = summary();
+      const s = summary({ value: { ...base.value!, source_date: '2026-11-16', positions_open: positionsOpen } });
+      if (prev !== 'missing') s.prev_trading_day = prev;
+      return s;
+    };
+
+    it.each([
+      [true, 'missing', null],
+      [true, undefined, null],
+      [true, null, null],
+      [true, '2026-11-16', null],
+      [true, '2026-11-13', null],
+      [true, '2026-11-17', '2026-11-16'],
+      [true, 'not-a-date', null],
+      [true, '2026/11/17', null],
+      [true, '2026-11-17T00:00:00Z', null],
+      [false, 'missing', null],
+      [false, null, null],
+      [false, '2026-11-16', null],
+      [false, '2026-11-17', null],
+    ] as const)('留倉 %s, prev_trading_day %s → %s', (open, prev, expected) => {
+      const s = at(open, prev);
+      if (prev === 'missing') expect('prev_trading_day' in s).toBe(false);
+      expect(futuresStaleSince(s)).toBe(expected);
+    });
+
+    it('no value or no summary is never stale', () => {
+      expect(futuresStaleSince(summary({ value: null, latest_daily: null, month: null, prev_trading_day: '2026-11-24' }))).toBeNull();
+      expect(futuresStaleSince(null)).toBeNull();
+    });
+  });
+
+  describe('C1 status line', () => {
+    const status = (el: HTMLElement) => el.querySelector('[data-testid="futures-status"]') as HTMLElement | null;
+    const flat = parts;
+
+    it('留倉中 chip (primary tint) and 資料到 MM/DD when positions are open and the data is current', () => {
+      const base = summary();
+      const { el } = render(summary({ value: { ...base.value!, positions_open: true }, prev_trading_day: '2026-11-23' }));
+      const line = status(el)!;
+      expect(flat(line)).toBe('留倉中 資料到 11/23');
+      const chip = line.querySelector('.futures-chip')!;
+      expect(chip.textContent!.trim()).toBe('留倉中');
+      expect(chip.classList.contains('futures-chip--open')).toBe(true);
+      expect(el.querySelector('[data-testid="futures-stale"]')).toBeNull();
+    });
+
+    it('沒有留倉 chip (neutral) when no positions are open', () => {
+      const { el } = render(summary());
+      const line = status(el)!;
+      expect(flat(line)).toBe('沒有留倉 資料到 11/23');
+      expect(line.querySelector('.futures-chip')!.classList.contains('futures-chip--open')).toBe(false);
+    });
+
+    it('沒有留倉 is never stale, even when the data is older than the previous trading day', () => {
+      const base = summary();
+      const { el } = render(summary({ value: { ...base.value!, source_date: '2026-09-30' }, prev_trading_day: '2026-11-23' }));
+      expect(flat(status(el)!)).toBe('沒有留倉 資料到 09/30');
+      expect(el.querySelector('[data-testid="futures-stale"]')).toBeNull();
+    });
+
+    it('adds 「 · 月對帳單」 when the source is a monthly statement', () => {
+      const base = summary();
+      const { el } = render(summary({ value: { ...base.value!, positions_open: true, source_kind: 'monthly', source_date: '2026-11-30' } }));
+      expect(flat(status(el)!)).toBe('留倉中 資料到 11/30 · 月對帳單');
+    });
+
+    it('sits under the title, before the rows', () => {
+      const { el } = render(summary());
+      const line = status(el)!;
+      const grid = el.querySelector('.futures-grid')!;
+      expect(line.compareDocumentPosition(grid) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    });
+  });
+
+  it('「到匯入頁 ›」 keeps a visible gap before ›: the flex link sets a gap (flex drops the &ngsp; space)', () => {
+    const css = readFileSync(join(process.cwd(), 'src/app/components/portfolio/dashboard/futures-card/futures-card.scss'), 'utf8');
+    const start = css.indexOf('\n.futures-stale-link {');
+    expect(start).toBeGreaterThan(-1);
+    const rule = css.slice(start, css.indexOf('\n}', start + 1)).replace(/\s+/g, ' ');
+    expect(rule).toContain('display: inline-flex;');
+    expect(rule).toMatch(/(?<![\w-])(column-)?gap: 0\.25em;/);
+  });
+
+  describe('C2 stale banner', () => {
+    const stale = () => {
+      const base = summary();
+      return summary({ value: { ...base.value!, positions_open: true, source_date: '2026-11-16' }, latest_daily: { ...base.latest_daily!, statement_date: '2026-11-16' }, prev_trading_day: '2026-11-23' });
+    };
+
+    it('replaces the C1 line with a status banner: icon, title, body and the import link', () => {
+      const { el } = render(stale());
+      expect(el.querySelector('[data-testid="futures-status"]')).toBeNull();
+      const banner = el.querySelector('[data-testid="futures-stale"]') as HTMLElement;
+      expect(banner.getAttribute('role')).toBe('status');
+      expect(banner.querySelector('.futures-stale-icon')!.getAttribute('aria-hidden')).toBe('true');
+      expect(banner.querySelector('.futures-stale-title')!.textContent!.trim()).toBe('留倉中，11/16 之後沒有新對帳單');
+      expect(banner.querySelector('.futures-stale-body')!.textContent!.trim()).toBe('權益和本月損益停在 11/16，總資產裡的期貨權益也是。');
+      const link = banner.querySelector<HTMLAnchorElement>('a.futures-stale-link')!;
+      expect(link.textContent!.replace(/\s+/g, ' ').trim()).toBe('到匯入頁 ›');
+      expect(link.querySelector('[aria-hidden="true"]')!.textContent).toBe('›');
+      expect(link.getAttribute('href')).toBe('/portfolio/import#sinopac-futures');
+    });
+
+    it('keeps the rows, the 可能不完整 note and the 明細 link under the banner', () => {
+      const s = stale();
+      s.month = { ...s.month!, pnl_complete: false, pnl_reason: 'findings' };
+      const { el, text } = render(s);
+      expect(text()).toContain('權益總值');
+      expect(text()).toContain('可能不完整');
+      const banner = el.querySelector('[data-testid="futures-stale"]')!;
+      expect(banner.compareDocumentPosition(el.querySelector('.futures-grid')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(Array.from(el.querySelectorAll('a')).some(a => a.textContent?.includes('明細'))).toBe(true);
+    });
+  });
+
+  describe('C3 rows', () => {
+    it('其中期貨已平倉 is an indented sub-row of 本月損益 with gain / loss colour', () => {
+      const { el } = render(summary());
+      const sub = el.querySelector('[data-testid="futures-realized-row"]')!;
+      expect(sub.classList.contains('futures-row--sub')).toBe(true);
+      expect(sub.querySelector('.futures-label')!.textContent!.trim()).toBe('其中期貨已平倉');
+      const value = sub.querySelector('.futures-value')!;
+      expect(value.textContent!.trim()).toBe('+$8,000');
+      expect(value.classList.contains('up')).toBe(true);
+    });
+
+    it('a negative realized figure takes the down colour, zero none', () => {
+      const base = summary();
+      const neg = render(summary({ month: { ...base.month!, futures_realized: '-300' } }));
+      expect(neg.el.querySelector('[data-testid="futures-realized-row"] .futures-value')!.classList.contains('down')).toBe(true);
+      TestBed.resetTestingModule();
+      const zero = render(summary({ month: { ...base.month!, futures_realized: '0' } }));
+      const v = zero.el.querySelector('[data-testid="futures-realized-row"] .futures-value')!;
+      expect(v.classList.contains('up') || v.classList.contains('down')).toBe(false);
+    });
+
+    it('本月損益 keeps its gain / loss colour', () => {
+      const base = summary();
+      const { el } = render(summary({ month: { ...base.month!, pnl: '-500' } }));
+      expect(el.querySelector('[data-testid="futures-pnl"] .down')!.textContent!.trim()).toBe('−$500');
+    });
+  });
+
+  describe('staleSince output', () => {
+    it('emits the stale source date after the load', () => {
+      const base = summary();
+      const { emitted } = render(summary({ value: { ...base.value!, positions_open: true, source_date: '2026-11-16' }, prev_trading_day: '2026-11-23' }));
+      expect(emitted).toEqual(['2026-11-16']);
+    });
+
+    it('emits null when the data is current', () => {
+      expect(render(summary({ prev_trading_day: '2026-11-23' })).emitted).toEqual([null]);
+    });
+
+    it('emits null when there is no statement yet', () => {
+      expect(render(summary({ value: null, latest_daily: null, month: null })).emitted).toEqual([null]);
+    });
+
+    it('emits null on a load error', () => {
+      expect(render(new Error('boom')).emitted).toEqual([null]);
+    });
+
+    it('emits again after every reload', () => {
+      const base = summary();
+      const { fixture, emitted } = render(summary({ value: { ...base.value!, positions_open: true, source_date: '2026-11-16' }, prev_trading_day: '2026-11-23' }));
+      // As the dashboard binds it: the first value is the initial load's, a changed one reloads.
+      fixture.componentRef.setInput('refresh', 0);
+      fixture.detectChanges();
+      fixture.componentRef.setInput('refresh', 1);
+      fixture.detectChanges();
+      expect(emitted).toEqual(['2026-11-16', '2026-11-16']);
+    });
   });
 });

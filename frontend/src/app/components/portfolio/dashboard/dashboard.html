@@ -75,6 +75,9 @@
                   <div class="legend-item">
                     <span class="legend-label"><span class="swatch futures" aria-hidden="true"></span>期貨權益</span>
                     <b class="legend-value">{{ twdPlain(heroData.futures) }}</b>
+                    @if (futuresStaleSince(); as since) {
+                      <span class="legend-stale" data-testid="futures-legend-stale"><i class="pi pi-exclamation-triangle" aria-hidden="true"></i>停在 {{ monthDay(since) }}</span>
+                    }
                   </div>
                 }
                 <div class="legend-item">
@@ -114,7 +117,7 @@
               } @else { <span aria-label="預估含息損益率無法計算">—</span> }
             </div>
             <div class="kpi-card-footer">
-              <div class="meta">價差 {{ money(totals.total_unrealized_pnl, totals.currency, 'change') }} · 股利 {{ money(totals.total_dividends, totals.currency) }} · 待收 {{ money(totals.pending_dividends_net, totals.currency) }}</div>
+              <div class="meta">股票 · 價差 {{ money(totals.total_unrealized_pnl, totals.currency, 'change') }} · 股利 {{ money(totals.total_dividends, totals.currency) }} · 待收 {{ money(totals.pending_dividends_net, totals.currency) }}</div>
             </div>
           </div>
         </app-bento>
@@ -131,7 +134,7 @@
               }
             </div>
             <div class="kpi-card-footer">
-              <div class="meta">{{ range() }} · 全市場</div>
+              <div class="meta">{{ range() }} · 股票 · 全市場</div>
             </div>
           </div>
         </app-bento>
@@ -147,7 +150,7 @@
         </app-bento>
       </div>
 
-      <app-futures-card [refresh]="futuresRefresh()"></app-futures-card>
+      <app-futures-card [refresh]="futuresRefresh()" (staleSince)="futuresStaleSince.set($event)"></app-futures-card>
 
       <div class="chart-row">
         <app-bento class="chart-card">
@@ -380,6 +383,6 @@
       <p>記錄你的第一筆股票交易，開始追蹤投資績效。</p>
     </div>
     <!-- Outside the stock gate (D6): the card shows its own empty / data / error states. -->
-    <app-futures-card class="empty-futures" [refresh]="futuresRefresh()"></app-futures-card>
+    <app-futures-card class="empty-futures" [refresh]="futuresRefresh()" (staleSince)="futuresStaleSince.set($event)"></app-futures-card>
   }
 </div>

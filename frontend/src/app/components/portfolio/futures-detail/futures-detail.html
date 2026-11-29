@@ -9,23 +9,34 @@
 } @else if (state() === 'error' && monthsFailed()) {
   <app-banner class="fd-banner" data-testid="fd-error" tone="error" heading="期貨資料載入失敗" actionLabel="重試" (action)="retryMonths()" />
 } @else {
-  <div class="fd-picker">
-    <label for="fd-month">月份</label>
-    <select
-      id="fd-month"
-      class="fd-select"
-      data-testid="month-picker"
-      [value]="selected()"
-      (change)="pick($any($event.target).value)"
+  <!-- C7: ‹ older · month · newer ›; an end has its arrow disabled with a 沒有資料 label. -->
+  @let older = olderMonth();
+  @let newer = newerMonth();
+  @if (selected(); as current) {
+  <div class="fd-stepper" data-testid="month-picker">
+    <button
+      type="button"
+      class="fd-step"
+      data-testid="month-older"
+      [disabled]="older === null"
+      [attr.aria-label]="older === null ? '上個月（沒有資料）' : '上個月'"
+      (click)="step('older')"
     >
-      @if (selected() && !months().includes(selected()!)) {
-        <option [value]="selected()" selected>{{ monthLabel(selected()!) }}</option>
-      }
-      @for (m of months(); track m) {
-        <option [value]="m" [selected]="m === selected()">{{ monthLabel(m) }}</option>
-      }
-    </select>
+      <i class="pi pi-chevron-left" aria-hidden="true"></i>
+    </button>
+    <b class="fd-step-label" data-testid="month-label" tabindex="-1" aria-live="polite">{{ monthLabel(current) }}</b>
+    <button
+      type="button"
+      class="fd-step"
+      data-testid="month-newer"
+      [disabled]="newer === null"
+      [attr.aria-label]="newer === null ? '下個月（沒有資料）' : '下個月'"
+      (click)="step('newer')"
+    >
+      <i class="pi pi-chevron-right" aria-hidden="true"></i>
+    </button>
   </div>
+  }
 
   @if (state() === 'loading') {
     <p class="fd-note">載入中…</p>
@@ -34,69 +45,86 @@
   } @else if (state() === 'not-found') {
     <p class="fd-note" data-testid="fd-not-found">這個月份沒有期貨對帳單</p>
   } @else if (detail(); as d) {
+    <!-- C8: source chip, findings warning, four tiles, then the 缺 N 天 note. -->
     <app-bento class="fd-card" title="本月摘要">
-      <div class="fd-summary">
-        @for (row of summaryRows(); track row.label) {
-          <div class="fd-summary-row">
-            <span class="fd-label">{{ row.label }}</span>
-            <b class="fd-value" [attr.data-testid]="'summary-' + row.key" [class.up]="row.sign > 0" [class.down]="row.sign < 0">{{ row.value }}</b>
+      <span class="fd-source-chip" data-testid="summary-source">{{ d.summary.source === 'monthly' ? '依月對帳單' : '依日對帳單加總' }}</span>
+      @if (d.summary.reason === 'findings') {
+        <div class="fd-findings" role="status" data-testid="summary-findings">
+          <i class="fd-findings-icon pi pi-exclamation-triangle" aria-hidden="true"></i>
+          <div class="fd-findings-main">
+            <span class="fd-findings-text">{{ findingsText(d.summary) }}</span>
+            <a class="fd-findings-link" routerLink="/portfolio/import" [fragment]="importCard">到匯入頁&ngsp;<span aria-hidden="true">›</span></a>
           </div>
-        }
-      </div>
-      @if (d.summary.source === 'daily_sum') {
-        <p class="fd-meta">
-          日對帳單加總
-          @if (!d.summary.complete && d.summary.reason === 'findings') {
-            <span class="fd-warn">可能不完整</span>
-          }
-        </p>
+        </div>
       }
+      <div class="fd-tiles-wrap">
+        <div class="fd-tiles" data-testid="summary-tiles">
+          @for (t of summaryTiles(); track t.key) {
+            <div class="fd-tile">
+              <span class="fd-tile-label">{{ t.label }}</span>
+              <b class="fd-tile-value" [attr.data-testid]="'summary-' + t.key" [class.up]="t.sign > 0" [class.down]="t.sign < 0">{{ t.value }}</b>
+            </div>
+          }
+        </div>
+      </div>
       @if (d.summary.missing_days > 0) {
-        <p class="fd-meta fd-warn">缺 {{ d.summary.missing_days }} 天日對帳單，明細不完整；摘要以月對帳單為準</p>
+        <p class="fd-meta fd-warn" data-testid="summary-missing">缺 {{ d.summary.missing_days }} 天日對帳單，明細不完整；摘要以月對帳單為準</p>
       }
     </app-bento>
 
-    @for (day of d.days; track day.date) {
-      <app-bento class="fd-card" [title]="md(day.date)">
-        @if (day.no_trade) {
-          <p class="fd-meta">當日無交易</p>
-        }
-        @if (day.fills.length > 0) {
+    <!-- C9–C11: a card per day with fills; a run of days without fills is one compact list. -->
+    @for (block of dayBlocks(); track $index) {
+      @if (block.kind === 'fills') {
+        @let day = block.day;
+        <app-bento class="fd-card fd-day" data-testid="fill-day" [title]="dayTitle(day.date)">
+          <span class="fd-card-aside" data-testid="day-count">{{ day.fills.length }} 筆成交</span>
           @if (isPhone()) {
-            @for (fill of day.fills; track $index) {
-              @let key = fillKey(day, $index);
-              <div class="fd-fill-card" data-testid="fill-card">
-                <div class="fd-fill-head">
-                  <b>{{ fill.product }}</b>
-                  <span>{{ fill.month }}</span>
-                  @if (fill.kind === 'option') {
-                    <span>{{ strikeText(fill) }} {{ rightText(fill) }}</span>
-                  }
-                  <span class="fd-action">{{ fill.action }}</span>
-                </div>
-                <div class="fd-fill-line"><span>口數</span><span>{{ fill.qty }}</span></div>
-                <div class="fd-fill-line"><span>成交價</span><span>{{ fill.price }}</span></div>
-                <div class="fd-fill-line"><span>期交稅</span><span>{{ money(fill.tax) }}</span></div>
-                <div class="fd-fill-line"><span>手續費</span><span>{{ money(fill.fee) }}</span></div>
-                <div class="fd-fill-line">
-                  @if (isFuturesOpening(fill)) {
-                    <span>損益</span>
-                    <b data-testid="fill-pnl">—</b>
-                  } @else {
-                    <span>{{ pnlLabel(fill) }}</span>
-                    <b data-testid="fill-pnl" [class.up]="sign(fill.pnl) > 0" [class.down]="sign(fill.pnl) < 0">{{ money(fill.pnl, true) }}</b>
-                  }
-                </div>
-                @if (fill.closes.length > 0) {
-                  <button type="button" class="fd-toggle" data-testid="close-toggle" [attr.aria-expanded]="isOpen(key)" (click)="toggle(key)">
-                    {{ isOpen(key) ? '▾ 收合' : '▸ 平倉明細' }}
-                  </button>
-                  @if (isOpen(key)) {
-                    @for (c of fill.closes; track $index) {
-                      <p class="fd-close">平倉 → {{ md(c.date) }} {{ c.qty }} 口 @ {{ c.price }}</p>
+            <div class="fd-fills">
+              @for (fill of day.fills; track $index) {
+                @let key = fillKey(day, $index);
+                @let k = fillKind(fill);
+                <div class="fd-fill" data-testid="fill-card">
+                  <div class="fd-fill-main">
+                    <b class="fd-fill-name" data-testid="fill-name">{{ contractName(fill) }}</b>
+                    <span class="fd-fill-trade" data-testid="fill-trade">{{ fill.action }} {{ fill.qty }} 口 · 成交價 {{ price(fill.price) }}</span>
+                    <span class="fd-fill-costs" data-testid="fill-costs">期交稅 {{ money(fill.tax) }} · 手續費 {{ money(fill.fee) }}</span>
+                    @if (fill.closes.length > 0 && isOpen(key)) {
+                      <div class="fd-closes">
+                        @for (c of fill.closes; track $index) {
+                          <span class="fd-close" data-testid="close-line">{{ closeLine(fill, c) }}</span>
+                        }
+                      </div>
                     }
-                  }
-                }
+                  </div>
+                  <div class="fd-fill-side">
+                    <b class="fd-amount" data-testid="fill-pnl" [class.up]="k.sign > 0" [class.down]="k.sign < 0">{{ k.amount }}</b>
+                    <span class="fd-kind" data-testid="fill-kind">{{ k.label }}</span>
+                    @if (fill.closes.length > 0) {
+                      <button type="button" class="fd-toggle" data-testid="close-toggle" [attr.aria-expanded]="isOpen(key)" (click)="toggle(key)">
+                        平倉明細<i class="pi" [class.pi-chevron-down]="!isOpen(key)" [class.pi-chevron-up]="isOpen(key)" aria-hidden="true"></i>
+                      </button>
+                    }
+                  </div>
+                </div>
+              }
+            </div>
+            <!-- The card title already gives the day: 入金 / 出金 and the amount only. -->
+            @for (row of depositRows(day); track $index) {
+              <div class="fd-row fd-day-deposit" data-testid="day-deposit">
+                <span class="fd-row-label"><span class="fd-row-text" data-testid="row-text">{{ row.text }}</span></span>&ngsp;
+                <b class="fd-row-amount" data-testid="row-amount">{{ row.amount }}</b>
+              </div>
+            }
+            @if (day.fills_total; as t) {
+              <div class="fd-day-total" data-testid="day-total">
+                <div class="fd-day-total-main">
+                  <b>當日合計</b>
+                  <span class="fd-day-total-costs" data-testid="day-total-costs">期交稅 {{ money(t.tax) }} · 手續費 {{ money(t.fee) }}</span>
+                </div>
+                <div class="fd-fill-side">
+                  <b class="fd-amount fd-amount-lg" data-testid="day-total-pnl">{{ money(t.pnl, true) }}</b>
+                  <span class="fd-kind">權利金／平倉損益</span>
+                </div>
               </div>
             }
           } @else {
@@ -112,6 +140,7 @@
                 <tbody>
                   @for (fill of day.fills; track $index) {
                     @let key = fillKey(day, $index);
+                    @let k = fillKind(fill);
                     <tr data-testid="fill-row">
                       <td>{{ fill.product }}</td>
                       <td>{{ fill.month }}</td>
@@ -119,43 +148,59 @@
                       <td>{{ rightText(fill) }}</td>
                       <td>{{ fill.action }}</td>
                       <td class="num">{{ fill.qty }}</td>
-                      <td class="num">{{ fill.price }}</td>
+                      <td class="num">{{ price(fill.price) }}</td>
                       <td class="num">{{ money(fill.tax) }}</td>
                       <td class="num">{{ money(fill.fee) }}</td>
                       <td class="num">
-                        @if (isFuturesOpening(fill)) {
-                          <b data-testid="fill-pnl">—</b>
-                        } @else {
-                          <span class="fd-pnl-label">{{ pnlLabel(fill) }}</span>
-                          <b data-testid="fill-pnl" [class.up]="sign(fill.pnl) > 0" [class.down]="sign(fill.pnl) < 0">{{ money(fill.pnl, true) }}</b>
-                        }
+                        <span class="fd-cell-stack">
+                          <b data-testid="fill-pnl" [class.up]="k.sign > 0" [class.down]="k.sign < 0">{{ k.amount }}</b>
+                          <span class="fd-kind" data-testid="fill-kind">{{ k.label }}</span>
+                        </span>
                       </td>
-                      <td>
+                      <td class="fd-toggle-cell">
                         @if (fill.closes.length > 0) {
                           <button type="button" class="fd-toggle" data-testid="close-toggle" [attr.aria-expanded]="isOpen(key)" (click)="toggle(key)">
-                            {{ isOpen(key) ? '▾ 收合' : '▸ 平倉明細' }}
+                            平倉明細<i class="pi" [class.pi-chevron-down]="!isOpen(key)" [class.pi-chevron-up]="isOpen(key)" aria-hidden="true"></i>
                           </button>
                         }
                       </td>
                     </tr>
-                    @if (isOpen(key)) {
-                      <tr class="fd-close-row">
+                    @if (fill.closes.length > 0 && isOpen(key)) {
+                      <tr class="fd-close-row" data-testid="close-row">
                         <td colspan="11">
-                          @for (c of fill.closes; track $index) {
-                            <p class="fd-close">平倉 → {{ md(c.date) }} {{ c.qty }} 口 @ {{ c.price }}</p>
-                          }
+                          <div class="fd-closes">
+                            @for (c of fill.closes; track $index) {
+                              <span class="fd-close" data-testid="close-line">{{ closeLine(fill, c) }}</span>
+                            }
+                          </div>
                         </td>
                       </tr>
                     }
                   }
                 </tbody>
+                @if (day.deposits.length > 0) {
+                  <tbody>
+                    @for (row of depositRows(day); track $index) {
+                      <tr class="fd-deposit-row" data-testid="day-deposit">
+                        <td colspan="9"><span class="fd-row-label"><span class="fd-row-text" data-testid="row-text">{{ row.text }}</span></span></td>
+                        <td class="num"><b data-testid="row-amount">{{ row.amount }}</b></td>
+                        <td></td>
+                      </tr>
+                    }
+                  </tbody>
+                }
                 @if (day.fills_total; as t) {
                   <tfoot>
-                    <tr>
-                      <td colspan="7">合計</td>
+                    <tr data-testid="day-total">
+                      <td colspan="7">當日合計</td>
                       <td class="num">{{ money(t.tax) }}</td>
                       <td class="num">{{ money(t.fee) }}</td>
-                      <td class="num"><b [class.up]="sign(t.pnl) > 0" [class.down]="sign(t.pnl) < 0">{{ money(t.pnl, true) }}</b></td>
+                      <td class="num">
+                        <span class="fd-cell-stack">
+                          <b data-testid="day-total-pnl">{{ money(t.pnl, true) }}</b>
+                          <span class="fd-kind">權利金／平倉損益</span>
+                        </span>
+                      </td>
                       <td></td>
                     </tr>
                   </tfoot>
@@ -163,55 +208,92 @@
               </table>
             </div>
           }
-          @if (isPhone() && day.fills_total; as t) {
-            <p class="fd-meta">
-              合計 期交稅 {{ money(t.tax) }} · 手續費 {{ money(t.fee) }} ·
-              <b [class.up]="sign(t.pnl) > 0" [class.down]="sign(t.pnl) < 0">{{ money(t.pnl, true) }}</b>
-            </p>
+        </app-bento>
+      } @else {
+        <app-bento class="fd-card fd-quiet" data-testid="quiet-days">
+          @for (row of block.rows; track $index) {
+            <div class="fd-row fd-quiet-row" data-testid="quiet-row">
+              <span class="fd-row-label"><b data-testid="row-date">{{ row.date }}</b>&ngsp;<span class="fd-row-text" data-testid="row-text">{{ row.text }}</span></span>&ngsp;
+              <b class="fd-row-amount" data-testid="row-amount">{{ row.amount }}</b>
+            </div>
           }
-        }
-        @for (dep of day.deposits; track $index) {
-          <p class="fd-deposit">
-            <span>{{ depositLabel(dep) }}</span>
-            <b>{{ money(dep.amount) }}</b>
-          </p>
-        }
-      </app-bento>
+        </app-bento>
+      }
     }
 
+    <!-- 留倉: lots grouped by contract and side; the group sums qty and 未平倉損益, each lot keeps its own line. -->
     @if (d.positions; as p) {
-      <app-bento class="fd-card" data-testid="positions-card" [title]="'留倉：' + md(p.date) + ' 日對帳單'">
+      <app-bento class="fd-card fd-positions-card" data-testid="positions-card" title="留倉">
+        <span class="fd-card-aside" data-testid="positions-source">{{ md(p.date) }} 日對帳單</span>
         @if (p.month_end_may_differ) {
-          <p class="fd-meta fd-warn">月底留倉可能不同</p>
+          <p class="fd-meta fd-warn fd-positions-note">月底留倉可能不同</p>
         }
         @if (p.items.length === 0) {
           <p class="fd-meta">無留倉</p>
-        }
-        <div class="fd-scroll">
-          <table class="fd-table">
-            @if (p.items.length > 0) {
+        } @else if (isPhone()) {
+          <div class="fd-groups">
+            @for (g of positionGroups(); track g.key) {
+              <div class="fd-group" data-testid="pos-group">
+                <div class="fd-group-head">
+                  <div class="fd-fill-main">
+                    <b class="fd-fill-name" data-testid="pos-name">{{ g.name }}</b>
+                    <span class="fd-fill-trade" data-testid="pos-line">{{ g.side }} {{ g.qty }} 口 · 行情價 {{ price(g.mark_price) }}</span>
+                  </div>
+                  <div class="fd-fill-side">
+                    <b class="fd-amount" data-testid="pos-unrealized" [class.up]="sign(g.unrealized) > 0" [class.down]="sign(g.unrealized) < 0">{{ money(g.unrealized, true) }}</b>
+                    <span class="fd-kind">未平倉損益</span>
+                  </div>
+                </div>
+                <div class="fd-lots">
+                  @for (lot of g.lots; track $index) {
+                    <div class="fd-lot" data-testid="pos-lot">
+                      <span data-testid="lot-text">{{ lotText(lot) }}</span>
+                      @if (g.lots.length > 1) {
+                        <span class="fd-lot-amount" data-testid="lot-unrealized">{{ money(lot.unrealized, true) }}</span>
+                      }
+                    </div>
+                  }
+                </div>
+              </div>
+            }
+          </div>
+        } @else {
+          <div class="fd-scroll">
+            <table class="fd-table fd-positions">
               <thead>
                 <tr>
-                  <th>商品</th><th>買／賣</th><th class="num">口數</th><th class="num">進場價</th><th class="num">行情價</th><th class="num">權利金市值</th><th class="num">未沖銷損益</th>
+                  <th>商品</th><th>買賣</th><th class="num">口數</th><th class="num">成交價</th><th class="num">行情價</th><th class="num">未平倉損益</th>
                 </tr>
               </thead>
-            }
-            <tbody>
-              @for (pos of p.items; track $index) {
-                @let isOption = pos.strike !== null;
-                <tr>
-                  <td>{{ pos.product }} {{ pos.month }}@if (isOption) { {{ pos.strike }} {{ pos.right }}}</td>
-                  <td>{{ pos.side }}</td>
-                  <td class="num">{{ pos.qty }}</td>
-                  <td class="num">{{ pos.entry_price }}</td>
-                  <td class="num">{{ pos.mark_price }}</td>
-                  <td class="num" data-testid="pos-premium">{{ isOption ? money(pos.premium_value, true) : '—' }}</td>
-                  <td class="num" data-testid="pos-unrealized" [class.up]="sign(pos.unrealized) > 0" [class.down]="sign(pos.unrealized) < 0">{{ money(pos.unrealized, true) }}</td>
-                </tr>
-              }
-            </tbody>
-          </table>
-        </div>
+              <tbody>
+                @for (g of positionGroups(); track g.key) {
+                  <tr class="fd-group-row" data-testid="pos-group">
+                    <td><b data-testid="pos-name">{{ g.name }}</b></td>
+                    <td>{{ g.side }}</td>
+                    <td class="num">{{ g.qty }}</td>
+                    <td class="num"></td>
+                    <td class="num">{{ price(g.mark_price) }}</td>
+                    <td class="num"><b data-testid="pos-unrealized" [class.up]="sign(g.unrealized) > 0" [class.down]="sign(g.unrealized) < 0">{{ money(g.unrealized, true) }}</b></td>
+                  </tr>
+                  @for (lot of g.lots; track $index) {
+                    <tr class="fd-lot-row" data-testid="pos-lot">
+                      <td><span class="fd-lot-cell">{{ lotOpened(lot) }}</span></td>
+                      <td></td>
+                      <td class="num">{{ lot.qty }}</td>
+                      <td class="num">{{ price(lot.entry_price) }}</td>
+                      <td class="num"></td>
+                      <td class="num">
+                        @if (g.lots.length > 1) {
+                          <span data-testid="lot-unrealized">{{ money(lot.unrealized, true) }}</span>
+                        }
+                      </td>
+                    </tr>
+                  }
+                }
+              </tbody>
+            </table>
+          </div>
+        }
       </app-bento>
     }
   }

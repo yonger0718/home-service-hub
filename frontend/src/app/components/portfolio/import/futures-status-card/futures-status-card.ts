@@ -11,6 +11,7 @@ import { knownWriteReason } from '../../../accounting/http-errors';
 import { focusPageIfLost, focusRetryIfLost } from '../../../accounting/retry-focus';
 import { undoAck } from '../../../notifications/sources/ack-undo';
 import { FuturesItemView } from '../../../notifications/sources/sinopac-futures';
+import { futuresStaleSince } from '../../futures-stale';
 import { BannerComponent } from '../../../ui/banner/banner';
 import { BentoComponent } from '../../../ui/bento/bento';
 import { BtnComponent } from '../../../ui/btn/btn';
@@ -24,9 +25,10 @@ const RETRY_SELECTOR = '.banner-action';
 type EquityState = { readonly state: 'loading' } | { readonly state: 'error' } | { readonly state: 'ready'; readonly summary: FuturesSummary };
 
 /**
- * 永豐期貨對帳單 on the import page (spec §9): 權益總值 with its source date and the frozen note (§6.3), then the
- * notification centre's `futures()` view — the latest run and the pending incidents with 已處理 each (records the
- * incident as known; changes no data). Built as the 國泰 card.
+ * 永豐期貨對帳單 on the import page (spec §9): 權益總值 with its source date and, when stale (the dashboard card's rule,
+ * futuresStaleSince), the 「留倉中，MM/DD 之後沒有新對帳單」 note; then the notification centre's `futures()` view — the
+ * latest run and the pending incidents with 已處理 each (records the incident as known; changes no data). Built as
+ * the 國泰 card.
  */
 @Component({
   selector: 'app-futures-status-card',
@@ -83,6 +85,11 @@ export class FuturesStatusCardComponent {
       next: summary => this.equity.set({ state: 'ready', summary }),
       error: () => this.equity.set({ state: 'error' }),
     });
+  }
+
+  /** The 留倉中 note's date: the shared stale rule, never `value.frozen`. */
+  protected staleSince(summary: FuturesSummary): string | null {
+    return futuresStaleSince(summary);
   }
 
   protected money(value: string): string {

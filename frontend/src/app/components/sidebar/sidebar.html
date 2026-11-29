@@ -117,7 +117,11 @@
                 [attr.aria-current]="current ? 'page' : null"
               >
                 <span class="item-icon">
-                  <i class="pi {{ item.icon }}" aria-hidden="true"></i>
+                  @if (item.svgPath) {
+                    <svg class="item-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path [attr.d]="item.svgPath" /></svg>
+                  } @else {
+                    <i class="pi {{ item.icon }}" aria-hidden="true"></i>
+                  }
                   @if (!expanded()) {
                     @if (itemBadge?.dot) {
                       <span class="item-dot" [class.item-dot--primary]="itemBadge?.tone === 'primary'" aria-hidden="true"></span>
