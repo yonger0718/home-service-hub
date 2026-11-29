@@ -31,6 +31,8 @@
 
 ### Task 1: `fitAxis` on 1-2-5 units; two labels in bands, no backdrop
 
+> **Amended after screenshots round 1:** the bottom band comes from the x scale's grid `tickLength` (18, grid hidden), not from `x.ticks.padding` as Steps 4 and 6 first said — the padding counts twice in the axis height and insets the plot sideways. The tests assert `x.grid` and that `x.ticks.padding` is undefined.
+
 **Files:**
 - Modify: `frontend/src/app/components/portfolio/futures-detail/cumulative/cumulative-math.ts` (`fitAxis`)
 - Modify: `frontend/src/app/components/portfolio/futures-detail/cumulative/cumulative-chart.ts` (`buildOptions`, `fittedY`)

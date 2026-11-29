@@ -325,7 +325,8 @@ No percentage is shown, because the opening value is not a reliable base.
   on the chart, so its total is not measured on its own date; reading the amount from it would count a buy made
   that morning as a loss until the afternoon. When no point in the range has stock data, all points are used.
 - The chart's line colour and the legend swatch keep following the total's change over the range (owner: the lines
-  and the legend do not change), so they can differ in sign from the chip.
+  and the legend do not change), so they can differ in sign from the chip. *(Replaced by Part 4: the colour now
+  follows 區間損益.)*
 - **Not changed by D3** (limits of the value itself): a cash row dated a day off its trade leaves a one-day step in
   the value; a short sale with cash rows raises cash while the value shows no short position; a no-leg trade typed
   in by hand changes the flow at once, while the stored value rows catch up at the next snapshot or backfill
@@ -345,11 +346,12 @@ Reason (owner): the last three months read as a flat line because the axis alway
   added at each end; $0 is not forced in. *(Builder's call for "about": pad = span ÷ 10, or a tenth of the value,
   at least 1, when every point is equal; then the lower end is rounded down and the upper end rounded up to the
   largest power of ten that is not above the pad, at least 1, so the two labels below are round numbers.)*
+  *(Replaced by Part 4: 1-2-5 units, no pad.)*
 - $0 inside the axis range: as today — the dashed line, the 「$0」 label, the area filled to $0.
 - $0 outside the axis range: no $0 line; the area fills to the bottom of the chart; the left side shows two small
   amounts, the top and the bottom of the axis, in the 「$0」 label's style, signed (「+$24,000」). They are drawn
   above the line on a backdrop of the card's surface colour, so a low point at the left edge cannot run through
-  the text.
+  the text. *(Replaced by Part 4: no backdrop; the labels sit in bands above and below the plot.)*
 - The top-right figure, the tooltip and the keyboard behaviour do not change.
 
 ## Dashboard card row 「累計損益（扣掉出入金）」
@@ -374,7 +376,11 @@ point was at the left edge.
 - $0 inside the axis range: unchanged.
 - *Builder's call (mechanism):* the top band is the 18px the chart already keeps above the plot. The bottom band is
   18px between the plot and the date labels (the date labels stay where they are; the plot is 18px shorter in this
-  mode). The area fills to the bottom of the plot, so it ends above the bottom band.
+  mode). The area fills to the bottom of the plot, so it ends above the bottom band. In Chart.js the band is the x
+  scale's tick-mark length with the grid hidden, and the bottom label is the single tick of a second mirrored y
+  scale; `ticks.padding` on the x scale is not used for it (it counts twice in the axis height and insets the plot
+  sideways). No unit test runs real Chart.js layout, so re-check this band on a rendered chart after a Chart.js
+  upgrade.
 
 ## Tick values: round numbers
 
@@ -382,7 +388,8 @@ point was at the left edge.
   cells. The lower end is rounded down and the upper end up to a multiple of the unit (data from +$30,100 to
   +$40,900 → +$30,000 and +$42,000). No separate "tenth each side" pad.
 - *Builder's call:* when every point in the range is equal, the unit is the largest 1-2-5 unit not above a tenth of
-  the value (at least 1), and the axis runs one unit below and one unit above the rounded value.
+  the value (at least 1), and the axis runs from one unit below the value rounded down to one unit above the value
+  rounded up (every point at 31,000 → unit 2,000 → 28,000 to 34,000).
 - "$0 inside the axis range" is decided on these rounded ends.
 
 ## 淨值走勢: line, area and legend colour follow 區間損益
