@@ -45,21 +45,44 @@ export interface CumulativeAxis {
 }
 
 /**
- * Axis for the 3M / 1Y ranges (spec Part 3): the lowest to the highest value, padded by a tenth of that span (a tenth
- * of the value, at least 1, when every value is equal), then the low end rounded down and the high end rounded up to
- * the largest power of ten not above the pad (at least 1), so the two labels are round numbers.
+ * Axis for the 3M / 1Y ranges: both ends on a round unit, so the two labels are round numbers. The unit is 1, 2 or 5
+ * times a power of ten (10^k, k >= 0): the smallest one that covers the lowest to the highest value in at most 10
+ * cells, the low end floored and the high end ceiled to it. When every value is equal the unit is the largest one
+ * not above a tenth of the value (at least 1) and the axis is that value's cell plus one cell each side.
  * Precondition: at least one value (the card draws the chart only with 2 or more points); no empty-input branch.
  */
 export function fitAxis(values: readonly number[]): CumulativeAxis {
   const lo = Math.min(...values);
   const hi = Math.max(...values);
-  const pad = hi === lo ? Math.max(Math.abs(hi) / 10, 1) : (hi - lo) / 10;
-  let step = 1;
-  while (step * 10 <= pad) step *= 10;
+  let min: number;
+  let max: number;
+  if (hi === lo) {
+    const unit = largestUnitAtMost(Math.max(Math.abs(hi) / 10, 1));
+    min = Math.floor(lo / unit) * unit - unit;
+    max = Math.ceil(hi / unit) * unit + unit;
+  } else {
+    let unit = 1;
+    while (Math.ceil(hi / unit) - Math.floor(lo / unit) > 10) unit = nextUnit(unit);
+    min = Math.floor(lo / unit) * unit;
+    max = Math.ceil(hi / unit) * unit;
+  }
   // `+ 0` turns a -0 (ceil of a small negative) into 0
-  const min = Math.floor((lo - pad) / step) * step + 0;
-  const max = Math.ceil((hi + pad) / step) * step + 0;
+  min += 0;
+  max += 0;
   return { min, max, zero: min <= 0 && 0 <= max };
+}
+
+/** The 1-2-5 unit after `unit` (1, 2, 5, 10, 20, 50, ...). */
+function nextUnit(unit: number): number {
+  const lead = Number(`${unit}`[0]);
+  return lead === 2 ? (unit / 2) * 5 : unit * 2;
+}
+
+/** The largest 1-2-5 unit (1, 2, 5, 10, ...) not above `limit` (limit >= 1). */
+function largestUnitAtMost(limit: number): number {
+  let unit = 1;
+  while (nextUnit(unit) <= limit) unit = nextUnit(unit);
+  return unit;
 }
 
 /**

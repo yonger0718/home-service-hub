@@ -48,6 +48,13 @@ const LATEST_DOT = { radius: 4, ring: 2 };
 const EDGE_PADDING = LATEST_DOT.radius + LATEST_DOT.ring;
 /** Room above the plot for the 「$0」 label (lifted 8px above the zero line, 11px text) when the zero line is at the top. */
 const ZERO_LABEL_TOP = 18;
+/**
+ * Two-label mode ($0 outside the axis): the top amount sits in a band of this height above the plot (the layout's top
+ * padding), the bottom amount in a band of the same height below it, between the plot and the date labels.
+ */
+const LABEL_BAND = 18;
+/** Chart.js's default gap between the x axis and its labels, in px. */
+const X_TICK_PADDING = 3;
 
 /**
  * The 累計損益 line (spec D1, builder's call 7): the 淨值走勢 chart approach on a true time axis. x = day number on a
@@ -207,7 +214,7 @@ export class FuturesCumulativeChartComponent {
       responsive: true,
       maintainAspectRatio: false,
       animation: false,
-      layout: { padding: { top: Math.max(EDGE_PADDING, ZERO_LABEL_TOP), right: EDGE_PADDING, left: EDGE_PADDING } },
+      layout: { padding: { top: Math.max(EDGE_PADDING, ZERO_LABEL_TOP, LABEL_BAND), right: EDGE_PADDING, left: EDGE_PADDING } },
       // Not 'index': the two-point $0 dataset would line up with the line's first two points by index.
       interaction: { mode: 'nearest', axis: 'x', intersect: false },
       plugins: {
@@ -237,6 +244,8 @@ export class FuturesCumulativeChartComponent {
           ticks: {
             color: muted,
             font: { size: 11 },
+            // Two-label mode: the bottom amount sits in the band between the plot and the date labels.
+            ...(axis && !axis.zero ? { padding: X_TICK_PADDING + LABEL_BAND } : {}),
             autoSkip: false,
             maxRotation: 0,
             align: 'inner',
@@ -244,6 +253,7 @@ export class FuturesCumulativeChartComponent {
           },
         },
         y: axis ? this.fittedY(axis, muted) : this.zeroY(muted),
+        ...(axis && !axis.zero ? { yLow: this.bottomY(axis, muted) } : {}),
       },
     };
   }
@@ -270,8 +280,9 @@ export class FuturesCumulativeChartComponent {
   }
 
   /**
-   * Axis hugging the data. $0 inside it: as {@link zeroY}. Outside: the top and the bottom of the axis, signed, in
-   * the 「$0」 label's style.
+   * Axis hugging the data. $0 inside it: as {@link zeroY}. Outside: the top of the axis, signed, in the 「$0」 label's
+   * style, in the band above the plot (the bottom amount is on {@link bottomY}); no backdrop, the line never reaches
+   * either band.
    */
   private fittedY(axis: CumulativeAxis, muted: string): any {
     if (axis.zero) return { ...this.zeroY(muted), min: axis.min, max: axis.max };
@@ -281,15 +292,29 @@ export class FuturesCumulativeChartComponent {
       min: axis.min,
       max: axis.max,
       afterBuildTicks: (scale: { ticks: { value: number }[] }) => {
-        scale.ticks = [{ value: axis.max }, { value: axis.min }];
+        scale.ticks = [{ value: axis.max }];
+      },
+      ticks: { ...base.ticks, callback: (value: number | string) => formatMoney(Number(value), { sign: 'change' }) },
+    };
+  }
+
+  /**
+   * Two-label mode only: a second, invisible scale over the same range whose one tick (the axis minimum) is pushed
+   * down into the band under the plot. `labelOffset` is one number per scale, so the bottom label needs its own scale.
+   */
+  private bottomY(axis: CumulativeAxis, muted: string): any {
+    const base = this.baseY(muted);
+    return {
+      ...base,
+      position: 'left',
+      min: axis.min,
+      max: axis.max,
+      afterBuildTicks: (scale: { ticks: { value: number }[] }) => {
+        scale.ticks = [{ value: axis.min }];
       },
       ticks: {
         ...base.ticks,
-        // Above the line, on the card's surface colour, so the amounts stay readable where the line passes behind them.
-        z: 1,
-        showLabelBackdrop: true,
-        backdropColor: this.cssVar('--app-surface'),
-        backdropPadding: 2,
+        labelOffset: LABEL_BAND / 2,
         callback: (value: number | string) => formatMoney(Number(value), { sign: 'change' }),
       },
     };
