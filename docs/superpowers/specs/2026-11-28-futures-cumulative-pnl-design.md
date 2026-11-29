@@ -1,8 +1,7 @@
 # 期貨累計損益 (PR D) + 淨值走勢扣出入金 (D3) — design (short)
 
-Status: rev 1.0 2026-11-28 — draft for owner review. Part 1 (PR D) writes up the owner-approved requirements as the
-spec and adds the builder's calls the owner asked for. Part 2 (D3) is a separate, later PR; this doc only carries its
-design and a data verdict. Builds on the 永豐期貨 statement import (`2026-11-25-sinopac-futures-statement-design.md`)
+Status: rev 1.1 2026-11-29 — owner decisions folded in (month-start bridge; D3 shows an amount only, with synthetic
+flows; badge wording). Both parts are approved for implementation. Part 1 (PR D) and Part 2 (D3) are separate PRs. Builds on the 永豐期貨 statement import (`2026-11-25-sinopac-futures-statement-design.md`)
 and the 期貨明細 page (`2026-11-27-futures-detail-page-design.md`).
 
 Examples use fictional products (範例期貨 / 範例選) and round fictional amounts.
@@ -29,8 +28,7 @@ this month; 權益總值 alone mixes gains with money moved in.
   - Points only on statement dates. The X axis is a true time axis (distance = days, not equal spacing); points are
     joined by straight lines, never forward-filled. X axis labels: only the first and last date.
 - **D2 — dashboard futures card** (`dashboard/futures-card/`): a new row 「累計損益（扣掉出入金）」 directly under
-  「其中期貨已平倉」 (the row that reads 「本月期貨平倉損益」 on main today; if the rename has not landed when PR D is
-  built, place it under that row). Value = D1's last point. 「—」 when it cannot be computed. When that point's date
+  「其中期貨已平倉」 (the row PR #467 introduces; PR D is built on top of it). Value = D1's last point. 「—」 when it cannot be computed. When that point's date
   differs from the equity's `source_date`, add small muted text 「到 MM/DD」 after the label; same date → nothing.
   The row does not exist before D1 ships (same PR).
 - The API returns each point's date.
@@ -41,6 +39,7 @@ this month; 權益總值 alone mixes gains with money moved in.
 - No change to the equity series (`sinopac_futures_series`), the snapshot, net worth or the month summary.
 - No backfill of skipped mid-month points once a monthly statement arrives (owner ruling).
 - No per-product breakdown and no annualised return.
+- The tooltip does not say which statement a point comes from (owner: not doing it).
 
 ## The point rule (「接得上」, owner-approved)
 
@@ -56,17 +55,44 @@ Terms: monthly row `a` = opening balance, `b` = 存提淨額 (deposits_net), `m`
    month are skipped; the next month starts fresh from its own link to the monthly `m`.
 3. A monthly statement that arrives later does not bring skipped mid-month points back; its month-end point is enough.
 4. If the newest source is skipped, the chart ends at the last connectable point (hence 「到 MM/DD」).
+5. **Month-start bridge (owner decision 2026-11-29).** While the previous month's monthly statement has not arrived,
+   the new month's first daily may link to the previous month's last daily instead. Let L be the last month with a
+   usable monthly row (builder's call 1). L+1's dailies link to L's `m` by rule 2. L+2's first daily links to L+1's
+   last stored daily when both hold:
+   - that last daily of L+1 is itself a connectable point (L+1's chain is intact from its start to it), and
+   - L+2's first daily `prev_balance` = that daily's `balance`.
+
+   If either fails, L+2's dailies are skipped as in rule 2. Later dailies of L+2 chain as usual. 累計淨入金 for a
+   bridged point = anchor + Σ monthly `b` up to L + Σ L+1's daily `deposits_net` (all of them, up to its last daily)
+   + Σ L+2's daily `deposits_net` up to that day.
+
+   Where the bridge stops and call 1 takes over:
+   - It applies only when the missing monthly is the newest one: no monthly row exists for any month after L. A
+     monthly row for a later month with L+1 still missing is a gap (call 1).
+   - It crosses one month boundary only. As soon as a daily exists in L+3 or later (two monthly statements in a row
+     are missing), call 1 applies: `ends_early` = L+1, the series ends before the gap and the 「缺月對帳單」 line
+     shows. L+2's bridged points are no longer drawn.
+   - While the bridge applies (dailies no later than L+2), `ends_early` stays null and the 「缺月對帳單」 line is not
+     shown — whether or not the bridge itself links.
+   - When L+1's monthly arrives it is checked as usual (`a` = L's `m`). If it passes it becomes the basis: its
+     month-end point is added and L+2's dailies link to its `m` by rule 2, so their figures are recomputed from the
+     monthly `b`. Nothing marks that a figure moved. If it fails, call 1 applies.
+
+   Why: when a whole month chains, its daily sum and its monthly statement should agree, so the chart need not stop
+   for the first days of every month.
 
 Why it is sound: a missing daily on a day with no activity does not break the chain (the balance does not move), and
 a missing daily with activity almost always does. The rare miss — a missing day whose cash moves net to exactly zero
 — is accepted.
 
-### Builder's calls (decided here, with the reason)
+### Builder's calls (approved by the owner 2026-11-29)
 
 1. **Month-to-month link.** A monthly row is used only when its `a` equals the previous monthly `m` (or it is the
    first month). When a monthly statement is missing, or `a` ≠ previous `m`, that month's `b` is unknown, so every
    later 累計淨入金 is unknown: **the series ends at the last point before the gap** — no later monthly or daily point
-   is drawn, even if later months link among themselves. The user sees the line stop, 「到 MM/DD」 showing that older
+   is drawn, even if later months link among themselves. The gap is that month's missing month-end figure: the
+   month's own dailies that chain from the previous monthly `m` (rule 2) come before it and are drawn. The one
+   exception is the newest month's late statement (rule 5). The user sees the line stop, 「到 MM/DD」 showing that older
    date (chart and card), and one muted line under the chart: 「YYYY/MM 缺月對帳單，之後的累計損益無法計算」. No bridge
    from daily statements: monthly statements have had no gaps so far, and a missing one is an import problem to fix,
    not something to paper over.
@@ -133,7 +159,16 @@ Backend (`futures_cumulative_service`, plus the two endpoints):
 - Newest daily skipped: `latest` is the last connectable point, with its date.
 - Same-date daily and monthly: one point, monthly figures.
 - Missing monthly (and a monthly whose `a` ≠ previous `m`): series ends before it, `ends_early` set, later points
-  absent.
+  absent; the gap month's own chained dailies are still drawn.
+- Month-start bridge (rule 5): L+1 has no monthly, L+2's first daily links to L+1's last daily → L+2's points are
+  drawn with the right 累計淨入金 and `ends_early` is null.
+- Bridge refused: L+1's last daily is not connectable (L+1 broke mid-month), or L+2's first `prev_balance` ≠ that
+  `balance` → L+2's dailies are skipped, `latest` is the older point, `ends_early` still null.
+- Two months late: a daily in L+3 with no monthly for L+1 and L+2 → `ends_early` = L+1, L+1's chained dailies drawn,
+  nothing from L+2 on.
+- A monthly row exists after a missing one → no bridge, call 1.
+- L+1's monthly arrives: month-end point added, L+2's dailies link to its `m` (figures follow the monthly `b`); a
+  monthly whose `a` ≠ L's `m` → `ends_early` = L+1.
 - First month anchored on `a` (non-zero `a` case too).
 - Empty: `{start: null, points: [], latest: null, ends_early: null}`; `/summary` `cumulative` null; `/summary` with
   an `as_of` before the newest source uses only sources on or before it.
@@ -156,17 +191,6 @@ One PR (API + SPA). API first (release checkout, no migration), then SPA. No new
 Screenshots at 390 / 1100 / 1440, light and dark, with fictional data (page card and dashboard card, including the
 「到 MM/DD」 case) before the SPA goes out.
 
-## Open questions
-
-- **The first days of a month, before the previous month's monthly statement has arrived.** Under rule 2 the new
-  month's dailies cannot link (there is no monthly `m` yet), so the chart and the card stay on the previous month's
-  last connectable daily (「到 MM/DD」 shows it) until the monthly statement is imported, then catch up. The
-  alternative is to let the month's first daily link to the previous month's last connectable daily `balance` while
-  the monthly is missing, and switch to the monthly basis once it arrives; the figure for those days could then move
-  slightly if the monthly `b` differs from the daily sum. This doc keeps the strict rule; the owner decides.
-- Should the tooltip say which statement a point comes from (月對帳單 / 日對帳單)? Not needed for PR D; easy to add
-  with a `kind` field later.
-
 ---
 
 # Part 2 — 淨值走勢扣出入金 (D3, later PR)
@@ -176,9 +200,11 @@ Screenshots at 390 / 1100 / 1440, light and dark, with fictional data (page card
 The 淨值走勢 badge on 投資概覽 (`dashboard.ts` `periodReturn`) is `last / first − 1` of the 帳戶總值 series (stocks +
 交割戶 cash + futures equity, `GET /api/portfolio/history`), so deposits count as gains. Owner's direction:
 
-- 損益 = 期末帳戶總值 − 期初帳戶總值 − 區間內淨入金（交割戶＋期貨）
-- 百分比 = 損益 ÷（期初 + 區間內淨入金）; when the denominator ≤ 0, show only the amount.
-- The line itself does not change.
+- 區間損益 = 期末帳戶總值 − 期初帳戶總值 − 區間內淨入金（交割戶＋期貨）
+- **Only the amount is shown, for every range. No percentage** (owner decision 2026-11-29): most bank transfers into
+  the 交割戶 are not recorded, so the opening value is not a reliable base — not only while the recorded cash is
+  below zero.
+- The lines and the legend do not change.
 
 ## What the data says (checked read-only; exact counts are kept out of this public repo)
 
@@ -193,8 +219,8 @@ reaches it.
   exceptions are points-paid buys). Bank inflows are mostly not recorded, so the recorded cash balance is below zero
   over a long stretch. This does **not** break the 損益 formula: an unrecorded inflow is missing from both the value
   and the flows, so their difference is still the gain; a later catch-up `deposit` raises the value and is subtracted
-  as a flow. It **does** weaken the percentage: 期初 is understated while cash is below zero, so the % runs high in
-  that period (and the total can even be ≤ 0).
+  as a flow. It **does** rule out a percentage: 期初 is understated while cash is below zero (the total can even be
+  ≤ 0), so any return on it would read high. This is why the badge shows an amount only.
 - **Foreign holdings change without cash.** Most foreign-broker trades have no cash leg. A buy raises 持股 with no
   cash debit and no flow, so the badge would count it as profit (a sell as loss). Their real deposits sit in
   `broker_cash_flows`, which the value never reads. Foreign dividends and interest in `broker_cash_flows` are also
@@ -219,39 +245,43 @@ reaches it.
   badge always uses exactly the points the line shows. Computed on read (no snapshot column, no migration): one
   grouped query on `cash_transaction`, the futures cumulative service from Part 1, and the no-leg trades below.
 - **Flow at date t** = Σ `deposit`/`withdraw` with `txn_date` ≤ t (USD at that day's rate, as the value converts
-  balances) + futures 累計淨入金 at `equity_at(t)`'s source (Part 1 rule; anchor counts) + **a synthetic flow for each
-  trade with no settlement leg**: a buy's gross cost (+fees) as money in, a sell's proceeds as money out, on its trade
-  date, at that day's rate (covers the foreign trades and the points-paid buys). `net_flow_known` = false when
-  the futures source is not connectable or an FX rate is missing.
-- **Badge**: 損益 = V_end − V_start − (F_end − F_start); % = 損益 ÷ (V_start + F_end − F_start).
+  balances) + futures 累計淨入金 at `equity_at(t)`'s source (Part 1 rule; anchor counts; **0 and known before the
+  first futures statement**) + **a synthetic flow for each trade with no settlement leg** (owner decision
+  2026-11-29): a buy's gross cost (+fees) as money in, a sell's proceeds as money out, on its trade date, at that
+  day's rate (covers the foreign trades and the points-paid buys). The 帳戶總值 line is not touched.
+- **Per trade, never per account.** A trade has a settlement leg when a `cash_transaction` row points at it
+  (`related_transaction_id`). Trades with a leg are counted the normal way (their cash row is internal, not a flow)
+  and get no synthetic flow, so nothing is counted twice. If a cash leg is added later, that trade stops getting a
+  synthetic flow on the next read; nothing is stored.
+- `net_flow_known` is false only when the futures source at that date is not connectable (Part 1). *Builder's call:*
+  a flow in a currency with no FX rate on its date is left out, exactly as the value leaves that currency's balance
+  out, so the two stay consistent and no second "unknown" state is needed.
+- **Badge** (owner wording): after the card title 「淨值走勢」, small muted text 「區間損益（扣掉出入金）」 and a chip
+  with the signed amount, e.g. 「+$120,000」, in gain/loss colour. It replaces 「帳戶總值 +40.0%」. Amount =
+  V_end − V_start − (F_end − F_start) over the points the chart shows. The figure includes futures (the value
+  includes futures equity and the flows include futures deposits). When the title row is too narrow (phone), the
+  small text and the chip move together to the line under the title; they are never split.
 
 Fallbacks:
 
-- Denominator ≤ 0 → amount only (owner rule).
-- `net_flow_known` false at the first or last point of the range → hide the badge (「—」 with a tooltip saying the
-  range starts or ends on futures data that cannot be linked). Today that is a small share of dates; the last point (today) is fine.
-- Fewer than 2 points → hide, as today.
-- The range starts while the recorded 交割戶 cash is below zero → show the amount; the % is shown but flagged as an
-  open question for the owner (it reads high there).
+- `net_flow_known` false at the first or last point of the range → the chip shows 「—」 and the small text reads
+  「區間損益（期貨資料接不上）」. The explanation is in the visible text, not only in a tooltip (phones have none).
+- Fewer than 2 points → no badge, as today.
 
 ## Tests (for the D3 PR)
 
 Recorded deposit/withdraw subtracted; buy/sell/fee/dividend not flows; a no-leg buy counted as a flow; a points-paid
-buy counted; cash `withdraw` + futures deposit on the same day nets to 0; futures unknown → `net_flow_known` false;
-week/month downsampling keeps cumulative values; SPA badge amount-only when denominator ≤ 0, hidden when unknown.
-
-## Open questions (owner)
-
-- Badge label text (e.g. 「扣出入金」 or 「損益」) and whether the amount, the %, or both lead.
-- Synthetic flows for no-leg foreign trades, or first backfill real cash legs for Firstrade / IB from
-  `broker_cash_flows` (`cash_backfill_service`) so the value and the flows both become complete? The backfill is the
-  cleaner fix but changes the 帳戶總值 line, which this change promised not to touch.
-- Show or hide the % for ranges starting in the negative-cash period.
+buy counted; two trades in the same account, one with a cash leg and one without: only the one without gets a synthetic flow,
+and it stops getting one once a leg is added; cash `withdraw` + futures deposit on the same day nets
+to 0; futures unknown → `net_flow_known` false; **a range starting before the first futures statement:
+`net_flow_known` true and the futures flow counts 0**; week/month downsampling keeps cumulative values. SPA: small
+text and chip wording, gain/loss class, no percentage anywhere; 「—」 with 「區間損益（期貨資料接不上）」 when unknown at
+either end; the pair wraps together under the title on a narrow card.
 
 ## Verdict
 
 **Enough with these caveats.** The TWD 交割戶 ledger is self-consistent (every trade except points-paid buys has
 its settlement leg), so value − recorded flows is the real gain even though most bank inflows are not recorded.
 Futures flows are known at connectable sources (most dates). It is **not enough on its own** for foreign accounts:
-most of their trades move holdings with no cash, so D3 must ship with the synthetic no-leg flow (or a cash backfill)
-and the fallbacks above; the % stays weak where the 交割戶 cash is below zero.
+most of their trades move holdings with no cash, so D3 ships with the synthetic no-leg flow and the fallback above.
+No percentage is shown, because the opening value is not a reliable base.
