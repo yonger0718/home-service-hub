@@ -70,7 +70,7 @@
   - `test_calendar_month_with_no_rows_is_a_missing_monthly`: monthly rows for 08 and 10 only, nothing in 09, so `ends_early` = September.
   - Review Focus: `test_link_ignores_decimal_scale`, `test_daily_on_month_end_without_monthly_is_a_point`, `test_bridge_refused_when_l1_has_no_dailies`.
 - [ ] **Step 2:** Run `tests/unit/test_futures_cumulative.py`. Expected: FAIL (module missing).
-- [ ] **Step 3: Implement `build` and `series`.** The loop the tests pin is below. "Chain from x" means: walk the dailies in date order, stop at the first one whose `prev_balance != x`, add `deposits_net` to the running `net_in` before each point, and set `x = balance` after each point.
+- [ ] **Step 3: Implement `build` and `series`.** The loop the tests pin is below. "Chain from x" means: walk the dailies in date order, stop at the first one whose `prev_balance != x`, add `deposits_net` to the running `net_in` before each point, and set `x = balance` after each point. The chain keeps its own running total that starts from the `net` it is given; it never writes the outer `net`, which changes only on a linked monthly (`net += M.b`). An empty L+2 list makes the bridge do nothing; it must not raise (review AGENT-646).
 
 ```
 F = earliest month with any row; start = F
@@ -188,7 +188,7 @@ The chart comes before the card because the card consumes it. A separate compone
 - [ ] **Step 2:** Run both specs. Expected: FAIL.
 - [ ] **Step 3: Implement.**
   - Markup: an `app-bento` titled 「累計損益」. The head row holds the subtitle on the left and the value plus 「到 MM/DD」 on the right. The value text uses `formatMoney(…, { sign: 'change' })` and its colour comes from `displayedSign`. The head row wraps on narrow widths (`flex-wrap`, `min-width: 0`), so there is no horizontal scroll at 390px.
-  - Under the head: `app-seg-toggle` with the class `fc-range`, `ariaLabel="累計損益區間"`. Below it, the chart when `shown().length >= 2`, else the 點數不足 text. Then the 缺月 line (`--app-text-muted`).
+  - Under the head (order changed during execution to follow the design draft): the chart when `shown().length >= 2`, else the 點數不足 text at the same height; then the 缺月 line (`--app-text-muted`); then `app-seg-toggle` with the class `fc-range`, `ariaLabel="累計損益區間"`, as the last row.
   - Page: place `<app-futures-cumulative-card />` inside the `@if (selected(); as current)` block, directly above `.fd-stepper`.
 - [ ] **Step 4:** Run both specs, then the full SPA suite. Expected: all pass.
 - [ ] **Step 5:** Commit `feat(spa): 期貨明細 累計損益 card`.

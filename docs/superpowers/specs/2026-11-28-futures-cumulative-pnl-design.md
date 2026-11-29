@@ -22,8 +22,14 @@ this month; 權益總值 alone mixes gains with money moved in.
   - Line = 權益 − 累計淨入金 at each point; a dashed $0 line.
   - Top right: the latest point's value (gain/loss colour, as the futures card: red = up, green = down) and
     「到 MM/DD」 (that point's date) under it, **always shown**.
-  - Dates on the chart (first and last X label, tooltip, screen-reader text) read `YYYY/MM/DD`; the tooltip and
-    the live region read 「YYYY/MM/DD · 累計損益 +$2,000」. *(Builder's call.)*
+  - Dates on the chart read `YYYY/MM/DD` (first and last X label, tooltip). The tooltip shows the date as its title
+    and 「累計損益 +$2,000」 under it; the screen-reader live region reads 「YYYY/MM/DD · 累計損益 +$2,000」.
+    *(Builder's call; the draft labels the X axis `YYYY/MM`, the owner's text says dates.)*
+  - From the design draft: the Y axis shows only a 「$0」 label at the dashed line (no other ticks, no grid, no axis
+    lines); a dot marks the latest point; the area fills between the line and $0; the chart is 150px high on phone
+    widths and 220px from 760px up; the range buttons are the card's last row, full width in three equal columns;
+    the 「缺月對帳單」 line sits between the chart and the buttons. While loading the card keeps its full height
+    (title and empty boxes), so the month switcher below does not move.
   - Subtitle 「權益扣掉出入金 · YYYY/MM 起」, start = the month of the earliest statement.
   - The line uses the normal text colour (not gain/loss colour) with a faint area below it.
   - Range buttons 3M / 1Y / 全部, default 全部, each 44px high.
