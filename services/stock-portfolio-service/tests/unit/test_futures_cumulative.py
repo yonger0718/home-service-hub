@@ -443,3 +443,52 @@ def test_unlinked_monthly_hides_daily_on_its_month_end():
     s = svc.build(days, [AUG[0], _m(D(2024, 9, 30), "99999", "0", "100200")])
     assert _pts(s) == _e(*AUG_PTS)
     assert s.ends_early == D(2024, 9, 1)
+
+
+def test_current_month_without_monthly_draws_chained_dailies():
+    # The everyday live shape: L has its monthly row, L+1 has only dailies so far, nothing after.
+    days = AUG[1:] + [
+        _d(D(2024, 9, 3), "100000", "100200"),
+        _d(D(2024, 9, 10), "100200", "100500"),
+        _d(D(2024, 9, 17), "100500", "100800"),
+    ]
+    s = svc.build(days, [AUG[0]])
+    assert _pts(s) == _e(
+        *AUG_PTS,
+        (D(2024, 9, 3), "100000", "200"),
+        (D(2024, 9, 10), "100000", "500"),
+        (D(2024, 9, 17), "100000", "800"),
+    )
+    assert s.latest.date == D(2024, 9, 17)
+    assert s.ends_early is None
+
+
+def test_link_refuses_a_near_miss():
+    # A scale-only difference links (see test_link_ignores_decimal_scale); a real 0.0001 difference does not.
+    near = "1000.0001"
+    # Against the monthly m: Sep's first daily is skipped with the rest of the month, the month-end stays.
+    aug = [_m(D(2024, 8, 30), "0", "1000", "1000.0000"), _d(D(2024, 8, 5), "0", "1000", dep="1000")]
+    days = aug[1:] + [
+        _d(D(2024, 9, 5), near, "1100"),
+        _d(D(2024, 9, 12), "1100", "1200"),  # chains from the refused one: still skipped
+    ]
+    months = [aug[0], _m(D(2024, 9, 30), "1000", "0", "1200")]
+    s = svc.build(days, months)
+    assert _pts(s) == _e(
+        (D(2024, 8, 5), "1000", "0"),
+        (D(2024, 8, 30), "1000", "0"),
+        (D(2024, 9, 30), "1000", "200"),
+    )
+    # Against the previous daily's balance: the first daily draws, the near-miss and the later one do not.
+    days = aug[1:] + [
+        _d(D(2024, 9, 5), "1000", "1100.0000"),
+        _d(D(2024, 9, 12), "1100.0001", "1200"),
+        _d(D(2024, 9, 19), "1200", "1300"),
+    ]
+    s = svc.build(days, [aug[0]])
+    assert _pts(s) == _e(
+        (D(2024, 8, 5), "1000", "0"),
+        (D(2024, 8, 30), "1000", "0"),
+        (D(2024, 9, 5), "1000", "100"),
+    )
+    assert s.ends_early is None
