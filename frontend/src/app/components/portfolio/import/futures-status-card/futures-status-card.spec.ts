@@ -30,6 +30,7 @@ const TWO_ON_ONE_DAY = view([item('2026-10-27', { reason: 'prev:10/23' }), item(
 
 const summary = (value: Partial<NonNullable<FuturesSummary['value']>> | null): FuturesSummary => ({
   as_of: '2026-10-29',
+  prev_trading_day: '2026-10-28',
   value: value && {
     total_equity: '1250000.0000', balance: '1000000.0000', source_date: '2026-10-28', source_kind: 'daily',
     positions_open: false, frozen: false, ...value,

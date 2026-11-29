@@ -10,6 +10,7 @@ import { FuturesCardComponent } from './futures-card';
 function summary(over: Partial<FuturesSummary> = {}): FuturesSummary {
   return {
     as_of: '2026-11-23',
+    prev_trading_day: '2026-11-21',
     value: { total_equity: '500000', balance: '500000', source_date: '2026-11-23', source_kind: 'daily', positions_open: false, frozen: false },
     latest_daily: {
       statement_date: '2026-11-23',

@@ -4,9 +4,10 @@ from __future__ import annotations
 from datetime import date, timedelta
 from decimal import Decimal
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from ..models.price_history import PriceHistory
 from ..models.sinopac_futures_statement import FuturesStatementDay, FuturesStatementMonth
 from . import sinopac_futures_series as series
 
@@ -52,10 +53,28 @@ def _month_findings(db: Session, first: date) -> bool:
     return bool(row is not None and row.findings)
 
 
+TW_EXCHANGE_SOURCES = ("TWSE", "TPEx")  # the daily 17:00 exchange backfill; never a yfinance row
+
+
+def prev_trading_day(db: Session, as_of: date) -> date | None:
+    """The latest TW exchange close strictly before ``as_of``; None when ``price_history`` has none.
+
+    For the card's later stale rule (owner ruling 2026-11-28): equity data dated on or after this day is current.
+    """
+    return db.scalar(
+        select(func.max(PriceHistory.date)).where(
+            PriceHistory.market == "TW", PriceHistory.source.in_(TW_EXCHANGE_SOURCES), PriceHistory.date < as_of,
+        )
+    )
+
+
 def summary(db: Session, as_of: date) -> dict:
+    prev = prev_trading_day(db, as_of)
+    prev_text = prev.isoformat() if prev is not None else None
     value = series.equity_at(db, as_of)
     if value is None:
-        return {"as_of": as_of.isoformat(), "value": None, "latest_daily": None, "month": None}
+        return {"as_of": as_of.isoformat(), "prev_trading_day": prev_text, "value": None, "latest_daily": None,
+                "month": None}
     latest = db.scalars(
         select(FuturesStatementDay)
         .where(FuturesStatementDay.statement_date <= as_of)
@@ -64,6 +83,7 @@ def summary(db: Session, as_of: date) -> dict:
     ).one_or_none()
     return {
         "as_of": as_of.isoformat(),
+        "prev_trading_day": prev_text,
         "value": {
             "total_equity": _amount(value.total_equity), "balance": _amount(value.balance),
             "source_date": value.source_date.isoformat(), "source_kind": value.source_kind,

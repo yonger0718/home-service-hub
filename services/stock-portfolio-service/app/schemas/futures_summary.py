@@ -34,6 +34,7 @@ class MonthOut(BaseModel):
 
 class FuturesSummary(BaseModel):
     as_of: str
+    prev_trading_day: Optional[str]  # latest TW exchange close before as_of; null when unknown
     value: Optional[FuturesValueOut]
     latest_daily: Optional[LatestDailyOut]
     month: Optional[MonthOut]

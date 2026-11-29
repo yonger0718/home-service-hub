@@ -592,6 +592,8 @@ export interface FuturesMonth {
 /** `GET /api/portfolio/futures/summary`; `month` is null only when `value` is null. */
 export interface FuturesSummary {
   as_of: string;
+  /** Latest TW exchange close before as_of; null when unknown. Not read by the SPA yet (the stale rule comes with the card design). */
+  prev_trading_day: string | null;
   value: FuturesSummaryValue | null;
   latest_daily: FuturesLatestDaily | null;
   month: FuturesMonth | null;
