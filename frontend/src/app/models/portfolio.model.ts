@@ -592,16 +592,14 @@ export interface FuturesMonth {
 /** `GET /api/portfolio/futures/summary`; `month` is null only when `value` is null. */
 export interface FuturesSummary {
   as_of: string;
-  /** Latest TW exchange close before as_of; null when unknown. Not read by the SPA yet (the stale rule comes with the card design). */
-  prev_trading_day: string | null;
+  /**
+   * Latest TW exchange close before `as_of` (`YYYY-MM-DD`). Missing (an API before the field existed), `undefined`
+   * and `null` all mean "unknown", which is never stale; read by `futuresStaleSince`.
+   */
+  prev_trading_day?: string | null;
   value: FuturesSummaryValue | null;
   latest_daily: FuturesLatestDaily | null;
   month: FuturesMonth | null;
-  /**
-   * The last TW trading day before today (`YYYY-MM-DD`). Added by a later API change: missing, `undefined` and
-   * `null` all mean "unknown", which is never stale.
-   */
-  prev_trading_day?: string | null;
 }
 
 /** `GET /api/portfolio/futures/months`: month keys (`YYYY-MM`), newest first. */
