@@ -1385,10 +1385,32 @@ describe('PortfolioDashboardComponent', () => {
           expectColour(load(point('2026-09-01', '1000000', '0', '1000000'), point('2026-10-22', '900000', '0', '900000')), false);
         });
 
-        it('uses the period return when 區間損益 displays $0', () => {
-          const fixture = load(flowPoint('2026-09-01', '1000000', '0', true), flowPoint('2026-10-22', '999999.6', '0', true));
-          expect(badge(fixture)!.querySelector('app-amount-badge')?.textContent?.trim()).toMatch(/\$0$/);
+        const chip = (fixture: any) => badge(fixture)!.querySelector('app-amount-badge')?.textContent?.trim();
+        const isNeutral = (fixture: any) => badge(fixture)!.querySelector('.pct-badge')!.classList.contains('neutral');
+
+        it('uses the period return when 區間損益 displays $0 (+0.4 amount, falling total)', () => {
+          // end 900,000 with flow -100,000.4: amount = -100,000 + 100,000.4 = +0.4
+          const fixture = load(flowPoint('2026-09-01', '1000000', '0', true), flowPoint('2026-10-22', '900000', '-100000.4', true));
+          expect(fixture.componentInstance.periodReturn()).toBeLessThan(0);
+          expect(chip(fixture)).toMatch(/\$0$/);
+          expect(isNeutral(fixture)).toBe(true);
           expectColour(fixture, false);
+        });
+
+        it('uses the period return when 區間損益 displays $0 (-0.4 amount, rising total)', () => {
+          // end 1,100,000 with flow 100,000.4: amount = +100,000 - 100,000.4 = -0.4
+          const fixture = load(flowPoint('2026-09-01', '1000000', '0', true), flowPoint('2026-10-22', '1100000', '100000.4', true));
+          expect(fixture.componentInstance.periodReturn()).toBeGreaterThan(0);
+          expect(chip(fixture)).toMatch(/\$0$/);
+          expect(isNeutral(fixture)).toBe(true);
+          expectColour(fixture, true);
+        });
+
+        it('follows the displayed sign at the rounding boundary (+0.5 shows +$1, falling total)', () => {
+          const fixture = load(flowPoint('2026-09-01', '1000000', '0', true), flowPoint('2026-10-22', '900000', '-100000.5', true));
+          expect(fixture.componentInstance.periodReturn()).toBeLessThan(0);
+          expect(chip(fixture)).toBe('+$1');
+          expectColour(fixture, true);
         });
 
         it('changes with the range when switching to a cached range of the other sign', () => {
