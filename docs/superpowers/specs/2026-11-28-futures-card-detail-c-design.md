@@ -33,7 +33,8 @@ Data: the existing summary (`value`, `latest_daily`, `month`) plus the optional 
 - **Stale** (one shared rule, used by C2 and C5): `value.positions_open` and `prev_trading_day` is a date and
   `value.source_date < prev_trading_day`. A missing or null `prev_trading_day` is never stale. 沒有留倉 is never
   stale. `value.frozen` is no longer read by the SPA. The import page's 永豐期貨對帳單 card uses the same rule and shows
-  「留倉中，MM/DD 之後沒有新對帳單」.
+  「留倉中，MM/DD 之後沒有新對帳單」 on its own line in the warning ink (`--app-banner-warn`) with the warning triangle in
+  front, not as grey small text; its date line reads 「資料到 MM/DD」 in every state. *(Owner, 2026-11-29.)*
 - **C1.** The first line under the title, when not stale: a chip 「留倉中」 (primary tint) or 「沒有留倉」 (neutral),
   then 「資料到 MM/DD」 (`value.source_date`); when `source_kind` is `monthly`: 「資料到 MM/DD · 月對帳單」. It
   replaces 「資料日 …」 and 「留倉中，數字停在 …」.
@@ -63,7 +64,8 @@ Data: the existing summary (`value`, `latest_daily`, `month`) plus the optional 
   month that is not in the list steps to its nearest listed neighbours.
 - **C8. 本月摘要.** A chip at the top right: 「依月對帳單」 (`source: monthly`) or 「依日對帳單加總」. When
   `reason === 'findings'`: a warning block 「有 N 份對帳單有差異，數字可能不完整。」 (N = `findings_count`) with
-  「到匯入頁 ›」 → `/portfolio/import#sinopac-futures`. Four tiles: 「期貨平倉損益」 (gain/loss colour),
+  「到匯入頁 ›」 → `/portfolio/import#sinopac-futures`; from 760px up the link sits on the same row at the right, as
+  on the dashboard card's wide banner; below that the text and the link stack *(owner, 2026-11-29)*. Four tiles: 「期貨平倉損益」 (gain/loss colour),
   「權利金收支」 (signed, no colour), 「手續費＋期交稅」 (no sign, no colour), 「出入金」 (signed, no colour). Phone
   2×2, desktop four in a row. The 「缺 N 天日對帳單…」 note stays under the tiles.
 - **C9. A day with fills** is one card: title 「MM/DD 週X」, right 「N 筆成交」. Each fill:
