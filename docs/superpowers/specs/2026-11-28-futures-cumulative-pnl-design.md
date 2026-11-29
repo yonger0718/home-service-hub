@@ -294,3 +294,40 @@ its settlement leg), so value − recorded flows is the real gain even though mo
 Futures flows are known at connectable sources (most dates). It is **not enough on its own** for foreign accounts:
 most of their trades move holdings with no cash, so D3 ships with the synthetic no-leg flow and the fallback above.
 No percentage is shown, because the opening value is not a reliable base.
+
+## D3 builder's calls (2026-11-29, written with the plan)
+
+- **Rate per flow.** Each flow is converted on its own date (a cash row on `txn_date`, a no-leg trade on its trade
+  date) with `fx_rate_service.get_rate`, the lookup the value uses. A no-leg trade uses its own row's
+  `fx_rate_to_twd` when it has one (the rate its cost basis is frozen at), else the lookup.
+- **Same accounts as the value.** Cash flows count for active broker accounts only, as the snapshot's cash total.
+- **Trade date** is the date the snapshot backfill places the trade on (`trade_date.date()`).
+- **A no-leg sell** counts as money out: quantity × price − fee − tax. A no-leg buy: quantity × price + fee + tax.
+- **Old responses.** A point without `net_flow_twd` (cached before D3) at either end of the range → no badge, the
+  same as fewer than 2 points. It is not shown as 「期貨資料接不上」.
+- The chart's line colour and the legend swatch keep following the total's change over the range (owner: the lines
+  and the legend do not change), so they can differ in sign from the chip.
+
+---
+
+# Part 3 — owner follow-ups 2026-11-29 (ship with D3)
+
+## 累計損益 chart: 3M / 1Y hug the data
+
+Reason (owner): the last three months read as a flat line because the axis always includes $0.
+
+- 「全部」 is unchanged.
+- 3M and 1Y: the Y axis runs from the lowest to the highest point in the range, with about a tenth of that span
+  added at each end; $0 is not forced in. *(Builder's call for "about": pad = span ÷ 10, or a tenth of the value,
+  at least 1, when every point is equal; then the lower end is rounded down and the upper end rounded up to the
+  largest power of ten that is not above the pad, at least 1, so the two labels below are round numbers.)*
+- $0 inside the axis range: as today — the dashed line, the 「$0」 label, the area filled to $0.
+- $0 outside the axis range: no $0 line; the area fills to the bottom of the chart; the left side shows two small
+  amounts, the top and the bottom of the axis, in the 「$0」 label's style, signed (「+$24,000」).
+- The top-right figure, the tooltip and the keyboard behaviour do not change.
+
+## Dashboard card row 「累計損益（扣掉出入金）」
+
+- 「（扣掉出入金）」 is small text, the same size as 「（含未平倉）」 on 本月損益.
+- At 360px with 「到 MM/DD」 the row must not break inside the label or the amount. When the three pieces do not
+  fit on one line, 「到 MM/DD」 moves as a whole to the line under the label.
