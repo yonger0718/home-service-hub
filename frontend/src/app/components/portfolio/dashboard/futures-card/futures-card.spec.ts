@@ -504,6 +504,40 @@ describe('FuturesCardComponent', () => {
       expect(note(none.el)).toBeNull();
     });
 
+    it('T5: bracket is a small note inside the main label span, the date sits beside it as a whole', () => {
+      const { el } = render(summary({ cumulative: { date: '2026-11-20', pnl: '2000' } }));
+      const label = row(el).querySelector<HTMLElement>('.futures-label--cumulative')!;
+      expect(row(el).classList.contains('futures-row--cumulative')).toBe(true);
+      expect(label.classList.contains('futures-label')).toBe(true);
+      expect(label.textContent!.replace(/\s+/g, '')).toBe('累計損益（扣掉出入金）到11/20');
+      const main = label.querySelector<HTMLElement>('.futures-label-main')!;
+      expect(main.textContent).toBe('累計損益（扣掉出入金）');
+      expect(main.querySelector('small.futures-label-note')!.textContent).toBe('（扣掉出入金）');
+      expect(note(el)!.parentElement).toBe(label);
+      expect(row(el).dataset['cell']).toBe('l4');
+      TestBed.resetTestingModule();
+      const same = render(summary({ cumulative: { date: '2026-11-23', pnl: '2000' } }));
+      expect(same.el.querySelector('.futures-label--cumulative')!.textContent).toBe('累計損益（扣掉出入金）');
+    });
+
+    it('T5: stylesheet keeps the amount on the first line and wraps the date as a whole', () => {
+      const css = readFileSync(join(process.cwd(), 'src/app/components/portfolio/dashboard/futures-card/futures-card.scss'), 'utf8');
+      const rule = (sel: string) => {
+        const start = css.indexOf('\n' + sel + ' {');
+        expect(start).toBeGreaterThan(-1);
+        return css.slice(start, css.indexOf('\n}', start + 1)).replace(/\s+/g, ' ');
+      };
+      expect(rule('.futures-row--cumulative')).toContain('flex-wrap: nowrap;');
+      const label = rule('.futures-label--cumulative');
+      expect(label).toContain('flex: 1 1 0;');
+      expect(label).toContain('flex-wrap: wrap;');
+      expect(label).toContain('min-width: 0;');
+      expect(rule('.futures-label-main')).toContain('white-space: nowrap;');
+      expect(rule('.futures-label-cumulative-date')).toContain('white-space: nowrap;');
+      expect(rule('.futures-row--cumulative > .futures-value')).toMatch(/flex: 0 0 auto;.*white-space: nowrap;/);
+      expect(css).not.toMatch(/futures-label-cumulative-date \{[^}]*margin-left/);
+    });
+
     it('shows a zero as $0 with no sign and no gain / loss colour', () => {
       const { el } = render(summary({ cumulative: { date: '2026-11-23', pnl: '0.0000' } }));
       expect(val(el).textContent!.trim()).toBe('$0');
