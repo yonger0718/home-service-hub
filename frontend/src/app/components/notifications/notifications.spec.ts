@@ -117,7 +117,9 @@ describe('NotificationsComponent', () => {
   /** One Subject per 確認, in call order. */
   let acks: Subject<{ trade_date: string; ack_status: string }>[] = [];
   /** One Subject per 已處理 on a 永豐期貨 row, in call order. */
-  let futuresAcks: Subject<void>[] = [];
+  let futuresAcks: Subject<{ undo_token: string } | void>[] = [];
+  /** One Subject per 復原 (#426), in call order. */
+  let undos: Subject<void>[] = [];
   const portfolio = {
     ackCathayDay: vi.fn((_tradeDate: string) => {
       const s = new Subject<{ trade_date: string; ack_status: string }>();
@@ -125,8 +127,18 @@ describe('NotificationsComponent', () => {
       return s.asObservable();
     }),
     ackFuturesItem: vi.fn((_key: string, _status: string) => {
-      const s = new Subject<void>();
+      const s = new Subject<{ undo_token: string } | void>();
       futuresAcks.push(s);
+      return s.asObservable();
+    }),
+    undoCathayAck: vi.fn((_tradeDate: string, _token: string) => {
+      const s = new Subject<void>();
+      undos.push(s);
+      return s.asObservable();
+    }),
+    undoFuturesAck: vi.fn((_key: string, _status: string, _token: string) => {
+      const s = new Subject<void>();
+      undos.push(s);
       return s.asObservable();
     }),
   };
@@ -215,6 +227,9 @@ describe('NotificationsComponent', () => {
     portfolio.ackCathayDay.mockClear();
     acks = [];
     portfolio.ackFuturesItem.mockClear();
+    portfolio.undoCathayAck.mockClear();
+    portfolio.undoFuturesAck.mockClear();
+    undos = [];
     futuresAcks = [];
   });
   afterEach(() => TestBed.resetTestingModule());
@@ -1644,6 +1659,21 @@ describe('NotificationsComponent', () => {
       expect(look.getAttribute('href')).toBe('/portfolio/import#cathay');
     });
 
+    it('復原 (#426) on a 國泰 已處理 sends the date and token back, then 已復原：國泰對帳單 10/28', async () => {
+      const root = open();
+      ack(root).click();
+      await settle();
+      acks[0].next({ trade_date: '2026-10-28', ack_status: 'held', undo_token: 'fictional.token' } as never);
+      acks[0].complete();
+      await settle();
+      toasts.runAction(toasts.current()!.id);
+      expect(portfolio.undoCathayAck).toHaveBeenCalledExactlyOnceWith('2026-10-28', 'fictional.token');
+      undos[0].next();
+      undos[0].complete();
+      await settle();
+      expect(toasts.current()).toEqual(expect.objectContaining({ kind: 'done', text: '已復原：國泰對帳單 10/28', action: null }));
+    });
+
     it('已處理 calls ackCathayDay("2026-10-28") once, the row is busy, then 已處理：國泰對帳單 10/28 and one invalidate()', async () => {
       round.set(4);
       settledRound.set(4);
@@ -1787,6 +1817,39 @@ describe('NotificationsComponent', () => {
         futuresAcks[index].error(new HttpErrorResponse({ status, error, url: '/api/portfolio/imports/sinopac-futures-statement/days/2026-10-27/ack' }));
         await settle();
       };
+
+      it('復原 (#426) on a 永豐期貨 已處理 toast sends key, status and token back, then 已復原 and a re-read', async () => {
+        const root = open([...MIXED, FUTURES]);
+        futuresAck(root).click();
+        await settle();
+        futuresAcks[0].next({ undo_token: 'fictional.token' });
+        futuresAcks[0].complete();
+        await settle();
+        expect(toasts.current()).toEqual(
+          expect.objectContaining({ kind: 'done', text: '已處理：永豐期貨對帳單 10/27', action: expect.objectContaining({ label: '復原' }) }),
+        );
+        toasts.runAction(toasts.current()!.id);
+        expect(portfolio.undoFuturesAck).toHaveBeenCalledExactlyOnceWith('2026-10-27', 'findings', 'fictional.token');
+        const before = invalidate.mock.calls.length;
+        undos[0].next();
+        undos[0].complete();
+        await settle();
+        expect(toasts.current()).toEqual(expect.objectContaining({ kind: 'done', text: '已復原：永豐期貨對帳單 10/27', action: null }));
+        expect(invalidate).toHaveBeenCalledTimes(before + 1);
+      });
+
+      it('復原 refused (409) on a 永豐期貨 row: 這筆已經變動，沒有復原', async () => {
+        const root = open([...MIXED, FUTURES]);
+        futuresAck(root).click();
+        await settle();
+        futuresAcks[0].next({ undo_token: 'fictional.token' });
+        futuresAcks[0].complete();
+        await settle();
+        toasts.runAction(toasts.current()!.id);
+        undos[0].error(new HttpErrorResponse({ status: 409, url: '/api/portfolio/imports/sinopac-futures-statement/days/2026-10-27/ack/undo' }));
+        await settle();
+        expect(toasts.current()).toEqual(expect.objectContaining({ kind: 'error', text: '這筆已經變動，沒有復原', action: null }));
+      });
 
       it('已處理 acks that key with that status, then 已處理：永豐期貨對帳單 10/27 and one invalidate(); 查看 links to #sinopac-futures', async () => {
         round.set(4);

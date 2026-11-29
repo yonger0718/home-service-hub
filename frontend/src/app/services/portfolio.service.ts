@@ -253,11 +253,19 @@ export class PortfolioService extends BaseApiService<Transaction> {
     return this.http.get<CathayRuns>('/api/portfolio/imports/cathay-statement/runs/latest');
   }
 
-  ackCathayDay(tradeDate: string): Observable<{ trade_date: string; ack_status: string }> {
-    return this.http.post<{ trade_date: string; ack_status: string }>(
+  /** 已處理 for one 國泰 date; the answer carries the opaque token its 復原 sends back (#426). */
+  ackCathayDay(tradeDate: string): Observable<{ trade_date: string; ack_status: string; undo_token: string }> {
+    return this.http.post<{ trade_date: string; ack_status: string; undo_token: string }>(
       `/api/portfolio/imports/cathay-statement/days/${tradeDate}/ack`,
       null,
     );
+  }
+
+  /** 復原 of that ack; 409 when the date changed since (「這筆已經變動，沒有復原」). */
+  undoCathayAck(tradeDate: string, undoToken: string): Observable<void> {
+    return this.http
+      .post(`/api/portfolio/imports/cathay-statement/days/${tradeDate}/ack/undo`, { undo_token: undoToken })
+      .pipe(map(() => undefined));
   }
 
   getFuturesPending(): Observable<FuturesPending> {
@@ -268,12 +276,18 @@ export class PortfolioService extends BaseApiService<Transaction> {
     return this.http.get<FuturesRuns>('/api/portfolio/imports/sinopac-futures-statement/runs/latest');
   }
 
-  /** Acknowledges one pending incident (`key` a date or `YYYY-MM`); the route answers 204 with no body (none is parsed). */
-  ackFuturesItem(key: string, status: FuturesPendingStatus): Observable<void> {
+  /** Acknowledges one pending incident (`key` a date or `YYYY-MM`); the answer carries its 復原 token (#426). */
+  ackFuturesItem(key: string, status: FuturesPendingStatus): Observable<{ undo_token: string }> {
+    return this.http.post<{ undo_token: string }>(`/api/portfolio/imports/sinopac-futures-statement/days/${key}/ack`, null, {
+      params: new HttpParams().set('status', status),
+    });
+  }
+
+  /** 復原 of that ack; 409 when the incident changed since. */
+  undoFuturesAck(key: string, status: FuturesPendingStatus, undoToken: string): Observable<void> {
     return this.http
-      .post(`/api/portfolio/imports/sinopac-futures-statement/days/${key}/ack`, null, {
+      .post(`/api/portfolio/imports/sinopac-futures-statement/days/${key}/ack/undo`, { undo_token: undoToken }, {
         params: new HttpParams().set('status', status),
-        responseType: 'text',
       })
       .pipe(map(() => undefined));
   }

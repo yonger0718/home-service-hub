@@ -47,6 +47,7 @@ import { NOTIF_PRIMARY_CONTROL, NotifRowComponent } from './notif-row/notif-row'
 import { EinvoiceFlowComponent } from './einvoice-flow/einvoice-flow';
 import { EinvoiceUnmatchedComponent } from './einvoice-unmatched/einvoice-unmatched';
 import { ReconFlowComponent } from './recon-flow/recon-flow';
+import { undoAck } from './sources/ack-undo';
 import { EINVOICE_FLOW_SEGMENT } from './review-flow-url';
 import { SnoozeOption, untilText } from './snooze';
 
@@ -548,18 +549,31 @@ export class NotificationsComponent {
       });
     } else if (command.kind === 'ackCathay') {
       this.portfolio.ackCathayDay(command.tradeDate).subscribe({
-        next: () => {
-          this.toasts.done(`已處理：${command.name}`);
+        next: body => {
+          const token = body?.undo_token;
+          this.toasts.done(`已處理：${command.name}`, {
+            undo: token
+              ? () => undoAck(this.toasts, command.name, () => this.portfolio.undoCathayAck(command.tradeDate, token), () => this.center.invalidate())
+              : undefined,
+          });
           // An ack bumps no change signal: the page re-reads itself, or the date would stay listed (spec 3.4).
           this.reread(taskId);
         },
         error: (err: unknown) => this.ackFailed(taskId, command, err),
       });
     } else if (command.kind === 'ackFutures') {
-      // 204 with no body; as 國泰, an ack bumps no change signal: the page re-reads itself.
+      // As 國泰, an ack bumps no change signal: the page re-reads itself. 復原 (#426) sends the ack's token back.
       this.portfolio.ackFuturesItem(command.key, command.status).subscribe({
-        next: () => {
-          this.toasts.done(`已處理：${command.name}`);
+        next: body => {
+          const token = body?.undo_token;
+          this.toasts.done(`已處理：${command.name}`, {
+            undo: token
+              ? () =>
+                  undoAck(this.toasts, command.name, () => this.portfolio.undoFuturesAck(command.key, command.status, token), () =>
+                    this.center.invalidate(),
+                  )
+              : undefined,
+          });
           this.reread(taskId);
         },
         error: (err: unknown) => this.ackFailed(taskId, command, err),

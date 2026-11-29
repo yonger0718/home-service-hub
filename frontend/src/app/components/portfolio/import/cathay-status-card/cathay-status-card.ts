@@ -7,6 +7,7 @@ import { guardedRetry } from '../../../../services/toast-retry';
 import { injectToasts, toastText } from '../../../../services/toast.service';
 import { knownWriteReason } from '../../../accounting/http-errors';
 import { focusPageIfLost, focusRetryIfLost } from '../../../accounting/retry-focus';
+import { undoAck } from '../../../notifications/sources/ack-undo';
 import { CathayDayView } from '../../../notifications/sources/cathay';
 import { BannerComponent } from '../../../ui/banner/banner';
 import { BentoComponent } from '../../../ui/bento/bento';
@@ -115,8 +116,13 @@ export class CathayStatusCardComponent {
     }
     this.setWaiting(tradeDate, null);
     this.portfolio.ackCathayDay(tradeDate).subscribe({
-      next: () => {
-        this.toasts.done(`已處理：${name}`);
+      next: body => {
+        const undo_token = body?.undo_token;
+        // 復原 (#426): the token names this ack; the date comes back unless it changed since.
+        const undo = undo_token
+          ? () => undoAck(this.toasts, name, () => this.portfolio.undoCathayAck(tradeDate, undo_token), () => this.center.invalidate())
+          : undefined;
+        this.toasts.done(`已處理：${name}`, { undo });
         this.reread(tradeDate);
       },
       error: (err: unknown) => {
