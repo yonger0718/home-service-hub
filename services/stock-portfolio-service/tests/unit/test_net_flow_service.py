@@ -56,3 +56,15 @@ def test_unsorted_inputs_and_repeated_dates():
     assert a == b
     assert a[date(2026, 1, 10)] == NetFlow(D(940), True)
     assert a[date(2026, 1, 4)] == NetFlow(D(10), True)
+
+
+def test_days_carried_from_an_unlinked_source_stay_unknown():
+    sources = [date(2026, 2, 2), date(2026, 2, 3)]
+    net = {date(2026, 2, 2): D(50000)}
+    out = accumulate([date(2026, 2, 4), date(2026, 2, 10)], [], sources, net)
+    assert out[date(2026, 2, 4)].known is False and out[date(2026, 2, 10)].known is False
+    out = accumulate(
+        [date(2026, 2, 10), date(2026, 2, 11)], [], sources + [date(2026, 2, 11)], {**net, date(2026, 2, 11): D(60000)}
+    )
+    assert out[date(2026, 2, 10)].known is False
+    assert out[date(2026, 2, 11)] == NetFlow(D(60000), True)

@@ -18,9 +18,11 @@ from sqlalchemy.orm import Session
 
 from ..models.broker_account import BrokerAccount
 from ..models.cash_transaction import CashTransaction, CashTxnType
-from ..models.portfolio import Transaction, TransactionType
+from ..models.fx_rate import FxRate
+from ..models.portfolio import PositionSide, Transaction, TransactionType
 from . import futures_cumulative_service, sinopac_futures_series
-from .fx_rate_service import get_rate
+from . import fx_rate_service as cash_fx
+from .quotes import fx_rate_service as holdings_fx
 
 ZERO = Decimal("0")
 
@@ -57,18 +59,24 @@ def accumulate(
 
 
 def flows_at(db: Session, dates: Sequence[date]) -> dict[date, NetFlow]:
-    rates: dict[tuple[date, str], Decimal | None] = {}
+    memo: dict[tuple[str, date, str], Decimal | None] = {}
 
-    def to_twd(amount: Decimal, d: date, currency: str, row_rate: Decimal | None = None) -> Decimal | None:
-        if currency == "TWD":
-            return amount
-        rate = row_rate
-        if rate is None:
-            key = (d, currency)
-            if key not in rates:
-                rates[key] = get_rate(db, d, currency, "TWD")
-            rate = rates[key]
-        return None if rate is None else amount * rate
+    def rate(kind: str, d: date, currency: str) -> Decimal | None:
+        key = (kind, d, currency)
+        if key not in memo:
+            memo[key] = (
+                cash_fx.get_rate(db, d, currency, "TWD") if kind == "cash" else holdings_fx.get_rate(db, currency, d)
+            )
+        return memo[key]
+
+    def first_rate_after(d: date, currency: str) -> tuple[date, Decimal] | None:
+        row = db.execute(
+            select(FxRate.date, FxRate.rate)
+            .where(FxRate.base_currency == currency, FxRate.quote_currency == "TWD", FxRate.date > d)
+            .order_by(FxRate.date)
+            .limit(1)
+        ).first()
+        return None if row is None else (row[0], Decimal(row[1]))
 
     events: list[tuple[date, Decimal]] = []
 
@@ -81,22 +89,40 @@ def flows_at(db: Session, dates: Sequence[date]) -> dict[date, NetFlow]:
         )
     ).all()
     for d, amount, currency in cash:
-        twd = to_twd(Decimal(amount), d, currency)
-        if twd is not None:
-            events.append((d, twd))
+        amount = Decimal(amount)
+        if currency == "TWD":
+            events.append((d, amount))
+            continue
+        r = rate("cash", d, currency)
+        if r is not None:
+            events.append((d, amount * r))
+            continue
+        later = first_rate_after(d, currency)
+        if later is not None:
+            events.append((later[0], amount * later[1]))
 
     has_leg = (
-        select(CashTransaction.id).where(CashTransaction.related_transaction_id == Transaction.id).exists()
+        select(CashTransaction.id)
+        .join(BrokerAccount, BrokerAccount.id == CashTransaction.account_id)
+        .where(
+            CashTransaction.related_transaction_id == Transaction.id,
+            CashTransaction.type.in_([CashTxnType.BUY_SETTLE, CashTxnType.SELL_SETTLE]),
+            BrokerAccount.is_active.is_(True),
+        )
+        .exists()
     )
-    for t in db.scalars(select(Transaction).where(~has_leg)).all():
+    trades = db.scalars(select(Transaction).where(Transaction.position_side == PositionSide.LONG, ~has_leg)).all()
+    for t in trades:
         d = t.trade_date.date() if hasattr(t.trade_date, "date") else t.trade_date
         gross = Decimal(t.quantity) * Decimal(t.price)
         fee, tax = Decimal(t.fee or 0), Decimal(t.tax or 0)
         amount = gross + fee + tax if t.type == TransactionType.BUY else -(gross - fee - tax)
-        row_rate = Decimal(t.fx_rate_to_twd) if t.fx_rate_to_twd is not None else None
-        twd = to_twd(amount, d, t.currency, row_rate)
-        if twd is not None:
-            events.append((d, twd))
+        if t.currency == "TWD":
+            events.append((d, amount))
+            continue
+        r = Decimal(t.fx_rate_to_twd) if t.fx_rate_to_twd is not None else rate("holdings", d, t.currency)
+        if r is not None:
+            events.append((d, amount * r))
 
     series = futures_cumulative_service.series(db)
     net_in = {p.date: p.net_in for p in series.points}

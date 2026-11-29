@@ -7,14 +7,15 @@ from decimal import Decimal
 
 from app.models.broker_account import BrokerAccount, BrokerEnum
 from app.models.cash_transaction import CashTransaction, CashTxnSource, CashTxnType
-from app.models.fx_rate import FxRate
-from app.models.portfolio import Transaction, TransactionType
+from app.models.fx_rate import FXRate, FxRate
+from app.models.portfolio import PositionSide, Transaction, TransactionType
 from app.models.sinopac_futures_statement import (
     DAY_AMOUNTS,
     MONTH_AMOUNTS,
     FuturesStatementDay,
     FuturesStatementMonth,
 )
+from app.services import cash_account_service, networth_backfill_service
 from app.services.net_flow_service import flows_at
 
 D = Decimal
@@ -41,11 +42,11 @@ def _cash(db, acct, kind, d, amount, *, currency=None, trade=None):
     db.commit()
 
 
-def _trade(db, kind, qty, price, d, *, fee="0", tax="0", currency="TWD", rate=None, points=False):
+def _trade(db, kind, qty, price, d, *, fee="0", tax="0", currency="TWD", rate=None, points=False, side=PositionSide.LONG, when=None):
     t = Transaction(
         symbol="範例股", market="TW", type=kind, quantity=D(qty), price=D(price), currency=currency,
-        fx_rate_to_twd=None if rate is None else D(rate), trade_date=datetime(d.year, d.month, d.day, 9, tzinfo=timezone.utc),
-        fee=D(fee), tax=D(tax), paid_with_points=points,
+        fx_rate_to_twd=None if rate is None else D(rate), trade_date=when or datetime(d.year, d.month, d.day, 9, tzinfo=timezone.utc),
+        fee=D(fee), tax=D(tax), paid_with_points=points, position_side=side,
     )
     db.add(t)
     db.commit()
@@ -76,18 +77,15 @@ def test_internal_cash_types_are_not_flows(db_session):
     acct = _account(db_session)
     buy = _trade(db_session, TransactionType.BUY, 1, 100, D1)
     sell = _trade(db_session, TransactionType.SELL, 1, 100, D1)
-    fee = _trade(db_session, TransactionType.BUY, 1, 100, D1)
-    tax = _trade(db_session, TransactionType.SELL, 1, 100, D1)
     _cash(db_session, acct, CashTxnType.BUY_SETTLE, D1, "-100", trade=buy)
     _cash(db_session, acct, CashTxnType.SELL_SETTLE, D1, "100", trade=sell)
-    _cash(db_session, acct, CashTxnType.FEE, D1, "-1", trade=fee)
-    _cash(db_session, acct, CashTxnType.TAX, D1, "-1", trade=tax)
+    _cash(db_session, acct, CashTxnType.FEE, D1, "-1", trade=buy)
+    _cash(db_session, acct, CashTxnType.TAX, D1, "-1", trade=sell)
     for kind, amount in [
         (CashTxnType.DIVIDEND_CASH, "50"), (CashTxnType.INTEREST_IN, "5"), (CashTxnType.MARGIN_INTEREST, "-5"),
         (CashTxnType.WIRE_FEE, "-30"), (CashTxnType.FX_CONVERT, "-200"),
     ]:
         _cash(db_session, acct, kind, D1, amount)
-    # fee / tax legs only mark trades `fee` and `tax` as having a leg; buy/sell have their settle legs
     assert _amounts(db_session, [D1, D3]) == [D(0), D(0)]
 
 
@@ -117,17 +115,120 @@ def test_only_the_trade_without_a_leg_gets_a_synthetic_flow(db_session):
     assert _amounts(db_session, [D1]) == [D(0)]
 
 
-def test_foreign_trade_uses_its_row_rate_then_the_lookup(db_session):
+def _hrate(db, d, cur, rate):
+    db.add(FXRate(date=d, currency=cur, rate_to_twd=D(rate), source="test"))
+    db.commit()
+
+
+def test_foreign_trade_uses_its_row_rate_then_the_holdings_lookup(db_session):
     t = _trade(db_session, TransactionType.BUY, 1, 100, D2, currency="USD", rate="32")
     assert _amounts(db_session, [D2]) == [D(3200)]
     t.fx_rate_to_twd = None
     db_session.commit()
-    _rate(db_session, D1, "31")
+    _rate(db_session, D1, "29")  # the cash table alone gives a trade no rate
+    assert _amounts(db_session, [D2]) == [D(0)]
+    _hrate(db_session, D1, "USD", "31")
     assert _amounts(db_session, [D2]) == [D(3100)]
+    db_session.query(FXRate).delete()
     db_session.query(FxRate).delete()
     db_session.commit()
     out = flows_at(db_session, [D2])
     assert out[D2].amount == 0 and out[D2].known is True
+
+
+def test_pence_trade_without_a_row_rate_converts_per_penny(db_session):
+    _trade(db_session, TransactionType.BUY, 10, 500, D1, currency="GBp")
+    _hrate(db_session, D1, "GBP", "40")
+    assert _amounts(db_session, [D1]) == [D(2000)]
+
+
+def test_usd_deposit_before_the_first_rate_counts_from_that_rate(db_session):
+    acct = _account(db_session, currency="USD")
+    _cash(db_session, acct, CashTxnType.DEPOSIT, D1, "100")
+    assert _amounts(db_session, [D1, D2, D3]) == [D(0), D(0), D(0)]
+    _rate(db_session, D3, "30")
+    assert _amounts(db_session, [D1, D2, D3]) == [D(0), D(0), D(3000)]
+    assert flows_at(db_session, [D1])[D1].known is True
+
+
+def test_legs_in_an_inactive_account_do_not_count_as_a_leg(db_session):
+    off = _account(db_session, active=False, nickname="Old")
+    t = _trade(db_session, TransactionType.BUY, 10, 100, D1, fee="20")
+    _cash(db_session, off, CashTxnType.BUY_SETTLE, D1, "-1000", trade=t)
+    _cash(db_session, off, CashTxnType.FEE, D1, "-20", trade=t)
+    assert _amounts(db_session, [D1]) == [D(1020)]
+
+
+def test_short_trades_never_get_a_synthetic_flow(db_session):
+    _trade(db_session, TransactionType.SELL, 5, 100, D1, side=PositionSide.SHORT)
+    _trade(db_session, TransactionType.BUY, 5, 100, D2, side=PositionSide.SHORT)
+    assert _amounts(db_session, [D1, D2, D3]) == [D(0), D(0), D(0)]
+
+
+def test_a_lone_fee_row_is_not_a_settlement_leg(db_session):
+    acct = _account(db_session)
+    t = _trade(db_session, TransactionType.BUY, 10, 100, D1, fee="20")
+    _cash(db_session, acct, CashTxnType.FEE, D1, "-20", trade=t)
+    assert _amounts(db_session, [D1]) == [D(1020)]
+
+
+def test_trade_date_is_the_stored_instants_date(db_session):
+    from datetime import timedelta
+    when = datetime(2026, 3, 3, 0, 30, tzinfo=timezone(timedelta(hours=8)))
+    t = _trade(db_session, TransactionType.BUY, 1, 100, D1, when=when)
+    db_session.refresh(t)
+    expected = networth_backfill_service._trade_date_of(t)
+    out = flows_at(db_session, [expected - timedelta(days=1), expected])
+    assert out[expected].amount == 100 and out[expected - timedelta(days=1)].amount == 0
+
+
+def _cash_total(db, d):
+    return cash_account_service.get_total_balance_in(db, "TWD", asof=d)[0]
+
+
+def test_value_and_flow_move_together_on_the_cash_side(db_session):
+    from datetime import timedelta
+    acct = _account(db_session)
+    off = _account(db_session, active=False, nickname="Old")
+    day = date(2026, 5, 10)
+    before = day - timedelta(days=1)
+
+    def delta(d):
+        f = flows_at(db_session, [before, d])
+        return _cash_total(db_session, d) - _cash_total(db_session, before), f[d].amount - f[before].amount
+
+    _cash(db_session, acct, CashTxnType.DEPOSIT, day, "1000")
+    dc, df = delta(day)
+    assert dc - df == 0
+
+    day = date(2026, 5, 11)
+    before = day - timedelta(days=1)
+    t = _trade(db_session, TransactionType.BUY, 10, 100, day, fee="20")
+    _cash(db_session, acct, CashTxnType.BUY_SETTLE, day, "-1000", trade=t)
+    _cash(db_session, acct, CashTxnType.FEE, day, "-20", trade=t)
+    dc, df = delta(day)
+    assert dc - df == -1020 and df == 0
+
+    day = date(2026, 5, 12)
+    before = day - timedelta(days=1)
+    t = _trade(db_session, TransactionType.BUY, 10, 100, day, fee="20")
+    _cash(db_session, off, CashTxnType.BUY_SETTLE, day, "-1000", trade=t)
+    _cash(db_session, off, CashTxnType.FEE, day, "-20", trade=t)
+    dc, df = delta(day)
+    assert dc == 0 and df == 1020
+
+    day = date(2026, 5, 13)
+    before = day - timedelta(days=1)
+    _cash(db_session, acct, CashTxnType.WITHDRAW, day, "-20000")
+    month = FuturesStatementMonth(
+        month=date(2026, 5, 1), month_end=day, accepted_sha256="b" * 64, accepted_at=NOW,
+        open_positions=0, **{c: D(0) for c in MONTH_AMOUNTS},
+    )
+    month.a, month.b, month.m, month.total_equity = D(0), D(20000), D(20000), D(20000)
+    db_session.add(month)
+    db_session.commit()
+    dc, df = delta(day)
+    assert df == 0
 
 
 def test_usd_deposit_converts_on_its_own_date(db_session):
