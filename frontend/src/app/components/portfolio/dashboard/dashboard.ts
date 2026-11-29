@@ -165,11 +165,25 @@ export class PortfolioDashboardComponent implements OnInit {
 
   readonly periodPnl = computed(() => periodPnl(this.rawPoints()));
 
-  /** No longer displayed; still drives the legend swatch and the line colour. */
+  /** Not displayed. Falls back as the 持股淨值 colour when 區間損益 is 「—」, hidden or $0. */
   readonly periodReturn = computed(() => {
     const values = this.chartValues();
     if (values.length < 2 || values[0] === 0) return 0;
     return (values[values.length - 1] / values[0] - 1) * 100;
+  });
+
+  /**
+   * Gain / loss colour of the 持股淨值 line, area and legend swatch: the sign of the
+   * 區間損益 badge when it shows an amount other than $0 (same rounding as the badge);
+   * otherwise the sign of the period return.
+   */
+  readonly trendUp = computed<boolean>(() => {
+    const amount = this.periodPnl()?.amount;
+    if (typeof amount === 'number' && Number.isFinite(amount)) {
+      const sign = displayedSign(amount, formatMoney(amount, { sign: 'change' }));
+      if (sign !== 0) return sign > 0;
+    }
+    return this.periodReturn() >= 0;
   });
 
   readonly selectedPortfolioXirr = computed(() => {
@@ -755,7 +769,7 @@ export class PortfolioDashboardComponent implements OnInit {
   private rebuildChart(): void {
     this.focusedPointIndex = -1;
     const points = this.chartPoints();
-    const up = this.periodReturn() >= 0;
+    const up = this.trendUp();
     const stockLine = this.cssVar(up ? '--app-trend-positive' : '--app-trend-negative');
     const stockFill = this.cssVar(up ? '--app-trend-positive-soft' : '--app-trend-negative-soft');
     const cashLine = this.cssVar('--app-accent');
