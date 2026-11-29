@@ -251,8 +251,8 @@ reaches it.
   flows from the beginning up to that date, TWD) and `net_flow_known` (bool). The SPA computes any range as
   `F_end − F_start`. Chosen over a dedicated endpoint because it works for every range and downsampling interval
   without a second query (a week or month bucket keeps its last row, and a cumulative value stays valid), and the
-  badge always uses exactly the points the line shows. Computed on read (no snapshot column, no migration): one
-  grouped query on `cash_transaction`, the futures cumulative service from Part 1, and the no-leg trades below.
+  badge reads the same response as the line (which points: see the builder's calls below). Computed on read (no snapshot column, no migration): the
+  recorded deposits and withdrawals, the futures cumulative service from Part 1, and the no-leg trades below.
 - **Flow at date t** = Σ `deposit`/`withdraw` with `txn_date` ≤ t (USD at that day's rate, as the value converts
   balances) + futures 累計淨入金 at `equity_at(t)`'s source (Part 1 rule; anchor counts; **0 and known before the
   first futures statement**) + **a synthetic flow for each trade with no settlement leg** (owner decision
@@ -262,9 +262,9 @@ reaches it.
   (`related_transaction_id`). Trades with a leg are counted the normal way (their cash row is internal, not a flow)
   and get no synthetic flow, so nothing is counted twice. If a cash leg is added later, that trade stops getting a
   synthetic flow on the next read; nothing is stored.
-- `net_flow_known` is false only when the futures source at that date is not connectable (Part 1). *Builder's call:*
-  a flow in a currency with no FX rate on its date is left out, exactly as the value leaves that currency's balance
-  out, so the two stay consistent and no second "unknown" state is needed.
+- `net_flow_known` is false only when the futures source at that date is not connectable (Part 1). A flow in a
+  currency with no FX rate yet does not make a second "unknown" state; see "Rate per flow" in the builder's calls
+  below for when it is counted.
 - **Badge** (owner wording): after the card title 「淨值走勢」, small muted text 「區間損益（扣掉出入金）」 and a chip
   with the signed amount, e.g. 「+$120,000」, in gain/loss colour. It replaces 「帳戶總值 +40.0%」. Amount =
   V_end − V_start − (F_end − F_start) over the points the chart shows. The figure includes futures (the value
@@ -309,19 +309,28 @@ No percentage is shown, because the opening value is not a reliable base.
   `app.services.quotes.fx_rate_service.get_rate` (table `fx_rates`, pence-aware), the lookup the holdings value uses.
 - **Rate per flow**, on the flow's own date. A recorded cash flow with no rate on or before its date is counted from
   the first date that currency has a rate, at that rate — the day the value first counts that balance. A no-leg
-  trade with neither a row rate nor a lookup rate is left out. *(Replaces the Design section's "left out" call for
-  cash flows.)*
+  trade with neither a row rate nor a lookup rate is left out. The "first date" lookup reads direct
+  currency → TWD rows only (the accounts are TWD and USD).
 - **Same accounts as the value.** Cash flows count for active broker accounts only, as the snapshot's cash total.
 - **Trade date** is the date the snapshot backfill places the trade on (`trade_date.date()` of the value as the
   session returns it); no separate time-zone conversion for flows.
 - **`net_flow_known`** is false on every date whose latest futures source is not connectable, including the days
   that source is carried forward to.
-- **Old responses.** A point without `net_flow_twd` (cached before D3) at either end of the range → no badge, the
-  same as fewer than 2 points. It is not shown as 「期貨資料接不上」.
+- **Old or broken responses.** A point without `net_flow_twd` (cached before D3), or with a blank or non-numeric
+  one, at either end of the range → no badge, the same as fewer than 2 points. It is not shown as
+  「期貨資料接不上」. If the flow computation fails on the server, the history response still returns its points,
+  without the two flow fields, so the chart keeps working and the badge is hidden.
+- **Which points the badge reads.** The first and the last point of the range that carry stock data. A snapshot
+  row with cash only (written when cash moves before the day's snapshot job) shows the previous row's stock value
+  on the chart, so its total is not measured on its own date; reading the amount from it would count a buy made
+  that morning as a loss until the afternoon. When no point in the range has stock data, all points are used.
 - The chart's line colour and the legend swatch keep following the total's change over the range (owner: the lines
   and the legend do not change), so they can differ in sign from the chip.
 - **Not changed by D3** (limits of the value itself): a cash row dated a day off its trade leaves a one-day step in
-  the value; a short sale with cash rows raises cash while the value shows no short position.
+  the value; a short sale with cash rows raises cash while the value shows no short position; a no-leg trade typed
+  in by hand changes the flow at once, while the stored value rows catch up at the next snapshot or backfill
+  (imports replay them right away); a no-leg trade dated on a non-trading day has its flow on that day and its
+  value on the next trading day.
 
 ---
 
