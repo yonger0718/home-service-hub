@@ -1,0 +1,20 @@
+:host {
+  display: block;
+}
+
+/* Fixed height, as .networth-chart: Chart.js (maintainAspectRatio: false) fills whatever box p-chart gets. */
+.cumulative-chart {
+  border-radius: 8px;
+  height: 220px;
+  position: relative;
+
+  &:focus-visible {
+    box-shadow: 0 0 0 4px var(--app-focus-ring);
+    outline: none;
+  }
+
+  p-chart {
+    display: block;
+    height: 100%;
+  }
+}

@@ -600,6 +600,27 @@ export interface FuturesSummary {
   value: FuturesSummaryValue | null;
   latest_daily: FuturesLatestDaily | null;
   month: FuturesMonth | null;
+  /**
+   * The latest 累計損益 point on or before `as_of`. Added by PR D: missing (an older API) means null.
+   */
+  cumulative?: FuturesCumulativePoint | null;
+}
+
+/** One 累計損益 point (權益 − 累計淨入金) on a statement date; `pnl` is a 4-decimal string. */
+export interface FuturesCumulativePoint {
+  date: string;
+  pnl: string;
+}
+
+/**
+ * `GET /api/portfolio/futures/cumulative`: points oldest first; `start` = the earliest statement's month (`YYYY-MM`),
+ * `latest` = the last point, `ends_early` = the first month that could not be linked (the series stops before it).
+ */
+export interface FuturesCumulative {
+  start: string | null;
+  points: FuturesCumulativePoint[];
+  latest: FuturesCumulativePoint | null;
+  ends_early: string | null;
 }
 
 /** `GET /api/portfolio/futures/months`: month keys (`YYYY-MM`), newest first. */

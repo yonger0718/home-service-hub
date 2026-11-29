@@ -1,0 +1,247 @@
+import { Component, Input } from '@angular/core';
+import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { By } from '@angular/platform-browser';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { FuturesCumulativePoint } from '../../../../models/portfolio.model';
+import { AppearanceService } from '../../../../services/appearance.service';
+import { hoverGuidePlugin } from '../../dashboard/chart-guide.plugin';
+import { FuturesCumulativeChartComponent } from './cumulative-chart';
+import { cumulativeAria, dayNumber } from './cumulative-math';
+
+@Component({
+  selector: 'p-chart',
+  standalone: true,
+  template: '',
+})
+class ChartStubComponent {
+  @Input() type = '';
+  @Input() data: any;
+  @Input() options: any;
+  @Input() plugins: unknown;
+  chart = {
+    update: vi.fn(),
+    setActiveElements: vi.fn(),
+    tooltip: {
+      setActiveElements: vi.fn(),
+      getActiveElements: vi.fn((): { datasetIndex: number; index: number }[] => []),
+    },
+    getDatasetMeta: vi.fn(() => ({ data: [{ x: 10, y: 11 }, { x: 20, y: 21 }, { x: 30, y: 31 }, { x: 40, y: 41 }] })),
+  };
+}
+
+/** Fictional series: unequal gaps (months, then five days), a dip below zero, latest +$2,000. */
+const POINTS: FuturesCumulativePoint[] = [
+  { date: '2024-08-31', pnl: '0.0000' },
+  { date: '2025-03-31', pnl: '-1000.0000' },
+  { date: '2026-11-20', pnl: '1500.0000' },
+  { date: '2026-11-25', pnl: '2000.0000' },
+];
+const FIRST = dayNumber('2024-08-31');
+const LAST = dayNumber('2026-11-25');
+
+describe('FuturesCumulativeChartComponent', () => {
+  let fixture: ComponentFixture<FuturesCumulativeChartComponent>;
+  const root = document.documentElement;
+
+  beforeEach(async () => {
+    root.style.setProperty('--app-text', ' #101010');
+    root.style.setProperty('--app-accent-soft', ' #202020');
+    await TestBed.configureTestingModule({ imports: [FuturesCumulativeChartComponent] })
+      .overrideComponent(FuturesCumulativeChartComponent, { set: { imports: [ChartStubComponent] } })
+      .compileComponents();
+  });
+
+  afterEach(() => {
+    root.style.removeProperty('--app-text');
+    root.style.removeProperty('--app-accent-soft');
+    vi.restoreAllMocks();
+  });
+
+  function render(points: FuturesCumulativePoint[] = POINTS) {
+    fixture = TestBed.createComponent(FuturesCumulativeChartComponent);
+    fixture.componentRef.setInput('points', points);
+    fixture.detectChanges();
+    const stub = fixture.debugElement.query(By.directive(ChartStubComponent)).componentInstance as ChartStubComponent;
+    const host = fixture.nativeElement as HTMLElement;
+    const wrapper = host.querySelector<HTMLElement>('.cumulative-chart')!;
+    const live = () => host.querySelector('[aria-live="polite"]')!.textContent?.trim();
+    return { stub, chart: stub.chart, wrapper, live };
+  }
+
+  describe('data', () => {
+    it('plots each point at its day number, with no forward-fill and the gaps kept unequal', () => {
+      const { stub } = render();
+      const line = stub.data.datasets[0];
+
+      expect(line.data).toEqual(POINTS.map(p => ({ x: dayNumber(p.date), y: Number(p.pnl) })));
+      expect(line.data).toHaveLength(POINTS.length);
+      expect(line.data[3].x - line.data[2].x).toBe(5);
+      expect(line.data[1].x - line.data[0].x).toBe(212);
+      expect(line).toMatchObject({ tension: 0, fill: 'origin' });
+    });
+
+    it('draws the $0 line as a dashed two-point dataset across the whole range', () => {
+      const { stub } = render();
+      const zero = stub.data.datasets[1];
+
+      expect(zero.data).toEqual([{ x: FIRST, y: 0 }, { x: LAST, y: 0 }]);
+      expect(zero.borderDash?.length).toBeGreaterThan(0);
+      expect(zero.pointRadius).toBe(0);
+    });
+
+    it('rebuilds when the points change', () => {
+      const { stub } = render();
+      fixture.componentRef.setInput('points', POINTS.slice(2));
+      fixture.detectChanges();
+
+      expect(stub.data.datasets[0].data).toEqual([{ x: dayNumber('2026-11-20'), y: 1500 }, { x: LAST, y: 2000 }]);
+      expect(stub.data.datasets[1].data).toEqual([{ x: dayNumber('2026-11-20'), y: 0 }, { x: LAST, y: 0 }]);
+    });
+
+    it('passes the hover guide plugin to p-chart', () => {
+      const { stub } = render();
+
+      expect(stub.plugins).toContain(hoverGuidePlugin);
+    });
+  });
+
+  describe('axes', () => {
+    it('uses a linear x axis that labels only its first and last day', () => {
+      const { stub } = render();
+      const x = stub.options.scales.x;
+      const scale = { min: FIRST, max: LAST, ticks: [{ value: FIRST }, { value: FIRST + 300 }, { value: FIRST + 600 }, { value: LAST }] };
+
+      expect(x.type).toBe('linear');
+      expect(x.min).toBe(FIRST);
+      expect(x.max).toBe(LAST);
+      x.afterBuildTicks(scale);
+      expect(scale.ticks).toEqual([{ value: FIRST }, { value: LAST }]);
+      expect(x.ticks.callback(FIRST)).toBe('2024/08/31');
+      expect(x.ticks.callback(LAST)).toBe('2026/11/25');
+    });
+
+    it('labels the y axis in money', () => {
+      const { stub } = render();
+
+      expect(stub.options.scales.y.ticks.callback(-1000)).toBe('−$1,000');
+      expect(stub.options.scales.y.ticks.callback(2000)).toBe('$2,000');
+    });
+
+    it('matches the nearest point along x, not by index', () => {
+      const { stub } = render();
+
+      expect(stub.options.interaction).toEqual({ mode: 'nearest', axis: 'x', intersect: false });
+    });
+  });
+
+  describe('colours and tooltip', () => {
+    it('draws the line in the text colour over the soft accent fill', () => {
+      const { stub } = render();
+
+      expect(stub.data.datasets[0]).toMatchObject({ borderColor: '#101010', backgroundColor: '#202020' });
+    });
+
+    it('drops the $0 line from the tooltip and reads the point as date and signed amount', () => {
+      const { stub } = render();
+      const tooltip = stub.options.plugins.tooltip;
+      const item = { datasetIndex: 0, dataIndex: 3, parsed: { x: LAST, y: 2000 } };
+
+      expect(tooltip.filter({ datasetIndex: 1 })).toBe(false);
+      expect(tooltip.filter({ datasetIndex: 0 })).toBe(true);
+      expect(tooltip.callbacks.title([item])).toBe('2026/11/25');
+      expect(tooltip.callbacks.label(item)).toBe('累計損益 +$2,000');
+    });
+
+    it('rebuilds line colours when the theme switches', () => {
+      const { stub, chart } = render();
+      root.style.setProperty('--app-text', ' #303030');
+
+      TestBed.inject(AppearanceService).dark$.next(true);
+      fixture.detectChanges();
+
+      expect(stub.data.datasets[0].borderColor).toBe('#303030');
+      expect(chart.update).toHaveBeenLastCalledWith('none');
+    });
+  });
+
+  describe('keyboard', () => {
+    const at = (index: number) => [{ datasetIndex: 0, index }];
+
+    it('makes the wrapper a focusable image labelled with the summary', () => {
+      const { wrapper } = render();
+
+      expect(wrapper.getAttribute('tabindex')).toBe('0');
+      expect(wrapper.getAttribute('role')).toBe('img');
+      expect(wrapper.getAttribute('aria-label')).toBe(cumulativeAria(POINTS));
+      expect(wrapper.getAttribute('aria-label')).toBe('累計損益走勢，2024/08 到 11/25，最低 −$1,000，最新 +$2,000，使用左右鍵檢視各點');
+    });
+
+    it('shows the latest point on focus, moves and clamps with the arrow keys, clears on blur', () => {
+      const { chart, wrapper, live } = render();
+
+      wrapper.dispatchEvent(new FocusEvent('focus'));
+      fixture.detectChanges();
+      expect(chart.setActiveElements).toHaveBeenLastCalledWith(at(3));
+      expect(chart.tooltip.setActiveElements).toHaveBeenLastCalledWith(at(3), { x: 40, y: 41 });
+      expect(chart.update).toHaveBeenLastCalledWith('none');
+      expect(live()).toBe('2026/11/25 · 累計損益 +$2,000');
+
+      wrapper.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight' }));
+      expect(chart.setActiveElements).toHaveBeenLastCalledWith(at(3));
+
+      wrapper.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft' }));
+      fixture.detectChanges();
+      expect(chart.setActiveElements).toHaveBeenLastCalledWith(at(2));
+      expect(chart.tooltip.setActiveElements).toHaveBeenLastCalledWith(at(2), { x: 30, y: 31 });
+      expect(live()).toBe('2026/11/20 · 累計損益 +$1,500');
+
+      for (let i = 0; i < 4; i++) wrapper.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft' }));
+      fixture.detectChanges();
+      expect(chart.setActiveElements).toHaveBeenLastCalledWith(at(0));
+      expect(live()).toBe('2024/08/31 · 累計損益 $0');
+
+      chart.update.mockClear();
+      wrapper.dispatchEvent(new FocusEvent('blur'));
+      fixture.detectChanges();
+      expect(chart.setActiveElements).toHaveBeenLastCalledWith([]);
+      expect(chart.tooltip.setActiveElements).toHaveBeenLastCalledWith([], { x: 0, y: 0 });
+      expect(chart.update).toHaveBeenCalledWith('none');
+      expect(live()).toBe('');
+    });
+
+    it('continues from the point the pointer last activated, ignoring the $0 line', () => {
+      const { chart, wrapper } = render();
+      wrapper.dispatchEvent(new FocusEvent('focus'));
+
+      chart.tooltip.getActiveElements.mockReturnValue([{ datasetIndex: 1, index: 0 }, { datasetIndex: 0, index: 1 }]);
+      wrapper.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight' }));
+      expect(chart.setActiveElements).toHaveBeenLastCalledWith(at(2));
+
+      chart.tooltip.getActiveElements.mockReturnValue([{ datasetIndex: 1, index: 1 }]);
+      wrapper.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft' }));
+      expect(chart.setActiveElements).toHaveBeenLastCalledWith(at(1));
+    });
+
+    it('starts again from the latest point after the points change', () => {
+      const { chart, wrapper } = render();
+      wrapper.dispatchEvent(new FocusEvent('focus'));
+      wrapper.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft' }));
+      wrapper.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft' }));
+      expect(chart.setActiveElements).toHaveBeenLastCalledWith(at(1));
+
+      fixture.componentRef.setInput('points', POINTS.slice(1));
+      fixture.detectChanges();
+      wrapper.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft' }));
+
+      expect(chart.setActiveElements).toHaveBeenLastCalledWith(at(1));
+    });
+
+    it('ignores other keys', () => {
+      const { chart, wrapper } = render();
+      wrapper.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp' }));
+
+      expect(chart.setActiveElements).not.toHaveBeenCalled();
+    });
+  });
+});

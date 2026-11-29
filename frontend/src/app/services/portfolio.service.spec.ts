@@ -79,6 +79,22 @@ describe('PortfolioService', () => {
     dated.flush({ as_of: '2026-10-31', value: null, latest_daily: null, month: null });
   });
 
+  it('reads the futures cumulative series with a plain GET', () => {
+    let body: unknown;
+    service.getFuturesCumulative().subscribe(v => (body = v));
+    const req = httpMock.expectOne('/api/portfolio/futures/cumulative');
+    expect(req.request.method).toBe('GET');
+    expect(req.request.params.keys()).toEqual([]);
+    const response = {
+      start: '2024-08',
+      points: [{ date: '2024-08-31', pnl: '0.0000' }, { date: '2026-11-25', pnl: '2000.0000' }],
+      latest: { date: '2026-11-25', pnl: '2000.0000' },
+      ends_early: null,
+    };
+    req.flush(response);
+    expect(body).toEqual(response);
+  });
+
   it('acks a 國泰 day with a body-less POST', () => {
     service.ackCathayDay('2026-10-28').subscribe();
     const req = httpMock.expectOne('/api/portfolio/imports/cathay-statement/days/2026-10-28/ack');
