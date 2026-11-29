@@ -107,6 +107,11 @@
   font-size: 12px;
 }
 
+/* D2: 「到 MM/DD」 after the 累計損益 label, small and muted. */
+.futures-label > .futures-label-note[data-testid='futures-cumulative-date'] {
+  margin-left: 6px;
+}
+
 /* C3: 其中期貨已平倉 is a part of 本月損益, indented behind a thin line. */
 .futures-row--sub {
   border-left: 2px solid var(--app-border);

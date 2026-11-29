@@ -283,15 +283,16 @@ describe('FuturesCardComponent', () => {
     );
     const grid = el.querySelector('.futures-grid')!;
     const cells = [...grid.querySelectorAll<HTMLElement>('[data-cell]')];
-    expect(cells.map(c => c.dataset['cell'])).toEqual(['l1', 'l2', 'l3', 'r1', 'r2', 'r3', 'r4']);
+    expect(cells.map(c => c.dataset['cell'])).toEqual(['l1', 'l2', 'l3', 'l4', 'r1', 'r2', 'r3', 'r4']);
     const text = (c: HTMLElement) => c.textContent!.replace(/\s+/g, ' ').trim();
     expect(text(cells[0])).toContain('權益總值');
     expect(text(cells[1])).toContain('本月損益（含未平倉）');
     expect(text(cells[2])).toContain('其中期貨已平倉');
-    expect(parts(cells[3])).toBe('保證金 資料到 11/23');
-    expect(text(cells[4])).toContain('可動用（可出金）');
-    expect(text(cells[5])).toContain('原始 / 維持');
-    expect(text(cells[6])).toContain('超額 / 追繳');
+    expect(text(cells[3])).toContain('累計損益（扣掉出入金）');
+    expect(parts(cells[4])).toBe('保證金 資料到 11/23');
+    expect(text(cells[5])).toContain('可動用（可出金）');
+    expect(text(cells[6])).toContain('原始 / 維持');
+    expect(text(cells[7])).toContain('超額 / 追繳');
     // Every cell belongs to the one grid (the group wrappers are display: contents), and nothing caps its width.
     for (const c of cells) expect(c.closest('.futures-grid')).toBe(grid);
     expect(el.querySelector('.futures-cols, .futures-cols--wide')).toBeNull();
@@ -454,6 +455,62 @@ describe('FuturesCardComponent', () => {
       const base = summary();
       const { el } = render(summary({ month: { ...base.month!, pnl: '-500' } }));
       expect(el.querySelector('[data-testid="futures-pnl"] .down')!.textContent!.trim()).toBe('−$500');
+    });
+  });
+
+  describe('D2 累計損益 row', () => {
+    const row = (el: HTMLElement) => el.querySelector<HTMLElement>('[data-testid="futures-cumulative-row"]')!;
+    const val = (el: HTMLElement) => row(el).querySelector<HTMLElement>('.futures-value')!;
+
+    it('is a top-level l4 row right after 其中期貨已平倉, labelled 累計損益（扣掉出入金）', () => {
+      const { el } = render(summary({ cumulative: { date: '2026-11-23', pnl: '2000' } }));
+      const r = row(el);
+      expect(r.dataset['cell']).toBe('l4');
+      expect(r.classList.contains('futures-row--sub')).toBe(false);
+      expect(r.previousElementSibling).toBe(el.querySelector('[data-testid="futures-realized-row"]'));
+      expect(r.querySelector('.futures-label')!.textContent).toContain('累計損益（扣掉出入金）');
+    });
+
+    it('shows the signed amount with the gain / loss colour', () => {
+      const up = render(summary({ cumulative: { date: '2026-11-23', pnl: '2000' } }));
+      expect(val(up.el).textContent!.trim()).toBe('+$2,000');
+      expect(val(up.el).querySelector('.up')).not.toBeNull();
+      TestBed.resetTestingModule();
+      const down = render(summary({ cumulative: { date: '2026-11-23', pnl: '-1000' } }));
+      expect(val(down.el).textContent!.trim()).toBe('−$1,000');
+      expect(val(down.el).querySelector('.down')).not.toBeNull();
+    });
+
+    it('shows 「—」 when cumulative is null or missing', () => {
+      const nul = render(summary({ cumulative: null }));
+      expect(val(nul.el).textContent!.trim()).toBe('—');
+      expect(val(nul.el).querySelector('.up, .down')).toBeNull();
+      TestBed.resetTestingModule();
+      const missing = render(summary());
+      expect(val(missing.el).textContent!.trim()).toBe('—');
+    });
+
+    it('adds 「到 MM/DD」 only when the point date differs from the equity source date', () => {
+      const diff = render(summary({ cumulative: { date: '2026-11-20', pnl: '2000' } }));
+      expect(row(diff.el).textContent).toContain('到 11/20');
+      TestBed.resetTestingModule();
+      const same = render(summary({ cumulative: { date: '2026-11-23', pnl: '2000' } }));
+      expect(row(same.el).textContent).not.toContain('到 ');
+      TestBed.resetTestingModule();
+      const none = render(summary({ cumulative: null }));
+      expect(row(none.el).textContent).not.toContain('到 ');
+    });
+
+    it('renders under the stale banner and with a monthly source too', () => {
+      const base = summary();
+      const { el } = render(summary({ value: { ...base.value!, positions_open: true, source_kind: 'monthly', source_date: '2026-11-30' }, cumulative: { date: '2026-11-30', pnl: '2000' } }));
+      expect(val(el).textContent!.trim()).toBe('+$2,000');
+    });
+
+    it('the no-statement compact line is unchanged', () => {
+      const { el, text } = render(summary({ value: null, latest_daily: null, month: null, cumulative: null }));
+      expect(el.querySelector('[data-testid="futures-cumulative-row"]')).toBeNull();
+      expect(text()).toContain('尚無期貨對帳單');
     });
   });
 
