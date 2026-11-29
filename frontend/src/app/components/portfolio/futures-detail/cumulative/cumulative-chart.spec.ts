@@ -277,15 +277,17 @@ describe('FuturesCumulativeChartComponent', () => {
       }
     });
 
-    it('opens an 18px band under the plot for the bottom label, only in two-label mode', () => {
-      const padding = (points: FuturesCumulativePoint[], fit?: 'zero' | 'data') =>
-        render(points, fit).stub.options.scales.x.ticks.padding ?? 3; // 3 is Chart.js's default
-      const zeroMode = padding(UP);
+    it('opens an 18px band under the plot from the x tick length, only in two-label mode, with no x tick padding', () => {
+      const x = (points: FuturesCumulativePoint[], fit?: 'zero' | 'data') => render(points, fit).stub.options.scales.x;
 
-      expect(padding(UP, 'zero')).toBe(zeroMode);
-      expect(padding(CROSS, 'data')).toBe(zeroMode);
-      expect(padding(UP, 'data') - zeroMode).toBe(18);
-      expect(padding(DOWN, 'data') - zeroMode).toBe(18);
+      for (const scale of [x(UP, 'data'), x(DOWN, 'data')]) {
+        expect(scale.grid).toEqual({ display: false, drawTicks: true, tickLength: 18 });
+        expect(scale.ticks.padding).toBeUndefined();
+      }
+      for (const scale of [x(UP, 'zero'), x(UP), x(CROSS, 'data')]) {
+        expect(scale.grid).toEqual({ display: false, drawTicks: false });
+        expect(scale.ticks.padding).toBeUndefined();
+      }
     });
 
     it('keeps the 18px band above the plot for the top label', () => {

@@ -53,8 +53,9 @@ const ZERO_LABEL_TOP = 18;
  * padding), the bottom amount in a band of the same height below it, between the plot and the date labels.
  */
 const LABEL_BAND = 18;
-/** Chart.js's default gap between the x axis and its labels, in px. */
-const X_TICK_PADDING = 3;
+
+/** Tick text of the two-label scales: the amount with its sign. */
+const signedMoney = (value: number | string): string => formatMoney(Number(value), { sign: 'change' });
 
 /**
  * The 累計損益 line (spec D1, builder's call 7): the 淨值走勢 chart approach on a true time axis. x = day number on a
@@ -235,7 +236,11 @@ export class FuturesCumulativeChartComponent {
           min: first,
           max: last,
           // No axis line, grid or tick marks: only the two date labels (the draft has no baseline under the plot).
-          grid: { display: false, drawTicks: false },
+          // Two-label mode: the bottom amount sits in a LABEL_BAND-high band between the plot and the date labels. The
+          // band is the tick length, not `ticks.padding`: Chart.js adds the tick-mark length once to the axis height
+          // and puts the labels below it (no mark is drawn, `display` is false), whereas `ticks.padding` counts twice
+          // in the height and also insets the plot sideways.
+          grid: axis && !axis.zero ? { display: false, drawTicks: true, tickLength: LABEL_BAND } : { display: false, drawTicks: false },
           border: { display: false },
           // Only the first and last date are labelled (D1).
           afterBuildTicks: (scale: { min: number; max: number; ticks: { value: number }[] }) => {
@@ -244,8 +249,6 @@ export class FuturesCumulativeChartComponent {
           ticks: {
             color: muted,
             font: { size: 11 },
-            // Two-label mode: the bottom amount sits in the band between the plot and the date labels.
-            ...(axis && !axis.zero ? { padding: X_TICK_PADDING + LABEL_BAND } : {}),
             autoSkip: false,
             maxRotation: 0,
             align: 'inner',
@@ -294,7 +297,7 @@ export class FuturesCumulativeChartComponent {
       afterBuildTicks: (scale: { ticks: { value: number }[] }) => {
         scale.ticks = [{ value: axis.max }];
       },
-      ticks: { ...base.ticks, callback: (value: number | string) => formatMoney(Number(value), { sign: 'change' }) },
+      ticks: { ...base.ticks, callback: signedMoney },
     };
   }
 
@@ -315,7 +318,7 @@ export class FuturesCumulativeChartComponent {
       ticks: {
         ...base.ticks,
         labelOffset: LABEL_BAND / 2,
-        callback: (value: number | string) => formatMoney(Number(value), { sign: 'change' }),
+        callback: signedMoney,
       },
     };
   }

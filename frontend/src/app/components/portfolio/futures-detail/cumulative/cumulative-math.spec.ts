@@ -95,6 +95,8 @@ describe('cumulative math', () => {
 
         expect(min).toBeLessThanOrEqual(lo);
         expect(max).toBeGreaterThanOrEqual(hi);
+        expect(Number.isInteger(min / unit)).toBe(true);
+        expect(Number.isInteger(max / unit)).toBe(true);
         expect(Number.isInteger(cells)).toBe(true);
         expect(cells).toBeGreaterThanOrEqual(1);
         expect(cells).toBeLessThanOrEqual(10);
