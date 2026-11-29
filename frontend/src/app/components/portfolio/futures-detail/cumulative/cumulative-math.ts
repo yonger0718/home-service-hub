@@ -48,7 +48,8 @@ export interface CumulativeAxis {
  * Axis for the 3M / 1Y ranges: both ends on a round unit, so the two labels are round numbers. The unit is 1, 2 or 5
  * times a power of ten (10^k, k >= 0): the smallest one that covers the lowest to the highest value in at most 10
  * cells, the low end floored and the high end ceiled to it. When every value is equal the unit is the largest one
- * not above a tenth of the value (at least 1) and the axis is that value's cell plus one cell each side.
+ * not above a tenth of the value (at least 1); the axis runs from one unit below the value rounded down to one unit
+ * above the value rounded up.
  * Precondition: at least one value (the card draws the chart only with 2 or more points); no empty-input branch.
  */
 export function fitAxis(values: readonly number[]): CumulativeAxis {

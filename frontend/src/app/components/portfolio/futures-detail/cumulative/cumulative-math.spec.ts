@@ -45,6 +45,8 @@ describe('cumulative math', () => {
       [[-500, 1200], { min: -600, max: 1200, zero: true }],
       [[-1150, -150], { min: -1200, max: 0, zero: true }],
       [[30000, 30000], { min: 28000, max: 32000, zero: false }],
+      [[31000, 31000], { min: 28000, max: 34000, zero: false }],
+      [[-31000, -31000], { min: -34000, max: -28000, zero: false }],
       [[0, 0], { min: -1, max: 1, zero: true }],
       [[7], { min: 6, max: 8, zero: false }],
       [[100.2, 100.7], { min: 100, max: 101, zero: false }],

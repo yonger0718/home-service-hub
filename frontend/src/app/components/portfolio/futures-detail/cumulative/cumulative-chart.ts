@@ -198,6 +198,8 @@ export class FuturesCumulativeChartComponent {
       borderColor: muted,
       borderWidth: 1,
       borderDash: [4, 4],
+      // With round-unit axes an end is often exactly 0: the line then sits on the plot edge and would lose half its stroke.
+      clip: false,
       tension: 0,
       fill: false,
       pointRadius: 0,

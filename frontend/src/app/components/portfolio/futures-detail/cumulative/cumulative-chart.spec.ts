@@ -61,6 +61,7 @@ describe('FuturesCumulativeChartComponent', () => {
     root.style.removeProperty('--app-text');
     root.style.removeProperty('--app-accent-soft');
     root.style.removeProperty('--app-surface');
+    root.style.removeProperty('--app-text-muted');
     vi.restoreAllMocks();
   });
 
@@ -295,6 +296,13 @@ describe('FuturesCumulativeChartComponent', () => {
       expect(render(DOWN, 'data').stub.options.layout.padding.top).toBe(18);
     });
 
+    it('does not clip the dashed $0 line, which can sit on a plot edge', () => {
+      for (const { stub } of [render(UP), render(CROSS, 'data'), render(series(0, 600, 1100), 'data')]) {
+        expect(stub.data.datasets[1].label).toBe('$0');
+        expect(stub.data.datasets[1].clip).toBe(false);
+      }
+    });
+
     it('takes the $0 branch when $0 is exactly the axis end', () => {
       const { stub } = render(series(0, 600, 1100), 'data');
       const y = stub.options.scales.y;
@@ -317,7 +325,6 @@ describe('FuturesCumulativeChartComponent', () => {
 
       TestBed.inject(AppearanceService).dark$.next(true);
       fixture.detectChanges();
-      root.style.removeProperty('--app-text-muted');
 
       expect(stub.options.scales.y.ticks.color).toBe('#999999');
       expect(stub.options.scales.yLow.ticks.color).toBe('#999999');
