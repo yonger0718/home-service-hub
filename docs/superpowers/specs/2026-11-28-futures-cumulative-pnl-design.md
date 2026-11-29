@@ -358,3 +358,44 @@ Reason (owner): the last three months read as a flat line because the axis alway
 - At 360px with 「到 MM/DD」 the row must not break inside the label or the amount. When the three pieces do not
   fit on one line, 「到 MM/DD」 moves as a whole to the line under the label. The amount keeps its own column at
   the right and never drops to a second line.
+
+# Part 4 — owner follow-ups after the D3 screenshots (2026-11-29, separate small PR)
+
+These replace the matching lines of Part 2 and Part 3 where they differ.
+
+## 3M / 1Y tick labels: no backdrop, the line stays clear of them
+
+Reason (owner): the backdrop showed as a small rectangle on the area, and hid the start of the line when the lowest
+point was at the left edge.
+
+- $0 outside the axis range (two labels): the chart keeps a band about one label high (18px) free at the top and at
+  the bottom. The line, the points and the top edge of the area stay in the part between the two bands. The top
+  label sits in the top band, the bottom label in the bottom band. No backdrop.
+- $0 inside the axis range: unchanged.
+- *Builder's call (mechanism):* the top band is the 18px the chart already keeps above the plot. The bottom band is
+  18px between the plot and the date labels (the date labels stay where they are; the plot is 18px shorter in this
+  mode). The area fills to the bottom of the plot, so it ends above the bottom band.
+
+## Tick values: round numbers
+
+- The unit is 1, 2 or 5 times a power of ten, at least 1: the smallest such unit for which the axis has at most 10
+  cells. The lower end is rounded down and the upper end up to a multiple of the unit (data from +$30,100 to
+  +$40,900 → +$30,000 and +$42,000). No separate "tenth each side" pad.
+- *Builder's call:* when every point in the range is equal, the unit is the largest 1-2-5 unit not above a tenth of
+  the value (at least 1), and the axis runs one unit below and one unit above the rounded value.
+- "$0 inside the axis range" is decided on these rounded ends.
+
+## 淨值走勢: line, area and legend colour follow 區間損益
+
+Reason (owner): a rising red line next to a green negative amount gave two opposite signals on one card.
+
+- The badge shows an amount other than $0: the 持股淨值 line, its area and its legend swatch take the gain / loss
+  colour from the sign of 區間損益.
+- The badge shows 「—」, is hidden, or shows $0: as before, from the rise or fall of 帳戶總值.
+- *Builder's call:* "$0" means the amount as displayed (an amount that rounds to $0 counts as $0), the same rule
+  the badge uses for its neutral look.
+
+## Also in this PR
+
+- The AGENT-652 re-check's minor: the snapshot-trigger test asserts the row refresh between the lock and the flow
+  read.
