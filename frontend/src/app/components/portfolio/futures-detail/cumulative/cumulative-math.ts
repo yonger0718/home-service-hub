@@ -37,6 +37,30 @@ export function cutRange(points: FuturesCumulativePoint[], range: CumulativeRang
   return points.filter(point => point.date.slice(0, 10) >= start);
 }
 
+/** The y axis of a chart that hugs its data: `zero` says whether $0 lies inside `[min, max]`. */
+export interface CumulativeAxis {
+  min: number;
+  max: number;
+  zero: boolean;
+}
+
+/**
+ * Axis for the 3M / 1Y ranges (spec Part 3): the lowest to the highest value, padded by a tenth of that span (a tenth
+ * of the value, at least 1, when every value is equal), then the low end rounded down and the high end rounded up to
+ * the largest power of ten not above the pad (at least 1), so the two labels are round numbers.
+ * Precondition: at least one value (the card draws the chart only with 2 or more points); no empty-input branch.
+ */
+export function fitAxis(values: readonly number[]): CumulativeAxis {
+  const lo = Math.min(...values);
+  const hi = Math.max(...values);
+  const pad = hi === lo ? Math.max(Math.abs(hi) / 10, 1) : (hi - lo) / 10;
+  let step = 1;
+  while (step * 10 <= pad) step *= 10;
+  const min = Math.floor((lo - pad) / step) * step;
+  const max = Math.ceil((hi + pad) / step) * step;
+  return { min, max, zero: min <= 0 && 0 <= max };
+}
+
 /**
  * Screen-reader summary of the chart: first point as `YYYY/MM`, last as `MM/DD`, the lowest point and the latest.
  * The low is taken over the points only; the $0 line is not a point. An empty series reads as ''.

@@ -18,6 +18,7 @@ import { cutRange } from './cumulative-math';
 @Component({ selector: 'app-futures-cumulative-chart', template: '' })
 class CumulativeChartStubComponent {
   readonly points = input.required<FuturesCumulativePoint[]>();
+  readonly fit = input<'zero' | 'data'>('zero');
 }
 
 /** Fictional series: 全部 = 6 points, 1Y (from 2025-11-25) = 4, 3M (from 2026-08-25) = 3; latest +$2,000 on 11/25. */
@@ -160,6 +161,17 @@ describe('FuturesCumulativeCardComponent', () => {
       expect(rangeButtons().map(b => b.textContent!.trim())).toEqual(['3M', '1Y', '全部']);
       expect(rangeButtons().map(b => b.getAttribute('aria-checked'))).toEqual(['false', 'false', 'true']);
       expect(chart()!.points()).toEqual(POINTS);
+    });
+
+    it('全部 passes fit zero; 3M and 1Y pass fit data', async () => {
+      const s = await render(series());
+      expect(s.chart()!.fit()).toBe('zero');
+      await s.pick('3M');
+      expect(s.chart()!.fit()).toBe('data');
+      await s.pick('1Y');
+      expect(s.chart()!.fit()).toBe('data');
+      await s.pick('全部');
+      expect(s.chart()!.fit()).toBe('zero');
     });
 
     it('3M passes cutRange(points, 3M) to the chart; the top-right value stays the latest point', async () => {

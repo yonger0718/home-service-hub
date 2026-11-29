@@ -10,6 +10,7 @@ import { FuturesCumulativePoint } from '../../../../models/portfolio.model';
 import { AppearanceService } from '../../../../services/appearance.service';
 import { hoverGuidePlugin } from '../../dashboard/chart-guide.plugin';
 import { FuturesCumulativeChartComponent, cumulativeLinePositioner } from './cumulative-chart';
+import { formatMoney } from '../../../ui/format';
 import { cumulativeAria, dayNumber } from './cumulative-math';
 
 @Component({
@@ -63,9 +64,10 @@ describe('FuturesCumulativeChartComponent', () => {
     vi.restoreAllMocks();
   });
 
-  function render(points: FuturesCumulativePoint[] = POINTS) {
+  function render(points: FuturesCumulativePoint[] = POINTS, fit?: 'zero' | 'data') {
     fixture = TestBed.createComponent(FuturesCumulativeChartComponent);
     fixture.componentRef.setInput('points', points);
+    if (fit) fixture.componentRef.setInput('fit', fit);
     fixture.detectChanges();
     const stub = fixture.debugElement.query(By.directive(ChartStubComponent)).componentInstance as ChartStubComponent;
     const host = fixture.nativeElement as HTMLElement;
@@ -186,6 +188,141 @@ describe('FuturesCumulativeChartComponent', () => {
       const { stub } = render();
 
       expect(stub.options.interaction).toEqual({ mode: 'nearest', axis: 'x', intersect: false });
+    });
+  });
+
+  describe('fit data (3M / 1Y)', () => {
+    const series = (...values: number[]): FuturesCumulativePoint[] =>
+      values.map((v, i) => ({ date: `2026-1${i}-15`, pnl: `${v}.0000` }));
+    const UP = series(12345, 17000, 22345);
+    const DOWN = series(-12345, -17000, -22345);
+    const CROSS = series(-500, 400, 1500);
+    const at = (index: number) => [{ datasetIndex: 0, index }];
+
+    it('leaves the default (fit zero) options and data as they are: no y.min / y.max', () => {
+      const { stub } = render(UP);
+      const y = stub.options.scales.y;
+
+      expect('min' in y).toBe(false);
+      expect('max' in y).toBe(false);
+      expect(stub.data.datasets).toHaveLength(2);
+      expect(stub.data.datasets[0].fill).toBe('origin');
+    });
+
+    it('fit zero set explicitly is the same as the default', () => {
+      const { stub } = render(UP, 'zero');
+
+      expect('min' in stub.options.scales.y).toBe(false);
+      expect(stub.data.datasets).toHaveLength(2);
+    });
+
+    it('with $0 outside the range: y.min / y.max hug the data, one dataset filled to the bottom, ticks are the top and bottom', () => {
+      const { stub } = render(UP, 'data');
+      const y = stub.options.scales.y;
+      const scale = { ticks: [{ value: 11000 }, { value: 15000 }, { value: 24000 }] };
+
+      expect(y.min).toBe(11000);
+      expect(y.max).toBe(24000);
+      expect(stub.data.datasets).toHaveLength(1);
+      expect(stub.data.datasets[0].fill).toBe('start');
+      expect(stub.data.datasets[0].label).toBe('累計損益');
+      y.afterBuildTicks(scale);
+      expect(scale.ticks).toEqual([{ value: 24000 }, { value: 11000 }]);
+      expect(y.ticks.callback(24000)).toBe('+$24,000');
+      expect(y.ticks.callback(11000)).toBe('+$11,000');
+      expect(y.ticks.callback(24000)).toBe(formatMoney(24000, { sign: 'change' }));
+    });
+
+    it('draws the two amounts in the 「$0」 label style', () => {
+      const { stub } = render(UP, 'data');
+      const y = stub.options.scales.y;
+
+      expect(y.ticks).toMatchObject({ mirror: true, labelOffset: -8, font: { size: 11 } });
+      expect(y.ticks.color).toBe(render(POINTS).stub.options.scales.y.ticks.color);
+      expect(y.grid).toMatchObject({ display: false, drawTicks: false });
+    });
+
+    it('two-tick mode lifts the labels above the line on the surface colour; $0 mode and fit zero get none of that', () => {
+      const two = render(UP, 'data').stub.options.scales.y.ticks;
+      expect(two).toMatchObject({ z: 1, showLabelBackdrop: true, backdropColor: '#fafafa', backdropPadding: 2 });
+
+      for (const ticks of [render(CROSS, 'data').stub.options.scales.y.ticks, render(UP).stub.options.scales.y.ticks]) {
+        for (const key of ['z', 'showLabelBackdrop', 'backdropColor', 'backdropPadding']) expect(key in ticks).toBe(false);
+      }
+    });
+
+    it('takes the $0 branch when $0 is exactly the axis end', () => {
+      const { stub } = render(series(100, 600, 1100), 'data');
+      const y = stub.options.scales.y;
+      const scale = { ticks: [{ value: 0 }, { value: 1200 }] };
+
+      expect(y.min).toBe(0);
+      expect(y.max).toBe(1200);
+      expect(stub.data.datasets).toHaveLength(2);
+      y.afterBuildTicks(scale);
+      expect(scale.ticks).toEqual([{ value: 0 }]);
+      expect(y.ticks.callback(0)).toBe('$0');
+    });
+
+    it('labels an all-negative range as formatMoney writes it', () => {
+      const { stub } = render(DOWN, 'data');
+      const y = stub.options.scales.y;
+      const scale = { ticks: [] as { value: number }[] };
+
+      expect(y.min).toBe(-24000);
+      expect(y.max).toBe(-11000);
+      expect(stub.data.datasets).toHaveLength(1);
+      expect(stub.data.datasets[0].fill).toBe('start');
+      y.afterBuildTicks(scale);
+      expect(scale.ticks).toEqual([{ value: -11000 }, { value: -24000 }]);
+      expect(y.ticks.callback(-11000)).toBe(formatMoney(-11000, { sign: 'change' }));
+      expect(y.ticks.callback(-24000)).toBe(formatMoney(-24000, { sign: 'change' }));
+      expect(y.ticks.callback(-11000)).toContain('11,000');
+    });
+
+    it('with $0 inside the range: still the $0 line, fill to origin, the single 「$0」 tick, padded min / max', () => {
+      const { stub } = render(CROSS, 'data');
+      const y = stub.options.scales.y;
+      const scale = { ticks: [{ value: -700 }, { value: 0 }, { value: 1700 }] };
+
+      expect(y.min).toBe(-700);
+      expect(y.max).toBe(1700);
+      expect(stub.data.datasets).toHaveLength(2);
+      expect(stub.data.datasets[0].fill).toBe('origin');
+      expect(stub.data.datasets[1].label).toBe('$0');
+      y.afterBuildTicks(scale);
+      expect(scale.ticks).toEqual([{ value: 0 }]);
+      expect(y.ticks.callback(0)).toBe('$0');
+    });
+
+    it.each([['UP', UP], ['CROSS', CROSS]] as const)('keeps the line as dataset 0 with the same tooltip and keys (%s)', (_name, points) => {
+      const { stub, chart, wrapper, live } = render([...points], 'data');
+      const tooltip = stub.options.plugins.tooltip;
+      const last = points.length - 1;
+      const item = { datasetIndex: 0, dataIndex: last, parsed: { x: dayNumber(points[last].date), y: Number(points[last].pnl) } };
+
+      expect(stub.data.datasets[0].label).toBe('累計損益');
+      expect(tooltip.filter({ datasetIndex: 0 })).toBe(true);
+      expect(tooltip.filter({ datasetIndex: 1 })).toBe(false);
+      expect(tooltip.position).toBe('cumulativeLine');
+      expect(tooltip.callbacks.label(item)).toBe('累計損益 ' + formatMoney(points[last].pnl, { sign: 'change' }));
+      expect(stub.options.interaction).toEqual({ mode: 'nearest', axis: 'x', intersect: false });
+      wrapper.dispatchEvent(new FocusEvent('focus'));
+      fixture.detectChanges();
+      expect(chart.setActiveElements).toHaveBeenLastCalledWith(at(last));
+      wrapper.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft' }));
+      fixture.detectChanges();
+      expect(chart.setActiveElements).toHaveBeenLastCalledWith(at(last - 1));
+      expect(live()).toContain(formatMoney(points[last - 1].pnl, { sign: 'change' }));
+    });
+
+    it('rebuilds the axis when the fit input changes', () => {
+      const { stub } = render(UP, 'zero');
+      fixture.componentRef.setInput('fit', 'data');
+      fixture.detectChanges();
+
+      expect(stub.options.scales.y.min).toBe(11000);
+      expect(stub.data.datasets).toHaveLength(1);
     });
   });
 

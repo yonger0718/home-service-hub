@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { FuturesCumulativePoint } from '../../../../models/portfolio.model';
-import { cumulativeAria, cutRange, dayLabel, dayNumber, rangeStart } from './cumulative-math';
+import { cumulativeAria, cutRange, dayLabel, dayNumber, fitAxis, rangeStart } from './cumulative-math';
 
 const point = (date: string, pnl: string): FuturesCumulativePoint => ({ date, pnl });
 
@@ -33,6 +33,24 @@ describe('cumulative math', () => {
       expect(rangeStart('2026-05-31', '3M')).toBe('2026-02-28');
       expect(rangeStart('2028-02-29', '1Y')).toBe('2027-02-28');
       expect(rangeStart('2028-05-31', '3M')).toBe('2028-02-29');
+    });
+  });
+
+  describe('fitAxis', () => {
+    it.each([
+      [[12345, 22345], { min: 11000, max: 24000, zero: false }],
+      [[-500, 1500], { min: -700, max: 1700, zero: true }],
+      [[5000, 5000], { min: 4500, max: 5500, zero: false }],
+      [[0, 0], { min: -1, max: 1, zero: true }],
+      [[100, 1000], { min: 10, max: 1090, zero: false }],
+      [[-22345, -12345], { min: -24000, max: -11000, zero: false }],
+      [[100, 1100], { min: 0, max: 1200, zero: true }],
+    ])('%j gives %j', (values, axis) => {
+      expect(fitAxis(values)).toEqual(axis);
+    });
+
+    it('ignores the order of the values', () => {
+      expect(fitAxis([22345, 12345, 17000])).toEqual({ min: 11000, max: 24000, zero: false });
     });
   });
 
