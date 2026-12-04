@@ -19,6 +19,10 @@ from ..services import fx_rate_service, settings_service
 from .errors import service_errors
 
 router = APIRouter(tags=["Settings"], dependencies=[Depends(method_scope(write="admin"))])
+# Settings writes that need only `write`. Creating a counterparty is one (owner, 2026-12-04): booking a receivable
+# or payable for a new person must not wait for the owner, and it is reversible (an unused counterparty can be
+# deleted; a used one refuses deletion). Renaming and deleting stay on the admin router above.
+write_router = APIRouter(tags=["Settings"], dependencies=[Depends(method_scope())])
 
 CURRENCY_PATTERN = r"^[A-Za-z0-9]{3,8}$"
 
@@ -186,7 +190,7 @@ def get_counterparties(db: Session = Depends(get_db)):
     return settings_service.list_counterparties(db)
 
 
-@router.post("/counterparties", response_model=CounterpartyOut, status_code=201)
+@write_router.post("/counterparties", response_model=CounterpartyOut, status_code=201)
 def post_counterparty(payload: CounterpartyIn, db: Session = Depends(get_db)):
     with service_errors():
         counterparty_id = settings_service.create_counterparty(db, payload)
