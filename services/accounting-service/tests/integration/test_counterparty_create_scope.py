@@ -93,3 +93,28 @@ def test_the_other_settings_writes_still_need_admin(client, scoped, method, path
 
     assert response.status_code == 403, (method, path, response.text)
     assert response.json()["message"] == "scope"
+
+
+@pytest.mark.parametrize(
+    "scopes,expected",
+    [("write", 201), ("admin", 201), ("read", 403), ("propose", 403), ("ingest", 403), ("enqueue", 403)],
+)
+def test_single_scope_tokens_on_counterparty_create(client, monkeypatch, scopes, expected):
+    monkeypatch.setenv(auth.TOKENS_ENV, "solo:solo-token")
+    monkeypatch.setenv(auth.SCOPES_ENV, f"solo={scopes}")
+
+    response = client.post("/counterparties", headers={"Authorization": "Bearer solo-token"}, json={"name": "範例同事"})
+
+    assert response.status_code == expected, (scopes, response.text)
+    if expected == 403:
+        assert response.json()["message"] == "scope"
+
+
+def test_unconfigured_scopes_still_create_a_counterparty(client, monkeypatch):
+    # Compatibility mode: no scope table, so no scope check (unchanged).
+    monkeypatch.delenv(auth.SCOPES_ENV, raising=False)
+    monkeypatch.delenv(auth.TOKENS_ENV, raising=False)
+
+    response = client.post("/counterparties", json={"name": "範例同事"})
+
+    assert response.status_code == 201, response.text
