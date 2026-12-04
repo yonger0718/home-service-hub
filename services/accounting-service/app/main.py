@@ -19,7 +19,7 @@ app = create_app(
     description="記帳與財務管理微服務。",
     version="2.0.0",
     routers=[
-        accounts.router, entries.router, imports.router, settings.router,
+        accounts.router, entries.router, imports.router, settings.router, settings.write_router,
         transfers.router, splits.router, balance_adjustments.router, schedules.router,
         statements.router, reconciliation.router, calendar.router, reports.router, reward_rules.router,
         reward_accruals.router, einvoices.router, debt_events.router,
