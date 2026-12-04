@@ -3,7 +3,7 @@ from datetime import date
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy.orm import Session
 
-from ..auth import method_scope
+from ..auth import method_scope, require
 from ..database import get_db
 from ..schemas.ledger import (
     AccountGroupOut,
@@ -19,10 +19,12 @@ from ..services import fx_rate_service, settings_service
 from .errors import service_errors
 
 router = APIRouter(tags=["Settings"], dependencies=[Depends(method_scope(write="admin"))])
-# Settings writes that need only `write`. Creating a counterparty is one (owner, 2026-12-04): booking a receivable
-# or payable for a new person must not wait for the owner, and it is reversible (an unused counterparty can be
-# deleted; a used one refuses deletion). Renaming and deleting stay on the admin router above.
-write_router = APIRouter(tags=["Settings"], dependencies=[Depends(method_scope())])
+# Settings writes open to `write` as well as `admin` (non-GET routes only: the dependency does not look at the
+# method). Creating a counterparty is one (owner, 2026-12-04): booking a receivable or payable for a new person must
+# not wait for the owner, and it is reversible (an unused counterparty can be deleted; a used one refuses deletion).
+# `admin` stays accepted so a token that could create before still can. Renaming and deleting stay on the admin
+# router above.
+write_router = APIRouter(tags=["Settings"], dependencies=[Depends(require("write", "admin"))])
 
 CURRENCY_PATTERN = r"^[A-Za-z0-9]{3,8}$"
 

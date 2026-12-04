@@ -7,6 +7,7 @@ import pytest
 from app import auth
 
 ADMIN = {"Authorization": "Bearer adm-token"}
+ADMIN_ONLY = {"Authorization": "Bearer boss-token"}
 WRITE = {"Authorization": "Bearer wr-token"}
 READ = {"Authorization": "Bearer rd-token"}
 SPA = {"Authorization": "Bearer spa-token"}
@@ -14,8 +15,8 @@ SPA = {"Authorization": "Bearer spa-token"}
 
 @pytest.fixture
 def scoped(monkeypatch):
-    monkeypatch.setenv(auth.TOKENS_ENV, "adm:adm-token,wr:wr-token,rd:rd-token,spa:spa-token")
-    monkeypatch.setenv(auth.SCOPES_ENV, "adm=read,write,admin; wr=read,write; rd=read; spa=legacy")
+    monkeypatch.setenv(auth.TOKENS_ENV, "adm:adm-token,boss:boss-token,wr:wr-token,rd:rd-token,spa:spa-token")
+    monkeypatch.setenv(auth.SCOPES_ENV, "adm=read,write,admin; boss=admin; wr=read,write; rd=read; spa=legacy")
 
 
 def test_write_scope_creates_a_counterparty_and_books_a_receivable_on_it(client, seed, db_session, scoped):
@@ -57,8 +58,9 @@ def test_read_scope_cannot_create_a_counterparty(client, scoped):
     assert response.status_code == 403 and response.json()["message"] == "scope"
 
 
-@pytest.mark.parametrize("headers", [ADMIN, SPA])
+@pytest.mark.parametrize("headers", [ADMIN, ADMIN_ONLY, SPA])
 def test_admin_and_legacy_still_create_a_counterparty(client, scoped, headers):
+    # ADMIN_ONLY holds `admin` without `write`: it could create before this change and still can.
     response = client.post("/counterparties", headers=headers, json={"name": "範例同事"})
 
     assert response.status_code == 201, response.text
