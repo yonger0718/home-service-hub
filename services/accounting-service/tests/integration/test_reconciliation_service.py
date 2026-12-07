@@ -2565,6 +2565,6 @@ def test_reconcile_writes_the_group_hint_and_keeps_it_across_reconciles(seed, db
     (case,) = [c for c in _cases(db_session, stmt.id, "open") if c.line_id == line.id]
     assert case.context == {"hint": "group_candidates"}
     assert case.candidates == [{"entry_ids": sorted([a.id, b.id]), "reason": "group_sum", "residual": "0.0000"}]
-    assert registry.allowed(case) == ["match", "create_entry", "dismiss"]  # no backfill_entry, no split_entry; group_entries arrives in Task 4
+    assert registry.allowed(case) == ["group_entries", "match", "create_entry", "dismiss"]  # no backfill_entry, no split_entry
     _reconcile(db_session, stmt.id)
     assert [c.id for c in _cases(db_session, stmt.id, "open") if c.line_id == line.id] == [case.id]  # same row: the key is stable

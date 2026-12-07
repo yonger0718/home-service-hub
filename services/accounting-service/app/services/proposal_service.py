@@ -17,6 +17,7 @@ from app.services import stand_ins
 from app.services.errors import CodedConflictError, CodedValidationError, NotFoundError, ValidationError
 from app.services.reconciliation_actions import ACTIONS, OPEN_STATUSES, allowed, audit, engine
 from app.services.reconciliation_actions.base import POLICY, ActionParams
+from app.services.reconciliation_actions.structural_actions import listed_set
 
 # Free choices validated by the action itself (a category or project is not part of the case's evidence).
 UNSCOPED_IDS = frozenset({"category_id", "project_id"})
@@ -79,6 +80,8 @@ def _validate(db: Session, case: ReconciliationCase, action: str, params: dict) 
         if name.endswith("_id") and name not in UNSCOPED_IDS and value is not None \
                 and value not in _scoped_ids(db, case, name):
             raise CodedValidationError("params", "id_out_of_scope", f"{name} {value}")
+    if action == "group_entries" and not listed_set(case, parsed.entry_ids):  # a list: not caught by the `_id` loop
+        raise CodedValidationError("params", "id_out_of_scope", "entry_ids")
     return parsed
 
 

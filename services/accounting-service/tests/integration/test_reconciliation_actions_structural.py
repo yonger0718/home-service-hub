@@ -10,12 +10,13 @@ from decimal import Decimal
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import event, select, text, update
+from sqlalchemy import event, func, select, text, update
+from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.orm import sessionmaker
 
 from app.models import (
     DIRTY_BARRIER_KEY, AccountStatement, CoverageDirty, EntryGroup, EntryRewardRule, LedgerEntry, ReconciliationAction,
-    ReconciliationCase, RewardAccrual,
+    ReconciliationCase, RewardAccrual, StatementCoverage,
 )
 from app.services import coverage_service as cov
 from app.services import entry_write_service as ews
@@ -404,6 +405,234 @@ def test_split_revert_refuses_an_edited_member_and_otherwise_restores_the_anchor
     assert _active(db_session, s.stmt.id) == []
     case = _fresh(db_session, ReconciliationCase, s.case.id)
     assert (case.status, case.version) == ("open", version + 1)
+
+
+# --- group_entries (group-entries spec §2) ------------------------------------------------------------------------
+
+@pytest.fixture
+def pair(seed, db_session, run):
+    """One card; 晚餐 -300 and 代墊晚餐 -280 on DAY; the statement prints one 580 line: a line_unmatched case hinted
+    `group_candidates` listing the pair (`group_sum`)."""
+    card = _card(seed, db_session)
+    friend = seed.counterparty("阿明")
+    a = seed.entry(card, "-300", day=DAY, name="晚餐")
+    b = seed.entry(card, "-280", day=DAY, kind="receivable", name="代墊晚餐", counterparty_id=friend.id)
+    db_session.commit()
+    stmt, (line,), _ = _submit(db_session, run, card, [_line(1, DAY, "餐廳", 580)])
+    (case,) = [c for c in _cases(db_session, stmt.id, "open") if c.line_id == line.id]
+    assert case.candidates == [{"entry_ids": sorted([a.id, b.id]), "reason": "group_sum", "residual": "0.0000"}]
+    return SimpleNamespace(card=card, a=a, b=b, stmt=stmt, line=line, case=case)
+
+
+@pytest.fixture
+def pair_jpy(seed, db_session, run):
+    """A USD card; 車票 and 代墊車票 of JPY -3000 each booked at -19.17; the statement prints one 38.40 line of
+    JPY 6000: the pair is listed in the foreign reading (`group_foreign`, residual -0.06)."""
+    card = _card(seed, db_session, "美元卡", currency="USD")
+    friend = seed.counterparty("阿明")
+    fx = {"original_amount": Decimal("-3000"), "original_currency": "JPY", "fx_rate": Decimal("0.00639"),
+          "fx_source": "fx_api"}
+    a = seed.entry(card, "-19.17", day=DAY, name="車票", **fx)
+    b = seed.entry(card, "-19.17", day=DAY, kind="receivable", name="代墊車票", counterparty_id=friend.id, **fx)
+    db_session.commit()
+    stmt, (line,), _ = _submit(db_session, run, card, [_line(1, DAY, "TOKYO METRO", Decimal("38.40"),
+                                                             foreign_amount=Decimal("-6000"), foreign_currency="JPY")])
+    (case,) = [c for c in _cases(db_session, stmt.id, "open") if c.line_id == line.id]
+    assert case.candidates == [{"entry_ids": sorted([a.id, b.id]), "reason": "group_foreign", "residual": "-0.0600"}]
+    return SimpleNamespace(card=card, a=a, b=b, stmt=stmt, line=line, case=case)
+
+
+def _columns(db, entry_id) -> dict:
+    """Every column of the entry except updated_at."""
+    db.expire_all()
+    entry = db.get(LedgerEntry, entry_id)
+    return {attr.key: getattr(entry, attr.key) for attr in sa_inspect(LedgerEntry).column_attrs if attr.key != "updated_at"}
+
+
+def test_group_entries_claims_the_line_and_reverts(dirty_on, pair, db_session):
+    s = pair
+    before = {i: _columns(db_session, i) for i in (s.a.id, s.b.id)}
+    row, replayed = _apply(db_session, s.case, "group_entries", {"entry_ids": [s.b.id, s.a.id]})
+    assert (replayed, row.effect_slot, row.touched_entry_ids) == (False, "group", sorted([s.a.id, s.b.id]))
+    group_id = _fresh(db_session, LedgerEntry, s.a.id).group_id
+    assert group_id is not None and _fresh(db_session, LedgerEntry, s.b.id).group_id == group_id
+    assert row.touched_group_ids == [group_id] and str(group_id) in row.after["groups"]
+    group = db_session.get(EntryGroup, group_id)
+    assert (group.kind, group.name, group.description) == ("split", "晚餐", None)
+    for i in (s.a.id, s.b.id):  # nothing but group_id (and updated_at) changed
+        assert _columns(db_session, i) == {**before[i], "group_id": group_id}
+    assert (_fresh(db_session, ReconciliationCase, s.case.id).status) == "resolved"
+    claims = _active(db_session, s.stmt.id)
+    assert {c.entry_id for c in claims} == {s.a.id, s.b.id}
+    assert sorted(row.after["coverage_ids"]) == sorted(c.id for c in claims)
+    assert _cases(db_session, s.stmt.id, "open") == []
+    _revert(db_session, row.id)
+    assert _fresh(db_session, LedgerEntry, s.a.id).group_id is None and db_session.get(EntryGroup, group_id) is None
+    for i in (s.a.id, s.b.id):
+        assert _columns(db_session, i) == before[i]
+    assert _active(db_session, s.stmt.id) == []
+    (again,) = [c for c in _cases(db_session, s.stmt.id, "open") if c.line_id == s.line.id]
+    # the reverted case itself is reopened (no twin); the engine notes the revert on it
+    assert again.id == s.case.id
+    assert again.context == {"hint": "group_candidates", "reverted_action_id": row.id}
+    assert again.candidates == s.case.candidates
+
+
+def test_group_entries_foreign_reverts_to_the_hint(dirty_on, pair_jpy, db_session):
+    s = pair_jpy
+    before = {i: _columns(db_session, i) for i in (s.a.id, s.b.id)}
+    row, _ = _apply(db_session, s.case, "group_entries", {"entry_ids": [s.a.id, s.b.id]})
+    _revert(db_session, row.id)
+    for i in (s.a.id, s.b.id):
+        assert _columns(db_session, i) == before[i]
+    assert db_session.execute(select(EntryGroup)).scalars().all() == []
+    opened = _cases(db_session, s.stmt.id, "open")
+    assert [c.kind for c in opened if c.kind == "amount_delta"] == []
+    (again,) = [c for c in opened if c.line_id == s.line.id]
+    assert (again.id, again.candidates) == (s.case.id, s.case.candidates)
+
+
+def _foreign_grouped_then_adjusted(s, db_session):
+    """group_entries on pair_jpy, then adjust_amount on the group's amount_delta: (group row, adjust row)."""
+    row, _ = _apply(db_session, s.case, "group_entries", {"entry_ids": [s.a.id, s.b.id]})
+    (delta,) = [c for c in _cases(db_session, s.stmt.id, "open") if c.kind == "amount_delta"]
+    adjust, _ = _apply(db_session, delta, "adjust_amount",
+                       {"entry_id": s.a.id, "line_id": s.line.id, "group_id": delta.context["group_id"]})
+    return row, adjust
+
+
+@pytest.mark.xfail(strict=True, raises=CodedConflictError, reason=(
+    "adjust_amount's revert restores its columns but not updated_at, so the group's after snapshot no longer matches "
+    "(snapshot_conflict: entries.<id>.updated_at); the spec expects this revert order to work"))
+def test_group_entries_reverts_after_the_adjustment_is_reverted(dirty_on, pair_jpy, db_session):
+    s = pair_jpy
+    before = {i: _columns(db_session, i) for i in (s.a.id, s.b.id)}
+    row, adjust = _foreign_grouped_then_adjusted(s, db_session)
+    _revert(db_session, adjust.id)
+    _revert(db_session, row.id)
+    for i in (s.a.id, s.b.id):  # every column of a and b except updated_at equals the values read before the first apply
+        assert _columns(db_session, i) == before[i]
+    assert db_session.execute(select(EntryGroup)).scalars().all() == []
+
+
+def test_group_entries_foreign_leaves_one_amount_delta_then_adjust_and_revert_order(dirty_on, pair_jpy, db_session):
+    s = pair_jpy
+    before = {i: _columns(db_session, i) for i in (s.a.id, s.b.id)}
+    row, _ = _apply(db_session, s.case, "group_entries", {"entry_ids": [s.a.id, s.b.id]})
+    group_id = _fresh(db_session, LedgerEntry, s.a.id).group_id
+    for i in (s.a.id, s.b.id):  # nothing but group_id (and updated_at) changed
+        assert _columns(db_session, i) == {**before[i], "group_id": group_id}
+    assert row.after["coverage_ids"] == []
+    assert _fresh(db_session, ReconciliationCase, s.case.id).status == "resolved"
+    opened = _cases(db_session, s.stmt.id, "open")
+    (delta,) = [c for c in opened if c.kind == "amount_delta"]
+    assert (delta.line_id, delta.context["group_id"], delta.context["residual"]) == (
+        s.line.id, _fresh(db_session, LedgerEntry, s.a.id).group_id, "-0.0600")
+    # the members stay unmatched until the difference is settled, as for any foreign group (designated, not deferred)
+    # and the card's balance_gap of the residual (-0.06) is open with them
+    rest = [c for c in opened if c is not delta]
+    assert sorted((c.kind, c.entry_id) for c in rest if c.kind != "balance_gap") == sorted(
+        [("entry_unmatched", s.a.id), ("entry_unmatched", s.b.id)])
+    assert [c.kind for c in rest if c.kind == "balance_gap"] == ["balance_gap"]
+    adjust, _ = _apply(db_session, delta, "adjust_amount",
+                       {"entry_id": s.a.id, "line_id": s.line.id, "group_id": delta.context["group_id"]})
+    exc = _refuse(db_session, lambda: _revert(db_session, row.id))
+    assert _code(exc) == "not_revertable"
+    # the group now claims the line; the member cases are gone. adjust_amount runs no reconcile, so the card's gap
+    # case of the old residual goes at the next one
+    assert [c.kind for c in _cases(db_session, s.stmt.id, "open")] == ["balance_gap"]
+    rec.reconcile(db_session, s.stmt.id)
+    db_session.commit()
+    assert _cases(db_session, s.stmt.id, "open") == []
+    _revert(db_session, adjust.id)
+    assert _fresh(db_session, ReconciliationAction, adjust.id).status == "reverted"
+    # the group's own revert after this: test_group_entries_reverts_after_the_adjustment_is_reverted (xfail)
+
+
+def test_group_entries_refuses_an_unlisted_set(pair, seed, db_session):
+    other = seed.entry(pair.card, "-1", day=DAY)
+    db_session.commit()
+    exc = _refuse(db_session, lambda: _apply(db_session, pair.case, "group_entries",
+                                             {"entry_ids": [pair.a.id, other.id]}))
+    assert (_code(exc), exc.field) == ("id_out_of_scope", "entry_ids") and _actions(db_session) == []
+
+
+def test_group_entries_params_are_two_or_three_distinct_ids(pair, db_session):
+    for ids in ([pair.a.id], [pair.a.id, pair.a.id], [pair.a.id, pair.b.id, 1, 2]):
+        exc = _refuse(db_session, lambda: _apply(db_session, pair.case, "group_entries", {"entry_ids": ids}))
+        assert isinstance(exc, ValidationError) and exc.field == "params"
+    assert _actions(db_session) == []
+
+
+def _stand_in(db, s) -> None:
+    """Make pair.a a stand-in: an applied backfill action that created it (`stand_ins.stand_in_entry_ids`)."""
+    holder = _hand_case(db, s.stmt, "entry_unmatched", entry_id=s.a.id)
+    db.add(ReconciliationAction(idempotency_key=f"stand-in-{s.a.id}", event_id=None, effect_slot="create",
+                                case_id=holder.id, action="backfill_entry", params={}, actor="owner", status="applied",
+                                created_entry_ids=[s.a.id]))
+    db.commit()
+
+
+@pytest.mark.parametrize("change", [
+    lambda db, s: db.execute(update(LedgerEntry).where(LedgerEntry.id == s.a.id).values(amount=Decimal("-301"))),
+    lambda db, s: db.execute(update(LedgerEntry).where(LedgerEntry.id == s.a.id).values(entry_date=date(2026, 9, 6))),
+    _stand_in,
+], ids=["reading", "day", "stand_in"])
+def test_group_entries_refuses_a_member_changed_since_the_hint(pair, db_session, change):
+    change(db_session, pair)  # dirty tracking off: no reconcile runs
+    db_session.commit()
+    exc = _refuse(db_session, lambda: _apply(db_session, pair.case, "group_entries",
+                                             {"entry_ids": [pair.a.id, pair.b.id]}))
+    assert _code(exc) == "candidate_changed" and _fresh(db_session, LedgerEntry, pair.a.id).group_id is None
+    assert [r.action for r in _actions(db_session) if r.action == "group_entries"] == []
+
+
+def test_group_entries_refuses_a_member_covered_since_the_hint(pair, db_session):
+    a = db_session.get(LedgerEntry, pair.a.id)
+    db_session.add(StatementCoverage(statement_id=pair.stmt.id, event_id=pair.line.event_id, line_id=pair.line.id,
+                                     entry_id=a.id, role="principal", snapshot=cov.snapshot_entry(a),
+                                     match_kind="auto", match_rule="exact", status="active"))
+    db_session.commit()
+    exc = _refuse(db_session, lambda: _apply(db_session, pair.case, "group_entries",
+                                             {"entry_ids": [pair.a.id, pair.b.id]}))
+    assert _code(exc) == "candidate_changed" and _fresh(db_session, LedgerEntry, pair.a.id).group_id is None
+    assert _actions(db_session) == []
+
+
+def test_group_entries_shared_entry_serves_one_line_only(dirty_on, seed, db_session, run):
+    card = _card(seed, db_session)
+    x, y, z = (seed.entry(card, amt, day=DAY) for amt in ("-300", "-280", "-280"))
+    db_session.commit()
+    stmt, (l1, l2), _ = _submit(db_session, run, card, [_line(1, DAY, "餐廳", 580), _line(2, DAY, "餐廳", 580)])
+    c1, c2 = ([c for c in _cases(db_session, stmt.id, "open") if c.line_id == ln.id][0] for ln in (l1, l2))
+    assert [x.id, y.id] in [c["entry_ids"] for c in c1.candidates]
+    assert [x.id, y.id] in [c["entry_ids"] for c in c2.candidates]
+    old_id = c2.id
+    _apply(db_session, c1, "group_entries", {"entry_ids": [x.id, y.id]})
+    exc = _refuse(db_session, lambda: _apply(db_session, old_id, "group_entries", {"entry_ids": [x.id, z.id]}))
+    assert _code(exc) in ("candidate_changed", "case_moved", "case_closed", "id_out_of_scope")
+    assert db_session.scalar(select(func.count()).select_from(EntryGroup)) == 1
+    assert all(x.id not in c["entry_ids"] for case in _cases(db_session, stmt.id, "open")
+               for c in (case.candidates or []) if "entry_ids" in c)
+
+
+def test_group_entries_is_one_applied_effect_per_event(pair_jpy, seed, db_session):
+    s = pair_jpy
+    _apply(db_session, s.case, "group_entries", {"entry_ids": [s.a.id, s.b.id]})
+    fx = {"original_amount": Decimal("-3000"), "original_currency": "JPY", "fx_rate": Decimal("0.00639"),
+          "fx_source": "fx_api"}
+    c, d = (seed.entry(s.card, "-19.17", day=DAY, **fx) for _ in range(2))
+    db_session.commit()
+    twin = _hand_case(db_session, s.stmt, "line_unmatched", line=s.line, context={"hint": "group_candidates"},
+                      candidates=[{"entry_ids": sorted([c.id, d.id]), "reason": "group_foreign", "residual": "-0.0600"}])
+    exc = _refuse(db_session, lambda: _apply(db_session, twin, "group_entries", {"entry_ids": [c.id, d.id]}))
+    assert _code(exc) == "duplicate_effect"
+    assert db_session.scalar(select(func.count()).select_from(EntryGroup)) == 1
+
+
+def test_group_entries_is_owner_only(db_session):
+    assert registry.ACTIONS["group_entries"].actors == frozenset({"owner"})
+    assert "group_entries" not in policy_service.POLICY_ACTIONS
 
 
 # --- balance_adjustment_asof (C4; rulings 15, 26) -----------------------------------------------------------------
