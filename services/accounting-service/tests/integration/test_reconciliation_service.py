@@ -2550,3 +2550,21 @@ def test_needs_peer_cases_carry_owner_deleted_while_a_pairing_occupies_either_ev
     row.inverse = {"peer_event_id": p.bline.event_id, "deleted_by_event": 1}
     db_session.commit()
     assert stamps() == [True, True]
+
+
+GDAY = date(2026, 9, 5)
+
+
+def test_reconcile_writes_the_group_hint_and_keeps_it_across_reconciles(seed, db_session, run):
+    card = _card(seed, db_session)
+    friend = seed.counterparty("阿明")
+    a = seed.entry(card, "-300", day=GDAY, name="晚餐")
+    b = seed.entry(card, "-280", day=GDAY, kind="receivable", name="代墊晚餐", counterparty_id=friend.id)
+    db_session.commit()
+    stmt, (line,), _ = _submit(db_session, run, card, [_line(1, GDAY, "餐廳", 580)])
+    (case,) = [c for c in _cases(db_session, stmt.id, "open") if c.line_id == line.id]
+    assert case.context == {"hint": "group_candidates"}
+    assert case.candidates == [{"entry_ids": sorted([a.id, b.id]), "reason": "group_sum", "residual": "0.0000"}]
+    assert registry.allowed(case) == ["match", "create_entry", "dismiss"]  # no backfill_entry, no split_entry; group_entries arrives in Task 4
+    _reconcile(db_session, stmt.id)
+    assert [c.id for c in _cases(db_session, stmt.id, "open") if c.line_id == line.id] == [case.id]  # same row: the key is stable

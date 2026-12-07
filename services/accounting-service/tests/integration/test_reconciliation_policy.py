@@ -2907,3 +2907,20 @@ def test_pending_pair_transfer_proposal_is_superseded_when_the_owner_transfer_ma
     (audited,) = _audit(db_session, "proposal_superseded")
     assert audited.detail == {"proposal_id": prop.id, "by": "peer_out_of_scope"}
     assert _reload(db_session, ReconciliationCase, case_id).status not in ("open", "proposed")
+
+
+GDAY = date(2026, 9, 5)
+
+
+def test_policy_never_backfills_a_line_with_group_candidates(seed, db_session, run, dirty_on):
+    card = _card(seed, db_session)
+    seed.entry(card, "-300", day=GDAY, name="晚餐")
+    seed.entry(card, "-280", day=GDAY, name="加點")
+    db_session.commit()
+    stmt, (line,), _ = _submit(db_session, run, card, [_line(1, GDAY, "餐廳", 580)])
+    (case,) = [c for c in _cases(db_session, stmt.id, "open") if c.line_id == line.id]
+    assert case.context == {"hint": "group_candidates"}
+    _set_policy(db_session, {**BACKFILL_ON, "backfill_grace_days": 0})
+    result = policy_service.run_policy(db_session, stmt.id)
+    assert (result.applied, result.proposed) == ([], [])
+    assert _booked(db_session) == []

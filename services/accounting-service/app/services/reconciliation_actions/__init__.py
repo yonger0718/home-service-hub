@@ -14,6 +14,7 @@ from app.services import reconciliation_service as rec
 from app.services import reward_engine
 from app.services.coverage_service import participating_accounts
 from app.services.reconciliation_hints import PEER_HINT, STAND_IN_DELETED_HINT  # noqa: F401  (re-exported)
+from app.services.statements.matching import GROUP_HINT  # noqa: F401  (re-exported)
 
 from .base import Action
 
@@ -68,6 +69,8 @@ def _system_line(case: ReconciliationCase) -> bool:  # a bank-only hint, or any 
 
 
 def _names_an_entry(case: ReconciliationCase) -> bool:  # ruling 19: split on line_unmatched needs a named entry
+    if _context(case).get("hint") == GROUP_HINT:  # its candidates are entry sets (`entry_ids`): no single entry
+        return False
     return bool(case.candidates) or _context(case).get("entry_id") is not None
 
 
