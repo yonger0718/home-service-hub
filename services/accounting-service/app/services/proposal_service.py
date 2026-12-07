@@ -17,6 +17,7 @@ from app.services import stand_ins
 from app.services.errors import CodedConflictError, CodedValidationError, NotFoundError, ValidationError
 from app.services.reconciliation_actions import ACTIONS, OPEN_STATUSES, allowed, audit, engine
 from app.services.reconciliation_actions.base import POLICY, ActionParams
+from app.services.reconciliation_actions.structural_actions import listed_set
 
 # Free choices validated by the action itself (a category or project is not part of the case's evidence).
 UNSCOPED_IDS = frozenset({"category_id", "project_id"})
@@ -74,12 +75,27 @@ def _validate(db: Session, case: ReconciliationCase, action: str, params: dict) 
     parsed = engine._parse(ACTIONS[action], params)
     if getattr(parsed, "allow_sibling", False):
         raise CodedValidationError("params", "sibling_not_proposable", "allow_sibling is for the owner")
+    members = _group_members(case, action, parsed)
     for name in type(parsed).model_fields:
         value = getattr(parsed, name)
         if name.endswith("_id") and name not in UNSCOPED_IDS and value is not None \
-                and value not in _scoped_ids(db, case, name):
+                and value not in _scoped_ids(db, case, name) and not (name == "entry_id" and value in members):
             raise CodedValidationError("params", "id_out_of_scope", f"{name} {value}")
+    if action == "group_entries" and not listed_set(case, parsed.entry_ids):  # a list: not caught by the `_id` loop
+        raise CodedValidationError("params", "id_out_of_scope", "entry_ids")
     return parsed
+
+
+def _group_members(case: ReconciliationCase, action: str, parsed: ActionParams) -> set[int]:
+    """`adjust_amount` with the `group_id` of a foreign-group `amount_delta` case may name any member the case counts
+    (`context.entry_ids`, a list the `_id` keys never reach): the member that absorbs the difference. Empty otherwise,
+    so an entry id outside the case stays `id_out_of_scope`."""
+    context = case.context or {}
+    ids = context.get("entry_ids")
+    if action != "adjust_amount" or case.kind != "amount_delta" or not isinstance(ids, list) \
+            or getattr(parsed, "group_id", None) is None or parsed.group_id != context.get("group_id"):
+        return set()
+    return {i for i in ids if isinstance(i, int) and not isinstance(i, bool)}
 
 
 def _scoped_ids(db: Session, case: ReconciliationCase, name: str) -> set[int]:

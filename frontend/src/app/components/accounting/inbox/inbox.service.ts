@@ -43,7 +43,7 @@ export class InboxService {
     return this.bump(this.http.post<InboxApplyOut>(`${this.apiUrl}/inbox/apply`, body));
   }
 
-  caseAction(caseId: number, action: CaseAction, params: Record<string, number>): Observable<ReconciliationAction> {
+  caseAction(caseId: number, action: CaseAction, params: Record<string, number | number[]>): Observable<ReconciliationAction> {
     return this.bump(this.http.post<ReconciliationAction>(`${this.apiUrl}/cases/${caseId}/actions`, { action, params }));
   }
 

@@ -6,7 +6,7 @@ from decimal import Decimal
 import pytest
 
 from app import auth
-from app.models import ReconciliationCase
+from app.models import LedgerEntry, ReconciliationCase
 from tests.integration.statement_fixtures import (  # noqa: F401
     _card, _cases, _line, _submit, run,
 )
@@ -20,6 +20,7 @@ SCOPES = "spa=legacy; hermes=read,propose,enqueue"
 S = {"Authorization": "Bearer spa-token"}
 H = {"Authorization": "Bearer hermes-token"}
 DAY = date(2026, 9, 3)
+GDAY = date(2026, 9, 5)
 
 
 @pytest.fixture(autouse=True)
@@ -829,3 +830,152 @@ def test_other_actions_and_the_action_list_carry_peer_case_id(pair, client, db_s
     dismissed = client.post(f"/reconciliation/cases/{case.id}/dismiss", headers=S, json={"note": "x"})
     assert dismissed.status_code == 201, dismissed.text
     assert dismissed.json()["peer_case_id"] is None
+
+
+# --- group candidates (group-entries spec §3) ---------------------------------------------------------------------
+
+def _group_pair(seed, db, run, *, line_day=GDAY, extra_lines=()):
+    """晚餐 -300 and 代墊晚餐 -280 on GDAY; the card prints one 580 line (hinted `group_candidates`) after `extra_lines`."""
+    card = _card(seed, db)
+    friend = seed.counterparty("阿明")
+    a = seed.entry(card, "-300", day=GDAY, name="晚餐")
+    b = seed.entry(card, "-280", day=GDAY, kind="receivable", name="代墊晚餐", counterparty_id=friend.id)
+    db.commit()
+    lines = [*extra_lines, _line(len(extra_lines) + 1, line_day, "餐廳", 580)]
+    stmt, made, _ = _submit(db, run, card, lines)
+    return card, a, b, stmt, made[-1]
+
+
+def test_inbox_item_carries_the_group_sets(client, seed, db_session, run):
+    _, a, b, stmt, line = _group_pair(seed, db_session, run)
+    (item,) = _items(_inbox(client), "bank_only")
+    assert item["candidates"] == []
+    assert item["group"] == {"truncated": False, "candidates": [{
+        "entry_ids": [a.id, b.id], "reason": "group_sum", "residual": "0.0000",
+        "members": [
+            {"id": a.id, "date": GDAY.isoformat(), "title": "晚餐", "amount": "-300.0000",
+             "original_amount": None, "original_currency": None},
+            {"id": b.id, "date": GDAY.isoformat(), "title": "代墊晚餐", "amount": "-280.0000",
+             "original_amount": None, "original_currency": None}]}]}
+    assert item["group_key"] is None and item["rule_hint"] is None
+
+
+def test_inbox_group_member_carries_its_original_amount(client, seed, db_session, run):
+    card = _card(seed, db_session, "美元卡", currency="USD")
+    fx = {"original_amount": Decimal("-3000"), "original_currency": "JPY", "fx_rate": Decimal("0.00639"),
+          "fx_source": "fx_api"}
+    a = seed.entry(card, "-19.17", day=GDAY, name="車票", **fx)
+    b = seed.entry(card, "-19.17", day=GDAY, name="代墊車票", **fx)
+    db_session.commit()
+    _submit(db_session, run, card, [_line(1, GDAY, "YAMANEKO RAIL", Decimal("38.40"),
+                                          foreign_amount=Decimal("-6000"), foreign_currency="JPY")])
+    (item,) = _items(_inbox(client), "bank_only")
+    (cand,) = item["group"]["candidates"]
+    assert cand["reason"] == "group_foreign" and cand["entry_ids"] == [a.id, b.id]
+    assert [(m["id"], m["amount"], m["original_amount"], m["original_currency"]) for m in cand["members"]] == [
+        (a.id, "-19.1700", "-3000.0000", "JPY"), (b.id, "-19.1700", "-3000.0000", "JPY")]
+
+
+def test_inbox_item_without_the_hint_has_no_group(client, seed, db_session, run):
+    card = _card(seed, db_session)
+    _submit(db_session, run, card, [_line(1, GDAY, "餐廳", 580)])
+    (item,) = _items(_inbox(client), "bank_only")
+    assert item["group"] is None and item["group_key"] is not None
+
+
+def test_inbox_group_drops_a_set_whose_member_is_gone(client, seed, db_session, run):
+    _, a, b, stmt, line = _group_pair(seed, db_session, run)
+    case = next(c for c in _cases(db_session, stmt.id, "open") if c.line_id == line.id)
+    case.candidates = [*case.candidates, {"entry_ids": [a.id, 999999999], "reason": "group_sum", "residual": "0.0000"}]
+    db_session.commit()
+    (item,) = _items(_inbox(client), "bank_only")
+    assert [c["entry_ids"] for c in item["group"]["candidates"]] == [[a.id, b.id]]
+
+
+def test_inbox_batch_record_never_takes_a_group_item(client, seed, db_session, run):
+    """Three lines of one merchant and amount: two far from the entries (plain bank_only, one merged card), the third on
+    their day (hinted: stands alone)."""
+    food = seed.category("飲食")
+    far = [_line(1, date(2026, 9, 20), "餐廳", 580), _line(2, date(2026, 9, 25), "餐廳", 580)]
+    card, a, b, stmt, line = _group_pair(seed, db_session, run, extra_lines=far)
+    items = _items(_inbox(client), "bank_only")
+    by_line = {i["line"]["id"]: i for i in items}
+    plain = [i for i in items if i["line"]["id"] != line.id]
+    hinted = by_line[line.id]
+    assert len(plain) == 2 and plain[0]["group_key"] is not None and plain[0]["group_key"] == plain[1]["group_key"]
+    assert hinted["group_key"] is None and hinted["group"] is not None
+    cases = {c.line_id: c for c in _cases(db_session, stmt.id, "open")}
+    res = _apply(client, [cases[i["line"]["id"]] for i in plain], "record", {"category_id": food.id}, answer="記為支出")
+    assert res.status_code == 200, res.text
+    assert [r["status"] for r in res.json()["results"]] == ["applied", "applied"]
+    db_session.expire_all()
+    still = db_session.get(ReconciliationCase, cases[line.id].id)
+    assert still.status == "open" and (still.context or {}).get("hint") == "group_candidates"
+    from app.models import LedgerEntry
+    from sqlalchemy import select
+    booked = db_session.execute(select(LedgerEntry).where(LedgerEntry.account_id == card.id,
+                                                          LedgerEntry.source == "statement")).scalars().all()
+    assert len(booked) == 2 and {e.posted_date for e in booked} == {date(2026, 9, 20), date(2026, 9, 25)}
+
+
+def test_group_entries_in_either_order_is_one_request(client, seed, db_session, run):
+    _, a, b, stmt, line = _group_pair(seed, db_session, run)
+    case = next(c for c in _cases(db_session, stmt.id, "open") if c.line_id == line.id)
+    first = _post(client, case, "group_entries", {"entry_ids": [b.id, a.id]})
+    assert first.status_code == 201, first.text
+    assert first.json()["params"] == {"entry_ids": sorted([a.id, b.id])}
+    again = _post(client, case, "group_entries", {"entry_ids": [a.id, b.id]})
+    assert again.status_code == 200, again.text
+    assert (again.json()["id"], again.json()["replayed"]) == (first.json()["id"], True)
+
+
+def test_inbox_group_carries_truncated(client, seed, db_session, run):
+    card = _card(seed, db_session)
+    for _ in range(4):  # C(4, 2) = 6 pairs of 580: five listed, the context says more exist
+        seed.entry(card, "-290", day=GDAY)
+    db_session.commit()
+    _submit(db_session, run, card, [_line(1, GDAY, "餐廳", 580)])
+    (item,) = _items(_inbox(client), "bank_only")
+    assert item["group"]["truncated"] is True and len(item["group"]["candidates"]) == 5
+
+
+def test_inbox_proposed_group_item_keeps_its_sets(client, seed, db_session, run):
+    _, a, b, stmt, line = _group_pair(seed, db_session, run)
+    case = next(c for c in _cases(db_session, stmt.id, "open") if c.line_id == line.id)
+    res = client.post(f"/reconciliation/cases/{case.id}/proposals", headers=H, json={
+        "action": "group_entries", "params": {"entry_ids": [a.id, b.id]}, "rationale": "the pair adds up",
+        "confidence": "0.8"})
+    assert res.status_code == 201, res.text
+    (item,) = _items(_inbox(client), "proposed")
+    assert item["proposal"]["action"] == "group_entries"
+    assert [c["entry_ids"] for c in item["group"]["candidates"]] == [[a.id, b.id]]
+    assert item["group_key"] is None and item["rule_hint"] is None
+
+
+# --- the foreign group's difference after group_entries (the owner picks the member that absorbs it) ---------------
+
+JPY_3000 = {"original_amount": Decimal("-3000"), "original_currency": "JPY", "fx_rate": Decimal("0.00639"),
+            "fx_source": "fx_api"}
+
+
+def test_inbox_foreign_group_case_lists_its_members_to_adjust(client, seed, db_session, run):
+    card = _card(seed, db_session, "美元卡", currency="USD")
+    friend = seed.counterparty("示範友人")
+    a = seed.entry(card, "-19.17", day=GDAY, name="車票", **JPY_3000)
+    b = seed.entry(card, "-19.17", day=GDAY, kind="receivable", name="代墊車票", counterparty_id=friend.id, **JPY_3000)
+    db_session.commit()
+    stmt, (line,), _ = _submit(db_session, run, card, [_line(1, GDAY, "YAMANEKO RAIL", Decimal("38.40"),
+                                                             foreign_amount=Decimal("-6000"), foreign_currency="JPY")])
+    case = next(c for c in _cases(db_session, stmt.id, "open") if c.line_id == line.id)
+    assert _post(client, case, "group_entries", {"entry_ids": [a.id, b.id]}).status_code == 201
+    group_id = _fresh(db_session, LedgerEntry, a.id).group_id
+    (item,) = _items(_inbox(client), "amount_differs")
+    assert item["line"]["id"] == line.id and item["entry"] is None
+    assert item["actions"] == ["adjust_amount", "match_candidate", "dismiss"]  # never the one-tap accept_bank_amount
+
+    def member(entry, title):
+        return {"entry_id": entry.id, "date": GDAY.isoformat(), "title": title, "amount": "-19.1700",
+                "reason": "foreign", "residual": "-0.0600", "date_distance": None, "group_id": group_id,
+                "original_amount": "-3000.0000", "original_currency": "JPY"}
+    assert item["candidates"] == [member(a, "車票"), member(b, "代墊車票")]
+    assert item["group"] is None and item["group_key"] is None and item["rule_hint"] is None

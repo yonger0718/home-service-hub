@@ -1,6 +1,7 @@
 """Structural reconciliation actions (R1c; spec §4.9 action table, C4; rulings 7, 12, 14, 15, 19, 26):
 `move_account` re-homes an unmatched entry on the account whose statement printed it (slot `move`),
 `split_entry` converts a near entry into a split and claims the line on the member that equals it (slot `split`),
+`group_entries` puts a set of separate entries the case lists into a new split and reconciles (slot `group`),
 `balance_adjustment_asof` books a bank or single-account card statement's balance gap as of the period end (slot
 `balance`).
 
@@ -16,7 +17,7 @@ from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from uuid import UUID
 
-from pydantic import Field
+from pydantic import Field, field_validator
 from sqlalchemy import Date, DateTime, Numeric, Time, Uuid, exists, inspect, select
 from sqlalchemy.orm import Session
 
@@ -25,12 +26,13 @@ from app.models import (
     StatementCoverage,
 )
 from app.schemas.writes import MAX_SPLIT_MEMBERS, Int32, Money, ShortText, SplitIn, SplitMemberIn
-from app.services import coverage_service, ledger_service, settings_service, split_service
+from app.services import coverage_service, entry_grouping, ledger_service, settings_service, split_service
 from app.services import entry_write_service as ews
 from app.services import reward_engine
 from app.services import reconciliation_service as rec
 from app.services.errors import CodedConflictError, CodedValidationError, ValidationError
 from app.services.split_protection import protected_reason
+from app.services.statements import matching
 
 from . import audit, register
 from .base import (
@@ -40,7 +42,7 @@ from .coverage_actions import _line_claimed as line_claimed
 from .base import OWNER, POLICY
 from .ledger_actions import STATEMENT_SOURCE, _claim, _gate, _release
 
-MOVE, SPLIT, BALANCE = "move", "split", "balance"
+MOVE, SPLIT, GROUP, BALANCE = "move", "split", "group", "balance"
 SNAPSHOT_CONFLICT = "snapshot_conflict"
 
 
@@ -389,6 +391,102 @@ class SplitEntryAction(ActionBase):
         return Effect(deleted_entry_ids=others, touched_entry_ids=[anchor_id], touched_group_ids=[gid])
 
 
+# --- group_entries (group-entries spec §2) ------------------------------------------------------------------------
+
+class GroupEntriesParams(ActionParams):
+    entry_ids: list[Int32] = Field(min_length=2, max_length=3)
+
+    @field_validator("entry_ids")
+    @classmethod
+    def _distinct_sorted(cls, value: list[int]) -> list[int]:
+        """Ascending, as the candidates list them: `[b, a]` and `[a, b]` are one request (one idempotency key)."""
+        if len(set(value)) != len(value):
+            raise ValueError("entry_ids repeat an entry")
+        return sorted(value)
+
+
+def listed_set(case: ReconciliationCase, entry_ids) -> bool:
+    """The ids are exactly one set the case lists (`entry_ids` of a `group_candidates` candidate): the scope of
+    `group_entries`, for the action and for a proposal."""
+    wanted = sorted(entry_ids)
+    return any(isinstance(c, dict) and sorted(c.get("entry_ids") or ()) == wanted for c in case.candidates or ())
+
+
+class GroupEntriesAction(ActionBase):
+    """Puts one set the case lists into a new `split` group (`entry_grouping.group_entries`: one `entry_group` row and
+    `group_id` on the members, nothing else), then reconciles the statement as `move_account` does, so the matcher's
+    own claim follows: the group claims the line (same-currency reading), or the line gets the foreign-group
+    `amount_delta` case for the FX difference. The case resolves in both. Under the locks the set must still be one
+    the matcher would list for the line (409 `candidate_changed`); the service's preflight is 422 `not_groupable`.
+    The revert releases the claim, ungroups and reconciles again, which brings the hint back."""
+    name = "group_entries"
+    Params = GroupEntriesParams
+    case_kinds = frozenset({"line_unmatched"})
+    slot = GROUP
+
+    @staticmethod
+    def _scoped(ctx: Context, params: GroupEntriesParams) -> bool:
+        return listed_set(ctx.case, params.entry_ids)
+
+    def lock_targets(self, ctx: Context, params: GroupEntriesParams) -> LockSet:
+        return lockset_for(ctx.db, entry_ids=params.entry_ids) if self._scoped(ctx, params) else LockSet()
+
+    def validate_before(self, ctx: Context, params: GroupEntriesParams, prepared: Prepared, before: dict) -> None:
+        self._plan(ctx, params)
+
+    def _plan(self, ctx: Context, params: GroupEntriesParams) -> list[int]:
+        """The set re-proved against the locked rows with the matcher's own views: reconcile's population
+        (`_match_and_record`'s `load_candidates` call: its accounts, window, reward flag and owned exclusion), its
+        claimable non-carrier rows, `group_eligible`, no active coverage, `group_reading`."""
+        db, statement = ctx.db, ctx.statement
+        if not self._scoped(ctx, params):
+            raise _refuse("entry_ids", "id_out_of_scope", f"entries {sorted(params.entry_ids)}")
+        ids = sorted(params.entry_ids)
+        gone = [i for i in ids if db.get(LedgerEntry, i) is None]
+        if gone:
+            raise CodedConflictError("candidate_changed", f"entry {gone[0]} is gone")
+        if ctx.line is None:
+            raise CodedConflictError("candidate_changed", "the line is no longer printed")
+        accounts = rec.participating_accounts(db, statement.account_id)
+        include_reward = any(row.line_kind == "reward" for row in rec._current_lines(db, statement))
+        _, owned = rec.owned_coverage(db, statement)
+        entries, _ = rec.load_candidates(db, statement, accounts,
+                                         window_days=matching.population_window_days(ctx.rules),
+                                         include_reward=include_reward, exclude=owned)
+        loaded = {e.id: e for e in entries if e.claimable and not e.carrier}
+        line = rec._as_line(ctx.line)
+        views = []
+        for entry_id in ids:
+            view = loaded.get(entry_id)
+            if view is None or not matching.group_eligible(statement.kind, line, view):
+                raise CodedConflictError("candidate_changed", f"entry {entry_id} no longer groupable for line {line.id}")
+            views.append(view)
+        if _active_coverage_on(db, ids):
+            raise CodedConflictError("candidate_changed", f"a member of {ids} is claimed")
+        if matching.group_reading(line, views, ctx.rules) is None:
+            raise CodedConflictError("candidate_changed", f"entries {ids} no longer equal line {line.id}")
+        return ids
+
+    def apply(self, ctx: Context, params: GroupEntriesParams, prepared: Prepared, effect: Effect) -> None:
+        db = ctx.db
+        ids = self._plan(ctx, params)
+        group = entry_grouping.group_entries(db, ids)
+        _reconcile_keeping_case(db, ctx.case, [ctx.statement.id])
+        # the matcher's auto claim (same-currency reading; none in the foreign one): the entry snapshots carry it
+        effect.coverage_ids = sorted(_active_coverage_on(db, ids))
+        effect.touched_entry_ids = ids
+        effect.touched_group_ids = [group.id]
+        effect.inverse = {"group_id": group.id, "entry_ids": ids}
+
+    def invert(self, ctx: Context, action: ReconciliationAction) -> Effect:
+        db, inverse = ctx.db, action.inverse
+        _release(ctx, action)  # the group's claim goes first, as move_account's
+        entry_grouping.ungroup_entries(db, inverse["group_id"], inverse["entry_ids"])
+        _reopen(ctx.case)  # so the reconcile keeps this case for the hint instead of opening a twin
+        _reconcile_keeping_case(db, ctx.case, [ctx.statement.id])
+        return Effect(touched_entry_ids=list(inverse["entry_ids"]))
+
+
 # --- balance_adjustment_asof (C4 via rulings 15, 26) --------------------------------------------------------------
 
 class BalanceAdjustmentParams(ActionParams):
@@ -582,5 +680,6 @@ class AnchorOpeningAction(ActionBase):
 
 register(MoveAccountAction())
 register(SplitEntryAction())
+register(GroupEntriesAction())
 register(BalanceAdjustmentAsOfAction())
 register(AnchorOpeningAction())

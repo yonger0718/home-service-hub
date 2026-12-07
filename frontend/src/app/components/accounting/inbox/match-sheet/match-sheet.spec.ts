@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { pullGrab } from '../../sheet-pull.testing';
 import { InboxCard } from '../inbox-view';
 import { InboxCandidate, InboxItem } from '../inbox.model';
-import { button, makeCard, makeInboxAccount, makeItem, text } from '../testing';
+import { button, makeCard, makeGroupAdjustItem, makeInboxAccount, makeItem, text } from '../testing';
 import { AppInboxMatchSheetComponent, InboxMatchResult } from './match-sheet';
 
 function candidate(entryId: number, date: string, title: string, amount: string): InboxCandidate {
@@ -103,6 +103,11 @@ describe('AppInboxMatchSheetComponent', () => {
 
     button(el, '取消').click();
     expect(closed).toHaveBeenCalledTimes(1);
+  });
+
+  it('never lists the members of a foreign group\'s difference: one member alone is never the line', () => {
+    const { el } = render(makeCard([makeGroupAdjustItem()], { currency: 'USD' }));
+    expect(rows(el, '.candidates')).toEqual([]);
   });
 
   it('search calls the search route and appends its rows', () => {

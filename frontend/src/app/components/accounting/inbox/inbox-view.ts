@@ -6,7 +6,10 @@ import { actionErrorMessage, apiErrorText, splitApiCode } from '../statements/st
 import {
   InboxAccount,
   InboxButton,
+  InboxCandidate,
+  InboxGroupCandidate,
   InboxItem,
+  InboxItemAction,
   InboxLearn,
   InboxQuestion,
   InboxRuleHint,
@@ -43,7 +46,51 @@ const PROPOSAL_ACTION_LABELS: Record<string, string> = {
   adjust_amount: '改成銀行的數',
   book_settlement: '入帳交割款',
   book_dividend: '入帳股利',
+  group_entries: '併入拆帳',
 };
+
+const ORIGINAL_NUMBER = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });
+
+/**
+ * One 併入拆帳 set: a `group_foreign` set 「車票 3,000 + 代墊車票 3,000 = JPY 6,000」 by the members' original amounts (no
+ * sign: the line says the direction), a `group_sum` set 「晚餐 $300 + 代墊晚餐 $280 = $580」 by their amounts in
+ * `currency`, whatever originals its members carry.
+ */
+export function groupSetLabel(set: InboxGroupCandidate, currency: string): string {
+  const foreign = set.reason === 'group_foreign';
+  const money = (value: number) => formatMoney(Math.abs(value), currency);
+  const magnitude = (m: InboxGroupCandidate['members'][number]) =>
+    foreign ? ORIGINAL_NUMBER.format(Math.abs(Number(m.original_amount))) : money(Number(m.amount));
+  const parts = set.members.map((m) => `${m.title} ${magnitude(m)}`).join(' + ');
+  const sum = set.members.reduce((total, m) => total + Math.abs(Number(foreign ? m.original_amount : m.amount)), 0);
+  return `${parts} = ${foreign ? `${set.members[0].original_currency} ${ORIGINAL_NUMBER.format(sum)}` : money(sum)}`;
+}
+
+/** The proposed set of a pending `group_entries` proposal, as the item lists it; null when the item does not list it. */
+function proposedSet(item: InboxItem): InboxGroupCandidate | null {
+  const ids = item.proposal?.params['entry_ids'];
+  if (item.proposal?.action !== 'group_entries' || !Array.isArray(ids)) {
+    return null;
+  }
+  const sorted = (list: readonly unknown[]) => [...(list as number[])].sort((a, b) => a - b).join();
+  const key = sorted(ids);
+  return item.group?.candidates.find((c) => sorted(c.entry_ids) === key) ?? null;
+}
+
+/**
+ * The members of a foreign group's difference (after 併入拆帳): an amount_differs item listing the case action
+ * `adjust_amount`, no single entry, and candidates that are all members of a split (the server lists the members the
+ * case counts). Empty for every other item. One member alone is never the line, so 對到… never offers them.
+ */
+export function groupAdjustMembers(item: InboxItem): InboxCandidate[] {
+  const group =
+    item.question === 'amount_differs' &&
+    item.actions.includes('adjust_amount') &&
+    item.entry === null &&
+    item.candidates.length > 0 &&
+    item.candidates.every((candidate) => candidate.group_id != null);
+  return group ? item.candidates : [];
+}
 
 export function proposalLabel(action: string | undefined): string {
   return action ? (PROPOSAL_ACTION_LABELS[action] ?? action) : '';
@@ -113,7 +160,7 @@ export function actionLabel(action: string): string {
  * Whether this answer to this question may become an owner rule — the server's `learnable()` pair rule
  * (`inbox_service.py`): bank_only + 記為／忽略, amount_differs + 改成銀行的數. Anything else is a 422 `not_learnable`.
  */
-export function learnableAnswer(question: InboxQuestion, button: InboxButton): boolean {
+export function learnableAnswer(question: InboxQuestion, button: InboxItemAction): button is InboxButton {
   return (
     (question === 'bank_only' && (button === 'record' || button === 'dismiss')) ||
     (question === 'amount_differs' && button === 'accept_bank_amount')
@@ -128,6 +175,11 @@ export function inboxLearn(ticked: boolean, amountAny: boolean, button: InboxBut
   return ticked ? { amount_exact: button === 'accept_bank_amount' ? false : !amountAny } : null;
 }
 
+/** An inbox button, not the case action `adjust_amount` an item may also list (posted by the review flow only). */
+export function isInboxButton(action: InboxItemAction): action is InboxButton {
+  return action !== 'adjust_amount';
+}
+
 function makeCard(account: InboxAccount, key: string, first: InboxItem): InboxCard {
   // A merged card takes actions and rule_hint from its first member: the server groups only same-question items
   // that share a group_key.
@@ -136,7 +188,7 @@ function makeCard(account: InboxAccount, key: string, first: InboxItem): InboxCa
     question: first.question,
     account,
     items: [first],
-    actions: first.actions,
+    actions: first.actions.filter(isInboxButton),
     rule_hint: first.rule_hint,
     learnable: first.rule_hint !== null && first.actions.some((a) => learnableAnswer(first.question, a)),
   };
@@ -219,7 +271,10 @@ export function questionText(item: InboxItem, currency: string): string {
       return '你記了，銀行沒有';
     case 'amount_differs': {
       const bank = Number(item.line?.amount ?? 0);
-      const entry = Number((item.entry ?? item.candidates[0])?.amount ?? 0);
+      const members = groupAdjustMembers(item); // a foreign group: the line against the members' sum
+      const entry = members.length
+        ? members.reduce((sum, member) => sum + Number(member.amount), 0)
+        : Number((item.entry ?? item.candidates[0])?.amount ?? 0);
       return `銀行 ${formatMoney(bank, currency)}，你記 ${formatMoney(entry, currency)}（差 ${formatMoney(Math.abs(bank - entry), currency)}）`;
     }
     case 'date_differs': {
@@ -238,7 +293,8 @@ export function questionText(item: InboxItem, currency: string): string {
     case 'dividend':
       return dividendText(item.kind);
     case 'proposed': {
-      const text = `系統有提議：${proposalLabel(item.proposal?.action)}`;
+      const set = proposedSet(item);
+      const text = `系統有提議：${proposalLabel(item.proposal?.action)}${set ? `（${groupSetLabel(set, currency)}）` : ''}`;
       const partOf = partOfText(item, currency); // the server sends it only for a proposal that records the line
       return partOf === null ? text : `${text} — 可能是${partOf}的一部分，套用會重複記`;
     }

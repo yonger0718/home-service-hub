@@ -39,6 +39,9 @@ class InboxCandidate(BaseModel):
     residual: str | None
     date_distance: int | None
     group_id: int | None = None  # set for a split member (2026-10-24 spec §5.3: the sheet shows 拆帳成員)
+    # the entry's foreign pair (null off a foreign entry): a foreign-group member's 改金額… row shows it
+    original_amount: Decimal | None = None
+    original_currency: str | None = None
 
 
 class InboxProposal(BaseModel):
@@ -103,6 +106,31 @@ class InboxTransfer(BaseModel):
     pair_transfer: InboxPairTransfer | None = None
 
 
+class InboxGroupMember(BaseModel):
+    model_config = Strict
+    id: int
+    date: date
+    title: str
+    amount: Decimal
+    original_amount: Decimal | None
+    original_currency: str | None
+
+
+class InboxGroupCandidate(BaseModel):
+    """One listed set of entries that together equal the line (`group_entries`); `members` in `entry_ids` order."""
+    model_config = Strict
+    entry_ids: list[int]
+    members: list[InboxGroupMember]
+    reason: str
+    residual: str
+
+
+class InboxGroup(BaseModel):
+    model_config = Strict
+    candidates: list[InboxGroupCandidate]
+    truncated: bool
+
+
 class InboxItem(BaseModel):
     model_config = Strict
     case_id: int
@@ -115,6 +143,8 @@ class InboxItem(BaseModel):
     statement: InboxStatementRef
     line: InboxLine | None
     entry: InboxEntry | None
+    # a foreign-group `amount_delta` (`group_id` in its candidate) lists the members it counts, each carrying the case's
+    # residual, and offers `adjust_amount` in `actions`: the owner picks the member that absorbs the difference
     candidates: list[InboxCandidate]
     proposal: InboxProposal | None
     actions: list[str]
@@ -124,6 +154,8 @@ class InboxItem(BaseModel):
     # rule_hint null
     part_of: list[InboxEntry] = []
     transfer: InboxTransfer | None = None
+    # the sets of entries a `group_candidates` line may be (group-entries spec §3); with it group_key and rule_hint are null
+    group: InboxGroup | None = None
     note: str | None = None  # the case context's note (reward engine plan P5: a `reward_early` line)
 
 

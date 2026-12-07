@@ -18,7 +18,7 @@ import { focusSheetField, isHandledKey, restoreOverlayFocus, trapFocus } from '.
 import { slashDate } from '../../dates';
 import { formatMoney } from '../../format';
 import { SheetPullDirective } from '../../sheet-pull.directive';
-import { InboxCard, inboxErrorMessage } from '../inbox-view';
+import { InboxCard, groupAdjustMembers, inboxErrorMessage } from '../inbox-view';
 import { InboxAccount, InboxCandidate } from '../inbox.model';
 import { InboxService } from '../inbox.service';
 
@@ -92,11 +92,14 @@ export class AppInboxMatchSheetComponent implements OnInit {
       ? `${slashDate(item.entry.date)} ${item.entry.title} ${formatMoney(item.entry.amount, currency, { sign: true })}`
       : `案件 #${item.case_id}`;
   });
-  readonly candidates = computed(() =>
-    this.item()
-      .candidates.filter((candidate) => !this.exclude().includes(candidate.entry_id))
-      .map((candidate) => this.row(candidate)),
-  );
+  /** The listed candidates, bar a foreign group's members (one member alone is never the line). */
+  readonly candidates = computed(() => {
+    const item = this.item();
+    const members = new Set(groupAdjustMembers(item).map((member) => member.entry_id));
+    return item.candidates
+      .filter((candidate) => !members.has(candidate.entry_id) && !this.exclude().includes(candidate.entry_id))
+      .map((candidate) => this.row(candidate));
+  });
   readonly search = computed(() => this.searches().get(this.item().case_id) ?? null);
   readonly others = computed(() =>
     (this.search()?.rows ?? []).map((candidate) => this.row(candidate)),

@@ -2,12 +2,21 @@ import { HttpErrorResponse } from '@angular/common/http';
 
 import { daysBetween, slashDate } from '../../accounting/dates';
 import { formatMoney } from '../../accounting/format';
-import { InboxCard, buttonLabel, learnableAnswer, questionText } from '../../accounting/inbox/inbox-view';
+import {
+  InboxCard,
+  buttonLabel,
+  groupAdjustMembers,
+  groupSetLabel,
+  isInboxButton,
+  learnableAnswer,
+  questionText,
+} from '../../accounting/inbox/inbox-view';
 import {
   CaseAction,
   InboxAccount,
   InboxButton,
   InboxCandidate,
+  InboxGroupCandidate,
   InboxItem,
   InboxPeerCandidate,
   InboxQuestion,
@@ -25,6 +34,8 @@ const CHIPS: Partial<Record<InboxQuestion, string>> = {
   ambiguous: '多筆可能',
 };
 
+export { groupSetLabel };
+
 export function flowChip(question: InboxQuestion): string {
   return CHIPS[question] ?? '';
 }
@@ -36,13 +47,16 @@ export interface FlowEntry {
   amount: string;
 }
 
-/** The ledger entry a step compares against: `item.entry`, else the first candidate for amount_differs / date_differs. */
+/**
+ * The ledger entry a step compares against: `item.entry`, else the first candidate for amount_differs / date_differs.
+ * None on a foreign group's difference: its candidates are the group's members, no one of them is the line.
+ */
 export function flowEntry(item: InboxItem): FlowEntry | null {
   if (item.entry) {
     const { id, date, title, amount } = item.entry;
     return { id, date, title, amount };
   }
-  if (item.question === 'amount_differs' || item.question === 'date_differs') {
+  if ((item.question === 'amount_differs' && groupAdjustMembers(item).length === 0) || item.question === 'date_differs') {
     const first = item.candidates[0];
     if (first) {
       return { id: first.entry_id, date: first.date, title: first.title, amount: first.amount };
@@ -112,6 +126,10 @@ export function flowNote(item: InboxItem, currency: string): string | null {
       ? '選「配成轉帳…」把兩個帳戶的這筆對起來。'
       : '另一個帳戶還沒有對得上的那一筆（帳單可能還沒匯入）。已經記過的話選「已記在別處，對到…」；不然先略過，另一邊進來後再配。';
   }
+  const sets = flowGroupSets(item);
+  if (sets.length === 1) {
+    return `可併成拆帳：${groupAnswerLabel(sets[0], currency)}`;
+  }
   const note = item.note || null;
   if (item.transfer?.adjust_transfer?.entry_id != null) {
     // Both legs take the line's magnitude (out negative, in positive), so the amount carries no sign; each leg takes
@@ -135,6 +153,39 @@ export function peerRowLabel(peer: InboxPeerCandidate, accountName: string, curr
   return `${slashDate(peer.posted_date)} ${from} → ${to} ${formatMoney(Math.abs(Number(peer.amount)), currency)}`;
 }
 
+/** `2026-09-30` → `9/30`. */
+export function monthDay(iso: string): string {
+  return `${Number(iso.slice(5, 7))}/${Number(iso.slice(8, 10))}`;
+}
+
+/**
+ * A 併入拆帳 set as the flow names it (the one-set note, the pick rows): `groupSetLabel`, then for a `group_foreign` set
+ * the difference the grouping leaves when it is not zero (「，差額 US$0.06」, in the account's currency: 改金額… settles
+ * it next); `dated` puts the members' date (M/D) first, for rows whose sets do not all share one date.
+ */
+export function groupAnswerLabel(set: InboxGroupCandidate, currency: string, dated = false): string {
+  const residual = Number(set.residual);
+  const gap = set.reason === 'group_foreign' && residual !== 0 ? `，差額 ${formatMoney(Math.abs(residual), currency)}` : '';
+  const day = dated && set.members.length > 0 ? `${monthDay(set.members[0].date)} ` : '';
+  return `${day}${groupSetLabel(set, currency)}${gap}`;
+}
+
+/** True when the listed sets do not all share one date (the first member's): the pick rows then carry it. */
+export function groupSetsDated(sets: readonly InboxGroupCandidate[]): boolean {
+  return new Set(sets.map((set) => set.members[0]?.date.slice(0, 10))).size > 1;
+}
+
+/** A foreign group's difference: the split the members belong to and the case's residual; null on any other item. */
+export function groupAdjust(item: InboxItem): { groupId: number; residual: string } | null {
+  const first = groupAdjustMembers(item)[0];
+  return first?.group_id != null ? { groupId: first.group_id, residual: first.residual ?? '0' } : null;
+}
+
+/** The sets 併入拆帳 may take; none on a proposed item (its answers are 套用 / 退回) or one without the hint. */
+export function flowGroupSets(item: InboxItem): readonly InboxGroupCandidate[] {
+  return item.question === 'proposed' ? [] : (item.group?.candidates ?? []);
+}
+
 /** An answer the flow lists: an inbox button or one of the case actions (`/cases/{id}/actions`). */
 export type FlowAnswer = InboxButton | CaseAction;
 
@@ -142,6 +193,7 @@ const CASE_ACTIONS: ReadonlySet<string> = new Set<CaseAction>([
   'adjust_transfer',
   'pair_transfer',
   'adjust_amount',
+  'group_entries',
 ]);
 
 export function isCaseAction(answer: FlowAnswer): answer is CaseAction {
@@ -189,8 +241,15 @@ export function transferLegs(item: InboxItem): InboxCandidate[] {
   return item.candidates.filter((candidate) => legs.has(candidate.entry_id));
 }
 
-/** The candidates 改金額… may change on an ambiguous question: not the transfer legs (refused as protected). */
+/**
+ * The candidates 改金額… may change: on an ambiguous question not the transfer legs (refused as protected); on a foreign
+ * group's difference the members, one of which absorbs it.
+ */
 export function adjustEntries(item: InboxItem): InboxCandidate[] {
+  const members = groupAdjustMembers(item);
+  if (members.length > 0) {
+    return members;
+  }
   if (item.question !== 'ambiguous') {
     return [];
   }
@@ -203,15 +262,22 @@ export function adjustEntries(item: InboxItem): InboxCandidate[] {
  * transfer answers ahead of them. On an ambiguous question 對到… stays first and 照帳單改轉帳… then 改金額… follow it.
  */
 export function flowActions(item: InboxItem): FlowAnswer[] {
+  // 併入拆帳 is the SPA's to place (first, when the item lists a set): whatever the server's list says about it is dropped.
+  const offered = (item.actions as string[]).includes('group_entries')
+    ? item.actions.filter((action) => (action as string) !== 'group_entries')
+    : item.actions;
   const base: FlowAnswer[] =
-    flowPartOf(item) && item.actions.includes('record')
-      ? [...item.actions.filter((action) => action !== 'record'), 'record']
-      : [...item.actions];
+    flowPartOf(item) && offered.includes('record')
+      ? [...offered.filter((action) => action !== 'record'), 'record']
+      : [...offered];
   const adjust = item.transfer?.adjust_transfer;
   const peers = item.transfer?.pair_transfer?.peer_candidates ?? [];
   const ambiguous = item.question === 'ambiguous';
   const lead: FlowAnswer[] = [];
   const afterMatch: FlowAnswer[] = [];
+  if (flowGroupSets(item).length > 0) {
+    lead.push('group_entries');
+  }
   if (adjust && (adjust.entry_id !== null || transferLegs(item).length > 0)) {
     (ambiguous ? afterMatch : lead).push('adjust_transfer');
   }
@@ -226,6 +292,7 @@ export function flowActions(item: InboxItem): FlowAnswer[] {
     base.splice(at < 0 ? base.length : at + 1, 0, ...afterMatch);
   }
   return lead.length === 0 &&
+    offered === item.actions &&
     base.length === item.actions.length &&
     base.every((a, i) => a === item.actions[i])
     ? item.actions
@@ -242,6 +309,8 @@ export function flowAnswerLabel(answer: FlowAnswer, item: InboxItem, currency: s
       return '配成轉帳…';
     case 'adjust_amount':
       return '改金額…';
+    case 'group_entries':
+      return flowGroupSets(item).length > 1 ? '併入拆帳…' : '併入拆帳';
     default:
       return buttonLabel(answer, item, currency);
   }
@@ -321,6 +390,7 @@ const PLAIN: Readonly<Record<string, string>> = {
   peer_statement_busy: '另一個帳戶的帳單正在處理，等一下再試',
   owner_deleted: '那一筆已經被刪掉了',
   duplicate_effect: '這個答案剛剛已經做過了',
+  not_groupable: '這幾筆帳不能併成拆帳',
   wrong_account: '那一筆記在別的帳戶',
   wrong_currency: '那一筆的幣別不同',
   not_member: '那一筆不在這個群組裡',
@@ -355,9 +425,12 @@ export function errorCode(codeOrErr: unknown): string | null {
   return null;
 }
 
-/** A refused or failed answer as the flow shows it under the buttons: never a raw code. */
-export function flowError(codeOrErr: unknown): FlowError {
+/** A refused or failed answer as the flow shows it under the buttons: never a raw code. `action` words the refusals that mean more for that answer. */
+export function flowError(codeOrErr: unknown, action?: CaseAction): FlowError {
   const code = errorCode(codeOrErr);
+  if (action === 'group_entries' && code === 'candidate_changed') {
+    return { text: '這幾筆帳已經變動，請重新整理', reload: true };
+  }
   if (code !== null && CHANGED_CODES.has(code)) {
     return CHANGED;
   }
@@ -416,7 +489,7 @@ export function flowCard(item: InboxItem, account: InboxAccount): InboxCard {
     question: item.question,
     account,
     items: [item],
-    actions: item.actions,
+    actions: item.actions.filter(isInboxButton),
     rule_hint: item.rule_hint,
     learnable: flowLearnable(item),
   };

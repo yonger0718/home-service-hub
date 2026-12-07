@@ -2,7 +2,7 @@
 
 from datetime import date, time
 from decimal import Decimal
-from typing import Annotated, Literal
+from typing import Annotated, Literal, get_args
 from uuid import UUID
 
 from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Discriminator, Field, Tag, model_validator
@@ -33,6 +33,9 @@ Currency = Annotated[str, Field(min_length=1, max_length=8, pattern=r"^[A-Z0-9]+
 Color = Annotated[str, Field(pattern=r"^#[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?$")]
 ShortText = Annotated[str, Field(max_length=128)]
 EditableKind = Literal["expense", "income", "receivable", "payable"]
+# kinds a manual entry form can write; also the only kinds a split member may have (`entry_grouping`, the matcher's
+# `group_eligible`), so the matcher never lists a set the action refuses
+EDITABLE_KINDS: tuple[str, ...] = get_args(EditableKind)
 RoundingMode = Literal["keep", "round", "floor", "ceil"]
 
 

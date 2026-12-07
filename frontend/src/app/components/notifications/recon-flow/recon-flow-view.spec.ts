@@ -11,7 +11,14 @@ import {
   InboxTransferLeg,
   ReconciliationAction,
 } from '../../accounting/inbox/inbox.model';
-import { makeInboxAccount, makeItem as baseItem } from '../../accounting/inbox/testing';
+import {
+  makeGroupAdjustItem,
+  makeGroupItem,
+  makeGroupMember,
+  makeGroupSet,
+  makeInboxAccount,
+  makeItem as baseItem,
+} from '../../accounting/inbox/testing';
 import { InboxItem } from '../../accounting/inbox/inbox.model';
 import {
   compareRows,
@@ -22,6 +29,7 @@ import {
   flowChip,
   flowEntry,
   flowError,
+  flowGroupSets,
   flowExcluded,
   flowHeadline,
   flowLearnScope,
@@ -29,6 +37,8 @@ import {
   flowNote,
   adjustTransferToast,
   flowPartOf,
+  groupAnswerLabel,
+  groupSetLabel,
   isCaseAction,
   legRowLabel,
   peerRowLabel,
@@ -506,6 +516,139 @@ describe('recon-flow-view', () => {
     const invalid = new HttpErrorResponse({ status: 422, error: { detail: [{ msg: 'Value error, entry_claimed' }] } });
     expect(flowError(invalid).text).toBe('沒成功：這筆記錄已經對到別的行了');
     expect(flowError(new HttpErrorResponse({ status: 500 })).text).toBe('沒成功：答案沒有送出去，請再試一次');
+  });
+
+  describe('併入拆帳', () => {
+    const jpySet = makeGroupSet(
+      [
+        makeGroupMember({ id: 70, title: '車票', amount: '-19.2000', original_amount: '3000', original_currency: 'JPY' }),
+        makeGroupMember({ id: 71, title: '代墊車票', amount: '-19.2000', original_amount: '3000', original_currency: 'JPY' }),
+      ],
+      { reason: 'group_foreign', residual: '0.06' },
+    );
+    const plainSet = makeGroupSet([
+      makeGroupMember({ id: 72, title: '晚餐', amount: '-300.0000' }),
+      makeGroupMember({ id: 73, title: '代墊晚餐', amount: '-280.0000' }),
+    ]);
+    const tripleSet = makeGroupSet([
+      makeGroupMember({ id: 74, title: '甲', amount: '-100.0000' }),
+      makeGroupMember({ id: 75, title: '乙', amount: '-200.0000' }),
+      makeGroupMember({ id: 76, title: '丙', amount: '-50.0000' }),
+    ]);
+    const oneSet = makeGroupItem([plainSet]);
+    const twoSets = makeGroupItem([plainSet, tripleSet]);
+
+    it('labels a foreign set by its original amounts and a plain set by its amounts', () => {
+      expect(groupSetLabel(jpySet, 'USD')).toBe('車票 3,000 + 代墊車票 3,000 = JPY 6,000');
+      expect(groupSetLabel(plainSet, 'TWD')).toBe('晚餐 $300 + 代墊晚餐 $280 = $580');
+      expect(groupSetLabel(tripleSet, 'TWD')).toBe('甲 $100 + 乙 $200 + 丙 $50 = $350');
+    });
+
+    it('a set where one member has no original amount reads by the account amounts', () => {
+      const mixed = makeGroupSet([
+        makeGroupMember({ id: 77, title: '車票', amount: '-19.0000', original_amount: '3000', original_currency: 'JPY' }),
+        makeGroupMember({ id: 78, title: '咖啡', amount: '-5.0000' }),
+      ]);
+      expect(groupSetLabel(mixed, 'TWD')).toBe('車票 $19 + 咖啡 $5 = $24');
+    });
+
+    it('leads with 併入拆帳 for one set and 併入拆帳… for several, and not on a proposed item', () => {
+      expect(flowActions(oneSet)[0]).toBe('group_entries');
+      expect(flowActions(oneSet)).toEqual(['group_entries', 'match_candidate', 'dismiss']);
+      expect(flowAnswerLabel('group_entries', oneSet, 'TWD')).toBe('併入拆帳');
+      expect(flowAnswerLabel('group_entries', twoSets, 'TWD')).toBe('併入拆帳…');
+      expect(flowActions({ ...oneSet, question: 'proposed' })).not.toContain('group_entries');
+      expect(flowActions({ ...oneSet, group: null })).not.toContain('group_entries');
+      expect(flowActions({ ...oneSet, group: { candidates: [], truncated: false } })).not.toContain('group_entries');
+      expect(isCaseAction('group_entries')).toBe(true);
+      expect(flowGroupSets(twoSets)).toHaveLength(2);
+    });
+
+    it('does not repeat the answer when the server lists it too, and drops it when no set is listed', () => {
+      const listed = { ...oneSet, actions: ['group_entries', 'match_candidate', 'dismiss'] } as unknown as InboxItem;
+      expect(flowActions(listed)).toEqual(['group_entries', 'match_candidate', 'dismiss']);
+      expect(flowActions({ ...listed, group: null })).toEqual(['match_candidate', 'dismiss']);
+    });
+
+    it('never offers 以後都這樣 for it', () => {
+      expect(flowLearnable(oneSet)).toBe(false);
+      expect(flowLearnScope(oneSet, 'TWD')).toBeNull();
+    });
+
+    it('names the one listed set in the note, and says nothing extra for several', () => {
+      expect(flowNote(oneSet, 'TWD')).toBe('可併成拆帳：晚餐 $300 + 代墊晚餐 $280 = $580');
+      expect(flowNote(twoSets, 'TWD')).toBeNull();
+    });
+
+    it('a pending proposal names the proposed set when the item lists it', () => {
+      const proposal = (ids: number[]) => ({ id: 3, action: 'group_entries', params: { entry_ids: ids }, author: 'x', rationale: '' });
+      const proposed = (ids: number[]) => ({ ...twoSets, question: 'proposed' as const, proposal: proposal(ids) });
+      expect(flowHeadline(proposed([76, 75, 74]), 'TWD')).toBe(
+        '系統有提議：併入拆帳（甲 $100 + 乙 $200 + 丙 $50 = $350）',
+      );
+      expect(flowHeadline(proposed([73, 72]), 'TWD')).toBe(
+        '系統有提議：併入拆帳（晚餐 $300 + 代墊晚餐 $280 = $580）',
+      );
+      expect(flowHeadline(proposed([1, 2]), 'TWD')).toBe('系統有提議：併入拆帳');
+    });
+
+    it('candidate_changed on this answer says which things changed; not_groupable says why it is refused', () => {
+      expect(flowError('candidate_changed', 'group_entries')).toEqual({ text: '這幾筆帳已經變動，請重新整理', reload: true });
+      expect(flowError('candidate_changed', 'adjust_amount')).toEqual({ text: '這一題的資料剛剛變了', reload: true });
+      expect(flowError('not_groupable')).toEqual({ text: '沒成功：這幾筆帳不能併成拆帳', reload: false });
+      const refusal = new HttpErrorResponse({ status: 422, error: { detail: 'not_groupable: has_children' } });
+      expect(flowError(refusal, 'group_entries')).toEqual({ text: '沒成功：這幾筆帳不能併成拆帳', reload: false });
+    });
+  });
+
+  describe('併入拆帳 sets as the flow names them', () => {
+    const jpy = (id: number, title: string, amount: string) =>
+      makeGroupMember({ id, title, amount, original_amount: '-3000.0000', original_currency: 'JPY' });
+
+    it('a group_sum set reads by the account amounts even when its members carry originals', () => {
+      const twoCurrencies = makeGroupSet([
+        jpy(80, '車票', '-19.0000'),
+        makeGroupMember({ id: 81, title: '咖啡', amount: '-6.0000', original_amount: '-5.0000', original_currency: 'EUR' }),
+      ]);
+      expect(groupSetLabel(twoCurrencies, 'USD')).toBe('車票 US$19 + 咖啡 US$6 = US$25');
+      const sameCurrency = makeGroupSet([jpy(82, '車票', '-19.0000'), jpy(83, '代墊車票', '-19.0000')]);
+      expect(groupSetLabel(sameCurrency, 'USD')).toBe('車票 US$19 + 代墊車票 US$19 = US$38');
+      expect(groupSetLabel({ ...sameCurrency, reason: 'group_foreign' }, 'USD')).toBe('車票 3,000 + 代墊車票 3,000 = JPY 6,000');
+    });
+
+    it('a foreign set names the difference the grouping leaves; none when it is zero or the set sums', () => {
+      const foreign = makeGroupSet([jpy(70, '車票', '-19.1700'), jpy(71, '代墊車票', '-19.1700')], {
+        reason: 'group_foreign',
+        residual: '-0.0600',
+      });
+      expect(groupAnswerLabel(foreign, 'USD')).toBe('車票 3,000 + 代墊車票 3,000 = JPY 6,000，差額 US$0.06');
+      expect(groupAnswerLabel({ ...foreign, residual: '0.0000' }, 'USD')).toBe('車票 3,000 + 代墊車票 3,000 = JPY 6,000');
+      const plain = makeGroupSet([makeGroupMember({ id: 72, title: '晚餐' }), makeGroupMember({ id: 73, title: '宵夜', amount: '-280.0000' })]);
+      expect(groupAnswerLabel(plain, 'TWD')).toBe('晚餐 $300 + 宵夜 $280 = $580');
+      expect(flowNote(makeGroupItem([foreign]), 'USD')).toBe('可併成拆帳：車票 3,000 + 代墊車票 3,000 = JPY 6,000，差額 US$0.06');
+    });
+
+    it('puts the members\' date (M/D) first when asked', () => {
+      const plain = makeGroupSet([makeGroupMember({ id: 72, title: '晚餐', date: '2026-09-07' }), makeGroupMember({ id: 73, title: '宵夜', amount: '-280.0000', date: '2026-09-07' })]);
+      expect(groupAnswerLabel(plain, 'TWD', true)).toBe('9/7 晚餐 $300 + 宵夜 $280 = $580');
+    });
+  });
+
+  describe('a foreign group\'s difference (after 併入拆帳)', () => {
+    const item = makeGroupAdjustItem();
+
+    it('offers 改金額… over the members and compares no single entry', () => {
+      expect(flowActions(item)).toEqual(['adjust_amount', 'match_candidate', 'dismiss']);
+      expect(flowAnswerLabel('adjust_amount', item, 'USD')).toBe('改金額…');
+      expect(adjustEntries(item).map((c) => c.entry_id)).toEqual([70, 71]);
+      expect(flowEntry(item)).toBeNull();
+      expect(flowExcluded(item)).toBeNull();
+      expect(flowHeadline(item, 'USD')).toBe('金額不同');
+    });
+
+    it('an amount_differs item with a single entry is not one', () => {
+      expect(adjustEntries(makeItem({ question: 'amount_differs', candidates: item.candidates, actions: ['match_candidate'] }))).toEqual([]);
+    });
   });
 
   // ----- #433: the transfer answers name the accounts -----------------------------------------------------------

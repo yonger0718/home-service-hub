@@ -27,6 +27,13 @@ export type InboxButton =
   | 'apply_proposal'
   | 'reject_proposal';
 
+/**
+ * What an item's `actions` lists: the inbox buttons (`/inbox/apply`) and, on a foreign group's difference (after
+ * 併入拆帳), the case action `adjust_amount` (`/cases/{id}/actions`, the owner picks the member); the inbox panel keeps
+ * only the buttons.
+ */
+export type InboxItemAction = InboxButton | 'adjust_amount';
+
 export interface InboxLine {
   id: number;
   date: string;
@@ -51,6 +58,11 @@ export interface InboxCandidate {
   reason: string | null;
   residual: string | null;
   date_distance: number | null;
+  /** The entry's split group (a member of a foreign group's difference carries it); absent on an older API. */
+  group_id?: number | null;
+  /** The entry's original amount and currency (null off a foreign entry); absent on an older API. */
+  original_amount?: string | null;
+  original_currency?: string | null;
 }
 
 export interface InboxProposal {
@@ -102,7 +114,31 @@ export interface InboxTransferLeg {
 }
 
 /** Actions posted to `/cases/{id}/actions`. */
-export type CaseAction = 'adjust_transfer' | 'pair_transfer' | 'adjust_amount';
+export type CaseAction = 'adjust_transfer' | 'pair_transfer' | 'adjust_amount' | 'group_entries';
+
+/** One ledger entry of a listed set (amounts are decimal strings; the original pair is null off a foreign entry). */
+export interface InboxGroupMember {
+  id: number;
+  date: string;
+  title: string;
+  amount: string;
+  original_amount: string | null;
+  original_currency: string | null;
+}
+
+/** A set of two or three entries that together equal the line: `group_sum` in the account's currency, `group_foreign` by the originals. */
+export interface InboxGroupCandidate {
+  entry_ids: number[];
+  reason: 'group_sum' | 'group_foreign';
+  residual: string;
+  members: InboxGroupMember[];
+}
+
+/** The sets a `group_entries` answer may take (at most 5; `truncated` when more exist). */
+export interface InboxGroup {
+  candidates: InboxGroupCandidate[];
+  truncated: boolean;
+}
 
 export interface InboxItem {
   case_id: number;
@@ -115,9 +151,10 @@ export interface InboxItem {
   statement: { id: number; period_end: string };
   line: InboxLine | null;
   entry: InboxEntry | null;
+  /** Listed entries; on a foreign group's difference, the members the case counts, each with the case's residual. */
   candidates: InboxCandidate[];
   proposal: InboxProposal | null;
-  actions: InboxButton[];
+  actions: InboxItemAction[];
   rule_hint: InboxRuleHint | null;
   /** #392: settlement entries this bank line may be one part of (a repayment recorded as one entry for the sum).
    *  Non-empty only on a `bank_only` item (which then has no `group_key` and no `rule_hint`) or a `proposed` one
@@ -127,6 +164,8 @@ export interface InboxItem {
   transfer?: InboxTransfer | null;
   /** The case's note (a bank-early reward line: how to fix the rule or accept the credit). */
   note?: string | null;
+  /** Sets of entries that together equal this unmatched line (`group_entries`); null on every other item. */
+  group?: InboxGroup | null;
 }
 
 export interface InboxAccount {

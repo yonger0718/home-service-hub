@@ -13,7 +13,8 @@ from sqlalchemy.orm import sessionmaker
 
 from app import auth
 from app.models import (
-    AccountStatement, ReconciliationAction, ReconciliationAudit, ReconciliationCase, ReconciliationProposal,
+    AccountStatement, EntryGroup, LedgerEntry, ReconciliationAction, ReconciliationAudit, ReconciliationCase,
+    ReconciliationProposal,
 )
 from app.schemas.reconciliation import ProposalIn
 from app.services import proposal_service
@@ -704,3 +705,80 @@ def test_pair_transfer_proposal_validates_peer_line_id_against_the_live_candidat
             propose(out_of_range)
         db_session.rollback()
         assert exc.value.code == "id_out_of_scope"
+
+
+# --- group_entries: the listed sets are the scope ------------------------------------------------------------------
+
+GDAY = date(2026, 9, 5)
+
+
+def test_hermes_proposes_group_entries_only_for_a_listed_set(client, seed, db_session, run):
+    card = _card(seed, db_session)
+    friend = seed.counterparty("阿明")
+    a = seed.entry(card, "-300", day=GDAY, name="晚餐")
+    b = seed.entry(card, "-280", day=GDAY, kind="receivable", name="代墊晚餐", counterparty_id=friend.id)
+    stray = seed.entry(card, "-1", day=GDAY, name="別的")
+    db_session.commit()
+    stmt, (line,), _ = _submit(db_session, run, card, [_line(1, GDAY, "餐廳", 580)])
+    (case,) = [c for c in _cases(db_session, stmt.id, "open") if c.line_id == line.id]
+    assert case.context == {"hint": "group_candidates"}
+
+    def body(ids):
+        return {"action": "group_entries", "params": {"entry_ids": ids}, "rationale": "the pair adds up to the line",
+                "confidence": "0.8"}
+
+    response = client.post(_url(case), headers=H, json=body([a.id, stray.id]))
+    assert response.status_code == 422, response.text
+    assert response.json()["detail"][0]["msg"].startswith("id_out_of_scope")
+    response = client.post(_url(case), headers=H, json=body([b.id, a.id]))
+    assert response.status_code == 201, response.text
+    pid = response.json()["id"]
+    assert _reload(db_session, ReconciliationCase, case.id).status == "proposed"
+    assert client.post(f"/reconciliation/proposals/{pid}/apply", headers=H).status_code == 403
+    response = client.post(f"/reconciliation/proposals/{pid}/apply", headers=S)
+    assert response.status_code == 201, response.text
+    group_id = _reload(db_session, LedgerEntry, a.id).group_id
+    assert group_id is not None and db_session.get(LedgerEntry, b.id).group_id == group_id
+    assert db_session.get(EntryGroup, group_id).kind == "split"
+    assert _reload(db_session, ReconciliationCase, case.id).status == "resolved"
+
+
+def test_hermes_proposes_which_member_of_the_foreign_group_absorbs_the_difference(client, seed, db_session, run):
+    """After group_entries on a `group_foreign` set the line's case is the foreign-group `amount_delta` (members under
+    `context.entry_ids`): a proposal may name one of those members with the case's group; any other id stays out of
+    scope. The owner applies it; the next reconcile leaves nothing open."""
+    card = _card(seed, db_session, "美元卡", currency="USD")
+    friend = seed.counterparty("示範友人")
+    fx = {"original_amount": Decimal("-3000"), "original_currency": "JPY", "fx_rate": Decimal("0.00639"),
+          "fx_source": "fx_api"}
+    a = seed.entry(card, "-19.17", day=GDAY, name="車票", **fx)
+    b = seed.entry(card, "-19.17", day=GDAY, kind="receivable", name="代墊車票", counterparty_id=friend.id, **fx)
+    stray = seed.entry(seed.account("別的帳戶"), "-5", day=GDAY, name="別的")
+    db_session.commit()
+    stmt, (line,), _ = _submit(db_session, run, card, [_line(1, GDAY, "YAMANEKO RAIL", Decimal("38.40"),
+                                                             foreign_amount=Decimal("-6000"), foreign_currency="JPY")])
+    (case,) = [c for c in _cases(db_session, stmt.id, "open") if c.line_id == line.id]
+    grouped = client.post(f"/reconciliation/cases/{case.id}/actions", headers=S,
+                          json={"action": "group_entries", "params": {"entry_ids": [a.id, b.id]}})
+    assert grouped.status_code == 201, grouped.text
+    (delta,) = [c for c in _cases(db_session, stmt.id, "open") if c.kind == "amount_delta"]
+    group_id = delta.context["group_id"]
+
+    def body(**params):
+        return {"action": "adjust_amount", "params": {"line_id": line.id, **params},
+                "rationale": "the expense takes the rounding", "confidence": "0.8"}
+
+    for params in ({"entry_id": stray.id, "group_id": group_id}, {"entry_id": a.id}):
+        response = client.post(_url(delta), headers=H, json=body(**params))
+        assert response.status_code == 422, response.text
+        assert response.json()["detail"][0]["msg"].startswith("id_out_of_scope")
+    response = client.post(_url(delta), headers=H, json=body(entry_id=a.id, group_id=group_id))
+    assert response.status_code == 201, response.text
+    pid = response.json()["id"]
+    assert client.post(f"/reconciliation/proposals/{pid}/apply", headers=H).status_code == 403
+    response = client.post(f"/reconciliation/proposals/{pid}/apply", headers=S)
+    assert response.status_code == 201, response.text
+    assert _reload(db_session, LedgerEntry, a.id).amount == Decimal("-19.2300")
+    rec.reconcile(db_session, stmt.id)
+    db_session.commit()
+    assert _cases(db_session, stmt.id, "open") == []

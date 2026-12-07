@@ -14,6 +14,7 @@ from app.services import reconciliation_service as rec
 from app.services import reward_engine
 from app.services.coverage_service import participating_accounts
 from app.services.reconciliation_hints import PEER_HINT, STAND_IN_DELETED_HINT  # noqa: F401  (re-exported)
+from app.services.statements.matching import GROUP_HINT  # noqa: F401  (re-exported)
 
 from .base import Action
 
@@ -26,8 +27,10 @@ COVERAGE_ACTIONS = frozenset({"match", "unmatch"})  # allowed on historical stat
 KIND_ACTIONS: dict[str, tuple[str, ...]] = {
     # pair_transfer on a needs_peer line (R6c)
     # accept_early_reward on a reward_early line (reward engine plan P5)
-    "line_unmatched": ("match", "create_entry", "create_system_entry", "backfill_entry", "pair_transfer", "create_refund",
-                       "link_installment_plan", "split_entry", "accept_early_reward", "dismiss"),
+    # group_entries on a group_candidates hint (group-entries spec §2)
+    "line_unmatched": ("group_entries", "match", "create_entry", "create_system_entry", "backfill_entry",
+                       "pair_transfer", "create_refund", "link_installment_plan", "split_entry", "accept_early_reward",
+                       "dismiss"),
     # adjust_amount on a listed entry candidate (2026-10-24); adjust_transfer on a listed transfer leg (R6c)
     "ambiguous": ("match", "adjust_amount", "adjust_transfer", "book_settlement", "book_dividend", "dismiss"),
     "amount_delta": ("match", "adjust_amount", "adjust_transfer", "attach_fee", "split_entry", "dismiss"),
@@ -68,6 +71,8 @@ def _system_line(case: ReconciliationCase) -> bool:  # a bank-only hint, or any 
 
 
 def _names_an_entry(case: ReconciliationCase) -> bool:  # ruling 19: split on line_unmatched needs a named entry
+    if _context(case).get("hint") == GROUP_HINT:  # its candidates are entry sets (`entry_ids`): no single entry
+        return False
     return bool(case.candidates) or _context(case).get("entry_id") is not None
 
 
@@ -159,6 +164,7 @@ CONDITIONS: dict[tuple[str, str], Callable[[ReconciliationCase], bool]] = {
     ("line_unmatched", "create_refund"): _refund_line,
     ("line_unmatched", "link_installment_plan"): lambda case: _context(case).get("hint") == "installment_unmapped",
     ("line_unmatched", "split_entry"): _names_an_entry,
+    ("line_unmatched", "group_entries"): lambda case: _context(case).get("hint") == GROUP_HINT,
     ("line_unmatched", "pair_transfer"): lambda case: _context(case).get("hint") == PEER_HINT and not case.candidates,
     ("line_unmatched", "accept_early_reward"): _acceptable_early,
     ("balance_gap", "balance_adjustment_asof"): lambda case: _no_carried_rows(case) and _single_account_gap(case),

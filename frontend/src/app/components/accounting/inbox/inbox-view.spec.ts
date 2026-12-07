@@ -13,10 +13,12 @@ import {
   learnableAnswer,
   lineKind,
   matchAnswer,
+  proposalLabel,
   questionText,
   recordAnswer,
 } from './inbox-view';
 import { InboxAccount, InboxItem, InboxQuestion } from './inbox.model';
+import { makeGroupAdjustItem } from './testing';
 
 function makeItem(overrides: Partial<InboxItem> = {}): InboxItem {
   return {
@@ -107,6 +109,30 @@ describe('questionText', () => {
     // An older API omits the field, and an empty list is the ordinary bank_only card.
     expect(questionText(makeItem({ line: deposit }), 'TWD')).toBe('銀行有、你沒記');
     expect(questionText(makeItem({ line: deposit, part_of: [] }), 'TWD')).toBe('銀行有、你沒記');
+  });
+
+  it('a pending group_entries proposal is named, with its set when the item lists it', () => {
+    const member = (id: number, title: string, amount: string) => ({
+      id, date: '2026-09-08', title, amount, original_amount: null, original_currency: null,
+    });
+    const set = {
+      entry_ids: [70, 71],
+      reason: 'group_sum' as const,
+      residual: '0',
+      members: [member(70, '晚餐', '-300.0000'), member(71, '代墊晚餐', '-280.0000')],
+    };
+    const proposal = (ids: number[]) => ({ id: 1, action: 'group_entries', params: { entry_ids: ids }, author: 'x', rationale: '' });
+    const group = { candidates: [set], truncated: false };
+    expect(proposalLabel('group_entries')).toBe('併入拆帳');
+    expect(questionText(makeItem({ question: 'proposed', proposal: proposal([71, 70]), group }), 'TWD')).toBe(
+      '系統有提議：併入拆帳（晚餐 $300 + 代墊晚餐 $280 = $580）',
+    );
+    expect(questionText(makeItem({ question: 'proposed', proposal: proposal([71, 99]), group }), 'TWD')).toBe('系統有提議：併入拆帳');
+    expect(questionText(makeItem({ question: 'proposed', proposal: proposal([70, 71]) }), 'TWD')).toBe('系統有提議：併入拆帳');
+  });
+
+  it('a foreign group\'s difference compares the line with the members\' sum', () => {
+    expect(questionText(makeGroupAdjustItem(), 'USD')).toBe('銀行 −US$38.4，你記 −US$38.34（差 US$0.06）');
   });
 
   it('words every question', () => {
@@ -272,4 +298,13 @@ describe('isAskQuestion', () => {
     '%s is not',
     (question) => expect(isAskQuestion(question)).toBe(false),
   );
+});
+
+describe('the case action on a foreign group\'s difference', () => {
+  it('is the review flow\'s: the panel card keeps only the inbox buttons', () => {
+    const account: InboxAccount = { id: 1, name: '美元卡', currency: 'USD', is_credit: true, items: [makeGroupAdjustItem()] };
+    const [card] = buildCards([account]).ask;
+    expect(card.actions).toEqual(['match_candidate', 'dismiss']);
+    expect(card.items[0].actions).toEqual(['adjust_amount', 'match_candidate', 'dismiss']);
+  });
 });

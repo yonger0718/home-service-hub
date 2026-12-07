@@ -20,6 +20,10 @@ import {
 } from '../../accounting/inbox/inbox.model';
 import {
   applied,
+  makeGroupAdjustItem,
+  makeGroupItem,
+  makeGroupMember,
+  makeGroupSet,
   button,
   categoryTile,
   makeInbox,
@@ -1614,6 +1618,155 @@ describe('ReconFlowComponent', () => {
       pickRow(1);
       confirmPick();
       expect(caseAction(1).request.body).toEqual({ action: 'adjust_amount', params: { entry_id: 612, line_id: 301 } });
+    });
+
+    describe('併入拆帳', () => {
+      const plain = makeGroupSet([
+        makeGroupMember({ id: 70, title: '晚餐', amount: '-300.0000' }),
+        makeGroupMember({ id: 71, title: '代墊晚餐', amount: '-280.0000' }),
+      ]);
+      const triple = makeGroupSet([
+        makeGroupMember({ id: 72, title: '甲', amount: '-100.0000' }),
+        makeGroupMember({ id: 73, title: '乙', amount: '-200.0000' }),
+        makeGroupMember({ id: 74, title: '丙', amount: '-280.0000' }),
+      ]);
+      const grouped = (caseId: number, sets = [plain], truncated = false) =>
+        makeGroupItem(sets, { case_id: caseId, group: { candidates: sets, truncated } });
+
+      it('one set: one tap posts group_entries with the entry ids and offers 復原', () => {
+        open([grouped(1), line(2)]);
+        expect(labels()).toEqual(['併入拆帳', '已記在別處，對到…', '忽略']);
+        expect(answers()[0].classList).toContain('solid');
+        expect(el.querySelector('.flow-learn, .flow-answer-learns')).toBeNull();
+        key('1');
+        expect(pickSheet()).toBeNull();
+        const req = caseAction(1);
+        expect(req.request.body).toEqual({ action: 'group_entries', params: { entry_ids: [70, 71] } });
+        http.expectNone(APPLY_URL);
+        req.flush(took(961, 1, 'group_entries'));
+        detect();
+        expect(toasts().current()).toEqual(withUndo('已處理：併入拆帳'));
+        reread().flush(inbox([line(2)]));
+        detect();
+        undoLast(961);
+        noRulePatch();
+        reread().flush(inbox([{ ...grouped(1), case_id: 51 }, line(2)]));
+        detect();
+        expect(labels()[0]).toBe('併入拆帳');
+      });
+
+      it('names the set under the card when there is one', () => {
+        open([grouped(1)]);
+        expect(text(el.querySelector('.flow-note'))).toBe('可併成拆帳：晚餐 $300 + 代墊晚餐 $280 = $580');
+      });
+
+      it('several sets: opens the pick sheet with one row per set, none picked; picking posts that set', () => {
+        open([grouped(1, [plain, triple])]);
+        expect(labels()).toEqual(['併入拆帳…', '已記在別處，對到…', '忽略']);
+        expect(el.querySelector('.flow-note')).toBeNull();
+        key('1');
+        expect(text(pickSheet()!.querySelector('h3'))).toBe('哪幾筆是這一筆？');
+        expect(pickSheet()!.querySelector('.pick-sub')).toBeNull();
+        expect(pickRows()).toEqual([
+          '晚餐 $300 + 代墊晚餐 $280 = $580',
+          '甲 $100 + 乙 $200 + 丙 $280 = $580',
+        ]);
+        const radios = Array.from(pickSheet()!.querySelectorAll<HTMLInputElement>('input[type="radio"]'));
+        expect(radios.some((r) => r.checked)).toBe(false);
+        http.expectNone((r) => r.method === 'POST');
+        pickRow(1);
+        confirmPick();
+        expect(pickSheet()).toBeNull();
+        expect(caseAction(1).request.body).toEqual({ action: 'group_entries', params: { entry_ids: [72, 73, 74] } });
+      });
+
+      it('truncated: the pick sheet sub-line reads 還有其他組合沒有列出', () => {
+        open([grouped(1, [plain, triple], true)]);
+        key('1');
+        expect(text(pickSheet()!.querySelector('.pick-sub'))).toBe('還有其他組合沒有列出');
+      });
+
+      it('shows 這幾筆帳已經變動，請重新整理 on candidate_changed and 這幾筆帳不能併成拆帳 on not_groupable', () => {
+        open([grouped(1)]);
+        key('1');
+        caseAction(1).flush({ detail: 'candidate_changed: moved' }, { status: 409, statusText: 'Conflict' });
+        detect();
+        let alert = el.querySelector('.flow-error[role="alert"]')!;
+        expect(text(alert.querySelector('span'))).toBe('這幾筆帳已經變動，請重新整理');
+        expect(button(alert, '重新讀取')).toBeTruthy();
+        key('1');
+        caseAction(1).flush({ detail: 'not_groupable: has_children' }, { status: 422, statusText: 'Unprocessable Entity' });
+        detect();
+        alert = el.querySelector('.flow-error[role="alert"]')!;
+        expect(text(alert)).toBe('沒成功：這幾筆帳不能併成拆帳');
+        expect(alert.querySelector('button')).toBeNull();
+        http.expectNone((r) => r.url === INBOX_URL);
+      });
+
+      it('picking the first of several sets posts the first set', () => {
+        open([grouped(1, [plain, triple])]);
+        key('1');
+        pickRow(0);
+        confirmPick();
+        expect(caseAction(1).request.body).toEqual({ action: 'group_entries', params: { entry_ids: [70, 71] } });
+      });
+
+      it('sets on different days: each row starts with the members\' date; a foreign set names its 差額', () => {
+        const later = makeGroupSet(
+          [
+            makeGroupMember({ id: 75, title: '車票', date: '2026-09-09', amount: '-290.0000', original_amount: '-1500.0000', original_currency: 'JPY' }),
+            makeGroupMember({ id: 76, title: '代墊車票', date: '2026-09-09', amount: '-290.0000', original_amount: '-1500.0000', original_currency: 'JPY' }),
+          ],
+          { reason: 'group_foreign', residual: '-1.0000' },
+        );
+        open([grouped(1, [plain, later])]);
+        key('1');
+        expect(pickRows()).toEqual([
+          '9/8 晚餐 $300 + 代墊晚餐 $280 = $580',
+          '9/9 車票 1,500 + 代墊車票 1,500 = JPY 3,000，差額 $1',
+        ]);
+      });
+
+      it('a second tap after duplicate_effect shows the plain sentence', () => {
+        open([grouped(1)]);
+        key('1');
+        caseAction(1).flush({ detail: 'duplicate_effect: slot taken' }, { status: 409, statusText: 'Conflict' });
+        detect();
+        expect(text(el.querySelector('.flow-error[role="alert"]'))).toBe('沒成功：這個答案剛剛已經做過了');
+      });
+    });
+
+    describe('a foreign group\'s difference (after 併入拆帳)', () => {
+      /** The statement of a US$ card. */
+      const usd = (items: InboxItem[]) => makeInbox([makeInboxAccount({ currency: 'USD', items })]);
+
+      it('改金額… asks which member absorbs the difference, none picked, and posts it with the group', () => {
+        render('panes');
+        firstRead().flush(usd([makeGroupAdjustItem({ case_id: 1 }), line(2)]));
+        detect();
+        expect(labels()).toEqual(['改金額…', '已記在別處，對到…', '不是同一筆']);
+        key('1');
+        expect(text(pickSheet()!.querySelector('h3'))).toBe('差額算在哪一筆？');
+        expect(text(pickSheet()!.querySelector('.pick-sub'))).toBe('差額 US$0.06');
+        expect(pickRows()).toEqual(['2026/09/08 車票 −US$19.17 → −US$19.23', '2026/09/08 代墊車票 −US$19.17 → −US$19.23']);
+        const radios = Array.from(pickSheet()!.querySelectorAll<HTMLInputElement>('input[type="radio"]'));
+        expect(radios.some((r) => r.checked)).toBe(false);
+        http.expectNone((r) => r.method === 'POST');
+        pickRow(1);
+        confirmPick();
+        const req = caseAction(1);
+        expect(req.request.body).toEqual({ action: 'adjust_amount', params: { entry_id: 71, line_id: 5, group_id: 900 } });
+        req.flush(took(971, 1, 'adjust_amount'));
+        detect();
+        expect(toasts().current()).toEqual(withUndo('已處理：改金額：代墊車票'));
+        reread().flush(usd([line(2)]));
+        detect();
+        undoLast(971);
+        noRulePatch();
+        reread().flush(usd([makeGroupAdjustItem({ case_id: 52 }), line(2)]));
+        detect();
+        expect(labels()[0]).toBe('改金額…');
+      });
     });
 
     it('復原 after 配成轉帳: reverts the action, no rule switch; the question is found again under its new case id', () => {

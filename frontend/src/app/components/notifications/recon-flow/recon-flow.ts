@@ -87,6 +87,7 @@ import {
   flowChip,
   flowEntry,
   flowError,
+  flowGroupSets,
   flowExcluded,
   flowHeadline,
   flowLearnScope,
@@ -94,7 +95,11 @@ import {
   flowNote,
   flowPartOf,
   isCaseAction,
+  groupAdjust,
+  groupAnswerLabel,
+  groupSetsDated,
   legRowLabel,
+  monthDay,
   peerRowLabel,
   transferLeg,
   transferLegs,
@@ -104,11 +109,6 @@ import { OPEN_DIALOG, keyHint, typing } from '../flow-keys';
 
 /** Above this many cases the bar is one plain fill instead of one segment per case. */
 const MAX_SEGMENTS = 20;
-
-/** `2026-09-30` → `9/30`. */
-function monthDay(iso: string): string {
-  return `${Number(iso.slice(5, 7))}/${Number(iso.slice(8, 10))}`;
-}
 
 type OneTap = Exclude<InboxButton, 'record' | 'match_candidate' | 'apply_proposal' | 'reject_proposal'>;
 
@@ -425,9 +425,19 @@ export class ReconFlowComponent {
         this.sendCaseAction(item, kind, { peer_line_id: id }, `配成轉帳：${named}`, `已配成轉帳：${named}`);
         return;
       }
+      case 'group_entries': {
+        const set = flowGroupSets(item)[id];
+        if (set) {
+          this.sendCaseAction(item, kind, { entry_ids: set.entry_ids }, '併入拆帳');
+        }
+        return;
+      }
       case 'adjust_amount': {
         const entry = item.candidates.find((c) => c.entry_id === id);
-        this.sendCaseAction(item, kind, { entry_id: id, line_id: item.line!.id }, `改金額：${entry?.title ?? ''}`);
+        // A foreign group's difference: the picked member absorbs it, named with its group.
+        const group = groupAdjust(item);
+        const params = { entry_id: id, line_id: item.line!.id, ...(group ? { group_id: group.groupId } : {}) };
+        this.sendCaseAction(item, kind, params, `改金額：${entry?.title ?? ''}`);
         return;
       }
     }
@@ -720,15 +730,20 @@ export class ReconFlowComponent {
   private sendCaseAction(
     item: InboxItem,
     action: CaseAction,
-    params: Record<string, number>,
+    params: Record<string, number | number[]>,
     answer: string,
     toast?: string | ((out: ReconciliationAction) => string),
   ): void {
-    this.submit(item, this.inbox.caseAction(item.case_id, action, params), (out, accountId, statementId) => {
-      const text = typeof toast === 'function' ? toast(out) : toast;
-      this.undo.offer({ answer, text, caseId: item.case_id, actionIds: [out.id], accountId, statementId, rule: null });
-      return null;
-    });
+    this.submit(
+      item,
+      this.inbox.caseAction(item.case_id, action, params),
+      (out, accountId, statementId) => {
+        const text = typeof toast === 'function' ? toast(out) : toast;
+        this.undo.offer({ answer, text, caseId: item.case_id, actionIds: [out.id], accountId, statementId, rule: null });
+        return null;
+      },
+      action,
+    );
   }
 
   private adjustTransfer(item: InboxItem, entryId: number, lineId: number): void {
@@ -745,6 +760,7 @@ export class ReconFlowComponent {
     item: InboxItem,
     request: Observable<T>,
     announce: (out: T, accountId: number, statementId: number) => InboxApplyOut | null,
+    action?: CaseAction,
   ): void {
     const account = this.account();
     if (this.locked() || !account) {
@@ -783,7 +799,7 @@ export class ReconFlowComponent {
           return;
         }
         this.busy.set(false);
-        this.inlineError.set(flowError(err));
+        this.inlineError.set(flowError(err, action));
         if (this.pendingRevert !== null) {
           this.read(false); // the 復原 read this press cancelled
         }
@@ -822,7 +838,42 @@ export class ReconFlowComponent {
         this.pick.set({ kind, item, heading: '配成哪一筆轉帳？', sub: null, options });
         return;
       }
-      case 'adjust_amount':
+      case 'group_entries': {
+        const sets = flowGroupSets(item);
+        if (sets.length === 1) {
+          this.sendCaseAction(item, kind, { entry_ids: sets[0].entry_ids }, '併入拆帳');
+          return;
+        }
+        // Never one option here, so the sheet pre-picks nothing: the owner names the set. Sets on different days carry
+        // their date, so two rows never read the same.
+        const dated = groupSetsDated(sets);
+        this.pick.set({
+          kind,
+          item,
+          heading: '哪幾筆是這一筆？',
+          sub: item.group?.truncated ? '還有其他組合沒有列出' : null,
+          options: sets.map((set, index) => ({ id: index, label: groupAnswerLabel(set, currency, dated) })),
+        });
+        return;
+      }
+      case 'adjust_amount': {
+        const group = groupAdjust(item);
+        if (group) {
+          // A foreign group's difference: the owner picks the member that takes it (the sheet pre-picks only a lone
+          // row; a group 併入拆帳 made has two or three); each row reads 「日期 標題 金額 → 改成的金額」.
+          const residual = Number(group.residual);
+          this.pick.set({
+            kind,
+            item,
+            heading: '差額算在哪一筆？',
+            sub: `差額 ${formatMoney(Math.abs(residual), currency)}`,
+            options: adjustEntries(item).map((c) => ({
+              id: c.entry_id,
+              label: `${matchRowLabel(c, currency)} → ${formatMoney(Number(c.amount) + residual, currency)}`,
+            })),
+          });
+          return;
+        }
         this.pick.set({
           kind,
           item,
@@ -831,6 +882,7 @@ export class ReconFlowComponent {
           options: entryRows(adjustEntries(item)),
         });
         return;
+      }
     }
   }
 

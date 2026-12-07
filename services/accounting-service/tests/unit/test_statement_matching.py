@@ -2060,3 +2060,145 @@ def test_a_stand_in_is_never_proposed_for_an_ordinary_line():
     line = L(1, date(2026, 9, 14), "-12305", kind="withdrawal", merchant="網銀轉帳")
     res = _bank_match([line], [E(11, date(2026, 9, 4), "-12305", kind="transfer_out", merchant="", settlement_stand_in=True)])
     assert res.claims == [] and all(c.entry_id != 11 and not c.candidates for c in res.cases)
+
+
+J = dict(original_currency="JPY")
+DAY = date(2026, 9, 5)
+
+
+def _hint(res, line_id=1):
+    (case,) = [c for c in res.cases if c.line_id == line_id]
+    return case
+
+
+def test_group_hint_foreign_pair():
+    es = [E(70, DAY, "-19.17", original_amount="-3000", **J), E(71, DAY, "-19.17", kind="receivable", original_amount="-3000", **J)]
+    case = _hint(run([L(1, DAY, "-38.40", foreign_amount="6000", foreign_currency="JPY")], es))
+    assert (case.kind, case.entry_id, case.context) == ("line_unmatched", None, {"hint": "group_candidates"})
+    assert case.candidates == ({"entry_ids": [70, 71], "reason": "group_foreign", "residual": "-0.0600"},)
+    es = [E(70, DAY, "-12.78", original_amount="-2000", **J), E(71, DAY, "-12.78", original_amount="-2000", **J), E(72, DAY, "-12.78", original_amount="-2000", **J)]
+    case = _hint(run([L(1, DAY, "-38.40", foreign_amount="6000", foreign_currency="JPY")], es))
+    assert [(c["entry_ids"], c["reason"]) for c in case.candidates] == [([70, 71, 72], "group_foreign")]
+
+
+def test_group_hint_same_currency_triple_and_foreign_line_with_plain_entries():
+    es = [E(70, DAY, "-300"), E(71, DAY, "-200"), E(72, DAY, "-80")]
+    assert _hint(run([L(1, DAY, "-580")], es)).candidates == ({"entry_ids": [70, 71, 72], "reason": "group_sum", "residual": "0.0000"},)
+    es = [E(70, DAY, "-300"), E(71, DAY, "-280")]
+    assert _hint(run([L(1, DAY, "-580")], es)).candidates == ({"entry_ids": [70, 71], "reason": "group_sum", "residual": "0.0000"},)
+    case = _hint(run([L(1, DAY, "-580", foreign_amount="2600", foreign_currency="JPY")], es))
+    assert case.candidates[0]["reason"] == "group_sum"
+
+
+@pytest.mark.parametrize("change", [
+    dict(entry_date=DAY - timedelta(days=1)), dict(account_id=2), dict(group_id=5), dict(parent_entry_id=9),
+    dict(transfer_group_id="t"), dict(stand_in=True), dict(auto_pay=True), dict(settlement_stand_in=True),
+    dict(carrier=True), dict(children=(m.Child(id=31, kind="fee", flow=D("0")),)),
+    dict(instance=m.InstanceRef(1, 1, 1, "recurring")),
+])
+def test_group_hint_excludes(change):
+    es = [E(70, DAY, "-300"), E(71, DAY, "-280", **change)]
+    assert _hint(run([L(1, DAY, "-580")], es)).context == {}
+
+
+def test_group_hint_window_and_claimed_and_line_kinds():
+    far = DAY + timedelta(days=R.exact_window_days + 1)
+    assert _hint(run([L(1, far, "-580")], [E(70, DAY, "-300"), E(71, DAY, "-280")])).context == {}
+    # 71 is claimed exactly by line 2: no set for line 1
+    res = run([L(1, DAY, "-580"), L(2, DAY, "-280")], [E(70, DAY, "-300"), E(71, DAY, "-280")])
+    assert _hint(res).context == {}
+    assert _hint(run([L(1, DAY, "-580", kind="installment", seq=1, total=3)], [E(70, DAY, "-300"), E(71, DAY, "-280")])).context.get("hint") != "group_candidates"
+    assert _hint(run([L(1, DAY, "580", kind="payment")], [E(70, DAY, "300", kind="income"), E(71, DAY, "280", kind="income")])).context.get("hint") != "group_candidates"
+
+
+def test_group_hint_window_is_the_nearest_member():
+    # same entry_date, different posted dates: the nearer member decides the window and the order
+    edge = DAY + timedelta(days=R.exact_window_days)
+    es = [E(70, DAY - timedelta(days=2), "-300", entry_date=DAY - timedelta(days=2)), E(71, DAY, "-280", entry_date=DAY - timedelta(days=2))]
+    assert _hint(run([L(1, edge, "-580")], es)).context == {"hint": "group_candidates"}
+
+
+def test_group_hint_uses_an_entry_another_lines_near_case_names():
+    # line 2 (-35) takes entry 70 (-31) as a near candidate; line 1 (-40) still lists 70 + 71
+    res = run([L(1, DAY, "-40", merchant="甲"), L(2, DAY, "-35", merchant="乙")], [E(70, DAY, "-31"), E(71, DAY, "-9")])
+    assert [c["entry_ids"] for c in _hint(res, 1).candidates] == [[70, 71]]
+    assert _hint(res, 2).kind == "amount_delta" and _hint(res, 2).entry_id == 70
+
+
+def test_group_hint_leaves_other_cases_and_refund_lines():
+    pair = [E(70, DAY, "-300"), E(71, DAY, "-280")]
+    far = DAY + timedelta(days=R.near_window_days + 2)  # beyond the near window: a drift case, not a near one
+    res = run([L(1, DAY, "-580")], pair + [E(72, far, "-580")])
+    assert _hint(res).context.get("hint") == "date_drift"
+    res = run([L(1, DAY, "-580", merchant="")], pair + [E(72, DAY, "-580", merchant="A"), E(73, DAY, "-580", merchant="B")])
+    assert _hint(res).kind == "ambiguous"
+    res = run([L(1, DAY, "-580", kind="transfer_out")], pair, kind="bank")
+    assert _hint(res).context == {"hint": m.PEER_HINT}
+    res = run([L(1, DAY, "580", kind="refund")], [E(70, DAY, "300", kind="refund"), E(71, DAY, "280", kind="refund")])
+    assert _hint(res).context.get("hint") != "group_candidates"
+
+
+def test_group_hint_lists_every_set_in_order_and_truncates():
+    es = [E(70 + i, DAY, "-290") for i in range(4)]  # C(4,2) = 6 pairs of -580
+    case = _hint(run([L(1, DAY, "-580")], es))
+    assert [c["entry_ids"] for c in case.candidates] == [[70, 71], [70, 72], [70, 73], [71, 72], [71, 73]]
+    assert case.context == {"hint": "group_candidates", "truncated": True}
+    near_day = [E(80, DAY - timedelta(days=1), "-290"), E(81, DAY - timedelta(days=1), "-290")]
+    case = _hint(run([L(1, DAY, "-580")], near_day + es[:2]))
+    assert [c["entry_ids"] for c in case.candidates] == [[70, 71], [80, 81]]  # date distance first
+
+
+def test_group_hint_drops_a_superset_of_a_listed_set():
+    es = [E(70, DAY, "-300"), E(71, DAY, "-280"), E(72, DAY, "0")]
+    assert [c["entry_ids"] for c in _hint(run([L(1, DAY, "-580")], es)).candidates] == [[70, 71]]
+
+
+def test_group_hint_replaces_a_near_case_and_leaves_other_cases():
+    es = [E(70, DAY, "-31"), E(71, DAY, "-9")]
+    res = run([L(1, DAY, "-40")], es)
+    assert _hint(res).context == {"hint": "group_candidates"} and _hint(res).kind == "line_unmatched"
+    # without a set the near case stays
+    assert _hint(run([L(1, DAY, "-40")], es[:1])).kind == "amount_delta"
+    # a single-entry foreign case is left alone even when a pair also sums
+    es = [E(70, DAY, "-39", original_amount="-6000", **J), E(71, DAY, "-19", original_amount="-3000", **J), E(72, DAY, "-19", original_amount="-3000", **J)]
+    assert _hint(run([L(1, DAY, "-38.40", foreign_amount="6000", foreign_currency="JPY")], es)).kind == "amount_delta"
+
+
+def test_group_hint_near_entry_is_not_designated():
+    late = R.period_end  # inside deferral_days
+    res = run([L(1, late, "-40")], [E(70, late, "-31"), E(71, late, "-9")])
+    assert res.explained == {70: "deferred_next_period", 71: "deferred_next_period"}
+
+
+def test_group_hint_takes_only_kinds_a_split_member_may_have():
+    # a bank withdrawal's gate admits `fee`, but entry_grouping refuses a kind outside EDITABLE_KINDS: never listed
+    es = [E(70, DAY, "-300"), E(71, DAY, "-280", kind="fee")]
+    assert _hint(run([L(1, DAY, "-580", kind="withdrawal")], es, kind="bank")).context == {}
+    es = [E(70, DAY, "-300"), E(71, DAY, "-280", kind="receivable")]
+    assert _hint(run([L(1, DAY, "-580", kind="withdrawal")], es, kind="bank")).context == {"hint": "group_candidates"}
+
+
+def _jpy_pair(**second):
+    return [E(70, DAY, "-19.17", original_amount="-3000", **J), E(71, DAY, "-19.17", **{"original_amount": "-3000", **J, **second})]
+
+
+@pytest.mark.parametrize("second, line", [
+    (dict(original_currency="USD"), dict(foreign_amount="6000", foreign_currency="JPY")),   # another currency
+    (dict(original_amount="0"), dict(foreign_amount="3000", foreign_currency="JPY")),        # a zero original
+    (dict(original_amount=None, original_currency=None), dict(foreign_amount="3000", foreign_currency="JPY")),  # none
+    ({}, dict(foreign_amount="0", foreign_currency="JPY")),                                   # a zero line amount
+], ids=["currency", "zero_original", "no_original", "zero_line"])
+def test_group_hint_foreign_reading_negatives(second, line):
+    # `group_reading` itself: through `match`, a pair whose other member alone equals the line is a single foreign case
+    assert m.group_reading(L(1, DAY, "-38.40", **line), _jpy_pair(**second), R) is None
+    if second.get("original_currency") == "USD":
+        assert _hint(run([L(1, DAY, "-38.40", **line)], _jpy_pair(**second))).context == {}
+
+
+def test_group_hint_foreign_reading_reaches_the_foreign_window_only():
+    beyond_exact = DAY + timedelta(days=R.exact_window_days + 1)
+    assert beyond_exact - DAY <= timedelta(days=R.foreign_window_days)
+    case = _hint(run([L(1, beyond_exact, "-38.40", foreign_amount="6000", foreign_currency="JPY")], _jpy_pair()))
+    assert [(c["entry_ids"], c["reason"]) for c in case.candidates] == [([70, 71], "group_foreign")]
+    beyond_foreign = DAY + timedelta(days=R.foreign_window_days + 1)
+    assert _hint(run([L(1, beyond_foreign, "-38.40", foreign_amount="6000", foreign_currency="JPY")], _jpy_pair())).context == {}
