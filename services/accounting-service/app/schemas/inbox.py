@@ -103,6 +103,31 @@ class InboxTransfer(BaseModel):
     pair_transfer: InboxPairTransfer | None = None
 
 
+class InboxGroupMember(BaseModel):
+    model_config = Strict
+    id: int
+    date: date
+    title: str
+    amount: Decimal
+    original_amount: Decimal | None
+    original_currency: str | None
+
+
+class InboxGroupCandidate(BaseModel):
+    """One listed set of entries that together equal the line (`group_entries`); `members` in `entry_ids` order."""
+    model_config = Strict
+    entry_ids: list[int]
+    members: list[InboxGroupMember]
+    reason: str
+    residual: str
+
+
+class InboxGroup(BaseModel):
+    model_config = Strict
+    candidates: list[InboxGroupCandidate]
+    truncated: bool
+
+
 class InboxItem(BaseModel):
     model_config = Strict
     case_id: int
@@ -124,6 +149,8 @@ class InboxItem(BaseModel):
     # rule_hint null
     part_of: list[InboxEntry] = []
     transfer: InboxTransfer | None = None
+    # the sets of entries a `group_candidates` line may be (group-entries spec §3); with it group_key and rule_hint are null
+    group: InboxGroup | None = None
     note: str | None = None  # the case context's note (reward engine plan P5: a `reward_early` line)
 
 

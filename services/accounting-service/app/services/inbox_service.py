@@ -26,7 +26,7 @@ from app.services.edit_lock import EditLockedError
 from app.services.errors import (
     CodedConflictError, CodedValidationError, ConflictError, NotFoundError, ValidationError,
 )
-from app.services.reconciliation_actions import OPEN_STATUSES, audit, base, engine
+from app.services.reconciliation_actions import GROUP_HINT, OPEN_STATUSES, audit, base, engine
 from app.services.reconciliation_actions.base import Context
 from app.services.reconciliation_actions.transfer_support import peer_leg
 from app.services.reconciliation_hints import PEER_HINT
@@ -314,6 +314,26 @@ def _listed_candidates(case: ReconciliationCase, entries: dict[int, LedgerEntry]
     return out
 
 
+def _group_out(case: ReconciliationCase, entries: dict[int, LedgerEntry],
+               categories: dict[int, Category]) -> dict | None:
+    """The sets of a `group_candidates` case with their members resolved (spec §3), in stored order; a set with a member
+    that no longer exists is dropped whole. None without the hint."""
+    context = case.context or {}
+    if context.get("hint") != GROUP_HINT:
+        return None
+    out = []
+    for cand in case.candidates or []:
+        ids = cand.get("entry_ids")
+        members = [entries.get(i) for i in ids] if isinstance(ids, list) else []
+        if not members or any(m is None for m in members):
+            continue
+        out.append({"entry_ids": list(ids), "reason": cand.get("reason"), "residual": cand.get("residual"),
+                    "members": [{"id": m.id, "date": m.posted_date, "title": _title(m, categories), "amount": m.amount,
+                                 "original_amount": m.original_amount, "original_currency": m.original_currency}
+                                for m in members]})
+    return {"candidates": out, "truncated": bool(context.get("truncated"))}
+
+
 def _proposal_out(db: Session, case: ReconciliationCase) -> dict | None:
     if case.status != "proposed":
         return None
@@ -431,14 +451,15 @@ def _item(db: Session, case: ReconciliationCase, statement: AccountStatement, li
     records = question == "bank_only" or (
         question == "proposed" and proposal is not None and proposal["action"] in RECORDING_PROPOSALS)
     part_of = _part_of(db, statement, line, categories, hint_cache) if records else []
+    grouped = (case.context or {}).get("hint") == GROUP_HINT  # a line that may be several entries stands alone
     learn = (line is not None and bool(pattern(line.merchant_norm or ""))  # an empty pattern can never be a rule
              and any(learnable(question, b) for b in actions)
-             and not part_of)  # #392: never a rule from a line that may be part of a settlement entry
+             and not part_of and not grouped)  # #392: never a rule from a line that may be part of a settlement entry
     return {
         "case_id": case.id, "case_version": case.version, "kind": case.kind, "status": case.status,
         "question": question, "folded": question in FOLDED,
         # #392: a line that may be part of a settlement entry stands alone (one tap never answers several)
-        "group_key": None if line is None or part_of else group_key(
+        "group_key": None if line is None or part_of or grouped else group_key(
             question, statement.account_id, str(line.line_kind), line.merchant_norm or "", line.flow_amount),
         "statement": {"id": statement.id, "period_end": statement.period_end},
         "line": _line_out(line),
@@ -449,6 +470,7 @@ def _item(db: Session, case: ReconciliationCase, statement: AccountStatement, li
         "rule_hint": _rule_hint(db, statement, line, hint_cache) if learn else None,
         "part_of": part_of,
         "transfer": _transfer_out(db, case, allowed),
+        "group": _group_out(case, entries, categories),
         "note": (case.context or {}).get("note"),
     }
 
@@ -479,6 +501,7 @@ def build_inbox(db: Session, *, statuses: tuple[str, ...] = ("open", "proposed")
     lines = _by_id(db, StatementLine, (case.line_id for case, _, _ in rows))
     entry_ids = {case.entry_id for case, _, _ in rows}
     entry_ids |= {c.get("entry_id") for case, _, _ in rows for c in case.candidates or []}
+    entry_ids |= {i for case, _, _ in rows for c in case.candidates or [] for i in c.get("entry_ids") or ()}  # group sets
     entries = _by_id(db, LedgerEntry, entry_ids)
     categories = _by_id(db, Category, (e.category_id for e in entries.values()))
     hint_cache: dict = {}

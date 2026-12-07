@@ -20,6 +20,7 @@ SCOPES = "spa=legacy; hermes=read,propose,enqueue"
 S = {"Authorization": "Bearer spa-token"}
 H = {"Authorization": "Bearer hermes-token"}
 DAY = date(2026, 9, 3)
+GDAY = date(2026, 9, 5)
 
 
 @pytest.fixture(autouse=True)
@@ -829,3 +830,89 @@ def test_other_actions_and_the_action_list_carry_peer_case_id(pair, client, db_s
     dismissed = client.post(f"/reconciliation/cases/{case.id}/dismiss", headers=S, json={"note": "x"})
     assert dismissed.status_code == 201, dismissed.text
     assert dismissed.json()["peer_case_id"] is None
+
+
+# --- group candidates (group-entries spec §3) ---------------------------------------------------------------------
+
+def _group_pair(seed, db, run, *, line_day=GDAY, extra_lines=()):
+    """晚餐 -300 and 代墊晚餐 -280 on GDAY; the card prints one 580 line (hinted `group_candidates`) after `extra_lines`."""
+    card = _card(seed, db)
+    friend = seed.counterparty("阿明")
+    a = seed.entry(card, "-300", day=GDAY, name="晚餐")
+    b = seed.entry(card, "-280", day=GDAY, kind="receivable", name="代墊晚餐", counterparty_id=friend.id)
+    db.commit()
+    lines = [*extra_lines, _line(len(extra_lines) + 1, line_day, "餐廳", 580)]
+    stmt, made, _ = _submit(db, run, card, lines)
+    return card, a, b, stmt, made[-1]
+
+
+def test_inbox_item_carries_the_group_sets(client, seed, db_session, run):
+    _, a, b, stmt, line = _group_pair(seed, db_session, run)
+    (item,) = _items(_inbox(client), "bank_only")
+    assert item["candidates"] == []
+    assert item["group"] == {"truncated": False, "candidates": [{
+        "entry_ids": [a.id, b.id], "reason": "group_sum", "residual": "0.0000",
+        "members": [
+            {"id": a.id, "date": GDAY.isoformat(), "title": "晚餐", "amount": "-300.0000",
+             "original_amount": None, "original_currency": None},
+            {"id": b.id, "date": GDAY.isoformat(), "title": "代墊晚餐", "amount": "-280.0000",
+             "original_amount": None, "original_currency": None}]}]}
+    assert item["group_key"] is None and item["rule_hint"] is None
+
+
+def test_inbox_group_member_carries_its_original_amount(client, seed, db_session, run):
+    card = _card(seed, db_session, "美元卡", currency="USD")
+    fx = {"original_amount": Decimal("-3000"), "original_currency": "JPY", "fx_rate": Decimal("0.00639"),
+          "fx_source": "fx_api"}
+    a = seed.entry(card, "-19.17", day=GDAY, name="車票", **fx)
+    b = seed.entry(card, "-19.17", day=GDAY, name="代墊車票", **fx)
+    db_session.commit()
+    _submit(db_session, run, card, [_line(1, GDAY, "TOKYO METRO", Decimal("38.40"),
+                                          foreign_amount=Decimal("-6000"), foreign_currency="JPY")])
+    (item,) = _items(_inbox(client), "bank_only")
+    (cand,) = item["group"]["candidates"]
+    assert cand["reason"] == "group_foreign" and cand["entry_ids"] == [a.id, b.id]
+    assert [(m["id"], m["amount"], m["original_amount"], m["original_currency"]) for m in cand["members"]] == [
+        (a.id, "-19.1700", "-3000.0000", "JPY"), (b.id, "-19.1700", "-3000.0000", "JPY")]
+
+
+def test_inbox_item_without_the_hint_has_no_group(client, seed, db_session, run):
+    card = _card(seed, db_session)
+    _submit(db_session, run, card, [_line(1, GDAY, "餐廳", 580)])
+    (item,) = _items(_inbox(client), "bank_only")
+    assert item["group"] is None and item["group_key"] is not None
+
+
+def test_inbox_group_drops_a_set_whose_member_is_gone(client, seed, db_session, run):
+    _, a, b, stmt, line = _group_pair(seed, db_session, run)
+    case = next(c for c in _cases(db_session, stmt.id, "open") if c.line_id == line.id)
+    case.candidates = [*case.candidates, {"entry_ids": [a.id, 999999999], "reason": "group_sum", "residual": "0.0000"}]
+    db_session.commit()
+    (item,) = _items(_inbox(client), "bank_only")
+    assert [c["entry_ids"] for c in item["group"]["candidates"]] == [[a.id, b.id]]
+
+
+def test_inbox_batch_record_never_takes_a_group_item(client, seed, db_session, run):
+    """Three lines of one merchant and amount: two far from the entries (plain bank_only, one merged card), the third on
+    their day (hinted: stands alone)."""
+    food = seed.category("飲食")
+    far = [_line(1, date(2026, 9, 20), "餐廳", 580), _line(2, date(2026, 9, 25), "餐廳", 580)]
+    card, a, b, stmt, line = _group_pair(seed, db_session, run, extra_lines=far)
+    items = _items(_inbox(client), "bank_only")
+    by_line = {i["line"]["id"]: i for i in items}
+    plain = [i for i in items if i["line"]["id"] != line.id]
+    hinted = by_line[line.id]
+    assert len(plain) == 2 and plain[0]["group_key"] is not None and plain[0]["group_key"] == plain[1]["group_key"]
+    assert hinted["group_key"] is None and hinted["group"] is not None
+    cases = {c.line_id: c for c in _cases(db_session, stmt.id, "open")}
+    res = _apply(client, [cases[i["line"]["id"]] for i in plain], "record", {"category_id": food.id}, answer="記為支出")
+    assert res.status_code == 200, res.text
+    assert [r["status"] for r in res.json()["results"]] == ["applied", "applied"]
+    db_session.expire_all()
+    still = db_session.get(ReconciliationCase, cases[line.id].id)
+    assert still.status == "open" and (still.context or {}).get("hint") == "group_candidates"
+    from app.models import LedgerEntry
+    from sqlalchemy import select
+    booked = db_session.execute(select(LedgerEntry).where(LedgerEntry.account_id == card.id,
+                                                          LedgerEntry.source == "statement")).scalars().all()
+    assert len(booked) == 2 and {e.posted_date for e in booked} == {date(2026, 9, 20), date(2026, 9, 25)}

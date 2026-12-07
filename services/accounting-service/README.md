@@ -225,8 +225,11 @@ Actions (`params`; the kinds a case must have; `actions_allowed` lists what a ca
 | `pair_transfer` | `peer_line_id` | `line_unmatched` (hint `needs_peer`); owner, or the policy under `actions.pair_transfer.max_amount` (default off); books one transfer from two complementary statement lines; the policy needs the twin and occupancy guards to pass | yes (default off) |
 | `move_account` | `entry_id`, `account_id` | `entry_unmatched` | no |
 | `split_entry` | `entry_id`, `parts[{amount, category_id, name?}]` (2 or more) | `amount_delta`, `line_unmatched` naming the entry | no |
+| `group_entries` | `entry_ids` (2 or 3 distinct ids; must equal the `entry_ids` of one listed candidate, else 422 `id_out_of_scope`) | `line_unmatched` (hint `group_candidates`); owner only | no |
 | `balance_adjustment_asof` | none | `balance_gap` of a bank or single-account card statement (needs `dirty_enabled`) | no |
 | `resolve_conflict` | `keep` (`current`/`new`) | `statement_conflict` | no |
+
+Hint `group_candidates` (a `line_unmatched` case; `context` `{"hint": "group_candidates"}`, plus `"truncated": true` when more than 5 sets matched): a card or bank line that no single entry equals, but one or more sets of 2 or 3 unclaimed ledger entries of one account and one entry date do (they sum to the line, `reason` `group_sum`; or, for a line printing a foreign amount, their original amounts sum to it, `reason` `group_foreign`). `candidates` lists at most 5 sets, each `{"entry_ids": [sorted ids], "reason": "group_sum" | "group_foreign", "residual": "<line minus members>"}` (no `entry_id`, so `match` never takes one). `group_entries` puts the chosen set into one `split` group and reconciles the statement: the group claims the line, or, for a foreign reading, the usual foreign-group `amount_delta` case opens for `adjust_amount` with `group_id`. Revert ungroups the entries and the hint comes back. `GET /reconciliation/inbox` items carry `group` for such a case (null otherwise): `{"candidates": [{"entry_ids", "members": [{"id", "date", "title", "amount", "original_amount", "original_currency"}], "reason", "residual"}], "truncated": bool}`, `members` in `entry_ids` order, a set with a member that no longer exists left out; an item with `group` has `group_key` and `rule_hint` null and is never taken by a batch `record`. `GET /reconciliation/cases/{id}` carries the stored candidates as they are.
 
 Actions on historical statements: only `match` and `unmatch` (coverage); cases exist on live statements only, so there is
 no line route yet. Created rows carry `source='statement'`, `needs_review` (except `create_entry`) and a description
@@ -493,6 +496,7 @@ Action error codes (422 unless noted):
 | `fx_pair_required`, `foreign_zero`, `kind_sign`, `not_member` | `adjust_amount` (`fx_pair_required`: an FX entry needs the line's printed pair, and a line printing only half of it is refused; `not_member`: with `group_id`, `entry_id` must be a top-level member of that group, and the group must be the one the case names — `entry_out_of_scope` otherwise) |
 | `not_movable`, `archived`, `currency`, `same_account`, `account_id` not found | `move_account` |
 | `not_splittable`, `parts_sum` | `split_entry` |
+| `not_groupable` | `group_entries` (`not_groupable: <reason>`: `grouped`, `child`, `transfer`, `children`, `scheduled`, the entry kind when it is not editable, `covered`; or an edit-guard refusal) |
 | `dirty_disabled`, `zero_delta` | `balance_adjustment_asof` |
 | `note_required` | `confirm` with `force` and no note |
 | `sibling_not_proposable` | `allow_sibling` in a proposal |
@@ -505,7 +509,7 @@ Action error codes (422 unless noted):
 | 409 `conflict_stale`, `conflict_guardrail_failed` | `resolve_conflict` |
 | 409 `proposal_not_pending`, `proposal_superseded`, `proposal_mismatch` | proposal apply/reject |
 | 409 `sweep_barrier_busy`, `reconcile_busy`, `import_running` | a writer barrier, a candidate row or an import is in the way (retry) |
-| 409 `budget_exceeded`, `cap_exceeded`, `policy_disabled`, `action_disabled`, `statement_excluded`, `candidate_changed`, `not_single_admissible` | policy outcomes, never an HTTP error: a candidate over a cap or the monthly budget becomes a proposal authored `policy` (audited `policy_proposed`); only an agent's own proposal over a cap is audited `policy_skipped` (it stays pending for the owner); `action_disabled` is only counted, not audited; the rest are audited `policy_skipped` |
+| 409 `budget_exceeded`, `cap_exceeded`, `policy_disabled`, `action_disabled`, `statement_excluded`, `candidate_changed` (also `adjust_amount` with `group_id` and `group_entries`: the set is no longer valid for the line), `not_single_admissible` | policy outcomes, never an HTTP error: a candidate over a cap or the monthly budget becomes a proposal authored `policy` (audited `policy_proposed`); only an agent's own proposal over a cap is audited `policy_skipped` (it stays pending for the owner); `action_disabled` is only counted, not audited; the rest are audited `policy_skipped` |
 | 409 `confirm_refused`, `confirm_retry` | confirm |
 
 Migrations (R1b adds two revisions after `d1f3a7c2e9b4`, run `alembic upgrade head` before restarting): `e2a9c4d1b7f0`
