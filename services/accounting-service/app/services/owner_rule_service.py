@@ -22,7 +22,7 @@ from app.services import inbox_service, policy_service, proposal_service, reconc
 from app.services import reconciliation_service as rec
 from app.services.errors import CodedValidationError, NotFoundError, ValidationError
 from app.services.inbox_service import flow_sign, learnable, pattern
-from app.services.reconciliation_actions import audit, engine
+from app.services.reconciliation_actions import GROUP_HINT, audit, engine
 from app.services.reconciliation_actions.base import Context, current_line
 
 log = logging.getLogger(__name__)
@@ -154,8 +154,11 @@ def match_rule(rules: Iterable[ReconciliationOwnerRule], *, line_kind: str, merc
 def _eligible(db: Session, case: ReconciliationCase, question: str,
               rules: list[ReconciliationOwnerRule]) -> list[ReconciliationOwnerRule]:
     """The rules whose answer the case's question can take (`amount_differs` only with a standalone, unprotected
-    candidate; the cutover lock is left to the engine), minus every rule whose action 撤銷 undid on this case."""
+    candidate; the cutover lock is left to the engine; never `record` on a `group_candidates` line, whose listed
+    entries probably record it already: group-entries spec §2), minus every rule whose action 撤銷 undid on this case."""
     actions = QUESTION_ACTIONS.get(question, ())
+    if (case.context or {}).get("hint") == GROUP_HINT:
+        actions = tuple(a for a in actions if a != "record")
     if question == "amount_differs" and not inbox_service.adjustable(db, case, check_lock=False):
         return []
     reverted = reverted_rule_ids(db, case)
@@ -238,9 +241,9 @@ def _apply_case(db: Session, statement_id: int, case: ReconciliationCase, line: 
 def apply_rules(db: Session, statement_id: int, *, run_id: int | None = None) -> RuleRunResult:
     """Apply the account's enabled rules to one statement that the policy's exclusions (bar the currency gate,
     `policy_service.statement_excluded`) leave open to automatic answers (spec §6.3): each `open` case with a
-    current line, in id order, whose question is `bank_only` (→ `record` / `dismiss` rules) or `amount_differs` with
-    an adjustable candidate (→ `accept_bank_amount` rules), never a settlement line or a case with a pending
-    proposal; the matching rule (`match_rule`, the rule 撤銷 undid on the case excluded) is applied through the
+    current line, in id order, whose question is `bank_only` (→ `record` / `dismiss` rules; no `record` on a
+    `group_candidates` line) or `amount_differs` with an adjustable candidate (→ `accept_bank_amount` rules), never a
+    settlement line or a case with a pending proposal; the matching rule (`match_rule`, the rule 撤銷 undid on the case excluded) is applied through the
     engine as the owner. Commits per case; a refusal is audited `rule_skipped` and not retried in this run."""
     result = RuleRunResult()
     statement = db.get(AccountStatement, statement_id, populate_existing=True)

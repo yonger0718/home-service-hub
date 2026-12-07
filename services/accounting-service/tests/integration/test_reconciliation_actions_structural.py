@@ -10,7 +10,7 @@ from decimal import Decimal
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import event, func, select, text, update
+from sqlalchemy import delete, event, func, select, text, update
 from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.orm import sessionmaker
 
@@ -22,6 +22,7 @@ from app.services import coverage_service as cov
 from app.services import entry_write_service as ews
 from app.services import ledger_service, policy_service, reward_engine
 from app.services import reconciliation_service as rec
+from app.services.edit_lock import EditLockedError
 from app.services.errors import CodedConflictError, ValidationError
 from app.services import reconciliation_actions as registry
 from app.services.reconciliation_actions import engine, snapshots
@@ -435,7 +436,7 @@ def pair_jpy(seed, db_session, run):
     a = seed.entry(card, "-19.17", day=DAY, name="車票", **fx)
     b = seed.entry(card, "-19.17", day=DAY, kind="receivable", name="代墊車票", counterparty_id=friend.id, **fx)
     db_session.commit()
-    stmt, (line,), _ = _submit(db_session, run, card, [_line(1, DAY, "TOKYO METRO", Decimal("38.40"),
+    stmt, (line,), _ = _submit(db_session, run, card, [_line(1, DAY, "YAMANEKO RAIL", Decimal("38.40"),
                                                              foreign_amount=Decimal("-6000"), foreign_currency="JPY")])
     (case,) = [c for c in _cases(db_session, stmt.id, "open") if c.line_id == line.id]
     assert case.candidates == [{"entry_ids": sorted([a.id, b.id]), "reason": "group_foreign", "residual": "-0.0600"}]
@@ -546,6 +547,30 @@ def test_group_entries_foreign_leaves_one_amount_delta_then_adjust_and_revert_or
     # the group's own revert after this: test_group_entries_reverts_after_the_adjustment_is_reverted
 
 
+def test_group_entries_foreign_set_that_also_sums_leaves_a_zero_residual_case(seed, db_session, run):
+    """Documents engine behaviour (not changed here): members whose account amounts sum to the line exactly, printed
+    beyond the exact window but inside the foreign one, are listed `group_foreign` with residual 0; after the grouping
+    the group cannot claim the line (outside the exact window), so it gets the ordinary foreign-group `amount_delta`
+    with residual 0, as any foreign group would."""
+    card = _card(seed, db_session, "美元卡", currency="USD")
+    fx = {"original_amount": Decimal("-3000"), "original_currency": "JPY", "fx_rate": Decimal("0.0064"),
+          "fx_source": "fx_api"}
+    a = seed.entry(card, "-19.20", day=DAY, name="車票", **fx)
+    b = seed.entry(card, "-19.20", day=DAY, name="回程車票", **fx)
+    db_session.commit()
+    printed = date(2026, 9, 9)  # four days after DAY: beyond exact_window_days (3), inside foreign_window_days (5)
+    stmt, (line,), _ = _submit(db_session, run, card, [_line(1, printed, "YAMANEKO RAIL", Decimal("38.40"),
+                                                             foreign_amount=Decimal("-6000"), foreign_currency="JPY")])
+    (case,) = [c for c in _cases(db_session, stmt.id, "open") if c.line_id == line.id]
+    assert case.candidates == [{"entry_ids": sorted([a.id, b.id]), "reason": "group_foreign", "residual": "0.0000"}]
+    _apply(db_session, case, "group_entries", {"entry_ids": [a.id, b.id]})
+    group_id = _fresh(db_session, LedgerEntry, a.id).group_id
+    (delta,) = [c for c in _cases(db_session, stmt.id, "open") if c.kind == "amount_delta"]
+    assert (delta.line_id, delta.entry_id) == (line.id, None)
+    assert delta.candidates == [{"group_id": group_id, "reason": "foreign", "residual": "0.0000"}]
+    assert (delta.context["residual"], delta.context["entry_ids"]) == ("0.0000", sorted([a.id, b.id]))
+
+
 def test_group_entries_refuses_an_unlisted_set(pair, seed, db_session):
     other = seed.entry(pair.card, "-1", day=DAY)
     db_session.commit()
@@ -596,6 +621,42 @@ def test_group_entries_refuses_a_member_covered_since_the_hint(pair, db_session)
     assert _actions(db_session) == []
 
 
+def test_group_entries_refuses_a_member_deleted_since_the_hint(pair, db_session):
+    db_session.execute(delete(LedgerEntry).where(LedgerEntry.id == pair.a.id))  # dirty tracking off: no reconcile
+    db_session.commit()
+    exc = _refuse(db_session, lambda: _apply(db_session, pair.case, "group_entries",
+                                             {"entry_ids": [pair.a.id, pair.b.id]}))
+    assert _code(exc) == "candidate_changed" and _fresh(db_session, LedgerEntry, pair.b.id).group_id is None
+    assert _actions(db_session) == [] and db_session.scalar(select(func.count()).select_from(EntryGroup)) == 0
+
+
+def test_group_entries_refuses_a_member_a_schedule_posted_since_the_hint(pair, seed, db_session):
+    definition = seed.definition([seed.line("expense", pair.card, "300")], name="示範訂閱")
+    seed.instance(definition, 1, DAY, status="posted", entries=[db_session.get(LedgerEntry, pair.a.id)])
+    db_session.commit()
+    exc = _refuse(db_session, lambda: _apply(db_session, pair.case, "group_entries",
+                                             {"entry_ids": [pair.a.id, pair.b.id]}))
+    assert _code(exc) == "candidate_changed" and _fresh(db_session, LedgerEntry, pair.a.id).group_id is None
+    assert _actions(db_session) == []
+
+
+def test_group_entries_refuses_a_member_under_the_cutover_lock(seed, db_session, run):
+    """A MOZE-sourced member is listed (the matcher reads no lock) but `assert_entry_editable` refuses it
+    (ACCOUNTING_IMPORT_LOCKED unset in the tests)."""
+    card = _card(seed, db_session)
+    a = seed.entry(card, "-300", day=DAY, name="晚餐", source="moze_backup")
+    b = seed.entry(card, "-280", day=DAY, name="宵夜")
+    db_session.commit()
+    stmt, (line,), _ = _submit(db_session, run, card, [_line(1, DAY, "餐廳", 580)])
+    (case,) = [c for c in _cases(db_session, stmt.id, "open") if c.line_id == line.id]
+    assert case.candidates == [{"entry_ids": sorted([a.id, b.id]), "reason": "group_sum", "residual": "0.0000"}]
+    with pytest.raises(EditLockedError):
+        _apply(db_session, case, "group_entries", {"entry_ids": [a.id, b.id]})
+    db_session.rollback()
+    assert _fresh(db_session, LedgerEntry, a.id).group_id is None and _actions(db_session) == []
+    assert db_session.scalar(select(func.count()).select_from(EntryGroup)) == 0
+
+
 def test_group_entries_shared_entry_serves_one_line_only(dirty_on, seed, db_session, run):
     card = _card(seed, db_session)
     x, y, z = (seed.entry(card, amt, day=DAY) for amt in ("-300", "-280", "-280"))
@@ -607,7 +668,7 @@ def test_group_entries_shared_entry_serves_one_line_only(dirty_on, seed, db_sess
     old_id = c2.id
     _apply(db_session, c1, "group_entries", {"entry_ids": [x.id, y.id]})
     exc = _refuse(db_session, lambda: _apply(db_session, old_id, "group_entries", {"entry_ids": [x.id, z.id]}))
-    assert _code(exc) in ("candidate_changed", "case_moved", "case_closed", "id_out_of_scope")
+    assert _code(exc) == "case_closed"  # the first apply's reconcile superseded line 2's old case
     assert db_session.scalar(select(func.count()).select_from(EntryGroup)) == 1
     assert all(x.id not in c["entry_ids"] for case in _cases(db_session, stmt.id, "open")
                for c in (case.candidates or []) if "entry_ids" in c)

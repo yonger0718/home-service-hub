@@ -398,10 +398,11 @@ class GroupEntriesParams(ActionParams):
 
     @field_validator("entry_ids")
     @classmethod
-    def _distinct(cls, value: list[int]) -> list[int]:
+    def _distinct_sorted(cls, value: list[int]) -> list[int]:
+        """Ascending, as the candidates list them: `[b, a]` and `[a, b]` are one request (one idempotency key)."""
         if len(set(value)) != len(value):
             raise ValueError("entry_ids repeat an entry")
-        return value
+        return sorted(value)
 
 
 def listed_set(case: ReconciliationCase, entry_ids) -> bool:

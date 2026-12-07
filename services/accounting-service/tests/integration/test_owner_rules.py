@@ -429,3 +429,26 @@ def test_no_rule_reverted_on_a_case_answers_it_again(seed, db_session, run):
     third = ors.run_rules_safe(db_session, stmt.id)
     assert third.applied == [] and third.skipped == []
     assert [c.id for c in _open_lines(db_session, stmt.id)] == [case.id]
+
+
+def test_a_record_rule_never_books_a_line_hinted_group_candidates(seed, db_session, run):
+    """Group-entries spec §2: the hinted line's question is bank_only, but the two entries probably record it already;
+    a learned 記為支出 rule for the merchant must not book a third."""
+    account = _bank(seed, db_session)
+    food = seed.category("飲食")
+    friend = seed.counterparty("示範友人")
+    seed.entry(account, "-300", day=DAY, name="晚餐")
+    seed.entry(account, "-280", day=DAY, kind="receivable", name="代墊晚餐", counterparty_id=friend.id)
+    db_session.commit()
+    _rule(seed, db_session, account, line_kind="withdrawal", merchant_pattern="示範餐廳", amount=Decimal("-580"),
+          params={"category_id": food.id})
+    stmt, (line,), _ = _submit(db_session, run, account, [_line(1, DAY, "示範餐廳", -580, "withdrawal")], kind="bank")
+    (case,) = [c for c in _cases(db_session, stmt.id, "open") if c.line_id == line.id]
+    assert case.context == {"hint": "group_candidates"}
+    result = ors.run_rules_safe(db_session, stmt.id)
+    assert result.applied == []
+    db_session.expire_all()
+    assert db_session.execute(select(LedgerEntry).where(LedgerEntry.account_id == account.id,
+                                                        LedgerEntry.source == "statement")).scalars().all() == []
+    still = db_session.get(ReconciliationCase, case.id)
+    assert still.status == "open" and still.context == {"hint": "group_candidates"}

@@ -10,7 +10,7 @@ from collections.abc import Sequence
 from sqlalchemy import delete, exists, select
 from sqlalchemy.orm import Session
 
-from app.models import EntryGroup, LedgerEntry, StatementCoverage
+from app.models import EinvoiceLink, EntryGroup, LedgerEntry, StatementCoverage
 from app.services import entry_write_service as ews
 from app.services.errors import CodedValidationError, ValidationError
 from app.services.reconciliation_actions.base import NotRevertable, schedule_rows
@@ -68,11 +68,14 @@ def group_entries(db: Session, entry_ids: Sequence[int]) -> EntryGroup:
 
 
 def ungroup_entries(db: Session, group_id: int, entry_ids: Sequence[int]) -> None:
-    """Undo `group_entries`: the group's top-level members must be exactly `entry_ids`."""
+    """Undo `group_entries`: the group's top-level members must be exactly `entry_ids`, and no e-invoice may be linked
+    to the group (the link's `group_id` cascades on the delete and no snapshot holds links: it would be lost)."""
     current = set(db.scalars(select(LedgerEntry.id).where(LedgerEntry.group_id == group_id,
                                                           LedgerEntry.parent_entry_id.is_(None))))
     if current != set(entry_ids):
         raise NotRevertable(f"group {group_id} no longer holds exactly the entries it was made from")
+    if db.execute(select(exists().where(EinvoiceLink.group_id == group_id))).scalar_one():
+        raise NotRevertable(f"an e-invoice is linked to group {group_id}")
     for entry in db.scalars(select(LedgerEntry).where(LedgerEntry.id.in_(current))):
         entry.group_id = None
     db.flush()

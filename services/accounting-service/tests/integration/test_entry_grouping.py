@@ -2,11 +2,14 @@
 writes nothing; a join sets `group_id` and nothing else; ungroup restores exactly. Synthetic data only."""
 import uuid
 from datetime import date
+from decimal import Decimal
 
 import pytest
 from sqlalchemy import func, inspect, select
 
-from app.models import CoverageDirty, EntryGroup, LedgerEntry, RewardAccrual, StatementCoverage
+from app.models import (
+    CoverageDirty, Einvoice, EinvoiceLink, EntryGroup, LedgerEntry, RewardAccrual, StatementCoverage,
+)
 from app.services import entry_grouping
 from app.services.errors import ValidationError
 from app.services.reconciliation_actions.base import NotRevertable
@@ -206,3 +209,24 @@ def test_ungroup_restores_and_refuses_a_changed_group(seed, db_session):
     db_session.rollback()
     assert db_session.get(EntryGroup, again) is not None
     assert _fresh(db_session, LedgerEntry, third.id).group_id == again
+
+
+def test_ungroup_refuses_a_group_an_einvoice_is_linked_to(seed, db_session):
+    """The link's `group_id` is ON DELETE CASCADE and no snapshot holds links: deleting the group would drop it."""
+    _, a, b = _two(seed, db_session)
+    a_id, b_id = a.id, b.id
+    group_id = entry_grouping.group_entries(db_session, [a_id, b_id]).id
+    invoice = Einvoice(number="ZZ00000042", issue_date=DAY, period="11509", seller_name="示範小館",
+                       total_amount=Decimal("420"), status_raw="開立", source_drive_id="drive-fake-1", state="linked")
+    db_session.add(invoice)
+    db_session.flush()
+    db_session.add(EinvoiceLink(invoice_id=invoice.id, group_id=group_id, linked_by="owner"))
+    db_session.commit()
+
+    with pytest.raises(NotRevertable):
+        entry_grouping.ungroup_entries(db_session, group_id, [a_id, b_id])
+    db_session.rollback()
+
+    assert db_session.get(EntryGroup, group_id) is not None
+    assert _fresh(db_session, LedgerEntry, a_id).group_id == group_id
+    assert db_session.scalar(select(func.count()).select_from(EinvoiceLink).where(EinvoiceLink.group_id == group_id)) == 1

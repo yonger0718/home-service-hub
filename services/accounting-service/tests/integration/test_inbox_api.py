@@ -867,7 +867,7 @@ def test_inbox_group_member_carries_its_original_amount(client, seed, db_session
     a = seed.entry(card, "-19.17", day=GDAY, name="車票", **fx)
     b = seed.entry(card, "-19.17", day=GDAY, name="代墊車票", **fx)
     db_session.commit()
-    _submit(db_session, run, card, [_line(1, GDAY, "TOKYO METRO", Decimal("38.40"),
+    _submit(db_session, run, card, [_line(1, GDAY, "YAMANEKO RAIL", Decimal("38.40"),
                                           foreign_amount=Decimal("-6000"), foreign_currency="JPY")])
     (item,) = _items(_inbox(client), "bank_only")
     (cand,) = item["group"]["candidates"]
@@ -916,3 +916,37 @@ def test_inbox_batch_record_never_takes_a_group_item(client, seed, db_session, r
     booked = db_session.execute(select(LedgerEntry).where(LedgerEntry.account_id == card.id,
                                                           LedgerEntry.source == "statement")).scalars().all()
     assert len(booked) == 2 and {e.posted_date for e in booked} == {date(2026, 9, 20), date(2026, 9, 25)}
+
+
+def test_group_entries_in_either_order_is_one_request(client, seed, db_session, run):
+    _, a, b, stmt, line = _group_pair(seed, db_session, run)
+    case = next(c for c in _cases(db_session, stmt.id, "open") if c.line_id == line.id)
+    first = _post(client, case, "group_entries", {"entry_ids": [b.id, a.id]})
+    assert first.status_code == 201, first.text
+    assert first.json()["params"] == {"entry_ids": sorted([a.id, b.id])}
+    again = _post(client, case, "group_entries", {"entry_ids": [a.id, b.id]})
+    assert again.status_code == 200, again.text
+    assert (again.json()["id"], again.json()["replayed"]) == (first.json()["id"], True)
+
+
+def test_inbox_group_carries_truncated(client, seed, db_session, run):
+    card = _card(seed, db_session)
+    for _ in range(4):  # C(4, 2) = 6 pairs of 580: five listed, the context says more exist
+        seed.entry(card, "-290", day=GDAY)
+    db_session.commit()
+    _submit(db_session, run, card, [_line(1, GDAY, "餐廳", 580)])
+    (item,) = _items(_inbox(client), "bank_only")
+    assert item["group"]["truncated"] is True and len(item["group"]["candidates"]) == 5
+
+
+def test_inbox_proposed_group_item_keeps_its_sets(client, seed, db_session, run):
+    _, a, b, stmt, line = _group_pair(seed, db_session, run)
+    case = next(c for c in _cases(db_session, stmt.id, "open") if c.line_id == line.id)
+    res = client.post(f"/reconciliation/cases/{case.id}/proposals", headers=H, json={
+        "action": "group_entries", "params": {"entry_ids": [a.id, b.id]}, "rationale": "the pair adds up",
+        "confidence": "0.8"})
+    assert res.status_code == 201, res.text
+    (item,) = _items(_inbox(client), "proposed")
+    assert item["proposal"]["action"] == "group_entries"
+    assert [c["entry_ids"] for c in item["group"]["candidates"]] == [[a.id, b.id]]
+    assert item["group_key"] is None and item["rule_hint"] is None

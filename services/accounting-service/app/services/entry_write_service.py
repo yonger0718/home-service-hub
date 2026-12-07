@@ -7,14 +7,14 @@ lookup before anything is written, so a multi-entry write (split) inserts all of
 from dataclasses import dataclass
 from datetime import date
 from decimal import ROUND_CEILING, ROUND_FLOOR, ROUND_HALF_UP, Decimal
-from typing import Collection, Iterable, get_args
+from typing import Collection, Iterable
 
 from sqlalchemy import and_, delete, func, inspect, or_, select, update
 from sqlalchemy.orm import Session
 
 from ..models import Account, Category, Counterparty, EntryGroup, EntryRewardRule, LedgerEntry, Project, RewardRule
 from ..models.einvoice import Einvoice, EinvoiceLink
-from ..schemas.writes import MAX_ABS_AMOUNT, BalanceAdjustmentIn, ChildIn, EditableKind, EntryIn, EntryUpdateIn
+from ..schemas.writes import EDITABLE_KINDS, MAX_ABS_AMOUNT, BalanceAdjustmentIn, ChildIn, EntryIn, EntryUpdateIn
 from . import category_keys, coverage_service, fx_rate_service, ledger_service, reward_engine
 from . import schedule_entry_hooks
 from .edit_lock import assert_editable
@@ -24,7 +24,6 @@ from .moze_import_service import SYSTEM_CATEGORY_NAMES
 AMOUNT_QUANTUM = Decimal("0.0001")
 RATE_QUANTUM = fx_rate_service.RATE_QUANTUM
 SIGN_BY_KIND = {"expense": -1, "receivable": -1, "income": 1, "payable": 1}
-EDITABLE_KINDS: tuple[str, ...] = get_args(EditableKind)  # kinds a manual entry form can write
 assert set(EDITABLE_KINDS) == set(SIGN_BY_KIND), "every editable kind needs a sign rule"
 COUNTERPARTY_KINDS = ("receivable", "payable")
 CHILD_DEFAULT_NAMES = {"fee": "手續費", "discount": "折扣"}

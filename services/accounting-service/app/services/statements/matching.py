@@ -21,6 +21,7 @@ from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Callable, Iterable, Mapping, Sequence
 
+from app.schemas.writes import EDITABLE_KINDS
 from app.services.reconciliation_hints import PEER_HINT
 from app.services.statements.merchant import normalise, tokens
 
@@ -1105,14 +1106,19 @@ GROUP_SET_SIZES = (2, 3)
 GROUP_CANDIDATES_MAX = 5
 
 
-def group_eligible(kind: str, line: Line, entry: Entry) -> bool:
-    """Group-sets spec §1 "Entries it may combine", except the claimed test (the caller's): a plain, claimable principal
-    (no carrier, stand-in, auto-pay or settlement stand-in; no group, parent, schedule instance, child or transfer leg) of
-    a class the line's gate admits and `_peer_ok`."""
+def _group_plain(entry: Entry) -> bool:
+    """The line-independent half of `group_eligible`: a plain, claimable principal (no carrier, stand-in, auto-pay or
+    settlement stand-in; no group, parent, schedule instance, child or transfer leg) of a kind a split member may have
+    (`EDITABLE_KINDS`, the set `entry_grouping` admits)."""
     return entry.claimable and not entry.carrier and not entry.stand_in and not entry.auto_pay and not entry.settlement_stand_in \
         and _standalone(entry) and entry.instance is None and not entry.children and not entry.all_children \
-        and entry.transfer_group_id is None and _entry_class(entry) in eligible_kinds(kind, line.line_kind) \
-        and _peer_ok(kind, line, entry)
+        and entry.transfer_group_id is None and entry.kind in EDITABLE_KINDS
+
+
+def group_eligible(kind: str, line: Line, entry: Entry) -> bool:
+    """Group-sets spec §1 "Entries it may combine", except the claimed test (the caller's): `_group_plain`, of a class
+    the line's gate admits and `_peer_ok`."""
+    return _group_plain(entry) and _entry_class(entry) in eligible_kinds(kind, line.line_kind) and _peer_ok(kind, line, entry)
 
 
 def group_distance(line: Line, members: Sequence[Entry]) -> int:
@@ -1145,22 +1151,29 @@ def _add_group_hints(kind: str, lines: list[Line], principals: list[Entry], clai
     `GROUP_CANDIDATES_MAX` in order of nearest member, size, ids). Any other case is left alone; a case is replaced in
     place. Never claims or creates a group."""
     by_line = {ln.id: ln for ln in lines}
+    # the line-independent half once: unclaimed plain principals by (account, entry_date), each bucket in id order
+    buckets: dict[tuple[int, date], list[Entry]] = {}
+    for e in sorted(principals, key=lambda e: e.id):
+        if e.id not in claimed and _group_plain(e):
+            buckets.setdefault((e.account_id, e.entry_date), []).append(e)
+    reach = max(rules.exact_window_days, rules.foreign_window_days)  # the wider window of the two readings
     for index, case in enumerate(result.cases):
         line = by_line.get(case.line_id)
-        if line is None or "expense" not in eligible_kinds(kind, line.line_kind) or line.line_kind == "installment":
+        gate = frozenset() if line is None else eligible_kinds(kind, line.line_kind)
+        if "expense" not in gate or line.line_kind == "installment":
             continue
         plain = case.kind == "line_unmatched" and not case.candidates and not case.context
         near = case.kind == "amount_delta" and bool(case.candidates) and all(c.get("reason") == "near" for c in case.candidates)
         if not (plain or near):
             continue
-        buckets: dict[tuple[int, date], list[Entry]] = {}
-        for e in principals:
-            if e.id not in claimed and group_eligible(kind, line, e):
-                buckets.setdefault((e.account_id, e.entry_date), []).append(e)
         found: list[tuple[int, int, tuple[int, ...], str, Decimal]] = []
         for bucket in buckets.values():
+            usable = [e for e in bucket if _entry_class(e) in gate and _peer_ok(kind, line, e)]
+            # a set's distance is its nearest member's: no member within reach, no set of this bucket in either reading
+            if not usable or min(_date_distance(line, e) for e in usable) > reach:
+                continue
             for size in GROUP_SET_SIZES:
-                for members in itertools.combinations(sorted(bucket, key=lambda e: e.id), size):
+                for members in itertools.combinations(usable, size):
                     reason = group_reading(line, members, rules)
                     if reason is not None:
                         residual = (line.flow - sum((mem.flow for mem in members), ZERO)).quantize(Q)

@@ -2168,3 +2168,37 @@ def test_group_hint_near_entry_is_not_designated():
     late = R.period_end  # inside deferral_days
     res = run([L(1, late, "-40")], [E(70, late, "-31"), E(71, late, "-9")])
     assert res.explained == {70: "deferred_next_period", 71: "deferred_next_period"}
+
+
+def test_group_hint_takes_only_kinds_a_split_member_may_have():
+    # a bank withdrawal's gate admits `fee`, but entry_grouping refuses a kind outside EDITABLE_KINDS: never listed
+    es = [E(70, DAY, "-300"), E(71, DAY, "-280", kind="fee")]
+    assert _hint(run([L(1, DAY, "-580", kind="withdrawal")], es, kind="bank")).context == {}
+    es = [E(70, DAY, "-300"), E(71, DAY, "-280", kind="receivable")]
+    assert _hint(run([L(1, DAY, "-580", kind="withdrawal")], es, kind="bank")).context == {"hint": "group_candidates"}
+
+
+def _jpy_pair(**second):
+    return [E(70, DAY, "-19.17", original_amount="-3000", **J), E(71, DAY, "-19.17", **{"original_amount": "-3000", **J, **second})]
+
+
+@pytest.mark.parametrize("second, line", [
+    (dict(original_currency="USD"), dict(foreign_amount="6000", foreign_currency="JPY")),   # another currency
+    (dict(original_amount="0"), dict(foreign_amount="3000", foreign_currency="JPY")),        # a zero original
+    (dict(original_amount=None, original_currency=None), dict(foreign_amount="3000", foreign_currency="JPY")),  # none
+    ({}, dict(foreign_amount="0", foreign_currency="JPY")),                                   # a zero line amount
+], ids=["currency", "zero_original", "no_original", "zero_line"])
+def test_group_hint_foreign_reading_negatives(second, line):
+    # `group_reading` itself: through `match`, a pair whose other member alone equals the line is a single foreign case
+    assert m.group_reading(L(1, DAY, "-38.40", **line), _jpy_pair(**second), R) is None
+    if second.get("original_currency") == "USD":
+        assert _hint(run([L(1, DAY, "-38.40", **line)], _jpy_pair(**second))).context == {}
+
+
+def test_group_hint_foreign_reading_reaches_the_foreign_window_only():
+    beyond_exact = DAY + timedelta(days=R.exact_window_days + 1)
+    assert beyond_exact - DAY <= timedelta(days=R.foreign_window_days)
+    case = _hint(run([L(1, beyond_exact, "-38.40", foreign_amount="6000", foreign_currency="JPY")], _jpy_pair()))
+    assert [(c["entry_ids"], c["reason"]) for c in case.candidates] == [([70, 71], "group_foreign")]
+    beyond_foreign = DAY + timedelta(days=R.foreign_window_days + 1)
+    assert _hint(run([L(1, beyond_foreign, "-38.40", foreign_amount="6000", foreign_currency="JPY")], _jpy_pair())).context == {}
