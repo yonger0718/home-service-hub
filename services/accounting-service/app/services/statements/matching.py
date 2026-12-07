@@ -19,7 +19,7 @@ import itertools
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal
-from typing import Callable, Iterable, Mapping
+from typing import Callable, Iterable, Mapping, Sequence
 
 from app.services.reconciliation_hints import PEER_HINT
 from app.services.statements.merchant import normalise, tokens
@@ -1100,6 +1100,83 @@ def _designated_by_cases(cases: list[Case]) -> set[int]:
     return out
 
 
+GROUP_HINT = "group_candidates"
+GROUP_SET_SIZES = (2, 3)
+GROUP_CANDIDATES_MAX = 5
+
+
+def group_eligible(kind: str, line: Line, entry: Entry) -> bool:
+    """Group-sets spec §1 "Entries it may combine", except the claimed test (the caller's): a plain, claimable principal
+    (no carrier, stand-in, auto-pay or settlement stand-in; no group, parent, schedule instance, child or transfer leg) of
+    a class the line's gate admits and `_peer_ok`."""
+    return entry.claimable and not entry.carrier and not entry.stand_in and not entry.auto_pay and not entry.settlement_stand_in \
+        and _standalone(entry) and entry.instance is None and not entry.children and not entry.all_children \
+        and entry.transfer_group_id is None and _entry_class(entry) in eligible_kinds(kind, line.line_kind) \
+        and _peer_ok(kind, line, entry)
+
+
+def group_distance(line: Line, members: Sequence[Entry]) -> int:
+    """The window distance of a set: the nearest member's `_date_distance` (the rule `_score` uses); also the first sort key."""
+    return min(_date_distance(line, mem) for mem in members)
+
+
+def group_reading(line: Line, members: Sequence[Entry], rules: Rules) -> str | None:
+    """Group-sets spec §1: how `members` equal `line`, or None. One account and one `entry_date`; `group_sum` — the flows
+    sum to the line's (`_same`) within `exact_window_days` of the nearest member (checked first); else `group_foreign` — the
+    line has a non-zero `foreign_amount`, every member carries its currency and a non-zero `original_amount`, and the
+    magnitude of their sum equals the line's (`_same`), within `foreign_window_days`. Pure; eligibility is `group_eligible`'s."""
+    if len({mem.account_id for mem in members}) != 1 or len({mem.entry_date for mem in members}) != 1:
+        return None
+    dist = group_distance(line, members)
+    if dist <= rules.exact_window_days and _same(sum((mem.flow for mem in members), ZERO), line.flow):
+        return "group_sum"
+    if dist <= rules.foreign_window_days and line.foreign_amount is not None and line.foreign_amount != 0 \
+            and all(mem.original_currency == line.foreign_currency and mem.original_amount not in (None, ZERO) for mem in members) \
+            and _same(abs(sum((mem.original_amount for mem in members), ZERO)), abs(line.foreign_amount)):
+        return "group_foreign"
+    return None
+
+
+def _add_group_hints(kind: str, lines: list[Line], principals: list[Entry], claimed: set[int], result: MatchResult,
+                     rules: Rules) -> None:
+    """Group-sets spec §1: a card/bank line whose kind admits an expense (not an installment) with a plain `line_unmatched`
+    or a near `amount_delta` case, and one or more sets of 2-3 unclaimed eligible entries that equal it (`group_reading`),
+    gets a `line_unmatched` hinted `GROUP_HINT` listing the sets (supersets of a listed set dropped, then the first
+    `GROUP_CANDIDATES_MAX` in order of nearest member, size, ids). Any other case is left alone; a case is replaced in
+    place. Never claims or creates a group."""
+    by_line = {ln.id: ln for ln in lines}
+    for index, case in enumerate(result.cases):
+        line = by_line.get(case.line_id)
+        if line is None or "expense" not in eligible_kinds(kind, line.line_kind) or line.line_kind == "installment":
+            continue
+        plain = case.kind == "line_unmatched" and not case.candidates and not case.context
+        near = case.kind == "amount_delta" and bool(case.candidates) and all(c.get("reason") == "near" for c in case.candidates)
+        if not (plain or near):
+            continue
+        buckets: dict[tuple[int, date], list[Entry]] = {}
+        for e in principals:
+            if e.id not in claimed and group_eligible(kind, line, e):
+                buckets.setdefault((e.account_id, e.entry_date), []).append(e)
+        found: list[tuple[int, int, tuple[int, ...], str, Decimal]] = []
+        for bucket in buckets.values():
+            for size in GROUP_SET_SIZES:
+                for members in itertools.combinations(sorted(bucket, key=lambda e: e.id), size):
+                    reason = group_reading(line, members, rules)
+                    if reason is not None:
+                        residual = (line.flow - sum((mem.flow for mem in members), ZERO)).quantize(Q)
+                        found.append((group_distance(line, members), size, tuple(mem.id for mem in members), reason, residual))
+        sets = [f for f in found if not any(set(o[2]) < set(f[2]) for o in found)]
+        if not sets:
+            continue
+        sets.sort(key=lambda f: f[:3])
+        context = {"hint": GROUP_HINT}
+        if len(sets) > GROUP_CANDIDATES_MAX:
+            context["truncated"] = True
+        candidates = tuple({"entry_ids": list(ids), "reason": reason, "residual": str(residual)}
+                           for _, _, ids, reason, residual in sets[:GROUP_CANDIDATES_MAX])
+        result.cases[index] = Case(line.id, None, "line_unmatched", candidates, context)
+
+
 def match(statement_kind: str, lines: list[Line], entries: list[Entry], groups: dict[int, Group], plan_map: dict[str, int],
           fee_expected: Callable[[Entry], Decimal | None], rules: Rules, account_currency: str,
           lines_all: list[Line] | None = None, holders: Mapping[int, Holder] | None = None, *,
@@ -1202,6 +1279,8 @@ def match(statement_kind: str, lines: list[Line], entries: list[Entry], groups: 
             result.cases.append(Case(line.id, None, "line_unmatched", (), {"hint": PEER_HINT}))
             continue
         result.cases.append(Case(line.id, None, "line_unmatched", (), {}))
+    # spec §1: after the line loop (the final claimed set), before the designation below (a replaced near case designates nothing)
+    _add_group_hints(statement_kind, lines, principals, claimed, result, rules)
     unmatched: set[int] = set()
     designated = _designated_by_cases(result.cases)
     for e in entries:
