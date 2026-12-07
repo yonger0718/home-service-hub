@@ -546,3 +546,11 @@ def test_text_that_cannot_be_encoded_is_a_parse_error():
     raw = '{"cards": [{"account_id": 101, "status": "signal", "notes": "\\ud83d"}], "fetch_log": {}}'
     with pytest.raises(TermsParseError):
         parse_result("```json\n" + raw + "\n```\n", ONE)
+
+
+def test_boolean_finding_value_is_read_as_true_or_false():
+    # is_basic is a boolean rule field: the model answers it with a JSON boolean (run 20261207T010002Z)
+    rows = {101: ({"id": 1, "is_basic": True},)}
+    r = _joined(_f(field="is_basic", site=False, system=True), rows=rows)
+    assert [(f.field, f.site, f.system) for f in r.findings] == [("is_basic", "false", "true")]
+    assert _joined(_f(field="is_basic", site=True, system=False), rows=rows).findings[0].site == "true"

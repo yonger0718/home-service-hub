@@ -193,6 +193,14 @@ def _opt_str(value: object) -> str | None:
     return str(value)
 
 
+def _side(value: object) -> str | None:
+    """One side of a finding. A boolean rule field (``is_basic``) is answered with a JSON boolean; it reads as the
+    ``true`` / ``false`` text the system side and the dismiss pins use."""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return _opt_str(value)
+
+
 def _text(value: object) -> str:
     if value is None:
         return ""
@@ -210,7 +218,7 @@ def _finding(raw: object) -> Finding:
     field = _text(raw.get("field")).strip()
     if not field:
         raise _bad()
-    return Finding(rid, field, _opt_str(raw.get("site")), _opt_str(raw.get("system")),
+    return Finding(rid, field, _side(raw.get("site")), _side(raw.get("system")),
                    _text(raw.get("source")).strip(), _text(raw.get("quote")))
 
 
