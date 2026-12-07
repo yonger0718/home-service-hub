@@ -481,6 +481,29 @@ def test_adjust_amount_rewrites_the_pair_claims_and_reverts(near_pair, db_sessio
     assert _fresh(db_session, LedgerEntry, s.entry.id).amount == Decimal("-1015")
 
 
+def test_adjust_amount_revert_puts_updated_at_back_so_an_earlier_action_reverts(seed, db_session, run):
+    """An earlier action's revert compares the entry with its `after` snapshot, updated_at included: once a later
+    adjust_amount on the entry is reverted, the row must equal that snapshot again (here the earlier action is a
+    move_account onto the card whose statement prints the line)."""
+    home, target = _card(seed, db_session, "卡甲"), _card(seed, db_session, "卡乙")
+    entry = seed.entry(home, "-1000", day=date(2026, 9, 14), merchant="AMAZON")
+    db_session.commit()
+    tstmt, (line,), _ = _submit(db_session, run, target, [_line(1, date(2026, 9, 15), "AMAZON", 1015)])
+    hstmt, _, _ = _submit(db_session, run, home, [_line(1, date(2026, 9, 15), "其他", 120)])
+    (unmatched,) = [c for c in _cases(db_session, hstmt.id, "open") if c.kind == "entry_unmatched"]
+    move = _apply(db_session, unmatched, "move_account", {"entry_id": entry.id, "account_id": target.id})
+    stamp = _fresh(db_session, LedgerEntry, entry.id).updated_at
+    adjust = _apply(db_session, _delta_case(db_session, tstmt, line, entry, fee_matches=False), "adjust_amount",
+                    {"entry_id": entry.id, "line_id": line.id})
+    assert _fresh(db_session, LedgerEntry, entry.id).updated_at != stamp
+    _revert(db_session, adjust.id)
+    assert _fresh(db_session, LedgerEntry, entry.id).updated_at == stamp
+    _revert(db_session, move.id)
+    moved_back = _fresh(db_session, LedgerEntry, entry.id)
+    assert (moved_back.account_id, moved_back.amount) == (home.id, Decimal("-1000"))
+    assert _fresh(db_session, ReconciliationAction, move.id).status == "reverted"
+
+
 @pytest.fixture
 def linked(near_pair, seed, db_session):
     def build(*, posted: bool = False, **kw):

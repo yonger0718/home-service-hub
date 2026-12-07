@@ -501,9 +501,6 @@ def _foreign_grouped_then_adjusted(s, db_session):
     return row, adjust
 
 
-@pytest.mark.xfail(strict=True, raises=CodedConflictError, reason=(
-    "adjust_amount's revert restores its columns but not updated_at, so the group's after snapshot no longer matches "
-    "(snapshot_conflict: entries.<id>.updated_at); the spec expects this revert order to work"))
 def test_group_entries_reverts_after_the_adjustment_is_reverted(dirty_on, pair_jpy, db_session):
     s = pair_jpy
     before = {i: _columns(db_session, i) for i in (s.a.id, s.b.id)}
@@ -546,7 +543,7 @@ def test_group_entries_foreign_leaves_one_amount_delta_then_adjust_and_revert_or
     assert _cases(db_session, s.stmt.id, "open") == []
     _revert(db_session, adjust.id)
     assert _fresh(db_session, ReconciliationAction, adjust.id).status == "reverted"
-    # the group's own revert after this: test_group_entries_reverts_after_the_adjustment_is_reverted (xfail)
+    # the group's own revert after this: test_group_entries_reverts_after_the_adjustment_is_reverted
 
 
 def test_group_entries_refuses_an_unlisted_set(pair, seed, db_session):

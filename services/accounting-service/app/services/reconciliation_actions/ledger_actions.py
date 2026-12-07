@@ -15,6 +15,7 @@ under the engine's locks (`validate_before`) and again in `apply`, which re-deri
 rows; a refusal writes nothing."""
 from __future__ import annotations
 
+from datetime import datetime
 from decimal import Decimal
 from typing import Literal
 
@@ -612,6 +613,10 @@ class AdjustAmountAction(ActionBase):
         before = reward_engine.capture(ctx.db, entry)
         for key, value in action.inverse["restore"].items():
             setattr(entry, key, Decimal(value) if key in _DECIMALS and value is not None else value)
+        # the only row the action wrote: updated_at back too, so an earlier action's `after` snapshot matches again
+        stamp = (action.before or {}).get("entries", {}).get(str(entry.id), {}).get("updated_at")
+        if stamp is not None:
+            entry.updated_at = datetime.fromisoformat(stamp)
         ctx.db.flush()
         reward_engine.after_write_captured(ctx.db, entry, before)
         return Effect(touched_entry_ids=[entry.id])
