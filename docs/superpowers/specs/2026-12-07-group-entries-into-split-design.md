@@ -31,9 +31,9 @@ What the code and the data say today:
 
 - The matcher never groups entries by itself, and the policy never applies the action. A group changes the ledger's structure; a person confirms it.
 - No entry point outside a reconciliation case (no multi-select in the ledger list). The service function is written so a later route can call it.
-- No change to how a group is matched, to `adjust_amount`, or to `POST /splits` / `PUT /splits/{id}`.
+- No change to how a group is matched, to what `adjust_amount` does (its revert now also restores the entry's `updated_at`, commit 08af42e6, so an earlier action's `after` snapshot matches again), or to `POST /splits` / `PUT /splits/{id}`.
 - No adding of an entry to a group that already exists, and no merging of two groups.
-- A proposal must not be able to name entries the case does not list. The scope rule is not loosened.
+- A proposal must not be able to name entries the case does not list. The scope rule is not loosened: it reads one more place where a case lists ids, the members a foreign-group `amount_delta` counts (`context.entry_ids`, for `adjust_amount` with that case's `group_id`, §3).
 - No migration and no data pass.
 
 ## Approaches
@@ -55,7 +55,7 @@ Lines it looks at, when the line kind admits an expense (`"expense" in eligible_
 
 A line with any other case (a foreign `amount_delta`, a drift or transfer case, `ambiguous`, a hinted `line_unmatched`) is left alone.
 
-Entries it may combine: unclaimed, `claimable`, not a carrier, not a stand-in (`stand_in`, `auto_pay`, `settlement_stand_in`), `_standalone` (no group, no parent, no installment instance), no schedule instance of any kind, no fee or discount child (below), no `transfer_group_id`, of a class the line's gate admits, `_peer_ok`. An entry another line's case names as a near candidate is still eligible.
+Entries it may combine: unclaimed, `claimable`, not a carrier, not a stand-in (`stand_in`, `auto_pay`, `settlement_stand_in`), `_standalone` (no group, no parent, no installment instance), no schedule instance of any kind, no fee or discount child (below), no `transfer_group_id`, of a kind a split member may have (`EDITABLE_KINDS`: expense, income, receivable, payable; one constant shared with the service, so a bank withdrawal, whose gate admits `fee`, never lists a fee entry the action would refuse), of a class the line's gate admits, `_peer_ok`. An entry another line's case names as a near candidate is still eligible.
 
 Two limits of what the matcher can see:
 
@@ -94,7 +94,7 @@ Effect on existing actions of that case:
 
 - `backfill_eligibility` already returns None for a case with a hint or candidates, so `backfill_entry` is no longer offered and the policy no longer backfills the line. This is intended: the listed entries probably record the charge already.
 - `split_entry` must not be offered: its condition `_names_an_entry` is `bool(case.candidates)` and would turn true. The condition excludes the `group_candidates` hint.
-- `create_entry`, `match` and `dismiss` stay as they are.
+- `create_entry`, `match` and `dismiss` stay as they are for the owner. A learned owner rule never applies `create_entry` (a `record` rule) to a hinted case: its question is still `bank_only`, but the listed entries probably record the line already (`owner_rule_service._eligible`).
 
 ### 2. The action
 
@@ -104,7 +104,7 @@ Effect on existing actions of that case:
 
 - Registered in `KIND_ACTIONS["line_unmatched"]`, with a `CONDITIONS` entry on the hint. `actors` = owner only. Effect slot: its own fixed slot `group`.
 - **Scope**: the set of `entry_ids` must equal the `entry_ids` of one listed candidate. Otherwise 422 `id_out_of_scope`. The proposal path checks this too: `proposal_service._validate` scopes only params whose name ends in `_id`, so the list needs its own check there, with the same code. A proposal of this action by a `propose`-only token is otherwise accepted like any other.
-- **Validation under the locks** (`validate_before`): the set is recomputed against the locked rows and must still be a valid set for the line by every rule of section 1 — eligibility (`group_eligible`, which covers grouped, child, transfer, stand-in, children, gate and peer), not claimed (no active statement coverage on a member), and the reading (`group_reading`). Otherwise 409 `candidate_changed`, the status that code already has in `adjust_amount` and the README. Then the preflight of the service function, 422 `not_groupable: <reason>`, in this order: `grouped`, `child`, `transfer`, `children`, `scheduled` (as `split_entry` tests it), a kind outside `EDITABLE_KINDS`, `covered` (active statement coverage on a member), and `assert_entry_editable`. Through the action only `scheduled` (the `source = 'schedule'` row above), the kind and `assert_entry_editable` can still be reached; the others are caught earlier as `candidate_changed` and are tested on the service function.
+- **Validation under the locks** (`validate_before`): the set is recomputed against the locked rows and must still be a valid set for the line by every rule of section 1 — eligibility (`group_eligible`, which covers grouped, child, transfer, stand-in, children, gate and peer), not claimed (no active statement coverage on a member), and the reading (`group_reading`). Otherwise 409 `candidate_changed`, the status that code already has in `adjust_amount` and the README. Then the preflight of the service function, 422 `not_groupable: <reason>`, in this order: `grouped`, `child`, `transfer`, `children`, `scheduled` (as `split_entry` tests it), a kind outside `EDITABLE_KINDS`, `covered` (active statement coverage on a member), and `assert_entry_editable`. Through the action only `scheduled` (the `source = 'schedule'` row above) and `assert_entry_editable` (a MOZE-sourced member before cutover) can still be reached; the others, the kind included (the matcher lists only editable kinds, §1), are caught earlier as `candidate_changed` and are tested on the service function.
 - `protected_reason` is not part of the preflight. It guards a rewrite of a member (`settled_original`: a receivable already repaid, the main case here). The action rewrites nothing, and a split with a protected member is a legal state that `PUT /splits/{id}` already handles with the keep form.
 - A member may have a foreign amount, reward links, settlements or refunds: the action writes none of those rows. Neither the reward engine nor the settlement service reads `ledger_entry.group_id` (checked in review, AGENT-680); the builder re-checks before coding.
 - A later `PUT /splits/{id}` on the new group follows the existing rules of any split (a protected member takes the keep form; 409 `group_scheduled` when a posted period lists a member).
@@ -112,10 +112,12 @@ Effect on existing actions of that case:
 - **Outcome**, one of two, never anything else:
   - the line is claimed by the new group (same-currency reading): the case resolves;
   - the line gets the existing foreign-group `amount_delta` case (`group_id`, `entry_ids`, `residual`): the `line_unmatched` case is resolved by the action and the new case is open. The owner settles the difference with the existing `adjust_amount` (with `group_id`).
-  In the first outcome the members' `entry_unmatched` cases go away. In the second they stay, as for any foreign group today (the members are designated by the `amount_delta`, so they are not deferred), until `adjust_amount` lets the group claim the line. A card statement's `balance_gap` case of the size of the residual is open beside them for the same time.
+  In the first outcome the members' `entry_unmatched` cases go away. In the second they stay, as for any foreign group today (the members are designated by the `amount_delta`, so they are not deferred), until `adjust_amount` lets the group claim the line. A card statement's `balance_gap` case of the size of the residual is open beside them; it closes at the next reconcile after the `adjust_amount`, not at the `adjust_amount` itself (that action runs no reconcile).
+  - With two identical lines that both list the set, the group claims the lowest-id line (lines are matched in id order); the other line's case is superseded by that reconcile, and a request built from it is refused `case_closed`.
+  - A `group_foreign` set whose account amounts also sum to the line exactly (listed `group_foreign` because its nearest member is beyond the exact window but inside the foreign one) gets the foreign-group `amount_delta` with residual 0: the engine's behaviour for any such foreign group, not changed here.
 - **Lock set**: the members (`lockset_for`); the new group is recorded in `touched_group_ids`, so it is in the `after` snapshot, as `split_entry` records its group.
 - **One per event**: the slot `group` allows one applied `group_entries` per statement event until it is reverted; a second one is refused as `duplicate_effect`.
-- **Revert** (`invert`): set `group_id` back to null on the members and delete the group row, then reconcile. Refused as `not_revertable` by the engine's existing rules (a later action on the same rows or the same group, such as an `adjust_amount` on the group, which is reverted first; a changed row). The entry snapshots include the ids of the coverage rows on the members, so the action records the coverage the reconcile wrote (`effect.coverage_ids`) and `invert` releases it before ungrouping, as `move_account` does. After a revert the hint comes back.
+- **Revert** (`invert`): set `group_id` back to null on the members and delete the group row, then reconcile. Refused as `not_revertable` by the engine's existing rules (a later action on the same rows or the same group, such as an `adjust_amount` on the group, which is reverted first; a changed row). The entry snapshots include the ids of the coverage rows on the members, so the action records the coverage the reconcile wrote (`effect.coverage_ids`) and `invert` releases it before ungrouping, as `move_account` does. After a revert the hint comes back. An e-invoice linked to the new group makes the revert `not_revertable` (the link's `group_id` cascades on the group's delete and no snapshot holds links).
 
 The grouping itself (preflight, insert, link) lives in one service function that takes the member ids and returns the group id, without reading the case, so a ledger route can reuse it later.
 
@@ -125,6 +127,9 @@ The grouping itself (preflight, insert, link) lives in one service function that
 - The SPA must be able to show each listed member (id, date, title, amount, original amount and currency) without one request per entry. It reads `GET /reconciliation/inbox`, where `inbox_service._listed_candidates` skips a candidate without `entry_id` (and stays that way: `candidates` there means single entries for `match`). The inbox item gets a field of its own, `group`, the way the transfer answers have `transfer`: `{"candidates": [{"entry_ids", "members": [...], "reason", "residual"}], "truncated": bool}`, null without the hint.
 - An inbox item with the hint stands alone: `group_key` and `rule_hint` are null, as for a part-of line, so one tap never records several such lines and the SPA offers no 以後都這樣 on it.
 - The case detail (`GET /reconciliation/cases/{id}`) carries the stored candidates as they are (`entry_ids`, `reason`, `residual`); the assistant reads the entries through the entry routes its `read` scope already has.
+- The foreign outcome (final-review ruling F1): the person always chooses which member absorbs the difference, never the engine (on a set with a receivable that choice changes what someone else is billed). The inbox item of a foreign-group `amount_delta` (`amount_differs`, `entry` null) lists the members the case counts (`context.entry_ids`) as its `candidates`, each in the candidate shape with the entry's `original_amount` / `original_currency`, `group_id` and the case's `residual`, and lists the case action `adjust_amount` in `actions` (not the one-tap `accept_bank_amount`, which needs a single entry). The members are read in the inbox's one entry query.
+- Proposal scope: `adjust_amount` `{entry_id, line_id, group_id}` with the case's `group_id` may name any member in its `context.entry_ids`; any other id stays `id_out_of_scope`. The owner applies it.
+- `group_entries` sorts `entry_ids` on parse, so `[b, a]` and `[a, b]` are one request (one idempotency key).
 - `README.md` of the accounting service: the action table row, the `group_candidates` hint, the new 422 code `not_groupable`, and `candidate_changed` (409) listed for this action.
 - The assistant's own skill file is outside this repository; the owner updates it after the deploy. The README is its reference.
 
@@ -135,18 +140,19 @@ Cases are answered in the notification centre's review flow (`components/notific
 The review-flow card, for a case with the hint (a sketch; the flow's own card layout applies):
 
 ```
-TOKYO METRO   09/08   JPY 6,000   US$38.40
+YAMANEKO RAIL 09/08   JPY 6,000   US$38.40
   可併成拆帳
-  車票 3,000 + 代墊車票 3,000 = JPY 6,000    差額 US$0.06
+  車票 3,000 + 代墊車票 3,000 = JPY 6,000，差額 US$0.06
   [併入拆帳]
 ```
 
 - The answer 併入拆帳 leads the card's answers.
-- One listed set: one tap applies it; a line under the card names the set (the members and their sum).
-- Several: the answer reads 併入拆帳… and opens the flow's pick sheet, one row per set, none pre-picked. With `truncated`, the sheet's sub-line says more combinations exist and are not shown.
+- One listed set: one tap applies it; a line under the card names the set (the members and their sum). A set reads by its members' original amounts only when its `reason` is `group_foreign`; a `group_sum` set reads by the account amounts, whatever originals its members carry. A `group_foreign` set whose `residual` is not zero names it after the sum (「，差額 US$0.06」), in this line and in the pick rows.
+- Several: the answer reads 併入拆帳… and opens the flow's pick sheet, one row per set, none pre-picked. When the sets do not all share one date, each row starts with its members' date (M/D), so two rows never read the same. With `truncated`, the sheet's sub-line says more combinations exist and are not shown.
 - A pending proposal of the action reads 系統有提議：併入拆帳 with the proposed set named, and the existing 套用 / 退回.
 - After a successful apply the flow re-reads as after any case action (the case is resolved, or replaced by the `amount_delta` question), with 復原 offered.
 - A refusal shows the flow's inline error; `not_groupable` and `candidate_changed` get a Traditional Chinese text.
+- The foreign group's difference (the `amount_delta` the foreign outcome leaves): the item offers 改金額…, which opens the pick sheet over the members (差額算在哪一筆？, sub-line 差額 US$0.06, rows 「日期 標題 金額 → 改成的金額」, none pre-picked) and posts `adjust_amount` with `{entry_id: <picked>, line_id, group_id}` through the case-action call; 復原 as for other answers. The item compares no single member (no headline, compare row or follower from the first one), and 對到… never lists the members (one member alone is never the line). The older inbox panel shows only its buttons on it and compares the line with the members' sum.
 
 ## Tests
 
@@ -156,6 +162,7 @@ TOKYO METRO   09/08   JPY 6,000   US$38.40
 - Policy: with the policy and backfill enabled, a line with the hint is not backfilled and the action is never applied by the policy.
 - Inbox API: the `group` field with members, null without the hint, `group_key` / `rule_hint` null with it; a batch `record` of two same-merchant lines of which one is hinted records only what the request names.
 - SPA (Vitest): one set, several sets, `truncated`, a pending proposal, the two error texts.
+- Final-review additions: matcher — an entry of a non-editable kind is never listed, the foreign reading's negatives (another currency, a zero or missing original, a zero line amount), a set beyond the exact window but inside the foreign one (`group_foreign`) and one beyond it (none); action — a member deleted or scheduled since the hint (`candidate_changed`), a member under the cutover lock, the shared-entry case pinned to `case_closed`, either id order is one request, the revert refused while an e-invoice is linked; rules — a `record` rule never books a hinted line; inbox — `truncated`, a proposed hinted item keeps `group`, the foreign-group item's members, residual and `adjust_amount`; proposal — a member with the group accepted, a non-member or a member without the group refused, the owner's apply and the next reconcile leave nothing open; SPA — the 改金額… pick and its posted body, 差額 on the set, dated rows, row 0 of several sets, the set label by `reason`, the panel and 對到… on the foreign group's item.
 
 ## Rollout
 
