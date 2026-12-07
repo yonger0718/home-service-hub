@@ -119,8 +119,10 @@ def group_key(question: str, account_id: int, line_kind: str, merchant_norm: str
     return f"{account_id}|{line_kind}|{pat}|{flow_amount:.4f}"
 
 
-def buttons(question: str, allowed: list[str], *, adjustable: bool) -> list[str]:
-    """Ordered button list for a question, limited to the registry's allowed actions."""
+def buttons(question: str, allowed: list[str], *, adjustable: bool, group_adjust: bool = False) -> list[str]:
+    """Ordered button list for a question, limited to the registry's allowed actions. `group_adjust`: a foreign-group
+    `amount_delta` (`_group_adjust_ids`), whose difference the owner settles with the case action `adjust_amount`
+    on a member they pick; it is listed in place of the one-tap `accept_bank_amount`, which needs a single entry."""
     if question == "proposed":
         return ["apply_proposal", "reject_proposal"]
     if question in ("settlement", "dividend"):
@@ -143,6 +145,7 @@ def buttons(question: str, allowed: list[str], *, adjustable: bool) -> list[str]
         add("dismiss")
     elif question == "amount_differs":
         add("accept_bank_amount", "adjust_amount", adjustable)
+        add("adjust_amount", "adjust_amount", group_adjust)
         add("match_candidate", "match")
         add("dismiss")
     elif question == "balance_gap":
@@ -175,6 +178,16 @@ def _single_candidate(case: ReconciliationCase) -> int | None:
     if len(candidates) == 1 and isinstance(candidates[0].get("entry_id"), int):
         return candidates[0]["entry_id"]
     return None
+
+
+def _group_adjust_ids(case: ReconciliationCase) -> list[int]:
+    """The members a foreign-group `amount_delta` case counts (`context.entry_ids` beside its `group_id`, the
+    matcher's `_foreign_case`): the entries `adjust_amount` with that `group_id` may name. [] for any other case."""
+    context = case.context or {}
+    ids = context.get("entry_ids")
+    if case.kind != "amount_delta" or context.get("group_id") is None or not isinstance(ids, list):
+        return []
+    return [i for i in ids if isinstance(i, int) and not isinstance(i, bool)]
 
 
 def adjustable(db: Session, case: ReconciliationCase, *, check_lock: bool = True) -> bool:
@@ -237,7 +250,8 @@ def _candidate(entry: LedgerEntry, categories: dict[int, Category], *, reason: s
                date_distance) -> dict:
     return {"entry_id": entry.id, "date": entry.posted_date, "title": _title(entry, categories),
             "amount": entry.amount, "reason": reason, "residual": None if residual is None else str(residual),
-            "date_distance": None if date_distance is None else int(date_distance), "group_id": entry.group_id}
+            "date_distance": None if date_distance is None else int(date_distance), "group_id": entry.group_id,
+            "original_amount": entry.original_amount, "original_currency": entry.original_currency}
 
 
 def _gate(statement_kind: str, line_kind: str, sign: str):
@@ -300,7 +314,14 @@ def _entry_out(entry: LedgerEntry | None, categories: dict[int, Category]) -> di
 def _listed_candidates(case: ReconciliationCase, entries: dict[int, LedgerEntry],
                        categories: dict[int, Category]) -> list[dict]:
     """The case's stored entry candidates, resolved, in stored order (group candidates skipped: `match` from the
-    inbox names an entry)."""
+    inbox names an entry). A foreign-group `amount_delta` lists the members it counts instead, each with the case's
+    residual: the entries 改金額… may pick to absorb the difference (a member that no longer exists is left out)."""
+    members = _group_adjust_ids(case)
+    if members:
+        reason = next((c.get("reason") for c in case.candidates or [] if c.get("group_id") is not None), None)
+        residual = (case.context or {}).get("residual")
+        return [_candidate(entries[i], categories, reason=reason, residual=residual, date_distance=None)
+                for i in members if i in entries]
     out = []
     for cand in case.candidates or []:
         entry_id = cand.get("entry_id")
@@ -392,7 +413,9 @@ def _question(case: ReconciliationCase, statement: AccountStatement, line: State
 
 def _buttons(db: Session, case: ReconciliationCase, question: str, allowed: list[str]) -> list[str]:
     # `adjustable` only matters for amount_differs (the one question offering accept_bank_amount)
-    return buttons(question, allowed, adjustable=question == "amount_differs" and adjustable(db, case))
+    differs = question == "amount_differs"
+    return buttons(question, allowed, adjustable=differs and adjustable(db, case),
+                   group_adjust=differs and bool(_group_adjust_ids(case)))
 
 
 _LEG_DIRECTION = {"transfer_out": "out", "transfer_in": "in"}
@@ -502,6 +525,7 @@ def build_inbox(db: Session, *, statuses: tuple[str, ...] = ("open", "proposed")
     entry_ids = {case.entry_id for case, _, _ in rows}
     entry_ids |= {c.get("entry_id") for case, _, _ in rows for c in case.candidates or []}
     entry_ids |= {i for case, _, _ in rows for c in case.candidates or [] for i in c.get("entry_ids") or ()}  # group sets
+    entry_ids |= {i for case, _, _ in rows for i in _group_adjust_ids(case)}  # a foreign group's counted members
     entries = _by_id(db, LedgerEntry, entry_ids)
     categories = _by_id(db, Category, (e.category_id for e in entries.values()))
     hint_cache: dict = {}

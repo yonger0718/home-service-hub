@@ -39,6 +39,9 @@ class InboxCandidate(BaseModel):
     residual: str | None
     date_distance: int | None
     group_id: int | None = None  # set for a split member (2026-10-24 spec §5.3: the sheet shows 拆帳成員)
+    # the entry's foreign pair (null off a foreign entry): a foreign-group member's 改金額… row shows it
+    original_amount: Decimal | None = None
+    original_currency: str | None = None
 
 
 class InboxProposal(BaseModel):
@@ -140,6 +143,8 @@ class InboxItem(BaseModel):
     statement: InboxStatementRef
     line: InboxLine | None
     entry: InboxEntry | None
+    # a foreign-group `amount_delta` (`group_id` in its candidate) lists the members it counts, each carrying the case's
+    # residual, and offers `adjust_amount` in `actions`: the owner picks the member that absorbs the difference
     candidates: list[InboxCandidate]
     proposal: InboxProposal | None
     actions: list[str]

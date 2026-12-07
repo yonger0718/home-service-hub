@@ -6,7 +6,7 @@ from decimal import Decimal
 import pytest
 
 from app import auth
-from app.models import ReconciliationCase
+from app.models import LedgerEntry, ReconciliationCase
 from tests.integration.statement_fixtures import (  # noqa: F401
     _card, _cases, _line, _submit, run,
 )
@@ -950,3 +950,32 @@ def test_inbox_proposed_group_item_keeps_its_sets(client, seed, db_session, run)
     assert item["proposal"]["action"] == "group_entries"
     assert [c["entry_ids"] for c in item["group"]["candidates"]] == [[a.id, b.id]]
     assert item["group_key"] is None and item["rule_hint"] is None
+
+
+# --- the foreign group's difference after group_entries (the owner picks the member that absorbs it) ---------------
+
+JPY_3000 = {"original_amount": Decimal("-3000"), "original_currency": "JPY", "fx_rate": Decimal("0.00639"),
+            "fx_source": "fx_api"}
+
+
+def test_inbox_foreign_group_case_lists_its_members_to_adjust(client, seed, db_session, run):
+    card = _card(seed, db_session, "美元卡", currency="USD")
+    friend = seed.counterparty("示範友人")
+    a = seed.entry(card, "-19.17", day=GDAY, name="車票", **JPY_3000)
+    b = seed.entry(card, "-19.17", day=GDAY, kind="receivable", name="代墊車票", counterparty_id=friend.id, **JPY_3000)
+    db_session.commit()
+    stmt, (line,), _ = _submit(db_session, run, card, [_line(1, GDAY, "YAMANEKO RAIL", Decimal("38.40"),
+                                                             foreign_amount=Decimal("-6000"), foreign_currency="JPY")])
+    case = next(c for c in _cases(db_session, stmt.id, "open") if c.line_id == line.id)
+    assert _post(client, case, "group_entries", {"entry_ids": [a.id, b.id]}).status_code == 201
+    group_id = _fresh(db_session, LedgerEntry, a.id).group_id
+    (item,) = _items(_inbox(client), "amount_differs")
+    assert item["line"]["id"] == line.id and item["entry"] is None
+    assert item["actions"] == ["adjust_amount", "match_candidate", "dismiss"]  # never the one-tap accept_bank_amount
+
+    def member(entry, title):
+        return {"entry_id": entry.id, "date": GDAY.isoformat(), "title": title, "amount": "-19.1700",
+                "reason": "foreign", "residual": "-0.0600", "date_distance": None, "group_id": group_id,
+                "original_amount": "-3000.0000", "original_currency": "JPY"}
+    assert item["candidates"] == [member(a, "車票"), member(b, "代墊車票")]
+    assert item["group"] is None and item["group_key"] is None and item["rule_hint"] is None

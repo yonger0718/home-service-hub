@@ -123,3 +123,12 @@ def test_translate_accept_early_uses_the_default_ids():
     with pytest.raises(ib.ValidationError):
         ib.translate("accept_early", {}, ReconciliationCase(kind="line_unmatched", status="open", context={}), None,
                      "接受提早入帳")
+
+
+def test_a_foreign_group_difference_offers_the_case_action_adjust_amount():
+    allowed = ["match", "adjust_amount", "dismiss"]
+    assert ib.buttons("amount_differs", allowed, adjustable=False, group_adjust=True) == [
+        "adjust_amount", "match_candidate", "dismiss"]
+    assert ib.buttons("amount_differs", ["match", "dismiss"], adjustable=False, group_adjust=True) == [
+        "match_candidate", "dismiss"]
+    assert ib.buttons("amount_differs", allowed, adjustable=False) == ["match_candidate", "dismiss"]
