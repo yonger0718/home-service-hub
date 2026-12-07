@@ -46,7 +46,7 @@ What the code and the data say today:
 
 ### 1. The hint (matcher)
 
-A pass at the end of `match`, after every line has been tried, so it sees the final set of claimed entries.
+A pass in `match` after the line loop and before the unmatched-entry loop. After the line loop it sees the final set of claimed entries; before the unmatched loop, because that loop reads which entries the cases designate (`_designated_by_cases`): an entry whose near case this pass replaces is no longer designated and follows the ordinary next-period deferral rule.
 
 Lines it looks at, when the line kind admits an expense (`"expense" in eligible_kinds(...)`) and is not `installment` (a split group can never claim an installment line):
 
@@ -55,12 +55,17 @@ Lines it looks at, when the line kind admits an expense (`"expense" in eligible_
 
 A line with any other case (a foreign `amount_delta`, a drift or transfer case, `ambiguous`, a hinted `line_unmatched`) is left alone.
 
-Entries it may combine: unclaimed, `claimable`, not a carrier, not a stand-in (`stand_in`, `auto_pay`, `settlement_stand_in`), `_standalone` (no group, no parent, no installment instance), no schedule instance of any kind (the action refuses a scheduled entry, so it is never listed), no `transfer_group_id`, of a class the line's gate admits, `_peer_ok`. An entry another line's case names as a near candidate is still eligible.
+Entries it may combine: unclaimed, `claimable`, not a carrier, not a stand-in (`stand_in`, `auto_pay`, `settlement_stand_in`), `_standalone` (no group, no parent, no installment instance), no schedule instance of any kind, no fee or discount child (below), no `transfer_group_id`, of a class the line's gate admits, `_peer_ok`. An entry another line's case names as a near candidate is still eligible.
+
+Two limits of what the matcher can see:
+
+- A member with a fee or discount child is not listed. A group claims its members only; a non-zero child would stay as an `uncovered_child` case and a zero child would tie two readings into `ambiguous`. Such a charge is grouped by hand (`PUT /entries/{id}/split`) as today.
+- The matcher knows a scheduled entry only by its instance. A row that a posted period lists without one (an imported schedule) may be listed; the action then answers 422 `not_groupable: scheduled`.
 
 A set is 2 or 3 such entries that:
 
 - are on the same account and have the same `entry_date`;
-- lie within the window of the line (`_date_distance` of that shared date: `foreign_window_days` for a foreign reading, `exact_window_days` for a same-currency reading);
+- lie within the window of the line: the smallest `_date_distance(line, member)` over the members (the rule `_score` and `_foreign_groups` use; members share `entry_date` but may differ in `posted_date`) is at most `exact_window_days` for a same-currency reading and `foreign_window_days` for a foreign reading;
 - equal the line in one of two readings:
   - **foreign**: the line has a non-zero `foreign_amount`; every member has `original_currency` equal to the line's `foreign_currency` and a non-zero `original_amount`; the absolute sum of the original amounts equals the absolute `foreign_amount` (`_same`). The account-currency amounts may differ: that is the FX difference.
   - **same currency**: the members' flows sum to the line's flow (`conserved`). The line may have a foreign amount: a charge abroad recorded as account-currency entries that add up exactly is listed in this reading.
@@ -78,9 +83,10 @@ candidates [{"entry_ids": [a, b], "reason": "group_foreign" | "group_sum", "resi
 ```
 
 - `entry_ids` ascending. `residual` = line flow minus the sum of the member flows, quantized like the other cases (zero for `group_sum`).
-- Order: date distance, then size, then `entry_ids`.
-- At most 5 sets are listed. With more, the first 5 are listed and the context carries `"truncated": true`.
+- Order: that smallest date distance, then size, then `entry_ids`.
+- Supersets are dropped first; then at most 5 sets are listed. With more, the first 5 are listed and the context carries `"truncated": true`.
 - One entry may appear in sets of several lines. The first group built removes it from the others at the next reconcile.
+- On an account with co-branded siblings `_desired_cases` adds its `sibling_candidates` key to the context of every `line_unmatched`, this one included. The key is written again by every reconcile, so the case's identity stays stable.
 
 The candidate item has no `entry_id` key. Every reader of `case.candidates` must be checked to treat such an item as naming no single entry (`_case_entry_ids`, `_designated_by_cases`, `_sibling_candidates`, the policy's candidate builders, the proposal scope helpers, the SPA).
 
@@ -98,16 +104,18 @@ Effect on existing actions of that case:
 
 - Registered in `KIND_ACTIONS["line_unmatched"]`, with a `CONDITIONS` entry on the hint. `actors` = owner only. Effect slot: its own fixed slot `group`.
 - **Scope**: the set of `entry_ids` must equal the `entry_ids` of one listed candidate. Otherwise 422 `id_out_of_scope`. The proposal path checks this too: `proposal_service._validate` scopes only params whose name ends in `_id`, so the list needs its own check there, with the same code. A proposal of this action by a `propose`-only token is otherwise accepted like any other.
-- **Validation under the locks** (`validate_before`): the set is recomputed against the locked rows and must still be a valid set for the line by the rules of section 1 (409 `candidate_changed` otherwise, the status that code already has in `adjust_amount` and the README). Then the preflight of the service function, 422 `not_groupable: <reason>`, in this order: `grouped`, `child`, `transfer`, `scheduled` (as `split_entry` tests it), a kind outside `EDITABLE_KINDS`, active statement coverage on a member or one of its children (`covered`), and `assert_entry_editable`. Through the action the first three are caught earlier as `candidate_changed`; they are tested on the service function.
+- **Validation under the locks** (`validate_before`): the set is recomputed against the locked rows and must still be a valid set for the line by every rule of section 1 — eligibility (`group_eligible`, which covers grouped, child, transfer, stand-in, children, gate and peer), not claimed (no active statement coverage on a member), and the reading (`group_reading`). Otherwise 409 `candidate_changed`, the status that code already has in `adjust_amount` and the README. Then the preflight of the service function, 422 `not_groupable: <reason>`, in this order: `grouped`, `child`, `transfer`, `children`, `scheduled` (as `split_entry` tests it), a kind outside `EDITABLE_KINDS`, `covered` (active statement coverage on a member), and `assert_entry_editable`. Through the action only `scheduled`, the kind and `assert_entry_editable` can still be reached; the others are caught earlier as `candidate_changed` and are tested on the service function.
 - `protected_reason` is not part of the preflight. It guards a rewrite of a member (`settled_original`: a receivable already repaid, the main case here). The action rewrites nothing, and a split with a protected member is a legal state that `PUT /splits/{id}` already handles with the keep form.
-- A member may have fee or discount children, a foreign amount, reward links, settlements or refunds: the action writes none of those rows. The builder confirms that no reward, settlement or schedule code reads `ledger_entry.group_id` in a way that changes a stored amount when a group appears; if one does, that case joins the preflight list instead.
-- **Apply**: insert one `entry_group` row (`kind='split'`; `name` and `merchant` copied from the member with the lowest id; `description` null) and set `group_id` on the members. Nothing else is written: no amount, date, category, child or reward row changes. Then the statement is reconciled in the same transaction, the way `move_account` does it (`_reconcile_keeping_case`). The action does not claim the line itself (`split_entry` does, through `_claim`; that path cannot produce the foreign outcome). The claim is therefore the matcher's own `auto` coverage, renewed by every reconcile while the group exists.
+- A member may have a foreign amount, reward links, settlements or refunds: the action writes none of those rows. Neither the reward engine nor the settlement service reads `ledger_entry.group_id` (checked in review, AGENT-680); the builder re-checks before coding.
+- A later `PUT /splits/{id}` on the new group follows the existing rules of any split (a protected member takes the keep form; 409 `group_scheduled` when a posted period lists a member).
+- **Apply**: insert one `entry_group` row (`kind='split'`; `name` and `merchant` copied from the member with the lowest id; `description` null) and set `group_id` on the members. Nothing else is written by the action: no amount, date, category, child or reward row changes. The database does its usual bookkeeping for any ledger write: `updated_at` of the members moves, and with dirty tracking on the triggers add `coverage_dirty` rows for the members and the new group. Then the statement is reconciled in the same transaction, the way `move_account` does it (`_reconcile_keeping_case`). The action does not claim the line itself (`split_entry` does, through `_claim`; that path cannot produce the foreign outcome). The claim is therefore the matcher's own `auto` coverage, renewed by every reconcile while the group exists.
 - **Outcome**, one of two, never anything else:
   - the line is claimed by the new group (same-currency reading): the case resolves;
   - the line gets the existing foreign-group `amount_delta` case (`group_id`, `entry_ids`, `residual`): the `line_unmatched` case is resolved by the action and the new case is open. The owner settles the difference with the existing `adjust_amount` (with `group_id`).
-  The `entry_unmatched` cases of the members go away in both.
-- **Lock set**: the members and their children (`lockset_for`); the new group is in the `after` snapshot.
-- **Revert** (`invert`): set `group_id` back to null on the members and delete the group row, then reconcile. Refused as `not_revertable` by the engine's existing rules (a later action on the same rows, such as an `adjust_amount` on the group, which is reverted first; a changed row). The matcher's coverage of the line is not part of the snapshot: the reconcile after the revert releases it because the group is gone. After a revert the hint comes back.
+  In the first outcome the members' `entry_unmatched` cases go away. In the second they stay, as for any foreign group today (the members are designated by the `amount_delta`, so they are not deferred), until `adjust_amount` lets the group claim the line.
+- **Lock set**: the members (`lockset_for`); the new group is recorded in `touched_group_ids`, so it is in the `after` snapshot, as `split_entry` records its group.
+- **One per event**: the slot `group` allows one applied `group_entries` per statement event until it is reverted; a second one is refused as `duplicate_effect`.
+- **Revert** (`invert`): set `group_id` back to null on the members and delete the group row, then reconcile. Refused as `not_revertable` by the engine's existing rules (a later action on the same rows or the same group, such as an `adjust_amount` on the group, which is reverted first; a changed row). The entry snapshots include the ids of the coverage rows on the members, so the action records the coverage the reconcile wrote (`effect.coverage_ids`) and `invert` releases it before ungrouping, as `move_account` does. After a revert the hint comes back.
 
 The grouping itself (preflight, insert, link) lives in one service function that takes the member ids and returns the group id, without reading the case, so a ledger route can reuse it later.
 
@@ -115,7 +123,7 @@ The grouping itself (preflight, insert, link) lives in one service function that
 
 - No new route. `GET /reconciliation/cases/{id}` shows the hint, the candidates and `group_entries` in `actions_allowed`; the action runs through the existing action and proposal routes.
 - The SPA must be able to show each listed member (id, date, title, amount, original amount and currency) without one request per entry. It reads `GET /reconciliation/inbox`, where `inbox_service._listed_candidates` skips a candidate without `entry_id` (and stays that way: `candidates` there means single entries for `match`). The inbox item gets a field of its own, `group`, the way the transfer answers have `transfer`: `{"candidates": [{"entry_ids", "members": [...], "reason", "residual"}], "truncated": bool}`, null without the hint.
-- An inbox item with the hint stands alone: `group_key` and `rule_hint` are null, as for a part-of line, so one tap never records several such lines and no rule is learned from one.
+- An inbox item with the hint stands alone: `group_key` and `rule_hint` are null, as for a part-of line, so one tap never records several such lines and the SPA offers no 以後都這樣 on it.
 - The case detail (`GET /reconciliation/cases/{id}`) carries the stored candidates as they are (`entry_ids`, `reason`, `residual`); the assistant reads the entries through the entry routes its `read` scope already has.
 - `README.md` of the accounting service: the action table row, the `group_candidates` hint, the new 422 code `not_groupable`, and `candidate_changed` (409) listed for this action.
 - The assistant's own skill file is outside this repository; the owner updates it after the deploy. The README is its reference.
@@ -142,11 +150,11 @@ TOKYO METRO   09/08   JPY 6,000   US$38.40
 
 ## Tests
 
-- Matcher (unit): a pair and a triple in each reading; a foreign line with account-currency entries that sum exactly (listed as `group_sum`); a near case replaced when a set exists and kept when none does; an installment line and a scheduled entry get nothing; members on different dates, on different accounts, outside the window, grouped, a child, a transfer leg, a stand-in, claimed by another line → no set; a superset of a listed set is dropped; several sets are all listed in the stated order; more than 5 → 5 and `truncated`; a line with any other case gets no hint; a line kind that admits no expense gets none; an entry named by another line's near case is still used.
-- Action (integration): apply in the same-currency reading → group exists, line claimed, case resolved, members' `entry_unmatched` gone; apply in the foreign reading → one open `amount_delta` with the `group_id`, and `adjust_amount` then settles it; no column of a member other than `group_id` changes; revert restores the rows exactly and the hint returns; an unlisted set → `id_out_of_scope`; each preflight reason; a member changed between the hint and the apply → `candidate_changed`; a second apply on the same event is refused by the slot.
+- Matcher (unit): a pair and a triple in each reading; a foreign line with account-currency entries that sum exactly (listed as `group_sum`); a near case replaced when a set exists and kept when none does, and its entry no longer designated; an installment line and an entry with a schedule instance get nothing; members on different dates, on different accounts, outside the window, grouped, a child, with a child, a transfer leg, a stand-in of each kind, claimed by another line → no set; the window measured by the nearest member; a superset of a listed set is dropped; several sets are all listed in the stated order; more than 5 → 5 and `truncated`; a line with a single-entry foreign, drift, transfer, `ambiguous` or hinted `line_unmatched` case keeps it; a payment and a refund line get none; an entry named by another line's near case is still used.
+- Action (integration): apply in the same-currency reading → group exists, line claimed, case resolved, members' `entry_unmatched` gone; apply in the foreign reading → one open `amount_delta` with the `group_id` and the members' `entry_unmatched` cases still open, and `adjust_amount` then settles all three; no column of a member other than `group_id` and `updated_at` changes; revert restores the rows exactly and the hint returns; an unlisted set → `id_out_of_scope`; each preflight reason; a member changed between the hint and the apply → `candidate_changed`; a second apply on the same event is refused by the slot (`duplicate_effect`); two lines sharing an entry: after the first apply a request built from the second line's old case is refused and one group exists; revert after `adjust_amount` is refused until that is reverted.
 - Proposal: a `propose`-only token proposes a listed set (201) and an unlisted set (422 `id_out_of_scope`); the owner applies the proposal; a `propose`-only token cannot apply.
 - Policy: with the policy and backfill enabled, a line with the hint is not backfilled and the action is never applied by the policy.
-- Inbox API: the `group` field with members, null without the hint, `group_key` / `rule_hint` null with it.
+- Inbox API: the `group` field with members, null without the hint, `group_key` / `rule_hint` null with it; a batch `record` of two same-merchant lines of which one is hinted records only what the request names.
 - SPA (Vitest): one set, several sets, `truncated`, a pending proposal, the two error texts.
 
 ## Rollout
@@ -157,5 +165,5 @@ TOKYO METRO   09/08   JPY 6,000   US$38.40
 
 ## Left to the builder
 
-- Where the end-of-`match` pass sits relative to the `unmatched` loop, and its helper names.
+- The helper names of the matcher pass.
 - The exact Traditional Chinese texts.
