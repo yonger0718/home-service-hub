@@ -513,6 +513,29 @@ def test_group_entries_reverts_after_the_adjustment_is_reverted(dirty_on, pair_j
     assert db_session.execute(select(EntryGroup)).scalars().all() == []
 
 
+def test_group_entries_revert_is_refused_once_a_reverted_adjustment_left_the_reward_flag(dirty_on, pair_jpy, seed,
+                                                                                       db_session):
+    """A member whose reward is already posted: adjust_amount flags it `reward_posted` and its revert keeps the flag
+    (the amount was edited under a posted reward), so the member no longer equals the grouping's `after` snapshot."""
+    s = pair_jpy
+    rule = seed.rule(s.card, name="測試回饋")
+    db_session.commit()
+    db_session.add(EntryRewardRule(entry_id=s.a.id, rule_id=rule.id))
+    db_session.flush()
+    reward_engine.sync_entry(db_session, s.a.id)
+    accrual = db_session.scalar(select(RewardAccrual).where(RewardAccrual.source_entry_id == s.a.id))
+    posted = seed.entry(s.card, "0.10", kind="reward", reward_source_entry_id=s.a.id, reward_rule_id=rule.id, day=DAY)
+    accrual.state, accrual.ledger_entry_id = "posted", posted.id
+    db_session.commit()
+
+    row, adjust = _foreign_grouped_then_adjusted(s, db_session)
+    _revert(db_session, adjust.id)
+    member = _fresh(db_session, LedgerEntry, s.a.id)
+    assert (member.needs_review, member.review_reason) == (True, reward_engine.REVIEW_REASON)
+    assert _code(_refuse(db_session, lambda: _revert(db_session, row.id))) == "snapshot_conflict"
+    assert _fresh(db_session, LedgerEntry, s.a.id).group_id is not None  # nothing written: still grouped
+
+
 def test_group_entries_foreign_leaves_one_amount_delta_then_adjust_and_revert_order(dirty_on, pair_jpy, db_session):
     s = pair_jpy
     before = {i: _columns(db_session, i) for i in (s.a.id, s.b.id)}
