@@ -2,7 +2,15 @@ import { HttpErrorResponse } from '@angular/common/http';
 
 import { daysBetween, slashDate } from '../../accounting/dates';
 import { formatMoney } from '../../accounting/format';
-import { InboxCard, buttonLabel, groupSetLabel, learnableAnswer, questionText } from '../../accounting/inbox/inbox-view';
+import {
+  InboxCard,
+  buttonLabel,
+  groupAdjustMembers,
+  groupSetLabel,
+  isInboxButton,
+  learnableAnswer,
+  questionText,
+} from '../../accounting/inbox/inbox-view';
 import {
   CaseAction,
   InboxAccount,
@@ -39,13 +47,16 @@ export interface FlowEntry {
   amount: string;
 }
 
-/** The ledger entry a step compares against: `item.entry`, else the first candidate for amount_differs / date_differs. */
+/**
+ * The ledger entry a step compares against: `item.entry`, else the first candidate for amount_differs / date_differs.
+ * None on a foreign group's difference: its candidates are the group's members, no one of them is the line.
+ */
 export function flowEntry(item: InboxItem): FlowEntry | null {
   if (item.entry) {
     const { id, date, title, amount } = item.entry;
     return { id, date, title, amount };
   }
-  if (item.question === 'amount_differs' || item.question === 'date_differs') {
+  if ((item.question === 'amount_differs' && groupAdjustMembers(item).length === 0) || item.question === 'date_differs') {
     const first = item.candidates[0];
     if (first) {
       return { id: first.entry_id, date: first.date, title: first.title, amount: first.amount };
@@ -117,7 +128,7 @@ export function flowNote(item: InboxItem, currency: string): string | null {
   }
   const sets = flowGroupSets(item);
   if (sets.length === 1) {
-    return `可併成拆帳：${groupSetLabel(sets[0], currency)}`;
+    return `可併成拆帳：${groupAnswerLabel(sets[0], currency)}`;
   }
   const note = item.note || null;
   if (item.transfer?.adjust_transfer?.entry_id != null) {
@@ -140,6 +151,34 @@ export function flowNote(item: InboxItem, currency: string): string | null {
 export function peerRowLabel(peer: InboxPeerCandidate, accountName: string, currency: string): string {
   const [from, to] = Number(peer.amount) < 0 ? [peer.account_name, accountName] : [accountName, peer.account_name];
   return `${slashDate(peer.posted_date)} ${from} → ${to} ${formatMoney(Math.abs(Number(peer.amount)), currency)}`;
+}
+
+/** `2026-09-30` → `9/30`. */
+export function monthDay(iso: string): string {
+  return `${Number(iso.slice(5, 7))}/${Number(iso.slice(8, 10))}`;
+}
+
+/**
+ * A 併入拆帳 set as the flow names it (the one-set note, the pick rows): `groupSetLabel`, then for a `group_foreign` set
+ * the difference the grouping leaves when it is not zero (「，差額 US$0.06」, in the account's currency: 改金額… settles
+ * it next); `dated` puts the members' date (M/D) first, for rows whose sets do not all share one date.
+ */
+export function groupAnswerLabel(set: InboxGroupCandidate, currency: string, dated = false): string {
+  const residual = Number(set.residual);
+  const gap = set.reason === 'group_foreign' && residual !== 0 ? `，差額 ${formatMoney(Math.abs(residual), currency)}` : '';
+  const day = dated && set.members.length > 0 ? `${monthDay(set.members[0].date)} ` : '';
+  return `${day}${groupSetLabel(set, currency)}${gap}`;
+}
+
+/** True when the listed sets do not all share one date (the first member's): the pick rows then carry it. */
+export function groupSetsDated(sets: readonly InboxGroupCandidate[]): boolean {
+  return new Set(sets.map((set) => set.members[0]?.date.slice(0, 10))).size > 1;
+}
+
+/** A foreign group's difference: the split the members belong to and the case's residual; null on any other item. */
+export function groupAdjust(item: InboxItem): { groupId: number; residual: string } | null {
+  const first = groupAdjustMembers(item)[0];
+  return first?.group_id != null ? { groupId: first.group_id, residual: first.residual ?? '0' } : null;
 }
 
 /** The sets 併入拆帳 may take; none on a proposed item (its answers are 套用 / 退回) or one without the hint. */
@@ -202,8 +241,15 @@ export function transferLegs(item: InboxItem): InboxCandidate[] {
   return item.candidates.filter((candidate) => legs.has(candidate.entry_id));
 }
 
-/** The candidates 改金額… may change on an ambiguous question: not the transfer legs (refused as protected). */
+/**
+ * The candidates 改金額… may change: on an ambiguous question not the transfer legs (refused as protected); on a foreign
+ * group's difference the members, one of which absorbs it.
+ */
 export function adjustEntries(item: InboxItem): InboxCandidate[] {
+  const members = groupAdjustMembers(item);
+  if (members.length > 0) {
+    return members;
+  }
   if (item.question !== 'ambiguous') {
     return [];
   }
@@ -443,7 +489,7 @@ export function flowCard(item: InboxItem, account: InboxAccount): InboxCard {
     question: item.question,
     account,
     items: [item],
-    actions: item.actions,
+    actions: item.actions.filter(isInboxButton),
     rule_hint: item.rule_hint,
     learnable: flowLearnable(item),
   };

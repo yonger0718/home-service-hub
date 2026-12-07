@@ -95,8 +95,11 @@ import {
   flowNote,
   flowPartOf,
   isCaseAction,
-  groupSetLabel,
+  groupAdjust,
+  groupAnswerLabel,
+  groupSetsDated,
   legRowLabel,
+  monthDay,
   peerRowLabel,
   transferLeg,
   transferLegs,
@@ -106,11 +109,6 @@ import { OPEN_DIALOG, keyHint, typing } from '../flow-keys';
 
 /** Above this many cases the bar is one plain fill instead of one segment per case. */
 const MAX_SEGMENTS = 20;
-
-/** `2026-09-30` → `9/30`. */
-function monthDay(iso: string): string {
-  return `${Number(iso.slice(5, 7))}/${Number(iso.slice(8, 10))}`;
-}
 
 type OneTap = Exclude<InboxButton, 'record' | 'match_candidate' | 'apply_proposal' | 'reject_proposal'>;
 
@@ -436,7 +434,10 @@ export class ReconFlowComponent {
       }
       case 'adjust_amount': {
         const entry = item.candidates.find((c) => c.entry_id === id);
-        this.sendCaseAction(item, kind, { entry_id: id, line_id: item.line!.id }, `改金額：${entry?.title ?? ''}`);
+        // A foreign group's difference: the picked member absorbs it, named with its group.
+        const group = groupAdjust(item);
+        const params = { entry_id: id, line_id: item.line!.id, ...(group ? { group_id: group.groupId } : {}) };
+        this.sendCaseAction(item, kind, params, `改金額：${entry?.title ?? ''}`);
         return;
       }
     }
@@ -843,17 +844,36 @@ export class ReconFlowComponent {
           this.sendCaseAction(item, kind, { entry_ids: sets[0].entry_ids }, '併入拆帳');
           return;
         }
-        // Never one option here, so the sheet pre-picks nothing: the owner names the set.
+        // Never one option here, so the sheet pre-picks nothing: the owner names the set. Sets on different days carry
+        // their date, so two rows never read the same.
+        const dated = groupSetsDated(sets);
         this.pick.set({
           kind,
           item,
           heading: '哪幾筆是這一筆？',
           sub: item.group?.truncated ? '還有其他組合沒有列出' : null,
-          options: sets.map((set, index) => ({ id: index, label: groupSetLabel(set, currency) })),
+          options: sets.map((set, index) => ({ id: index, label: groupAnswerLabel(set, currency, dated) })),
         });
         return;
       }
-      case 'adjust_amount':
+      case 'adjust_amount': {
+        const group = groupAdjust(item);
+        if (group) {
+          // A foreign group's difference: the owner picks the member that takes it (the sheet pre-picks only a lone
+          // row; a group 併入拆帳 made has two or three); each row reads 「日期 標題 金額 → 改成的金額」.
+          const residual = Number(group.residual);
+          this.pick.set({
+            kind,
+            item,
+            heading: '差額算在哪一筆？',
+            sub: `差額 ${formatMoney(Math.abs(residual), currency)}`,
+            options: adjustEntries(item).map((c) => ({
+              id: c.entry_id,
+              label: `${matchRowLabel(c, currency)} → ${formatMoney(Number(c.amount) + residual, currency)}`,
+            })),
+          });
+          return;
+        }
         this.pick.set({
           kind,
           item,
@@ -862,6 +882,7 @@ export class ReconFlowComponent {
           options: entryRows(adjustEntries(item)),
         });
         return;
+      }
     }
   }
 

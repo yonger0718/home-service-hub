@@ -2,6 +2,7 @@ import { InboxCard, buildCards } from './inbox-view';
 import {
   InboxAccount,
   InboxApplyOut,
+  InboxCandidate,
   InboxCounts,
   InboxGroup,
   InboxGroupCandidate,
@@ -144,6 +145,28 @@ export function makeGroupItem(candidates: InboxGroupCandidate[], overrides: Part
     actions: ['match_candidate', 'dismiss'],
     rule_hint: null,
     group: makeGroup(candidates),
+    ...overrides,
+  });
+}
+
+/** A member of a foreign group whose difference is still open (fictional): 車票 JPY 3,000 at −US$19.17 in split 900. */
+export function makeGroupAdjustCandidate(overrides: Partial<InboxCandidate> = {}): InboxCandidate {
+  return { entry_id: 70, date: '2026-09-08', title: '車票', amount: '-19.1700', reason: 'foreign', residual: '-0.0600',
+    date_distance: null, group_id: 900, original_amount: '-3000.0000', original_currency: 'JPY', ...overrides };
+}
+
+/**
+ * The foreign group's amount_differs after 併入拆帳, as the API sends it (fictional): the line −US$38.40 (JPY 6,000), no
+ * entry, the members 70 車票 and 71 代墊車票 as candidates with the difference −0.06, and the case action 改金額….
+ */
+export function makeGroupAdjustItem(overrides: Partial<InboxItem> = {}): InboxItem {
+  return makeItem({
+    kind: 'amount_delta',
+    question: 'amount_differs',
+    line: { id: 5, date: '2026-09-08', merchant: 'YAMANEKO RAIL', amount: '-38.4000', line_kind: 'purchase' },
+    candidates: [makeGroupAdjustCandidate(), makeGroupAdjustCandidate({ entry_id: 71, title: '代墊車票' })],
+    actions: ['adjust_amount', 'match_candidate', 'dismiss'],
+    rule_hint: null,
     ...overrides,
   });
 }

@@ -18,6 +18,7 @@ import {
   recordAnswer,
 } from './inbox-view';
 import { InboxAccount, InboxItem, InboxQuestion } from './inbox.model';
+import { makeGroupAdjustItem } from './testing';
 
 function makeItem(overrides: Partial<InboxItem> = {}): InboxItem {
   return {
@@ -128,6 +129,10 @@ describe('questionText', () => {
     );
     expect(questionText(makeItem({ question: 'proposed', proposal: proposal([71, 99]), group }), 'TWD')).toBe('系統有提議：併入拆帳');
     expect(questionText(makeItem({ question: 'proposed', proposal: proposal([70, 71]) }), 'TWD')).toBe('系統有提議：併入拆帳');
+  });
+
+  it('a foreign group\'s difference compares the line with the members\' sum', () => {
+    expect(questionText(makeGroupAdjustItem(), 'USD')).toBe('銀行 −US$38.4，你記 −US$38.34（差 US$0.06）');
   });
 
   it('words every question', () => {
@@ -293,4 +298,13 @@ describe('isAskQuestion', () => {
     '%s is not',
     (question) => expect(isAskQuestion(question)).toBe(false),
   );
+});
+
+describe('the case action on a foreign group\'s difference', () => {
+  it('is the review flow\'s: the panel card keeps only the inbox buttons', () => {
+    const account: InboxAccount = { id: 1, name: '美元卡', currency: 'USD', is_credit: true, items: [makeGroupAdjustItem()] };
+    const [card] = buildCards([account]).ask;
+    expect(card.actions).toEqual(['match_candidate', 'dismiss']);
+    expect(card.items[0].actions).toEqual(['adjust_amount', 'match_candidate', 'dismiss']);
+  });
 });
