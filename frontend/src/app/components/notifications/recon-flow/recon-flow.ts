@@ -87,6 +87,7 @@ import {
   flowChip,
   flowEntry,
   flowError,
+  flowGroupSets,
   flowExcluded,
   flowHeadline,
   flowLearnScope,
@@ -94,6 +95,7 @@ import {
   flowNote,
   flowPartOf,
   isCaseAction,
+  groupSetLabel,
   legRowLabel,
   peerRowLabel,
   transferLeg,
@@ -425,6 +427,13 @@ export class ReconFlowComponent {
         this.sendCaseAction(item, kind, { peer_line_id: id }, `配成轉帳：${named}`, `已配成轉帳：${named}`);
         return;
       }
+      case 'group_entries': {
+        const set = flowGroupSets(item)[id];
+        if (set) {
+          this.sendCaseAction(item, kind, { entry_ids: set.entry_ids }, '併入拆帳');
+        }
+        return;
+      }
       case 'adjust_amount': {
         const entry = item.candidates.find((c) => c.entry_id === id);
         this.sendCaseAction(item, kind, { entry_id: id, line_id: item.line!.id }, `改金額：${entry?.title ?? ''}`);
@@ -720,15 +729,20 @@ export class ReconFlowComponent {
   private sendCaseAction(
     item: InboxItem,
     action: CaseAction,
-    params: Record<string, number>,
+    params: Record<string, number | number[]>,
     answer: string,
     toast?: string | ((out: ReconciliationAction) => string),
   ): void {
-    this.submit(item, this.inbox.caseAction(item.case_id, action, params), (out, accountId, statementId) => {
-      const text = typeof toast === 'function' ? toast(out) : toast;
-      this.undo.offer({ answer, text, caseId: item.case_id, actionIds: [out.id], accountId, statementId, rule: null });
-      return null;
-    });
+    this.submit(
+      item,
+      this.inbox.caseAction(item.case_id, action, params),
+      (out, accountId, statementId) => {
+        const text = typeof toast === 'function' ? toast(out) : toast;
+        this.undo.offer({ answer, text, caseId: item.case_id, actionIds: [out.id], accountId, statementId, rule: null });
+        return null;
+      },
+      action,
+    );
   }
 
   private adjustTransfer(item: InboxItem, entryId: number, lineId: number): void {
@@ -745,6 +759,7 @@ export class ReconFlowComponent {
     item: InboxItem,
     request: Observable<T>,
     announce: (out: T, accountId: number, statementId: number) => InboxApplyOut | null,
+    action?: CaseAction,
   ): void {
     const account = this.account();
     if (this.locked() || !account) {
@@ -783,7 +798,7 @@ export class ReconFlowComponent {
           return;
         }
         this.busy.set(false);
-        this.inlineError.set(flowError(err));
+        this.inlineError.set(flowError(err, action));
         if (this.pendingRevert !== null) {
           this.read(false); // the 復原 read this press cancelled
         }
@@ -820,6 +835,22 @@ export class ReconFlowComponent {
         const peers = item.transfer?.pair_transfer?.peer_candidates ?? [];
         const options = peers.map((p) => ({ id: p.line_id, label: peerRowLabel(p, name, currency) }));
         this.pick.set({ kind, item, heading: '配成哪一筆轉帳？', sub: null, options });
+        return;
+      }
+      case 'group_entries': {
+        const sets = flowGroupSets(item);
+        if (sets.length === 1) {
+          this.sendCaseAction(item, kind, { entry_ids: sets[0].entry_ids }, '併入拆帳');
+          return;
+        }
+        // Never one option here, so the sheet pre-picks nothing: the owner names the set.
+        this.pick.set({
+          kind,
+          item,
+          heading: '哪幾筆是這一筆？',
+          sub: item.group?.truncated ? '還有其他組合沒有列出' : null,
+          options: sets.map((set, index) => ({ id: index, label: groupSetLabel(set, currency) })),
+        });
         return;
       }
       case 'adjust_amount':

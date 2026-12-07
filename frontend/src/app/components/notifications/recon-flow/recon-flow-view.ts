@@ -2,12 +2,13 @@ import { HttpErrorResponse } from '@angular/common/http';
 
 import { daysBetween, slashDate } from '../../accounting/dates';
 import { formatMoney } from '../../accounting/format';
-import { InboxCard, buttonLabel, learnableAnswer, questionText } from '../../accounting/inbox/inbox-view';
+import { InboxCard, buttonLabel, groupSetLabel, learnableAnswer, questionText } from '../../accounting/inbox/inbox-view';
 import {
   CaseAction,
   InboxAccount,
   InboxButton,
   InboxCandidate,
+  InboxGroupCandidate,
   InboxItem,
   InboxPeerCandidate,
   InboxQuestion,
@@ -24,6 +25,8 @@ const CHIPS: Partial<Record<InboxQuestion, string>> = {
   transfer: '轉帳／繳費',
   ambiguous: '多筆可能',
 };
+
+export { groupSetLabel };
 
 export function flowChip(question: InboxQuestion): string {
   return CHIPS[question] ?? '';
@@ -112,6 +115,10 @@ export function flowNote(item: InboxItem, currency: string): string | null {
       ? '選「配成轉帳…」把兩個帳戶的這筆對起來。'
       : '另一個帳戶還沒有對得上的那一筆（帳單可能還沒匯入）。已經記過的話選「已記在別處，對到…」；不然先略過，另一邊進來後再配。';
   }
+  const sets = flowGroupSets(item);
+  if (sets.length === 1) {
+    return `可併成拆帳：${groupSetLabel(sets[0], currency)}`;
+  }
   const note = item.note || null;
   if (item.transfer?.adjust_transfer?.entry_id != null) {
     // Both legs take the line's magnitude (out negative, in positive), so the amount carries no sign; each leg takes
@@ -135,6 +142,11 @@ export function peerRowLabel(peer: InboxPeerCandidate, accountName: string, curr
   return `${slashDate(peer.posted_date)} ${from} → ${to} ${formatMoney(Math.abs(Number(peer.amount)), currency)}`;
 }
 
+/** The sets 併入拆帳 may take; none on a proposed item (its answers are 套用 / 退回) or one without the hint. */
+export function flowGroupSets(item: InboxItem): readonly InboxGroupCandidate[] {
+  return item.question === 'proposed' ? [] : (item.group?.candidates ?? []);
+}
+
 /** An answer the flow lists: an inbox button or one of the case actions (`/cases/{id}/actions`). */
 export type FlowAnswer = InboxButton | CaseAction;
 
@@ -142,6 +154,7 @@ const CASE_ACTIONS: ReadonlySet<string> = new Set<CaseAction>([
   'adjust_transfer',
   'pair_transfer',
   'adjust_amount',
+  'group_entries',
 ]);
 
 export function isCaseAction(answer: FlowAnswer): answer is CaseAction {
@@ -203,15 +216,22 @@ export function adjustEntries(item: InboxItem): InboxCandidate[] {
  * transfer answers ahead of them. On an ambiguous question 對到… stays first and 照帳單改轉帳… then 改金額… follow it.
  */
 export function flowActions(item: InboxItem): FlowAnswer[] {
+  // 併入拆帳 is the SPA's to place (first, when the item lists a set): whatever the server's list says about it is dropped.
+  const offered = (item.actions as string[]).includes('group_entries')
+    ? item.actions.filter((action) => (action as string) !== 'group_entries')
+    : item.actions;
   const base: FlowAnswer[] =
-    flowPartOf(item) && item.actions.includes('record')
-      ? [...item.actions.filter((action) => action !== 'record'), 'record']
-      : [...item.actions];
+    flowPartOf(item) && offered.includes('record')
+      ? [...offered.filter((action) => action !== 'record'), 'record']
+      : [...offered];
   const adjust = item.transfer?.adjust_transfer;
   const peers = item.transfer?.pair_transfer?.peer_candidates ?? [];
   const ambiguous = item.question === 'ambiguous';
   const lead: FlowAnswer[] = [];
   const afterMatch: FlowAnswer[] = [];
+  if (flowGroupSets(item).length > 0) {
+    lead.push('group_entries');
+  }
   if (adjust && (adjust.entry_id !== null || transferLegs(item).length > 0)) {
     (ambiguous ? afterMatch : lead).push('adjust_transfer');
   }
@@ -226,6 +246,7 @@ export function flowActions(item: InboxItem): FlowAnswer[] {
     base.splice(at < 0 ? base.length : at + 1, 0, ...afterMatch);
   }
   return lead.length === 0 &&
+    offered === item.actions &&
     base.length === item.actions.length &&
     base.every((a, i) => a === item.actions[i])
     ? item.actions
@@ -242,6 +263,8 @@ export function flowAnswerLabel(answer: FlowAnswer, item: InboxItem, currency: s
       return '配成轉帳…';
     case 'adjust_amount':
       return '改金額…';
+    case 'group_entries':
+      return flowGroupSets(item).length > 1 ? '併入拆帳…' : '併入拆帳';
     default:
       return buttonLabel(answer, item, currency);
   }
@@ -321,6 +344,7 @@ const PLAIN: Readonly<Record<string, string>> = {
   peer_statement_busy: '另一個帳戶的帳單正在處理，等一下再試',
   owner_deleted: '那一筆已經被刪掉了',
   duplicate_effect: '這個答案剛剛已經做過了',
+  not_groupable: '這幾筆帳不能併成拆帳',
   wrong_account: '那一筆記在別的帳戶',
   wrong_currency: '那一筆的幣別不同',
   not_member: '那一筆不在這個群組裡',
@@ -355,9 +379,12 @@ export function errorCode(codeOrErr: unknown): string | null {
   return null;
 }
 
-/** A refused or failed answer as the flow shows it under the buttons: never a raw code. */
-export function flowError(codeOrErr: unknown): FlowError {
+/** A refused or failed answer as the flow shows it under the buttons: never a raw code. `action` words the refusals that mean more for that answer. */
+export function flowError(codeOrErr: unknown, action?: CaseAction): FlowError {
   const code = errorCode(codeOrErr);
+  if (action === 'group_entries' && code === 'candidate_changed') {
+    return { text: '這幾筆帳已經變動，請重新整理', reload: true };
+  }
   if (code !== null && CHANGED_CODES.has(code)) {
     return CHANGED;
   }

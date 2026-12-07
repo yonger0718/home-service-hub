@@ -13,6 +13,7 @@ import {
   learnableAnswer,
   lineKind,
   matchAnswer,
+  proposalLabel,
   questionText,
   recordAnswer,
 } from './inbox-view';
@@ -107,6 +108,26 @@ describe('questionText', () => {
     // An older API omits the field, and an empty list is the ordinary bank_only card.
     expect(questionText(makeItem({ line: deposit }), 'TWD')).toBe('銀行有、你沒記');
     expect(questionText(makeItem({ line: deposit, part_of: [] }), 'TWD')).toBe('銀行有、你沒記');
+  });
+
+  it('a pending group_entries proposal is named, with its set when the item lists it', () => {
+    const member = (id: number, title: string, amount: string) => ({
+      id, date: '2026-09-08', title, amount, original_amount: null, original_currency: null,
+    });
+    const set = {
+      entry_ids: [70, 71],
+      reason: 'group_sum' as const,
+      residual: '0',
+      members: [member(70, '晚餐', '-300.0000'), member(71, '代墊晚餐', '-280.0000')],
+    };
+    const proposal = (ids: number[]) => ({ id: 1, action: 'group_entries', params: { entry_ids: ids }, author: 'x', rationale: '' });
+    const group = { candidates: [set], truncated: false };
+    expect(proposalLabel('group_entries')).toBe('併入拆帳');
+    expect(questionText(makeItem({ question: 'proposed', proposal: proposal([71, 70]), group }), 'TWD')).toBe(
+      '系統有提議：併入拆帳（晚餐 $300 + 代墊晚餐 $280 = $580）',
+    );
+    expect(questionText(makeItem({ question: 'proposed', proposal: proposal([71, 99]), group }), 'TWD')).toBe('系統有提議：併入拆帳');
+    expect(questionText(makeItem({ question: 'proposed', proposal: proposal([70, 71]) }), 'TWD')).toBe('系統有提議：併入拆帳');
   });
 
   it('words every question', () => {

@@ -6,6 +6,7 @@ import { actionErrorMessage, apiErrorText, splitApiCode } from '../statements/st
 import {
   InboxAccount,
   InboxButton,
+  InboxGroupCandidate,
   InboxItem,
   InboxLearn,
   InboxQuestion,
@@ -43,7 +44,35 @@ const PROPOSAL_ACTION_LABELS: Record<string, string> = {
   adjust_amount: '改成銀行的數',
   book_settlement: '入帳交割款',
   book_dividend: '入帳股利',
+  group_entries: '併入拆帳',
 };
+
+const ORIGINAL_NUMBER = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });
+
+/**
+ * One 併入拆帳 set: 「車票 3,000 + 代墊車票 3,000 = JPY 6,000」 by the members' original amounts when each has one
+ * (no sign: the line says the direction), else 「晚餐 $300 + 代墊晚餐 $280 = $580」 by their amounts in `currency`.
+ */
+export function groupSetLabel(set: InboxGroupCandidate, currency: string): string {
+  const foreign = set.members.every((m) => m.original_amount !== null && m.original_currency !== null);
+  const money = (value: number) => formatMoney(Math.abs(value), currency);
+  const magnitude = (m: InboxGroupCandidate['members'][number]) =>
+    foreign ? ORIGINAL_NUMBER.format(Math.abs(Number(m.original_amount))) : money(Number(m.amount));
+  const parts = set.members.map((m) => `${m.title} ${magnitude(m)}`).join(' + ');
+  const sum = set.members.reduce((total, m) => total + Math.abs(Number(foreign ? m.original_amount : m.amount)), 0);
+  return `${parts} = ${foreign ? `${set.members[0].original_currency} ${ORIGINAL_NUMBER.format(sum)}` : money(sum)}`;
+}
+
+/** The proposed set of a pending `group_entries` proposal, as the item lists it; null when the item does not list it. */
+function proposedSet(item: InboxItem): InboxGroupCandidate | null {
+  const ids = item.proposal?.params['entry_ids'];
+  if (item.proposal?.action !== 'group_entries' || !Array.isArray(ids)) {
+    return null;
+  }
+  const sorted = (list: readonly unknown[]) => [...(list as number[])].sort((a, b) => a - b).join();
+  const key = sorted(ids);
+  return item.group?.candidates.find((c) => sorted(c.entry_ids) === key) ?? null;
+}
 
 export function proposalLabel(action: string | undefined): string {
   return action ? (PROPOSAL_ACTION_LABELS[action] ?? action) : '';
@@ -238,7 +267,8 @@ export function questionText(item: InboxItem, currency: string): string {
     case 'dividend':
       return dividendText(item.kind);
     case 'proposed': {
-      const text = `系統有提議：${proposalLabel(item.proposal?.action)}`;
+      const set = proposedSet(item);
+      const text = `系統有提議：${proposalLabel(item.proposal?.action)}${set ? `（${groupSetLabel(set, currency)}）` : ''}`;
       const partOf = partOfText(item, currency); // the server sends it only for a proposal that records the line
       return partOf === null ? text : `${text} — 可能是${partOf}的一部分，套用會重複記`;
     }

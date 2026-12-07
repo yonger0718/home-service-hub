@@ -102,7 +102,31 @@ export interface InboxTransferLeg {
 }
 
 /** Actions posted to `/cases/{id}/actions`. */
-export type CaseAction = 'adjust_transfer' | 'pair_transfer' | 'adjust_amount';
+export type CaseAction = 'adjust_transfer' | 'pair_transfer' | 'adjust_amount' | 'group_entries';
+
+/** One ledger entry of a listed set (amounts are decimal strings; the original pair is null off a foreign entry). */
+export interface InboxGroupMember {
+  id: number;
+  date: string;
+  title: string;
+  amount: string;
+  original_amount: string | null;
+  original_currency: string | null;
+}
+
+/** A set of two or three entries that together equal the line: `group_sum` in the account's currency, `group_foreign` by the originals. */
+export interface InboxGroupCandidate {
+  entry_ids: number[];
+  reason: 'group_sum' | 'group_foreign';
+  residual: string;
+  members: InboxGroupMember[];
+}
+
+/** The sets a `group_entries` answer may take (at most 5; `truncated` when more exist). */
+export interface InboxGroup {
+  candidates: InboxGroupCandidate[];
+  truncated: boolean;
+}
 
 export interface InboxItem {
   case_id: number;
@@ -127,6 +151,8 @@ export interface InboxItem {
   transfer?: InboxTransfer | null;
   /** The case's note (a bank-early reward line: how to fix the rule or accept the credit). */
   note?: string | null;
+  /** Sets of entries that together equal this unmatched line (`group_entries`); null on every other item. */
+  group?: InboxGroup | null;
 }
 
 export interface InboxAccount {
