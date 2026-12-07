@@ -352,14 +352,17 @@ def test_group_entries_foreign_leaves_one_amount_delta_then_adjust_and_revert_or
     assert (delta.line_id, delta.context["group_id"], delta.context["residual"]) == (
         s.line.id, _fresh(db_session, LedgerEntry, s.a.id).group_id, "-0.0600")
     # the members stay unmatched until the difference is settled, as for any foreign group (designated, not deferred)
-    assert sorted((c.kind, c.entry_id) for c in opened if c is not delta) == [("entry_unmatched", s.a.id), ("entry_unmatched", s.b.id)]
+    # and the card's balance_gap of the residual (-0.06) is open with them
+    rest = [c for c in opened if c is not delta]
+    assert sorted((c.kind, c.entry_id) for c in rest if c.kind != "balance_gap") == [("entry_unmatched", s.a.id), ("entry_unmatched", s.b.id)]
+    assert [c.kind for c in rest if c.kind == "balance_gap"] == ["balance_gap"]
     adjust, _ = _apply(db_session, delta, "adjust_amount", {"entry_id": s.a.id, "line_id": s.line.id, "group_id": delta.context["group_id"]})
     exc = _refuse(db_session, lambda: _revert(db_session, row.id))
     assert _code(exc) == "not_revertable"
     assert _cases(db_session, s.stmt.id, "open") == []  # the group now claims the line; the member cases are gone
     _revert(db_session, adjust.id)
     _revert(db_session, row.id)
-    # every column of a and b equals the snapshot taken before the first apply
+    # every column of a and b except updated_at equals the values read before the first apply
 
 
 def test_group_entries_refuses_an_unlisted_set(pair, seed, db_session):
@@ -428,7 +431,7 @@ Run: `pytest tests/integration/test_reconciliation_actions_structural.py -k grou
 - [ ] **Step 3: Implement the action.**
   - `_scoped`: `listed_set(ctx.case, params.entry_ids)`; out of scope → `_refuse("entry_ids", "id_out_of_scope", …)` in `_plan`, and `lock_targets` returns an empty `LockSet`.
   - `lock_targets`: `lockset_for(ctx.db, entry_ids=params.entry_ids)`.
-  - `_plan` (called from `validate_before` and again from `apply`): every failure here is `CodedConflictError("candidate_changed", …)`. Load the locked members (any missing fails); `ctx.line` None fails; build the matcher's views of the line and the members exactly as the reconcile loader does (`rec._as_line`, and the same call the loader uses to build an `Entry` with its children, instance and stand-in flags — reuse `rec.load_candidates` for the statement and pick the members out of it rather than hand-building views, so eligibility cannot drift from the matcher's); a member absent from the loaded population, `not matching.group_eligible(statement.kind, line, view)`, a member with active statement coverage (`_active_coverage_on`), or `matching.group_reading(line, views, ctx.rules) is None` fails.
+  - `_plan` (called from `validate_before` and again from `apply`): every failure here is `CodedConflictError("candidate_changed", …)`. Load the locked members (any missing fails); `ctx.line` None fails; build the matcher's views of the line and the members exactly as the reconcile loader does (`rec._as_line`, and the same call the loader uses to build an `Entry` with its children, instance and stand-in flags — reuse `rec.load_candidates` with the reconcile call's own arguments, copied from `reconciliation_service.py` `_match_and_record`: `accounts=rec.participating_accounts(db, statement.account_id)`, `window_days=matching.population_window_days(rules)`, `include_reward` and `exclude` (from `rec.owned_coverage`) as that call passes them — the defaults load a narrower population and would refuse a set the hint listed; pick the members out of the claimable, non-carrier rows, never hand-build views with `entry_view` (it leaves children, instance and the stand-in flags empty). `load_candidates` takes no row locks, so calling it under the member locks adds no lock-order edge; it runs once in `validate_before` and once in `apply`); a member absent from the loaded population, `not matching.group_eligible(statement.kind, line, view)`, a member with active statement coverage (`_active_coverage_on`), or `matching.group_reading(line, views, ctx.rules) is None` fails.
   - `apply`: `group = entry_grouping.group_entries(db, ids)`; `_reconcile_keeping_case(db, ctx.case, [ctx.statement.id])`; `effect.touched_entry_ids = sorted(ids)`, `effect.touched_group_ids = [group.id]`, `effect.inverse = {"group_id": group.id, "entry_ids": sorted(ids)}`, `effect.coverage_ids = sorted(_active_coverage_on(db, ids))` (the auto coverage the reconcile wrote in the same-currency outcome; empty in the foreign one — the entry snapshots carry coverage ids, so they must be recorded for the revert's row check). `resolves_case` stays True in both outcomes.
   - `invert`: `_release(ctx, action)` if the action recorded coverage ids (as `move_account`), `entry_grouping.ungroup_entries(db, inverse["group_id"], inverse["entry_ids"])`, `_reopen(ctx.case)`, `_reconcile_keeping_case(db, ctx.case, [ctx.statement.id])`; return `Effect(touched_entry_ids=inverse["entry_ids"])`.
   - The new group reaches the `after` snapshot only through `effect.touched_group_ids` (`engine.py` builds `after` from the touched ids; `split_entry` does the same at `structural_actions.py:351`). The same list is what makes a later `adjust_amount` on the group block this action's revert (`_refuse_later`).
