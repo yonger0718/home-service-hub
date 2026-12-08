@@ -493,6 +493,42 @@ def test_group_entries_foreign_reverts_to_the_hint(dirty_on, pair_jpy, db_sessio
     assert (again.id, again.candidates) == (s.case.id, s.case.candidates)
 
 
+def test_group_entries_closes_a_foreign_difference_on_a_settled_receivable(dirty_on, seed, db_session, run):
+    """A receivable of JPY 5000 booked at 31.80 and settled; the statement prints 31.92. An expense of 0.12 on the
+    same day makes the pair exact: the foreign amount_delta gives way to the hint, and the receivable is never edited."""
+    card = _card(seed, db_session, "美元卡", currency="USD")
+    friend = seed.counterparty("示範友人")
+    owed = seed.entry(card, "-31.80", day=DAY, kind="receivable", name="代墊門票", counterparty_id=friend.id,
+                      original_amount=Decimal("-5000"), original_currency="JPY", fx_rate=Decimal("0.00636"),
+                      fx_source="fx_api")
+    bank = seed.account("示範銀行")
+    # settled in full: the row adjust_amount refuses as `protected: settled_original`
+    paid = seed.entry(bank, "31.80", day=DAY, kind="receivable", counterparty_id=friend.id, is_settlement=True,
+                      settles_entry_id=owed.id)
+    diff = seed.entry(card, "-0.12", day=DAY, name="匯差")
+    db_session.commit()
+    owed_id, paid_id, diff_id = owed.id, paid.id, diff.id
+    paid_before = _columns(db_session, paid_id)
+    stmt, (line,), _ = _submit(db_session, run, card, [_line(1, DAY, "YAMANEKO RAIL", Decimal("31.92"),
+                                                             foreign_amount=Decimal("-5000"), foreign_currency="JPY")])
+    (case,) = [c for c in _cases(db_session, stmt.id, "open") if c.line_id == line.id]
+    assert (case.kind, case.context) == ("line_unmatched", {"hint": "group_candidates"})
+    assert case.candidates == [{"entry_ids": sorted([owed_id, diff_id]), "reason": "group_sum", "residual": "0.0000"}]
+    assert "group_entries" in registry.allowed(case)
+
+    row, _ = _apply(db_session, case, "group_entries", {"entry_ids": [owed_id, diff_id]})
+    assert [c for c in _cases(db_session, stmt.id, "open")
+            if c.line_id == line.id or c.entry_id in (owed_id, diff_id)] == []
+    after = _fresh(db_session, LedgerEntry, owed_id)
+    assert (after.amount, after.original_amount) == (Decimal("-31.8000"), Decimal("-5000.0000"))
+    assert _columns(db_session, paid_id) == paid_before
+    assert _fresh(db_session, LedgerEntry, paid_id).settles_entry_id == owed_id
+
+    _revert(db_session, row.id)
+    (back,) = [c for c in _cases(db_session, stmt.id, "open") if c.line_id == line.id]
+    assert back.context == {"hint": "group_candidates", "reverted_action_id": row.id}
+
+
 def _foreign_grouped_then_adjusted(s, db_session):
     """group_entries on pair_jpy, then adjust_amount on the group's amount_delta: (group row, adjust row)."""
     row, _ = _apply(db_session, s.case, "group_entries", {"entry_ids": [s.a.id, s.b.id]})
