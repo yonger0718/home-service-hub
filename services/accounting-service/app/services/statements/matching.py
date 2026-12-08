@@ -1104,6 +1104,7 @@ def _designated_by_cases(cases: list[Case]) -> set[int]:
 GROUP_HINT = "group_candidates"
 GROUP_SET_SIZES = (2, 3)
 GROUP_CANDIDATES_MAX = 5
+GROUP_RESIDUAL_CAP = Decimal("0.05")  # a foreign-single pair's extra, at most this share of the anchor (attach_fee's FEE_CAP)
 
 
 def _group_plain(entry: Entry) -> bool:
@@ -1145,12 +1146,17 @@ def group_reading(line: Line, members: Sequence[Entry], rules: Rules) -> str | N
 
 def _add_group_hints(kind: str, lines: list[Line], principals: list[Entry], claimed: set[int], result: MatchResult,
                      rules: Rules) -> None:
-    """Group-sets spec §1: a card/bank line whose kind admits an expense (not an installment) with a plain `line_unmatched`
-    or a near `amount_delta` case, and one or more sets of 2-3 unclaimed eligible entries that equal it (`group_reading`),
-    gets a `line_unmatched` hinted `GROUP_HINT` listing the sets (supersets of a listed set dropped, then the first
-    `GROUP_CANDIDATES_MAX` in order of nearest member, size, ids). Any other case is left alone; a case is replaced in
-    place. Never claims or creates a group."""
+    """Group-sets spec §1: a card/bank line whose kind admits an expense (not an installment) with one of three kinds of
+    case — a plain `line_unmatched`, a near `amount_delta`, or a foreign-single `amount_delta` (one entry, reason
+    `foreign`, `fee_matches` not true) — and one or more sets that equal it gets a `line_unmatched` hinted `GROUP_HINT`
+    listing the sets (supersets of a listed set dropped, then the first `GROUP_CANDIDATES_MAX` in order of nearest
+    member, size, ids). For a plain or near case the sets are 2-3 unclaimed eligible entries (`group_reading`). For a
+    foreign-single case (2026-12-08 group-hint-foreign-delta spec) they are pairs only: the case's entry (the anchor,
+    unclaimed and `group_eligible`) and one extra of its account and `entry_date` that carries no original amount and
+    whose magnitude is at most `GROUP_RESIDUAL_CAP` of the anchor's, the two reading `group_sum`. Any other case is left
+    alone; a case is replaced in place. Never claims or creates a group."""
     by_line = {ln.id: ln for ln in lines}
+    by_entry = {e.id: e for e in principals}
     # the line-independent half once: unclaimed plain principals by (account, entry_date), each bucket in id order
     buckets: dict[tuple[int, date], list[Entry]] = {}
     for e in sorted(principals, key=lambda e: e.id):
@@ -1164,20 +1170,37 @@ def _add_group_hints(kind: str, lines: list[Line], principals: list[Entry], clai
             continue
         plain = case.kind == "line_unmatched" and not case.candidates and not case.context
         near = case.kind == "amount_delta" and bool(case.candidates) and all(c.get("reason") == "near" for c in case.candidates)
-        if not (plain or near):
+        foreign_single = case.kind == "amount_delta" and case.entry_id is not None \
+            and case.candidates == ({"entry_id": case.entry_id, "reason": "foreign"},) \
+            and (case.context or {}).get("fee_matches") is not True
+        if not (plain or near or foreign_single):
             continue
         found: list[tuple[int, int, tuple[int, ...], str, Decimal]] = []
-        for bucket in buckets.values():
-            usable = [e for e in bucket if _entry_class(e) in gate and _peer_ok(kind, line, e)]
-            # a set's distance is its nearest member's: no member within reach, no set of this bucket in either reading
-            if not usable or min(_date_distance(line, e) for e in usable) > reach:
+        if foreign_single:
+            # pairs only: the anchor and one small same-day extra in the account currency, summing exactly
+            anchor = by_entry.get(case.entry_id)
+            if anchor is None or anchor.id in claimed or not group_eligible(kind, line, anchor):
                 continue
-            for size in GROUP_SET_SIZES:
-                for members in itertools.combinations(usable, size):
-                    reason = group_reading(line, members, rules)
-                    if reason is not None:
-                        residual = (line.flow - sum((mem.flow for mem in members), ZERO)).quantize(Q)
-                        found.append((group_distance(line, members), size, tuple(mem.id for mem in members), reason, residual))
+            for extra in buckets.get((anchor.account_id, anchor.entry_date), ()):
+                if extra.id == anchor.id or _entry_class(extra) not in gate or not _peer_ok(kind, line, extra) \
+                        or extra.original_currency is not None or abs(extra.flow) > GROUP_RESIDUAL_CAP * abs(anchor.flow):
+                    continue
+                members = tuple(sorted((anchor, extra), key=lambda e: e.id))
+                if group_reading(line, members, rules) == "group_sum":
+                    residual = (line.flow - sum((mem.flow for mem in members), ZERO)).quantize(Q)
+                    found.append((group_distance(line, members), 2, tuple(mem.id for mem in members), "group_sum", residual))
+        else:
+            for bucket in buckets.values():
+                usable = [e for e in bucket if _entry_class(e) in gate and _peer_ok(kind, line, e)]
+                # a set's distance is its nearest member's: no member within reach, no set of this bucket in either reading
+                if not usable or min(_date_distance(line, e) for e in usable) > reach:
+                    continue
+                for size in GROUP_SET_SIZES:
+                    for members in itertools.combinations(usable, size):
+                        reason = group_reading(line, members, rules)
+                        if reason is not None:
+                            residual = (line.flow - sum((mem.flow for mem in members), ZERO)).quantize(Q)
+                            found.append((group_distance(line, members), size, tuple(mem.id for mem in members), reason, residual))
         sets = [f for f in found if not any(set(o[2]) < set(f[2]) for o in found)]
         if not sets:
             continue

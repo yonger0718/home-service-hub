@@ -2159,8 +2159,9 @@ def test_group_hint_replaces_a_near_case_and_leaves_other_cases():
     assert _hint(res).context == {"hint": "group_candidates"} and _hint(res).kind == "line_unmatched"
     # without a set the near case stays
     assert _hint(run([L(1, DAY, "-40")], es[:1])).kind == "amount_delta"
-    # a single-entry foreign case is left alone even when a pair also sums
-    es = [E(70, DAY, "-39", original_amount="-6000", **J), E(71, DAY, "-19", original_amount="-3000", **J), E(72, DAY, "-19", original_amount="-3000", **J)]
+    # a single-entry foreign case is left alone even when a pair also sums: its other entries carry original amounts,
+    # so none of them is an extra the foreign-single pair rule admits
+    es =[E(70, DAY, "-39", original_amount="-6000", **J), E(71, DAY, "-19", original_amount="-3000", **J), E(72, DAY, "-19", original_amount="-3000", **J)]
     assert _hint(run([L(1, DAY, "-38.40", foreign_amount="6000", foreign_currency="JPY")], es)).kind == "amount_delta"
 
 
@@ -2202,3 +2203,89 @@ def test_group_hint_foreign_reading_reaches_the_foreign_window_only():
     assert [(c["entry_ids"], c["reason"]) for c in case.candidates] == [([70, 71], "group_foreign")]
     beyond_foreign = DAY + timedelta(days=R.foreign_window_days + 1)
     assert _hint(run([L(1, beyond_foreign, "-38.40", foreign_amount="6000", foreign_currency="JPY")], _jpy_pair())).context == {}
+
+
+FJ = {"foreign_amount": "5000", "foreign_currency": "JPY"}
+
+
+def _anchor(flow="-31.80", **kw):
+    return E(70, DAY, flow, kind="receivable", original_amount="-5000", **J, **kw)
+
+
+def test_group_hint_foreign_single_with_an_exact_extra():
+    res = run([L(1, DAY, "-31.92", **FJ)], [_anchor(), E(71, DAY, "-0.12")])
+    case = _hint(res)
+    assert (case.kind, case.entry_id, case.context) == ("line_unmatched", None, {"hint": "group_candidates"})
+    assert case.candidates == ({"entry_ids": [70, 71], "reason": "group_sum", "residual": "0.0000"},)
+
+
+def test_group_hint_foreign_single_without_an_extra_is_unchanged():
+    alone = _hint(run([L(1, DAY, "-31.92", **FJ)], [_anchor()]))
+    assert (alone.kind, alone.entry_id, alone.candidates) == ("amount_delta", 70, ({"entry_id": 70, "reason": "foreign"},))
+    assert alone.context["residual"] == "-0.1200"
+
+
+@pytest.mark.parametrize("extra", [
+    E(71, DAY, "-0.12", original_amount="-19", **J),            # carries an original amount
+    E(71, DAY, "-0.11"),                                        # one cent short
+    E(71, DAY + timedelta(days=1), "-0.12"),                    # another day
+], ids=["original", "cent", "day"])
+def test_group_hint_foreign_single_negatives(extra):
+    assert _hint(run([L(1, DAY, "-31.92", **FJ)], [_anchor(), extra])).kind == "amount_delta"
+
+
+def test_group_hint_foreign_single_extra_above_the_cap():
+    # 5 % of 31.80 is 1.59: an extra of 1.60 is not an FX difference
+    assert _hint(run([L(1, DAY, "-33.40", **FJ)], [_anchor(), E(71, DAY, "-1.60")])).kind == "amount_delta"
+    assert _hint(run([L(1, DAY, "-33.39", **FJ)], [_anchor(), E(71, DAY, "-1.59")])).kind == "line_unmatched"
+
+
+def test_group_hint_foreign_single_bank_charged_less_is_unchanged():
+    # the row that would complete the line is positive; a purchase line admits no such kind (spec non-goal)
+    assert _hint(run([L(1, DAY, "-31.70", **FJ)], [_anchor(), E(71, DAY, "0.10", kind="income")])).kind == "amount_delta"
+
+
+def test_group_hint_foreign_single_keeps_a_fee_match():
+    # the account's fee on the purchase equals the difference: attach_fee's case, never replaced. `run` matches in
+    # TWD (quantum 1), so the fee is a whole unit, still under 5 % of the anchor
+    res = run([L(1, DAY, "-32.80", **FJ)], [_anchor(), E(71, DAY, "-1.00")], fee=lambda e: Decimal("1"))
+    assert (_hint(res).kind, _hint(res).context["fee_matches"]) == ("amount_delta", True)
+
+
+def test_group_hint_foreign_single_extra_claimed_by_its_own_line():
+    res = run([L(1, DAY, "-31.92", **FJ), L(2, DAY, "-0.12")], [_anchor(), E(71, DAY, "-0.12")])
+    assert [c.kind for c in res.cases if c.line_id == 1] == ["amount_delta"]
+
+
+def test_group_hint_foreign_single_pairs_only():
+    # two extras that fit only as a triple: not listed
+    es = [_anchor(), E(71, DAY, "-0.07"), E(72, DAY, "-0.05")]
+    assert _hint(run([L(1, DAY, "-31.92", **FJ)], es)).kind == "amount_delta"
+    # two extras that each fit: two sets, ids ascending
+    es = [_anchor(), E(71, DAY, "-0.12"), E(72, DAY, "-0.12")]
+    assert [c["entry_ids"] for c in _hint(run([L(1, DAY, "-31.92", **FJ)], es)).candidates] == [[70, 71], [70, 72]]
+
+
+def test_group_hint_foreign_single_anchor_must_be_eligible():
+    # an anchor `_foreign_case` still returns (standalone) but `group_eligible` refuses: a transfer leg
+    leg = _anchor(transfer_group_id=5)
+    case = _hint(run([L(1, DAY, "-31.92", **FJ)], [leg, E(71, DAY, "-0.12")]))
+    assert (case.kind, case.candidates) == ("amount_delta", ({"entry_id": 70, "reason": "foreign"},))
+
+
+def test_group_hint_foreign_group_and_ambiguous_cases_are_unchanged():
+    # a foreign case that pairs a split group (entry_id None, group_id candidate), with an exact same-day extra
+    g, members = _jpy_group()  # members -660 + -1320 = -1980 on 2026-09-08, originals sum to JPY 9000
+    res = run([L(1, date(2026, 9, 8), "-1980.12", foreign_amount=D("-9000"), foreign_currency="JPY")],
+              [*members, E(79, date(2026, 9, 8), "-0.12")], groups={5: g})
+    case = _hint(res)
+    assert case.kind == "amount_delta" and case.entry_id is None and "group_id" in case.candidates[0]
+    # two foreign twins (ambiguous) plus an extra that would complete either
+    twins = [E(70, DAY, "-31.80", original_amount="-5000", **J), E(72, DAY, "-31.80", original_amount="-5000", **J)]
+    assert _hint(run([L(1, DAY, "-31.92", **FJ)], [*twins, E(71, DAY, "-0.12")])).kind == "ambiguous"
+
+
+def test_group_hint_foreign_single_anchor_is_not_designated():
+    late = R.period_end
+    res = run([L(1, late, "-31.92", **FJ)], [E(70, late, "-31.80", kind="receivable", original_amount="-5000", **J), E(71, late, "-0.12")])
+    assert res.explained == {70: "deferred_next_period", 71: "deferred_next_period"}

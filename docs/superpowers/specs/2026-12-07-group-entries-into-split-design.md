@@ -53,7 +53,7 @@ Lines it looks at, when the line kind admits an expense (`"expense" in eligible_
 - a line whose case is a plain `line_unmatched` (empty candidates, empty context);
 - a line whose case is a near `amount_delta` (`_near_case`: one entry within the tolerance). An exact sum of several entries is stronger evidence than one approximate entry, so when a set exists the near case is replaced by the hinted case below. Without a set the near case stays as it is. Example: a charge of 40.00 recorded as 31.00 and 9.00 is today a near case on the 31.00 entry.
 
-A line with any other case (a foreign `amount_delta`, a drift or transfer case, `ambiguous`, a hinted `line_unmatched`) is left alone.
+A line with any other case (a foreign `amount_delta` that pairs a split group, a drift or transfer case, `ambiguous`, a hinted `line_unmatched`) is left alone; a single-entry foreign `amount_delta` is left alone too unless an exact pair of its entry and one small same-day entry exists, in which case it is replaced by the hinted case ([group hint on a foreign amount difference](2026-12-08-group-hint-foreign-delta-design.md)).
 
 Entries it may combine: unclaimed, `claimable`, not a carrier, not a stand-in (`stand_in`, `auto_pay`, `settlement_stand_in`), `_standalone` (no group, no parent, no installment instance), no schedule instance of any kind, no fee or discount child (below), no `transfer_group_id`, of a kind a split member may have (`EDITABLE_KINDS`: expense, income, receivable, payable; one constant shared with the service, so a bank withdrawal, whose gate admits `fee`, never lists a fee entry the action would refuse), of a class the line's gate admits, `_peer_ok`. An entry another line's case names as a near candidate is still eligible.
 
