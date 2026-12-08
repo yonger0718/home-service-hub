@@ -2161,7 +2161,7 @@ def test_group_hint_replaces_a_near_case_and_leaves_other_cases():
     assert _hint(run([L(1, DAY, "-40")], es[:1])).kind == "amount_delta"
     # a single-entry foreign case is left alone even when a pair also sums: its other entries carry original amounts,
     # so none of them is an extra the foreign-single pair rule admits
-    es =[E(70, DAY, "-39", original_amount="-6000", **J), E(71, DAY, "-19", original_amount="-3000", **J), E(72, DAY, "-19", original_amount="-3000", **J)]
+    es = [E(70, DAY, "-39", original_amount="-6000", **J), E(71, DAY, "-19", original_amount="-3000", **J), E(72, DAY, "-19", original_amount="-3000", **J)]
     assert _hint(run([L(1, DAY, "-38.40", foreign_amount="6000", foreign_currency="JPY")], es)).kind == "amount_delta"
 
 
@@ -2254,6 +2254,12 @@ def test_group_hint_foreign_single_keeps_a_fee_match():
 
 def test_group_hint_foreign_single_extra_claimed_by_its_own_line():
     res = run([L(1, DAY, "-31.92", **FJ), L(2, DAY, "-0.12")], [_anchor(), E(71, DAY, "-0.12")])
+    assert [c.kind for c in res.cases if c.line_id == 1] == ["amount_delta"]
+
+
+def test_group_hint_foreign_single_anchor_claimed_by_a_later_line():
+    # line 2 claims the anchor exactly after line 1's foreign case named it: a claimed entry is never listed
+    res = run([L(1, DAY, "-31.92", **FJ), L(2, DAY, "-31.80")], [_anchor(), E(71, DAY, "-0.12")])
     assert [c.kind for c in res.cases if c.line_id == 1] == ["amount_delta"]
 
 
