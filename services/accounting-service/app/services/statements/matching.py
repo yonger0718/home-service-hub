@@ -1170,6 +1170,7 @@ def _add_group_hints(kind: str, lines: list[Line], principals: list[Entry], clai
             continue
         plain = case.kind == "line_unmatched" and not case.candidates and not case.context
         near = case.kind == "amount_delta" and bool(case.candidates) and all(c.get("reason") == "near" for c in case.candidates)
+        # the exact shape `_foreign_case` gives its single-entry case: a key added there must be added here
         foreign_single = case.kind == "amount_delta" and case.entry_id is not None \
             and case.candidates == ({"entry_id": case.entry_id, "reason": "foreign"},) \
             and (case.context or {}).get("fee_matches") is not True

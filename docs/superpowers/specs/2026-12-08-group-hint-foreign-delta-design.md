@@ -47,7 +47,9 @@ When one or more pairs exist, the case is replaced in place by `Case(line.id, No
 
 Consequences, all existing behaviour of the hinted case:
 
-- The anchor is no longer designated by an `amount_delta`, so it shows as `entry_unmatched` beside the hinted line until the owner answers (as for a replaced near case).
+- The anchor is no longer designated by an `amount_delta`, so it shows as `entry_unmatched` beside the hinted line until the owner answers (as for a replaced near case). Near the period end the anchor and the extra are instead deferred to the next period, and the card's balance difference grows by the whole line until they are grouped — also as for a replaced near case.
+- A learned `dismiss` owner rule for the merchant can apply to the hinted line (its question is the bank-only one); on the foreign `amount_delta` only `accept_bank_amount` rules applied. No rule code changes, but the effect on such a line does. A `record` rule never applies to a hinted line.
+- A dismissal is remembered per case kind. A foreign `amount_delta` the owner dismissed earlier does not hide the hint, so such a line comes back as a hint once an exact extra exists.
 - 併入拆帳 on the pair writes the group; the next reconcile claims the line with the group in the same-currency reading (sum exact), and the line, both entries and the balance close. Nothing is written to the receivable.
 - The action's own checks are unchanged. A settled entry is not refused by `group_entries` (it writes only `group_id`).
 - `fee_matches` true is excluded because that case is the bank's foreign-transaction fee, which policy answers with `attach_fee`; replacing it would stop that.
@@ -74,4 +76,4 @@ Docs: group-entries spec §1 gets one sentence pointing here (the "any other cas
 
 ## Rollout
 
-Backend only; no migration, no SPA release. After the deploy the hint appears at the next reconcile of a statement.
+Backend only; no migration, no SPA release. After the deploy the hint appears at the next reconcile of a statement, including on lines whose foreign difference was dismissed before (above).

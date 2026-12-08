@@ -519,13 +519,14 @@ def test_group_entries_closes_a_foreign_difference_on_a_settled_receivable(dirty
     row, _ = _apply(db_session, case, "group_entries", {"entry_ids": [owed_id, diff_id]})
     assert [c for c in _cases(db_session, stmt.id, "open")
             if c.line_id == line.id or c.entry_id in (owed_id, diff_id)] == []
+    assert {c.entry_id for c in _active(db_session, stmt.id)} == {owed_id, diff_id}  # the group claims the line
     after = _fresh(db_session, LedgerEntry, owed_id)
     assert (after.amount, after.original_amount) == (Decimal("-31.8000"), Decimal("-5000.0000"))
-    assert _columns(db_session, paid_id) == paid_before
-    assert _fresh(db_session, LedgerEntry, paid_id).settles_entry_id == owed_id
+    assert _columns(db_session, paid_id) == paid_before  # the settlement row, `settles_entry_id` included
 
     _revert(db_session, row.id)
     (back,) = [c for c in _cases(db_session, stmt.id, "open") if c.line_id == line.id]
+    assert (back.id, back.candidates) == (case.id, case.candidates)
     assert back.context == {"hint": "group_candidates", "reverted_action_id": row.id}
 
 
