@@ -67,8 +67,7 @@ def test_group_hint_foreign_single_without_an_extra_is_unchanged():
     E(71, DAY, "-0.12", original_amount="-19", **J),            # carries an original amount
     E(71, DAY, "-0.11"),                                        # one cent short
     E(71, DAY + timedelta(days=1), "-0.12"),                    # another day
-    E(71, DAY, "0.12", kind="refund"),                          # the wrong direction
-], ids=["original", "cent", "day", "sign"])
+], ids=["original", "cent", "day"])
 def test_group_hint_foreign_single_negatives(extra):
     assert _hint(run([L(1, DAY, "-31.92", **FJ)], [_anchor(), extra])).kind == "amount_delta"
 
@@ -80,12 +79,14 @@ def test_group_hint_foreign_single_extra_above_the_cap():
 
 
 def test_group_hint_foreign_single_bank_charged_less_is_unchanged():
-    assert _hint(run([L(1, DAY, "-31.70", **FJ)], [_anchor(), E(71, DAY, "-0.10")])).kind == "amount_delta"
+    # the row that would complete the line is positive; a purchase line admits no such kind (spec non-goal)
+    assert _hint(run([L(1, DAY, "-31.70", **FJ)], [_anchor(), E(71, DAY, "0.10", kind="income")])).kind == "amount_delta"
 
 
 def test_group_hint_foreign_single_keeps_a_fee_match():
-    # the account's fee on the purchase equals the difference: attach_fee's case, never replaced
-    res = run([L(1, DAY, "-31.92", **FJ)], [_anchor(), E(71, DAY, "-0.12")], fee=lambda e: Decimal("0.12"))
+    # the account's fee on the purchase equals the difference: attach_fee's case, never replaced. `run` matches in
+    # TWD (quantum 1), so the fee is a whole unit, still under 5 % of the anchor
+    res = run([L(1, DAY, "-32.80", **FJ)], [_anchor(), E(71, DAY, "-1.00")], fee=lambda e: Decimal("1"))
     assert (_hint(res).kind, _hint(res).context["fee_matches"]) == ("amount_delta", True)
 
 
@@ -104,8 +105,23 @@ def test_group_hint_foreign_single_pairs_only():
 
 
 def test_group_hint_foreign_single_anchor_must_be_eligible():
-    grouped = _anchor(group_id=9)
-    assert all(c.context.get("hint") != "group_candidates" for c in run([L(1, DAY, "-31.92", **FJ)], [grouped, E(71, DAY, "-0.12")]).cases)
+    # an anchor `_foreign_case` still returns (standalone) but `group_eligible` refuses: a transfer leg
+    leg = _anchor(transfer_group_id=5)
+    case = _hint(run([L(1, DAY, "-31.92", **FJ)], [leg, E(71, DAY, "-0.12")]))
+    assert (case.kind, case.candidates) == ("amount_delta", ({"entry_id": 70, "reason": "foreign"},))
+    # if a transfer leg never reaches `_foreign_case` in this helper's setup, use a non-installment `instance` or a fee
+    # child that does not complete the line instead; the requirement is: foreign-single case, ineligible anchor, unchanged
+
+
+def test_group_hint_foreign_group_and_ambiguous_cases_are_unchanged():
+    # a foreign case that pairs a split group (entry_id None, group_id candidate), with an exact same-day extra
+    members, groups = _jpy_group()  # use the helper's real return shape, as test_foreign_split_group_whose_originals_sum_to_the_line_is_a_delta_case does
+    res = run([<the line of that test, its flow lowered by 0.12>], [*members, E(79, <the group's day>, "-0.12")], groups)
+    case = _hint(res)
+    assert case.kind == "amount_delta" and case.entry_id is None and "group_id" in case.candidates[0]
+    # two foreign twins (ambiguous) plus an extra that would complete either
+    twins = [E(70, DAY, "-31.80", original_amount="-5000", **J), E(72, DAY, "-31.80", original_amount="-5000", **J)]
+    assert _hint(run([L(1, DAY, "-31.92", **FJ)], [*twins, E(71, DAY, "-0.12")])).kind == "ambiguous"
 
 
 def test_group_hint_foreign_single_anchor_is_not_designated():
@@ -165,7 +181,7 @@ def test_group_entries_closes_a_foreign_difference_on_a_settled_receivable(dirty
     owed = seed.entry(card, "-31.80", day=DAY, kind="receivable", name="代墊門票", counterparty_id=friend.id,
                       original_amount=Decimal("-5000"), original_currency="JPY", fx_rate=Decimal("0.00636"), fx_source="fx_api")
     # settled in full: the row adjust_amount refuses as `protected: settled_original`
-    <settle `owed` with the helper the settlement tests of this file or tests/integration use; a wallet/bank account in TWD or USD>
+    paid = seed.entry(<a bank account>, "31.80", day=DAY, kind="receivable", is_settlement=True, settles_entry_id=owed.id)  # the shape the suite uses
     diff = seed.entry(card, "-0.12", day=DAY, name="匯差")
     db_session.commit()
     stmt, (line,), _ = _submit(db_session, run, card, [_line(1, DAY, "YAMANEKO RAIL", Decimal("31.92"),
@@ -183,10 +199,10 @@ def test_group_entries_closes_a_foreign_difference_on_a_settled_receivable(dirty
 
     _revert(db_session, row.id)
     (back,) = [c for c in _cases(db_session, stmt.id, "open") if c.line_id == line.id]
-    assert back.context == {"hint": "group_candidates"}
+    assert back.context == {"hint": "group_candidates", "reverted_action_id": row.id}
 ```
 
-The two `<…>` lines are the only parts left to the implementer: use the existing settlement helper/service call the test suite already uses for a receivable; if none exists in fixtures, call the settlement service the API uses.
+The `<…>` parts are left to the implementer: the bank account fixture, and the assertion that `paid` still has `settles_entry_id == owed.id` and its amount.
 
 - [ ] **Step 2: Run it**
 
