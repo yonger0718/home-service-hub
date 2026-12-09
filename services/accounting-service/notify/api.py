@@ -119,6 +119,21 @@ class ReadClient:
     def inbox(self) -> dict:
         return self._get("/reconciliation/inbox", {"limit": str(CASE_CAP)})
 
+    def breakdown(self, date_from: date, date_to: date) -> dict:
+        path = "/reports/breakdown"
+        data = self._get(path, {"group_by": "category", "metric": "expense",
+                                "date_from": date_from.isoformat(), "date_to": date_to.isoformat()})
+        if not isinstance(data, dict) or not isinstance(data.get("totals"), dict) or not _list_of_dicts(data.get("rows")):
+            raise ApiError(None, path, "unexpected shape")
+        return data
+
+    def budget_status(self, month: str) -> dict:
+        path = "/reports/budgets/status"
+        data = self._get(path, {"month": month})
+        if not isinstance(data, dict) or not _list_of_dicts(data.get("budgets")):
+            raise ApiError(None, path, "unexpected shape")
+        return data
+
 
 @dataclass(frozen=True)
 class Snapshot:
@@ -201,3 +216,27 @@ def fetch_daily(client: ReadClient, today: date) -> Snapshot:
 
 def fetch_weekly(client: ReadClient, today: date) -> Snapshot:
     return _fetch(client, today, weekly=True)
+
+
+Period = tuple[date, date]
+
+
+def finance_windows(today: date) -> tuple[Period, Period, Period]:
+    """(W, B, M): the last 7 days, the 28 days before them, and the month to date, all ending yesterday."""
+    yesterday = today - timedelta(days=1)
+    return ((today - timedelta(days=7), yesterday), (today - timedelta(days=35), today - timedelta(days=8)),
+            (yesterday.replace(day=1), yesterday))
+
+
+@dataclass(frozen=True)
+class FinanceSnapshot:
+    week: dict      # BreakdownOut over W, group_by=category
+    baseline: dict  # BreakdownOut over B, group_by=category
+    month: dict     # BreakdownOut over M, group_by=category
+    budgets: dict   # BudgetStatusListOut for the month of M
+
+
+def fetch_finance(client: ReadClient, today: date) -> FinanceSnapshot:
+    week, baseline, month = finance_windows(today)
+    return FinanceSnapshot(client.breakdown(*week), client.breakdown(*baseline), client.breakdown(*month),
+                           client.budget_status(month[0].strftime("%Y-%m")))
