@@ -7,6 +7,9 @@ discord_target = "discord:<channel-id>"
 lead_business_days = 2                             # debit reminder window
 weekly_open_case_limit = 10                        # items listed per account before "+N more"
 expected_statement_grace_days = 7
+weekly_finance = true                              # finance summary at the top of the weekly digest
+weekly_anomaly_min = "500"                         # a category is listed as unusual only when it exceeds its usual week by this much
+weekly_budget_lead = 0.10                          # a budget is listed when its use is this far ahead of the month's progress
 min_buffer = "0"                                   # projected balance must stay >= this
 state_file = "~/.local/state/homehub-notify/state.json"
 # portfolio_base = "http://127.0.0.1:8001"         # enables the 國泰證券 and 永豐期貨 statement sections; absent = both off

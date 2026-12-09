@@ -36,6 +36,7 @@ class State:
     last_daily_run: datetime | None = None
     last_weekly_run: datetime | None = None
     last_send: LastSend | None = None
+    last_weekly_net_worth: Decimal | None = None
 
     @classmethod
     def empty(cls) -> "State":
@@ -67,11 +68,13 @@ def _to_json(st: State) -> dict:
         "last_send": None
         if st.last_send is None
         else {"day": st.last_send.day.isoformat(), "triggers": sorted(st.last_send.triggers)},
+        "last_weekly_net_worth": None if st.last_weekly_net_worth is None else str(st.last_weekly_net_worth),
     }
 
 
 def _from_json(raw: dict) -> State:
     send = raw.get("last_send")
+    net_worth = raw.get("last_weekly_net_worth")  # absent in files written before the weekly finance summary
     return State(
         statements={int(k): StatementState(_d(v["first_notified"])) for k, v in raw["statements"].items()},
         sources={
@@ -82,6 +85,7 @@ def _from_json(raw: dict) -> State:
         last_daily_run=_dt(raw["last_daily_run"]),
         last_weekly_run=_dt(raw["last_weekly_run"]),
         last_send=None if send is None else LastSend(date.fromisoformat(send["day"]), frozenset(send["triggers"])),
+        last_weekly_net_worth=None if net_worth is None else Decimal(net_worth),
     )
 
 

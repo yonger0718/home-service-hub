@@ -32,6 +32,9 @@ class NotifyConfig:
     weekly_open_case_limit: int = 10
     expected_statement_grace_days: int = 7
     min_buffer: Decimal = Decimal("0")
+    weekly_finance: bool = True
+    weekly_anomaly_min: Decimal = Decimal("500")
+    weekly_budget_lead: float = 0.10
     state_file: Path = Path(DEFAULT_STATE_FILE).expanduser()
     portfolio_base: str | None = None
     portfolio_token_file: Path | None = None  # issue #117: bearer token for the portfolio API; absent = no header
@@ -54,6 +57,33 @@ def _grace(raw: dict, key: str, default: int) -> int:
     if not 0 <= value <= 1439:
         raise ConfigError(key)
     return value
+
+
+def _bool(raw: dict, key: str, default: bool) -> bool:
+    value = raw.get(key, default)
+    if not isinstance(value, bool):
+        raise ConfigError(key)
+    return value
+
+
+def _non_negative_decimal(raw: dict, key: str, default: str) -> Decimal:
+    value = raw.get(key, default)
+    if isinstance(value, bool) or not isinstance(value, (str, int)):
+        raise ConfigError(key)
+    try:
+        amount = Decimal(str(value))
+    except InvalidOperation:
+        raise ConfigError(key) from None
+    if not amount.is_finite() or amount < 0:
+        raise ConfigError(key)
+    return amount
+
+
+def _unit_fraction(raw: dict, key: str, default: float) -> float:
+    value = raw.get(key, default)
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= 1:
+        raise ConfigError(key)
+    return float(value)
 
 
 def _hhmm(raw: dict, key: str, default: time) -> time:
@@ -143,6 +173,9 @@ def load_config(path: Path, *, with_terms: bool = False) -> NotifyConfig:
         weekly_open_case_limit=_int(raw, "weekly_open_case_limit", 10),
         expected_statement_grace_days=_int(raw, "expected_statement_grace_days", 7),
         min_buffer=min_buffer,
+        weekly_finance=_bool(raw, "weekly_finance", True),
+        weekly_anomaly_min=_non_negative_decimal(raw, "weekly_anomaly_min", "500"),
+        weekly_budget_lead=_unit_fraction(raw, "weekly_budget_lead", 0.10),
         state_file=Path(raw.get("state_file", DEFAULT_STATE_FILE)).expanduser(),
         portfolio_base=_optional_str(raw, "portfolio_base"),
         portfolio_token_file=_optional_path(raw, "portfolio_token_file"),
