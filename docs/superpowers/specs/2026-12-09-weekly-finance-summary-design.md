@@ -54,7 +54,7 @@ Invented figures. The run is on Saturday 2026-12-12.
 **本週** 12/05–12/11
 支出 8,200 · 近 4 週平均 7,100（↑15%）· 收入 0
 異常：娛樂 3,100（平常約 900）
-**本月至今**
+**本月至今**（至 12/11，不含排除專案）
 支出 21,400 · 收入 60,000 · 結餘 +38,600
 預算：餐飲 62%（月進度 39%）⚠ · 其餘 3 項在進度內
 **未來 7 天**
@@ -81,12 +81,12 @@ All three windows are read with `GET /reports/breakdown` (`group_by=category`, t
 
 1. **本週.** Expense total of `W`, the 4-week average and the change in percent, income total of `W`. The percent is omitted when the average is 0.
 2. **異常.** A top-level category is unusual when its `W` expense is at least 1.5 times its 4-week average **and** the excess is at least `weekly_anomaly_min` (default 500). A category with no baseline is unusual when its `W` expense alone is at least `weekly_anomaly_min`. At most 3 are listed, largest excess first. The line is omitted when none qualifies. Categories are paired by the row `key`; the row without a category (`key` null, served with an empty label) is printed as 未分類.
-3. **本月至今.** Expense, income and net from the `totals` of the month-to-date breakdown.
+3. **本月至今.** Expense, income and net from the `totals` of the month-to-date breakdown. The header always carries the note "（至 MM/DD，不含排除專案）" with the window's last day: the figures can differ from the ledger page's month card, which counts today and the excluded projects, and the owner asked on 2026-12-09 for the summary to say so.
 4. **預算.** From `GET /reports/budgets/status?month=`. A budget is listed when it is `over`. A budget of scope `total` or `category` is also listed when `ratio` exceeds `time_progress` by more than `weekly_budget_lead` (default 0.10). A `project` budget is measured against the project's whole life, not the month, so it is listed only when `over`. The rest are counted ("其餘 N 項在進度內"). Percentages are rounded half up to an integer. The line is omitted when there are no budgets. `time_progress` is the server's own today, so a preview with a past `--as-of` shows today's pace.
 5. **未來 7 天.** Three parts.
    - **卡費**: card bills whose debit day falls in `today … today + 6`: count and total. They are the daily reminder's per-card items (`debits.py`), read without its lead-day window. A card paid by auto-pay counts with its full statement total, because the job debits the full total whatever was paid by hand (notifications spec §5.1). A card paid by hand counts with what is still outstanding (total minus payments). A bill in another currency is counted and its amount is printed beside the total, not added to it.
    - **排程**: pending scheduled instances due in the same 7 days that take money out: a line with a negative amount, no `to_account_id` (a transfer between own accounts is not spending) and a kind other than `receivable` (money lent is not spending). Installment, repayment and loan interest lines count. Every such instance is counted; only main-currency lines are added to the total, so an instance in another currency adds to the count alone.
-   - **Balance sentence**, about auto-pay source accounts only: "扣款帳戶餘額足夠", or "⚠ {帳戶} 不足 {差額}" for each source whose balance, minus the full totals of its auto-pay bills of these 7 days, minus every pending scheduled outflow on that account through `today + 6`, is below `min_buffer` — the daily reminder's projection over a 7-day horizon. A source with no known balance (`balance: null`) is named "餘額未知", not judged. Hand-paid bills are not part of it, so 不足 is not 卡費 plus 排程 minus a balance. A week with no auto-pay bill prints no balance sentence.
+   - **Balance sentence**, about auto-pay source accounts only: "扣款帳戶餘額足夠", or "⚠ {帳戶} 不足 {差額}" for each source whose balance, minus the full totals of its auto-pay bills of these 7 days, minus every pending scheduled outflow on that account through `today + 6`, is below `min_buffer` — the daily reminder's projection over a 7-day horizon. A source with no known balance (`balance: null`) is named "餘額未知", not judged. Hand-paid bills are not part of it, so 不足 is not 卡費 plus 排程 minus a balance. A week with no auto-pay bill prints no balance sentence, also when it has hand-paid bills.
 6. **淨值.** The sum of `balance_main`, as served and signed, over accounts with `include_in_total` (already in the snapshot). A valuation account whose value is `stale` but present is included like any other. The change is against the figure saved in the state file at the last weekly **send**; the first run and a `--dry-run` without a saved figure print no change.
 7. **ⓘ trust line.** Printed only when something applies: the number of open cases ("含 N 筆未對帳"), currencies reported in `missing_rates` ("缺匯率 XXX"), and accounts left out of net worth because `balance_main` is null ("淨值不含 N 個帳戶").
 

@@ -268,7 +268,7 @@ def test_upcoming_keeps_a_foreign_card_with_its_currency(fx):    # Review Focus 
 
 **Interfaces:**
 - Consumes: `FinanceSnapshot`, `finance_windows`, `Snapshot` (Task 2); `upcoming` (Task 3); the config fields (Task 1).
-- Produces, in `notify/finance.py` (imports nothing from `digest.py` or `render.py`):
+- Produces, in `notify/finance.py` (imports nothing from `digest.py` or `render.py`; binds `upcoming` at module level with `from .debits import upcoming`, so Task 6 can patch `notify.finance.upcoming`):
 
 ```python
 @dataclass(frozen=True)
@@ -286,6 +286,7 @@ class BudgetFlag:
 @dataclass(frozen=True)
 class FinanceReport:
     week: tuple[date, date]
+    month: tuple[date, date]          # M; its end is printed in the month header
     week_expense: Decimal
     week_average: Decimal
     week_income: Decimal
@@ -297,6 +298,7 @@ class FinanceReport:
     budgets_on_pace: int
     time_progress: float | None       # None = there are no budgets
     debit_count: int
+    auto_debit_count: int             # how many of them are cls == "auto"; the balance sentence exists only when > 0
     debit_total: Decimal              # main-currency cards only; see the Debits rule
     debit_foreign: list[tuple[str, Decimal]]   # (currency, amount) per foreign currency, sorted; same rule
     scheduled_count: int
@@ -319,13 +321,13 @@ Rules the signature does not fix:
 - Categories are matched between `fin.week["rows"]` and `fin.baseline["rows"]` by `key` (which may be `None` for 未分類); `usual` = the baseline row's `amount / 4`, or 0. An `Anomaly.label` is the week row's `label`, or `未分類` when that is empty (the API serves the null-key row with `""`). Unusual as in Global Constraints; ordered by `amount − usual` descending, then label; the first 3.
 - Month figures come from `fin.month["totals"]`: `expense` and `income` as served (positive), `month_net` = `income − expense` computed here.
 - Budgets: `fin.budgets["budgets"]` in served order; flagged per Global Constraints (the pace rule reads each row's `scope`; a `project` row is flagged only when `over`); `budgets_on_pace` = the rest; `time_progress` = `None` when the list is empty.
-- Debits: `upcoming(snap, cfg)`; an item counts in `debit_count`. Its figure is the full `amount` when `item.cls == "auto"` and `amount − paid` when `"manual"`; it goes to `debit_total` when `item.currency` is the main currency, else to `debit_foreign`.
+- Debits: `upcoming(snap, cfg)`; an item counts in `debit_count`, and in `auto_debit_count` when `item.cls == "auto"`. Its figure is the full `amount` when `item.cls == "auto"` and `amount − paid` when `"manual"`; it goes to `debit_total` when `item.currency` is the main currency, else to `debit_foreign`.
 - Scheduled: instances of `snap.pending` with `today <= due_date <= today + 6`. An **outflow line** has `amount < 0`, no `to_account_id` (a transfer between own accounts is not spending) and a `kind` other than `receivable` (money lent is not spending); `expense`, `repayment`, `interest` and installment lines all qualify. An instance with at least one outflow line counts once in `scheduled_count`, whatever the line's currency; `scheduled_total` adds `−amount` of the outflow lines in the main currency only.
 - Net worth: over `snap.accounts` with `include_in_total` true: the sum of `balance_main`; an account whose `balance_main` is `None` adds 1 to `net_worth_missing`. `net_worth_change` = `net_worth − last_net_worth`, or `None`.
 - `missing_rates` = the sorted union of the `missing_rates` of `fin.week`, `fin.baseline` and `fin.month`.
 - A valuation account whose row says `stale` but carries a `balance_main` is summed like any other.
 
-- [ ] **Step 1: Add fixture builders** to `notify_fixtures.py`:
+- [ ] **Step 1: Add fixture builders** to `notify_fixtures.py`, and extend the existing `line()` with `currency: str = "TWD"` and `to_account_id: int | None = None` (today both are hardcoded, so a transfer line or a USD line cannot be built; existing callers keep working with the defaults):
 
 ```python
 def breakdown(rows: dict[str, str] | None = None, *, expense: str | None = None, income: str = "0",
@@ -380,7 +382,8 @@ def test_budget_flags(fx):
 
 def test_next_seven_days(fx):
     # default world: 3 dated bills (48,200 + 4,378 + 8,000), shortfall 3,900 on 薪轉戶 A
-    assert (rep.debit_count, rep.debit_total, rep.debit_foreign) == (3, Decimal("60578"), [])
+    assert (rep.debit_count, rep.auto_debit_count, rep.debit_total, rep.debit_foreign) == (3, 2, Decimal("60578"), [])
+    assert rep.month == (date(2026, 11, 1), date(2026, 11, 2))
     assert rep.shortfalls == [("薪轉戶 A", Decimal("3900"))]
 
 def test_debit_total_takes_the_full_auto_bill_and_the_outstanding_manual_one(fx):
@@ -433,11 +436,11 @@ The block's text, line by line (`·` joins the parts of a line with one space on
 | 1 | `**本週** MM/DD–MM/DD` | always |
 | 2 | `支出 {week_expense} · 近 4 週平均 {week_average}（↑15%） · 收入 {week_income}` | the bracket only when the average is > 0; `↑` above, `↓` below, `（持平）` when the rounded percent is 0; the percent is rounded half up to an integer |
 | 3 | `異常：娛樂 3,100（平常約 900）、3C 2,400（平常沒有）` | at least one anomaly |
-| 4 | `**本月至今**` | always |
+| 4 | `**本月至今**（至 MM/DD，不含排除專案）` | always; the date is `month[1]`. The note is fixed text: the figures stop the day before the run and leave out projects flagged `exclude_from_reports`, so they can differ from the ledger page's month card |
 | 5 | `支出 {month_expense} · 收入 {month_income} · 結餘 {month_net with + or −}` | always |
 | 6 | `預算：餐飲 62%（月進度 39%）⚠ · 其餘 3 項在進度內` | `time_progress` is not None. Budget and month-progress percents are rounded half up to an integer, as on line 2. An `over` budget reads `餐飲 104% 超支`. `（月進度 N%）` appears once, after the first flag that is not `over`. With no flag: `預算：4 項皆在進度內`. With every budget flagged the `其餘` part is left out |
 | 7 | `**未來 7 天**` | always |
-| 8 | `卡費 60,578（3 筆） · 另 USD 120.00 · 排程 1 筆 15,000 · {balance part}` | `卡費` when `debit_count` > 0; `另 …` per foreign currency; `排程` when `scheduled_count` > 0, and without the amount (`排程 1 筆`) when `scheduled_total` is 0. Balance part, only when `debit_count` > 0: `扣款帳戶餘額足夠` with no shortfall, else per shortfall `⚠ 薪轉戶 A 不足 3,900` or `薪轉戶 A 餘額未知`. With no debit and no instance the whole line is `沒有扣款` |
+| 8 | `卡費 60,578（3 筆） · 另 USD 120.00 · 排程 1 筆 15,000 · {balance part}` | `卡費` when `debit_count` > 0; `另 …` per foreign currency; `排程` when `scheduled_count` > 0, and without the amount (`排程 1 筆`) when `scheduled_total` is 0. Balance part, only when `auto_debit_count` > 0 (a week of hand-paid bills only says nothing about balances): `扣款帳戶餘額足夠` with no shortfall, else per shortfall `⚠ 薪轉戶 A 不足 3,900` or `薪轉戶 A 餘額未知`. With no debit and no instance the whole line is `沒有扣款` |
 | 9 | `**淨值** 1,234,000（較上次週報 +9,800）` | the bracket only when `net_worth_change` is not None |
 | 10 | `ⓘ 含 4 筆未對帳 · 缺匯率 JPY、USD · 淨值不含 1 個帳戶` | each part when its count is > 0; the line only when a part applies |
 
@@ -451,7 +454,7 @@ With `finance_error` and no `finance` the block is the single line `財務摘要
 **本週** 12/05–12/11
 支出 8,200 · 近 4 週平均 7,100（↑15%） · 收入 0
 異常：娛樂 3,100（平常約 900）
-**本月至今**
+**本月至今**（至 12/11，不含排除專案）
 支出 21,400 · 收入 60,000 · 結餘 +38,600
 預算：餐飲 62%（月進度 39%）⚠ · 其餘 3 項在進度內
 **未來 7 天**
@@ -462,7 +465,7 @@ With `finance_error` and no `finance` the block is the single line `財務摘要
 ✅ 本週沒有待處理 · 最近一次每日檢查 12/11 07:00
 ```
 
-- [ ] **Step 2: Write the failing tests** in `test_render.py`, building `FinanceReport` by hand through a local `_finance(**overrides)` helper whose defaults are the golden's figures:
+- [ ] **Step 2: Write the failing tests** in `test_render.py`, building `FinanceReport` by hand through a local `_finance(**overrides)` helper whose defaults are the golden's figures (`debit_count=2`, `auto_debit_count=2`, `month=(date(2026, 12, 1), date(2026, 12, 11))`):
 
 ```python
 def test_weekly_finance_matches_golden(fx):
@@ -489,10 +492,11 @@ def test_no_finance_is_todays_message(fx):
     (dict(budget_flags=[BudgetFlag("餐飲", 1.04, True), BudgetFlag("娛樂", 0.6, False)], budgets_on_pace=0),
      "預算：餐飲 104% 超支 · 娛樂 60%（月進度 39%）⚠"),
     (dict(budget_flags=[], budgets_on_pace=4), "預算：4 項皆在進度內"),
-    (dict(debit_count=0, debit_total=Decimal("0"), scheduled_count=0, scheduled_total=Decimal("0")), "**未來 7 天**\n沒有扣款"),
+    (dict(debit_count=0, auto_debit_count=0, debit_total=Decimal("0"), scheduled_count=0, scheduled_total=Decimal("0")), "**未來 7 天**\n沒有扣款"),
     (dict(debit_foreign=[("USD", Decimal("120.00"))]), "卡費 12,300（2 筆） · 另 USD 120.00 · 排程"),
     (dict(scheduled_count=2, scheduled_total=Decimal("0")), " · 排程 2 筆 · 扣款帳戶"),
-    (dict(debit_count=0, debit_total=Decimal("0")), "**未來 7 天**\n排程 1 筆 15,000\n"),      # no auto bill: no balance sentence
+    (dict(debit_count=0, auto_debit_count=0, debit_total=Decimal("0")), "**未來 7 天**\n排程 1 筆 15,000\n"),      # no card bill at all
+    (dict(month=(date(2026, 11, 1), date(2026, 11, 30))), "**本月至今**（至 11/30，不含排除專案）"),
     (dict(budget_flags=[BudgetFlag("餐飲", 0.625, False)]), "餐飲 63%（月進度 39%）"),
     (dict(shortfalls=[("薪轉戶 A", Decimal("3900")), ("證券戶", None)]), "⚠ 薪轉戶 A 不足 3,900 · 證券戶 餘額未知"),
     (dict(net_worth_change=None), "**淨值** 1,234,000\n"),
@@ -501,6 +505,11 @@ def test_no_finance_is_todays_message(fx):
 ])
 def test_finance_line_variants(fx, overrides, expected):
     assert expected in render_weekly(replace(base, finance=_finance(**overrides)), fx.cfg())[0]
+
+def test_hand_paid_bills_only_print_no_balance_sentence(fx):
+    out = ...  # debit_count=2, auto_debit_count=0, shortfalls=[]
+    assert "卡費 12,300（2 筆）" in out
+    assert not any(word in out for word in ("扣款帳戶", "餘額足夠", "不足", "餘額未知"))
 
 def test_no_anomaly_no_budget_no_trust_lines_are_left_out(fx):
     out = ...  # anomalies=[], time_progress=None, open_cases=0
