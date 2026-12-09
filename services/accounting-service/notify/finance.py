@@ -81,10 +81,11 @@ def _budgets(fin: FinanceSnapshot, cfg: NotifyConfig) -> tuple[list[BudgetFlag],
     if not rows:
         return [], 0, None
     progress = float(fin.budgets["time_progress"])
+    lead = _dec(cfg.weekly_budget_lead)
     flags = []
     for row in rows:
         ratio = float(row["ratio"])
-        ahead = row["scope"] in ("total", "category") and ratio - progress > cfg.weekly_budget_lead
+        ahead = row["scope"] in ("total", "category") and _dec(ratio) - _dec(progress) > lead
         if row["over"] or ahead:
             flags.append(BudgetFlag(row["label"], ratio, bool(row["over"])))
     return flags, len(rows) - len(flags), progress

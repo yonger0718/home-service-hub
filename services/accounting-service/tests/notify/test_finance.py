@@ -68,6 +68,14 @@ def test_budget_flags(fx):
     assert build(fx, cfg=fx.cfg(weekly_budget_lead=0.30)).budget_flags == []
 
 
+def test_budget_pace_is_compared_in_decimal(fx):
+    # exact leads of 0.10 that float subtraction gets wrong in both directions
+    for ratio, progress, flagged in ((0.80, 0.70, False), (0.60, 0.50, False), (0.49, 0.39, False),
+                                     (0.81, 0.70, True)):
+        fin = _budgets(fx, fx.budget("a", ratio), progress=progress)
+        assert bool(build(fx, fin=fin).budget_flags) is flagged, (ratio, progress)
+
+
 def test_no_budgets(fx):
     rep = build(fx, fin=_budgets(fx))
     assert (rep.budget_flags, rep.budgets_on_pace, rep.time_progress) == ([], 0, None)
