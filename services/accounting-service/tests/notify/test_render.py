@@ -1,8 +1,12 @@
+from dataclasses import replace
 from datetime import date, datetime, timezone, timedelta
 from decimal import Decimal
 from pathlib import Path
 
+import pytest
+
 from notify import debits
+from notify.finance import Anomaly, BudgetFlag, FinanceReport
 from notify.digest import AccountCases, CaseLine, Gaps, MissingStatement, WeeklyReport
 from notify.render import (fmt_amount, render_daily, render_failure, render_weekly, split_blocks, weekday_zh)
 
@@ -206,3 +210,108 @@ def test_split_lines_never_cuts_a_long_link_inside_its_host():
         assert all(0 < len(p) <= LIMIT for p in pieces) and "".join(pieces) == "9" * pad + " — " + url
         (first,) = [p for p in pieces if "<https://" in p]
         assert first.startswith("<https://evil.co.example-bank.com/a"), pad
+
+
+# --- finance block -------------------------------------------------------------------------------------------
+
+
+def _finance(**overrides):
+    base = dict(
+        week=(date(2026, 12, 5), date(2026, 12, 11)), month=(date(2026, 12, 1), date(2026, 12, 11)),
+        week_expense=Decimal("8200"), week_average=Decimal("7100"), week_income=Decimal("0"),
+        anomalies=[Anomaly("娛樂", Decimal("3100"), Decimal("900"))],
+        month_expense=Decimal("21400"), month_income=Decimal("60000"), month_net=Decimal("38600"),
+        budget_flags=[BudgetFlag("餐飲", 0.62, False)], budgets_on_pace=3, time_progress=0.39,
+        debit_count=2, auto_debit_count=2, debit_total=Decimal("12300"), debit_foreign=[],
+        scheduled_count=1, scheduled_total=Decimal("15000"), shortfalls=[],
+        net_worth=Decimal("1234000"), net_worth_change=Decimal("9800"), net_worth_missing=0, open_cases=4,
+        missing_rates=[])
+    base.update(overrides)
+    return FinanceReport(**base)
+
+
+def _weekly_with_todo():
+    return WeeklyReport(
+        today=date(2026, 11, 7),
+        open_cases=[AccountCases(76, "旅遊卡", 12, 9, [
+            CaseLine(date(2026, 11, 2), Decimal("1280"), "全聯", "只有銀行有", 155),
+            CaseLine(None, None, "轉帳", "疑似轉帳", 155)], 10)],
+        missing=[MissingStatement(93, "黑啤卡", date(2026, 10, 15), date(2026, 11, 15), 12)],
+        skips=[], gaps=Gaps([], [], []), last_daily_run=None)
+
+
+def _finance_day(**overrides):
+    return replace(_empty(datetime(2026, 12, 11, 7, 0, tzinfo=TZ8)), today=date(2026, 12, 12),
+                   finance=_finance(**overrides))
+
+
+def test_weekly_finance_matches_golden(fx):
+    assert render_weekly(_finance_day(), fx.cfg()) == [golden("weekly_finance.txt")]
+
+
+def test_finance_block_precedes_the_todo_blocks(fx):
+    base = _weekly_with_todo()
+    (plain,) = render_weekly(base, fx.cfg())
+    (out,) = render_weekly(replace(base, finance=_finance()), fx.cfg())
+    assert out.index("**本週**") < out.index("**對不上的交易**")
+    assert out[out.index("**對不上的交易**"):] == plain[plain.index("**對不上的交易**"):]
+    assert out.splitlines()[0] == plain.splitlines()[0]
+
+
+def test_finance_error_prints_the_notice_and_keeps_the_todo(fx):
+    base = _weekly_with_todo()
+    (plain,) = render_weekly(base, fx.cfg())
+    (out,) = render_weekly(replace(base, finance_error=True), fx.cfg())
+    assert out.splitlines()[2] == "財務摘要這次無法產生"
+    assert out[out.index("**對不上的交易**"):] == plain[plain.index("**對不上的交易**"):]
+
+
+def test_finance_error_on_a_clean_week_keeps_the_clean_line_after_the_notice(fx):
+    rep = replace(_empty(datetime(2026, 11, 20, 7, 0, tzinfo=TZ8)), finance_error=True)
+    (out,) = render_weekly(rep, fx.cfg())
+    assert out.splitlines()[2] == "財務摘要這次無法產生" and "✅ 本週沒有待處理" in out
+
+
+def test_finance_wins_over_the_error_flag(fx):
+    (out,) = render_weekly(replace(_finance_day(), finance_error=True), fx.cfg())
+    assert "**本週**" in out and "無法產生" not in out
+
+
+@pytest.mark.parametrize("overrides,expected", [
+    (dict(week_average=Decimal("0")), "支出 8,200 · 近 4 週平均 0 · 收入 0"),
+    (dict(week_expense=Decimal("6035")), "近 4 週平均 7,100（↓15%）"),
+    (dict(week_expense=Decimal("7120")), "近 4 週平均 7,100（持平）"),
+    (dict(anomalies=[Anomaly("娛樂", Decimal("3100"), Decimal("900")), Anomaly("3C", Decimal("2400"), Decimal("0"))]),
+     "異常：娛樂 3,100（平常約 900）、3C 2,400（平常沒有）"),
+    (dict(month_net=Decimal("-1200")), "結餘 −1,200"),
+    (dict(budget_flags=[BudgetFlag("餐飲", 1.04, True), BudgetFlag("娛樂", 0.6, False)], budgets_on_pace=0),
+     "預算：餐飲 104% 超支 · 娛樂 60%（月進度 39%）⚠\n"),
+    (dict(budget_flags=[BudgetFlag("餐飲", 0.62, False), BudgetFlag("娛樂", 0.55, False)], budgets_on_pace=2),
+     "預算：餐飲 62%（月進度 39%）⚠ · 娛樂 55% ⚠ · 其餘 2 項在進度內"),
+    (dict(budget_flags=[], budgets_on_pace=4), "預算：4 項皆在進度內"),
+    (dict(debit_count=0, auto_debit_count=0, debit_total=Decimal("0"), scheduled_count=0,
+          scheduled_total=Decimal("0")), "**未來 7 天**\n沒有扣款\n"),
+    (dict(debit_foreign=[("USD", Decimal("120.00"))]), "卡費 12,300（2 筆） · 另 USD 120.00 · 排程"),
+    (dict(scheduled_count=2, scheduled_total=Decimal("0")), " · 排程 2 筆 · 扣款帳戶"),
+    (dict(debit_count=0, auto_debit_count=0, debit_total=Decimal("0")), "**未來 7 天**\n排程 1 筆 15,000\n"),
+    (dict(month=(date(2026, 11, 1), date(2026, 11, 30))), "**本月至今**（至 11/30，不含排除專案）"),
+    (dict(budget_flags=[BudgetFlag("餐飲", 0.625, False)]), "餐飲 63%（月進度 39%）"),
+    (dict(shortfalls=[("薪轉戶 A", Decimal("3900")), ("證券戶", None)]), "⚠ 薪轉戶 A 不足 3,900 · 證券戶 餘額未知"),
+    (dict(net_worth_change=None), "**淨值** 1,234,000\n"),
+    (dict(net_worth_change=Decimal("-500")), "（較上次週報 −500）"),
+    (dict(open_cases=0, missing_rates=["JPY", "USD"], net_worth_missing=1), "ⓘ 缺匯率 JPY、USD · 淨值不含 1 個帳戶"),
+])
+def test_finance_line_variants(fx, overrides, expected):
+    (out,) = render_weekly(_finance_day(**overrides), fx.cfg())
+    assert expected in out
+
+
+def test_hand_paid_bills_only_print_no_balance_sentence(fx):
+    (out,) = render_weekly(_finance_day(auto_debit_count=0, shortfalls=[]), fx.cfg())
+    assert "卡費 12,300（2 筆）" in out
+    assert not any(word in out for word in ("扣款帳戶", "餘額足夠", "不足", "餘額未知"))
+
+
+def test_no_anomaly_no_budget_no_trust_lines_are_left_out(fx):
+    (out,) = render_weekly(_finance_day(anomalies=[], time_progress=None, open_cases=0), fx.cfg())
+    assert "異常" not in out and "預算" not in out and "ⓘ" not in out
