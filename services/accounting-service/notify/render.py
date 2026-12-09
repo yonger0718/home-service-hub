@@ -135,6 +135,8 @@ def _account_cases(a: AccountCases, cfg: NotifyConfig) -> str:
 
 
 def _signed(d: Decimal) -> str:
+    """Whole-number figure with an explicit sign; rounded first, so a change that rounds to zero prints +0."""
+    d = d.quantize(Decimal(1), rounding=ROUND_HALF_UP)
     return ("+" if d >= 0 else "") + fmt_amount(d)
 
 
@@ -163,40 +165,40 @@ def _budget_part(f: FinanceReport) -> str:
 def _debit_line(f: FinanceReport) -> str:
     segs: list[str] = []
     if f.debit_count > 0:
-        segs.append(f"卡費 {fmt_amount(f.debit_total)}（{f.debit_count} 筆）")
+        segs.append(f"卡費 {_whole(f.debit_total)}（{f.debit_count} 筆）")
     segs += [f"另 {cur} {amount:,.2f}" for cur, amount in f.debit_foreign]
     if f.scheduled_count > 0:
-        segs.append(f"排程 {f.scheduled_count} 筆" + (f" {fmt_amount(f.scheduled_total)}" if f.scheduled_total else ""))
+        segs.append(f"排程 {f.scheduled_count} 筆" + (f" {_whole(f.scheduled_total)}" if f.scheduled_total else ""))
     if not segs:
         return "沒有扣款"
     if f.auto_debit_count > 0:
         if not f.shortfalls:
             segs.append("扣款帳戶餘額足夠")
         for name, short in f.shortfalls:
-            segs.append(f"⚠ {name} 不足 {fmt_amount(short)}" if short is not None else f"{name} 餘額未知")
+            segs.append(f"⚠ {name} 不足 {_whole(short)}" if short is not None else f"{name} 餘額未知")
     return _join(segs)
 
 
 def _finance_block(f: FinanceReport) -> str:
     week_start, week_end = f.week
-    spend = [f"支出 {fmt_amount(f.week_expense)}"]
+    spend = [f"支出 {_whole(f.week_expense)}"]
     avg = f"近 4 週平均 {_whole(f.week_average)}"
     if f.week_average > 0:
         pct = _pct(abs(f.week_expense - f.week_average) / f.week_average)
         arrow = "持平" if pct == 0 else ("↑" if f.week_expense > f.week_average else "↓") + f"{pct}%"
         avg += f"（{arrow}）"
-    spend += [avg, f"收入 {fmt_amount(f.week_income)}"]
+    spend += [avg, f"收入 {_whole(f.week_income)}"]
     lines = [f"**本週** {_md(week_start)}–{_md(week_end)}", _join(spend)]
     if f.anomalies:
         lines.append("異常：" + "、".join(
-            f"{a.label} {fmt_amount(a.amount)}（平常約 {_whole(a.usual)}）" if a.usual > 0
-            else f"{a.label} {fmt_amount(a.amount)}（平常沒有）" for a in f.anomalies))
+            f"{a.label} {_whole(a.amount)}（平常約 {_whole(a.usual)}）" if a.usual > 0
+            else f"{a.label} {_whole(a.amount)}（平常沒有）" for a in f.anomalies))
     lines += [f"**本月至今**（至 {_md(f.month[1])}，不含排除專案）",
-              f"支出 {fmt_amount(f.month_expense)} · 收入 {fmt_amount(f.month_income)} · 結餘 {_signed(f.month_net)}"]
+              f"支出 {_whole(f.month_expense)} · 收入 {_whole(f.month_income)} · 結餘 {_signed(f.month_net)}"]
     if f.time_progress is not None:
         lines.append(_budget_part(f))
     lines += ["**未來 7 天**", _debit_line(f)]
-    net = f"**淨值** {fmt_amount(f.net_worth)}"
+    net = f"**淨值** {_whole(f.net_worth)}"
     if f.net_worth_change is not None:
         net += f"（較上次週報 {_signed(f.net_worth_change)}）"
     lines.append(net)
