@@ -263,26 +263,39 @@ def test_second_weekly_shows_the_change(cli_env_quiet):
     assert "（較上次週報 +700）" in second
 
 
-@pytest.mark.parametrize("path,value", [
-    ("/reports/breakdown", httpx.Response(500)),
-    ("/reports/budgets/status", httpx.Response(403)),
-    ("/reports/budgets/status", {"month": "2026-11"}),  # unexpected shape
-    ("/reports/breakdown", {"currency": "TWD", "totals": {"income": "0"}, "rows": []}),  # a missing key
-    ("/reports/breakdown", {"totals": {"expense": "n/a", "income": "0"}, "rows": []}),  # not a number
+def _saved_net_worth(env, as_of="2026-11-07"):
+    """One healthy weekly send, so the state holds a figure that a later run can keep or lose."""
+    assert main(["weekly", "--as-of", as_of, "--send", "--config", env.cfg]) == 0
+    assert load_state(env.state_path).last_weekly_net_worth == Decimal("52300")
+    env.sent.clear()
+
+
+@pytest.mark.parametrize("path,value,name", [
+    ("/reports/breakdown", httpx.Response(500), "ApiError"),
+    ("/reports/budgets/status", httpx.Response(403), "ApiError"),
+    ("/reports/budgets/status", {"month": "2026-11"}, "ApiError"),  # unexpected shape
+    ("/reports/breakdown", {"currency": "TWD", "totals": {"income": "0"}, "rows": []}, "KeyError"),  # a missing key
+    ("/reports/breakdown", {"currency": "TWD", "totals": {"expense": "n/a", "income": "0"}, "rows": [],
+                            "missing_rates": []}, "InvalidOperation"),  # not a number
 ])
-def test_finance_failure_still_sends_the_todo_digest(cli_env, capsys, path, value):
+def test_finance_failure_still_sends_the_todo_digest(cli_env, capsys, path, value, name):
+    _saved_net_worth(cli_env)
+    capsys.readouterr()
     cli_env.finance[path] = value
     rc = main(["weekly", "--as-of", "2026-11-07", "--send", "--config", cli_env.cfg])
     text = "\n".join(t for _, t in cli_env.sent)
     assert rc == 0 and "財務摘要這次無法產生" in text and "**本週**" not in text
     assert not cli_env.failure_file.exists()
     assert load_state(cli_env.state_path).last_weekly_run is not None
-    assert load_state(cli_env.state_path).last_weekly_net_worth is None
+    assert load_state(cli_env.state_path).last_weekly_net_worth == Decimal("52300")  # kept, not cleared
     err = capsys.readouterr().err
-    assert "finance summary skipped" in err and SECRET not in err
+    assert f"weekly: finance summary skipped ({name})\n" in err and SECRET not in err
 
 
 def test_calendar_exhausted_in_the_summary_still_sends_the_todo_digest(cli_env, monkeypatch, capsys):
+    _saved_net_worth(cli_env)
+    capsys.readouterr()
+
     def exhausted(*args, **kwargs):
         raise CalendarExhausted("x")
 
@@ -291,17 +304,25 @@ def test_calendar_exhausted_in_the_summary_still_sends_the_todo_digest(cli_env, 
     text = "\n".join(t for _, t in cli_env.sent)
     assert rc == 0 and "財務摘要這次無法產生" in text and "**本週**" not in text
     assert not cli_env.failure_file.exists()
-    assert load_state(cli_env.state_path).last_weekly_net_worth is None
+    assert load_state(cli_env.state_path).last_weekly_net_worth == Decimal("52300")
     err = capsys.readouterr().err
     assert "weekly: finance summary skipped (CalendarExhausted)" in err and SECRET not in err
 
 
 def test_weekly_finance_off_makes_no_finance_request(cli_env_quiet):
+    _saved_net_worth(cli_env_quiet, "2026-11-21")
+    cli_env_quiet.finance_paths.clear()
     with open(cli_env_quiet.cfg, "a") as fh:
         fh.write("weekly_finance = false\n")
     text = _sent_text(cli_env_quiet, ["weekly", "--as-of", "2026-11-21", "--config", cli_env_quiet.cfg])
     assert cli_env_quiet.finance_paths == [] and "**本週**" not in text and "財務摘要" not in text
-    assert load_state(cli_env_quiet.state_path).last_weekly_net_worth is None
+    assert load_state(cli_env_quiet.state_path).last_weekly_net_worth == Decimal("52300")
+
+
+def test_daily_send_keeps_the_saved_net_worth(cli_env_quiet):
+    _saved_net_worth(cli_env_quiet, "2026-11-21")
+    main(["daily", "--as-of", "2026-11-21", "--send", "--config", cli_env_quiet.cfg])
+    assert load_state(cli_env_quiet.state_path).last_weekly_net_worth == Decimal("52300")
 
 
 def test_daily_makes_no_finance_request(cli_env):

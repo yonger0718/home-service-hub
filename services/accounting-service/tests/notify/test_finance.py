@@ -1,6 +1,8 @@
 from datetime import date
 from decimal import Decimal
 
+import pytest
+
 from notify.finance import Anomaly, BudgetFlag, build_finance
 
 
@@ -142,3 +144,15 @@ def test_trust_inputs(fx):
                               month=fx.breakdown(expense="1", missing_rates=["JPY", "USD"]))
     rep = build(fx, fin=fin, cases=4)
     assert rep.open_cases == 4 and rep.missing_rates == ["JPY", "USD"]
+
+
+@pytest.mark.parametrize("bad", ["NaN", "Infinity"])
+def test_a_non_finite_total_is_a_value_error(fx, bad):
+    fin = fx.finance_snapshot(week=fx.breakdown({"餐飲": "5100"}, expense=bad))
+    with pytest.raises(ValueError):
+        build(fx, fin=fin)
+
+
+def test_missing_rates_are_text(fx):
+    fin = fx.finance_snapshot(week=fx.breakdown({"餐飲": "5100"}, missing_rates=[840, "JPY"]))
+    assert build(fx, fin=fin).missing_rates == ["840", "JPY"]

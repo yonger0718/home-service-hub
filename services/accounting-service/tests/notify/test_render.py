@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from notify import debits
-from notify.finance import Anomaly, BudgetFlag, FinanceReport
+from notify.finance import Anomaly, BudgetFlag, FinanceReport, build_finance
 from notify.digest import AccountCases, CaseLine, Gaps, MissingStatement, WeeklyReport
 from notify.render import (fmt_amount, render_daily, render_failure, render_weekly, split_blocks, weekday_zh)
 
@@ -283,6 +283,9 @@ def test_finance_wins_over_the_error_flag(fx):
     (dict(week_expense=Decimal("7120")), "近 4 週平均 7,100（持平）"),
     (dict(anomalies=[Anomaly("娛樂", Decimal("3100"), Decimal("900")), Anomaly("3C", Decimal("2400"), Decimal("0"))]),
      "異常：娛樂 3,100（平常約 900）、3C 2,400（平常沒有）"),
+    (dict(week_average=Decimal("7162.5")), "近 4 週平均 7,163（↑14%）"),
+    (dict(anomalies=[Anomaly("娛樂", Decimal("3100"), Decimal("912.5"))]), "異常：娛樂 3,100（平常約 913）"),
+    (dict(anomalies=[Anomaly("娛樂", Decimal("3100"), Decimal("0"))]), "異常：娛樂 3,100（平常沒有）"),
     (dict(month_net=Decimal("-1200")), "結餘 −1,200"),
     (dict(budget_flags=[BudgetFlag("餐飲", 1.04, True), BudgetFlag("娛樂", 0.6, False)], budgets_on_pace=0),
      "預算：餐飲 104% 超支 · 娛樂 60%（月進度 39%）⚠\n"),
@@ -291,8 +294,8 @@ def test_finance_wins_over_the_error_flag(fx):
     (dict(budget_flags=[], budgets_on_pace=4), "預算：4 項皆在進度內"),
     (dict(debit_count=0, auto_debit_count=0, debit_total=Decimal("0"), scheduled_count=0,
           scheduled_total=Decimal("0")), "**未來 7 天**\n沒有扣款\n"),
-    (dict(debit_foreign=[("USD", Decimal("120.00"))]), "卡費 12,300（2 筆） · 另 USD 120.00 · 排程"),
-    (dict(scheduled_count=2, scheduled_total=Decimal("0")), " · 排程 2 筆 · 扣款帳戶"),
+    (dict(debit_foreign=[("USD", Decimal("120.00"))]), "卡費 12,300（2 筆）· 另 USD 120.00 · 排程"),
+    (dict(scheduled_count=2, scheduled_total=Decimal("0")), "· 排程 2 筆 · 扣款帳戶"),
     (dict(debit_count=0, auto_debit_count=0, debit_total=Decimal("0")), "**未來 7 天**\n排程 1 筆 15,000\n"),
     (dict(month=(date(2026, 11, 1), date(2026, 11, 30))), "**本月至今**（至 11/30，不含排除專案）"),
     (dict(budget_flags=[BudgetFlag("餐飲", 0.625, False)]), "餐飲 63%（月進度 39%）"),
@@ -315,3 +318,18 @@ def test_hand_paid_bills_only_print_no_balance_sentence(fx):
 def test_no_anomaly_no_budget_no_trust_lines_are_left_out(fx):
     (out,) = render_weekly(_finance_day(anomalies=[], time_progress=None, open_cases=0), fx.cfg())
     assert "異常" not in out and "預算" not in out and "ⓘ" not in out
+
+
+def test_server_shaped_amounts_print_as_whole_numbers(fx):
+    week = fx.breakdown({"餐飲": "5100.0000", "娛樂": "3100.0000"}, expense="8200.0000", income="0.0000")
+    baseline = fx.breakdown({"餐飲": "24800.0000", "娛樂": "3600.0000"}, expense="28400.0000")
+    month = fx.breakdown(expense="21400.0000", income="60000.0000")
+    snap = fx.snapshot()
+    rep = build_finance(fx.finance_snapshot(week=week, baseline=baseline, month=month), snap, fx.cfg(),
+                        last_net_worth=None, open_cases=0)
+    (out,) = render_weekly(replace(_empty(datetime(2026, 11, 2, 7, 0, tzinfo=TZ8)), today=snap.today, finance=rep),
+                           fx.cfg())
+    lines = out.splitlines()
+    assert "支出 8,200 · 近 4 週平均 7,100（↑15%）· 收入 0" in lines
+    assert "異常：娛樂 3,100（平常約 900）" in lines
+    assert "支出 21,400 · 收入 60,000 · 結餘 +38,600" in lines

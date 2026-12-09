@@ -58,7 +58,10 @@ class FinanceReport:
 
 
 def _dec(value) -> Decimal:
-    return Decimal(str(value))
+    number = Decimal(str(value))
+    if not number.is_finite():
+        raise ValueError("not a finite number")
+    return number
 
 
 def _anomalies(fin: FinanceSnapshot, cfg: NotifyConfig) -> list[Anomaly]:
@@ -141,5 +144,6 @@ def build_finance(fin: FinanceSnapshot, snap: Snapshot, cfg: NotifyConfig, *,
         net_worth_change=None if last_net_worth is None else net_worth - last_net_worth,
         net_worth_missing=sum(1 for a in held if a.get("balance_main") is None),
         open_cases=open_cases,
-        missing_rates=sorted({c for part in (fin.week, fin.baseline, fin.month) for c in part["missing_rates"]}),
+        missing_rates=sorted({str(c) for part in (fin.week, fin.baseline, fin.month)
+                              for c in part["missing_rates"]}),
     )

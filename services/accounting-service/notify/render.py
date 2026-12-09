@@ -22,6 +22,11 @@ def fmt_amount(d: Decimal) -> str:
     return sign + (f"{d:,.0f}" if d == d.to_integral_value() else f"{d:,.2f}")
 
 
+def _whole(d: Decimal) -> str:
+    """A figure shown without cents, half up (the report keeps the exact value)."""
+    return fmt_amount(d.quantize(Decimal(1), rounding=ROUND_HALF_UP))
+
+
 def weekday_zh(d: date) -> str:
     return f"（{_WEEKDAYS[d.weekday()]}）"
 
@@ -152,7 +157,7 @@ def _budget_part(f: FinanceReport) -> str:
             segs.append(f"{flag.label} {pct}% ⚠")
     if f.budgets_on_pace > 0:
         segs.append(f"其餘 {f.budgets_on_pace} 項在進度內" if f.budget_flags else f"{f.budgets_on_pace} 項皆在進度內")
-    return "預算：" + " · ".join(segs)
+    return "預算：" + _join(segs)
 
 
 def _debit_line(f: FinanceReport) -> str:
@@ -169,22 +174,22 @@ def _debit_line(f: FinanceReport) -> str:
             segs.append("扣款帳戶餘額足夠")
         for name, short in f.shortfalls:
             segs.append(f"⚠ {name} 不足 {fmt_amount(short)}" if short is not None else f"{name} 餘額未知")
-    return " · ".join(segs)
+    return _join(segs)
 
 
 def _finance_block(f: FinanceReport) -> str:
     week_start, week_end = f.week
     spend = [f"支出 {fmt_amount(f.week_expense)}"]
-    avg = f"近 4 週平均 {fmt_amount(f.week_average)}"
+    avg = f"近 4 週平均 {_whole(f.week_average)}"
     if f.week_average > 0:
         pct = _pct(abs(f.week_expense - f.week_average) / f.week_average)
         arrow = "持平" if pct == 0 else ("↑" if f.week_expense > f.week_average else "↓") + f"{pct}%"
         avg += f"（{arrow}）"
     spend += [avg, f"收入 {fmt_amount(f.week_income)}"]
-    lines = [f"**本週** {_md(week_start)}–{_md(week_end)}", " · ".join(spend)]
+    lines = [f"**本週** {_md(week_start)}–{_md(week_end)}", _join(spend)]
     if f.anomalies:
         lines.append("異常：" + "、".join(
-            f"{a.label} {fmt_amount(a.amount)}（平常約 {fmt_amount(a.usual)}）" if a.usual > 0
+            f"{a.label} {fmt_amount(a.amount)}（平常約 {_whole(a.usual)}）" if a.usual > 0
             else f"{a.label} {fmt_amount(a.amount)}（平常沒有）" for a in f.anomalies))
     lines += [f"**本月至今**（至 {_md(f.month[1])}，不含排除專案）",
               f"支出 {fmt_amount(f.month_expense)} · 收入 {fmt_amount(f.month_income)} · 結餘 {_signed(f.month_net)}"]
@@ -199,7 +204,7 @@ def _finance_block(f: FinanceReport) -> str:
         + ([f"缺匯率 {'、'.join(f.missing_rates)}"] if f.missing_rates else []) \
         + ([f"淨值不含 {f.net_worth_missing} 個帳戶"] if f.net_worth_missing > 0 else [])
     if trust:
-        lines.append("ⓘ " + " · ".join(trust))
+        lines.append("ⓘ " + _join(trust))
     return "\n".join(lines)
 
 
