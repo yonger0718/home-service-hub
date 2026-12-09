@@ -1,7 +1,7 @@
 from datetime import date
 from decimal import Decimal
 
-from notify.debits import REASON_TEXT, build_daily
+from notify.debits import REASON_TEXT, build_daily, upcoming
 
 
 def test_window_and_debit_day(fx):
@@ -384,3 +384,49 @@ def test_cycle_before_the_first_statement_has_no_missing_line(fx):
     backfill = fx.statement(account_id=98, period_end=date(2026, 8, 25), mode="backfill")
     rep = build_daily(fx.snapshot(today=date(2026, 11, 5), statements_for={"超市卡": [first, backfill]}), fx.cfg())
     assert [i.due for i in _card(rep, "超市卡") if i.from_rule] == [date(2026, 10, 7)]
+
+
+def test_upcoming_lists_every_dated_bill_in_seven_days(fx):
+    up = upcoming(fx.snapshot(), fx.cfg())
+    assert [(i.card_name, i.amount) for i in up.items] == [
+        ("旅遊卡", Decimal("48200")), ("黑啤卡", Decimal("4378")), ("加油卡", Decimal("8000"))]
+    # 超市卡 is rule-only (amount None) and is left out
+
+
+def test_upcoming_shortfall_counts_every_auto_debit_of_the_window(fx):
+    up = upcoming(fx.snapshot(), fx.cfg())
+    assert up.shortfalls == [("薪轉戶 A", Decimal("3900"))]  # 52,300 − 48,200 − 8,000
+
+
+def test_upcoming_window_is_inclusive_of_day_seven_only(fx):
+    assert [i.card_name for i in upcoming(fx.snapshot(), fx.cfg(), days=4).items] == ["旅遊卡", "黑啤卡"]  # 11/03…11/06
+
+
+def test_upcoming_shortfall_ignores_a_partial_payment_and_counts_pending_outflow(fx):
+    snap = fx.snapshot(
+        payments={100: [fx.entry(account_id=100, kind="transfer_in", amount="40000", entry_date=date(2026, 10, 20))]},
+        pending=[fx.instance(lines=[fx.line(76, "-1000")], due_date=date(2026, 11, 8))])
+    up = upcoming(snap, fx.cfg())
+    assert up.shortfalls == [("薪轉戶 A", Decimal("4900"))]  # 52,300 − 48,200 − 8,000 − 1,000; the 40,000 changes nothing
+    assert fx.find_upcoming(up, "旅遊卡").paid == Decimal("40000")  # the item still carries it
+
+
+def test_upcoming_source_without_a_balance_is_unknown(fx):
+    up = upcoming(fx.snapshot(source_overrides={76: {"balance": None}}), fx.cfg())
+    assert up.shortfalls == [("薪轉戶 A", None)]
+
+
+def test_upcoming_keeps_a_foreign_card_with_its_currency(fx):
+    snap = fx.snapshot(
+        extra_cards=[fx.account(id=120, name="海外卡", currency="USD", closing_day=15, due_rule="fixed_day", due_value=5)],
+        statements_for={"海外卡": [fx.statement(account_id=120, currency="USD", total="120.00",
+                                                 period_end=date(2026, 10, 15), due_date=date(2026, 11, 5))]})
+    up = upcoming(snap, fx.cfg())
+    assert ("海外卡", "USD", Decimal("120.00")) in [(i.card_name, i.currency, i.amount) for i in up.items]
+
+
+def test_account_builder_balance_main_defaults_to_balance(fx):
+    assert fx.account(id=1, name="x", balance="5")["balance_main"] == "5"
+    assert fx.account(id=1, name="x", balance=None)["balance_main"] is None
+    assert fx.account(id=1, name="x", balance="5", balance_main="7")["balance_main"] == "7"
+    assert fx.account(id=1, name="x")["include_in_total"] is True

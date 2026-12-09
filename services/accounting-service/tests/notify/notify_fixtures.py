@@ -22,7 +22,7 @@ from pathlib import Path
 from notify.api import Snapshot
 from notify.config import NotifyConfig
 from notify.cycles import Calendar
-from notify.debits import DailyReport, DebitItem, Skip, SourceBlock
+from notify.debits import DailyReport, DebitItem, Skip, SourceBlock, Upcoming
 
 TODAY = date(2026, 11, 3)
 HOLIDAYS = frozenset({date(2026, 11, 5)})
@@ -40,10 +40,14 @@ def cfg(**overrides) -> NotifyConfig:
 def account(*, id: int, name: str, currency: str = "TWD", balance: str | None = "0", is_credit: bool = True,
             is_archived: bool = False, closing_day: int | None = 15, due_rule: str | None = "fixed_day",
             due_value: int | None = 5, combined_account_id: int | None = None,
-            auto_pay_account_id: int | None = None) -> dict:
-    return {"id": id, "name": name, "currency": currency, "balance": balance, "is_credit": is_credit,
-            "is_archived": is_archived, "closing_day": closing_day, "due_rule": due_rule, "due_value": due_value,
-            "combined_account_id": combined_account_id, "auto_pay_account_id": auto_pay_account_id}
+            auto_pay_account_id: int | None = None, include_in_total: bool = True,
+            balance_main: str | None = _UNSET) -> dict:
+    """`balance_main` (the balance in the main currency) defaults to `balance`, even when that is None."""
+    return {"id": id, "name": name, "currency": currency, "balance": balance,
+            "balance_main": balance if balance_main is _UNSET else balance_main, "is_credit": is_credit,
+            "is_archived": is_archived, "include_in_total": include_in_total, "closing_day": closing_day,
+            "due_rule": due_rule, "due_value": due_value, "combined_account_id": combined_account_id,
+            "auto_pay_account_id": auto_pay_account_id}
 
 
 def statement(*, account_id: int | None = None, total: str = "1000", period_end: date, due_date=_UNSET,
@@ -192,6 +196,10 @@ def find(report: DailyReport, card_name: str) -> DebitItem | None:
         if it.card_name == card_name:
             return it
     return None
+
+
+def find_upcoming(up: Upcoming, card_name: str) -> DebitItem:
+    return next(i for i in up.items if i.card_name == card_name)
 
 
 def block(report: DailyReport, source_name: str) -> SourceBlock:

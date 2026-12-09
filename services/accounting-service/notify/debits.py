@@ -105,6 +105,12 @@ class DailyReport:
     futures: list[FuturesLine] = field(default_factory=list)  # 永豐期貨 statement status, set by cli
 
 
+@dataclass(frozen=True)
+class Upcoming:
+    items: list[DebitItem]                        # amount known, today <= debit_day <= today + days − 1
+    shortfalls: list[tuple[str, Decimal | None]]  # (source account name, gap); gap None = no known balance
+
+
 def _day(value) -> date | None:
     if value is None or isinstance(value, date):
         return value
@@ -403,3 +409,30 @@ def build_daily(snap: Snapshot, cfg: NotifyConfig) -> DailyReport:
     manual = sorted((i for i in items if i.cls == "manual" and _renderable(i)),
                     key=lambda i: (i.from_rule, i.debit_day or date.max, i.card_name, i.key))
     return DailyReport(today=snap.today, blocks=blocks, manual=manual, skips=run.skips())
+
+
+def upcoming(snap: Snapshot, cfg: NotifyConfig, days: int = 7) -> Upcoming:
+    """Every dated bill debiting within `days` days from today (inclusive), and the sources that cannot cover their
+    auto debits of that window. Like `_Run.block`, a source projects the FULL amount of each auto item (the job
+    debits the whole total whatever was paid by hand) plus its pending outflow, never `amount − paid`."""
+    run = _Run(snap, cfg)
+    last = snap.today + timedelta(days=days - 1)
+    items = sorted((i for card in snap.accounts if _is_card(card) for i in run.card_items(card)
+                    if i.amount is not None and i.debit_day is not None and snap.today <= i.debit_day <= last),
+                   key=lambda i: (i.debit_day, i.card_name, i.key))
+    by_source: dict[int, list[DebitItem]] = {}
+    for item in items:
+        if item.cls == "auto":
+            by_source.setdefault(item.source_id, []).append(item)
+    shortfalls: list[tuple[str, Decimal | None]] = []
+    for source_id, group in by_source.items():
+        source = run.accounts[source_id]
+        if source.get("balance") is None:
+            shortfalls.append((source["name"], None))
+            continue
+        projected = (Decimal(source["balance"]) - sum((i.amount for i in group), Decimal(0))
+                     - run.pending_outflow(source_id, last))
+        gap = cfg.min_buffer - projected
+        if gap > 0:
+            shortfalls.append((source["name"], gap))
+    return Upcoming(items=items, shortfalls=sorted(shortfalls, key=lambda s: s[0]))
