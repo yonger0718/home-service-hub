@@ -309,6 +309,23 @@ def test_calendar_exhausted_in_the_summary_still_sends_the_todo_digest(cli_env, 
     assert "weekly: finance summary skipped (CalendarExhausted)" in err and SECRET not in err
 
 
+def test_weekly_api_failure_is_not_hidden_by_the_finance_isolation(cli_env_401, capsys):
+    rc = main(["weekly", "--as-of", "2026-11-07", "--send", "--config", cli_env_401.cfg])
+    assert rc == 1 and cli_env_401.sent == [] and not cli_env_401.state_path.exists()
+    assert cli_env_401.failure_file.read_text().startswith("❌ 帳務通知失敗：weekly 2026-11-07 ApiError 401")
+    assert "finance summary skipped" not in capsys.readouterr().err
+
+
+def test_weekly_send_failure_keeps_the_saved_net_worth(cli_env):
+    _saved_net_worth(cli_env)
+    account = next(a for a in cli_env.snap.accounts if a["id"] == 76)
+    account["balance"] = account["balance_main"] = "99000"
+    cli_env.fail_on_chunk(1)
+    rc = main(["weekly", "--as-of", "2026-11-07", "--send", "--config", cli_env.cfg])
+    assert rc == 1 and "SendError" in cli_env.failure_file.read_text()
+    assert load_state(cli_env.state_path).last_weekly_net_worth == Decimal("52300")
+
+
 def test_weekly_finance_off_makes_no_finance_request(cli_env_quiet):
     _saved_net_worth(cli_env_quiet, "2026-11-21")
     cli_env_quiet.finance_paths.clear()

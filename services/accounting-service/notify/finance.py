@@ -68,7 +68,8 @@ def _anomalies(fin: FinanceSnapshot, cfg: NotifyConfig) -> list[Anomaly]:
     usual_by_key = {r["key"]: _dec(r["amount"]) / 4 for r in fin.baseline["rows"]}
     found = []
     for row in fin.week["rows"]:
-        amount, usual = _dec(row["amount"]), usual_by_key.get(row["key"], Decimal(0))
+        # a baseline of refunds only is no baseline
+        amount, usual = _dec(row["amount"]), max(usual_by_key.get(row["key"], Decimal(0)), Decimal(0))
         if usual > 0:
             unusual = amount >= UNUSUAL_RATIO * usual and amount - usual >= cfg.weekly_anomaly_min
         else:
@@ -83,15 +84,15 @@ def _budgets(fin: FinanceSnapshot, cfg: NotifyConfig) -> tuple[list[BudgetFlag],
     rows = fin.budgets["budgets"]
     if not rows:
         return [], 0, None
-    progress = float(fin.budgets["time_progress"])
+    progress = _dec(fin.budgets["time_progress"])
     lead = _dec(cfg.weekly_budget_lead)
     flags = []
     for row in rows:
-        ratio = float(row["ratio"])
-        ahead = row["scope"] in ("total", "category") and _dec(ratio) - _dec(progress) > lead
+        ratio = _dec(row["ratio"])
+        ahead = row["scope"] in ("total", "category") and ratio - progress > lead
         if row["over"] or ahead:
-            flags.append(BudgetFlag(row["label"], ratio, bool(row["over"])))
-    return flags, len(rows) - len(flags), progress
+            flags.append(BudgetFlag(row["label"], float(ratio), bool(row["over"])))
+    return flags, len(rows) - len(flags), float(progress)
 
 
 def _scheduled(snap: Snapshot, main: str) -> tuple[int, Decimal]:

@@ -156,3 +156,30 @@ def test_a_non_finite_total_is_a_value_error(fx, bad):
 def test_missing_rates_are_text(fx):
     fin = fx.finance_snapshot(week=fx.breakdown({"餐飲": "5100"}, missing_rates=[840, "JPY"]))
     assert build(fx, fin=fin).missing_rates == ["840", "JPY"]
+
+
+@pytest.mark.parametrize("bad", ["NaN", "Infinity"])
+def test_a_non_finite_ratio_on_an_over_project_budget_is_a_value_error(fx, bad):
+    project = {**fx.budget("旅行", 1.2, over=True, scope="project"), "ratio": bad}
+    with pytest.raises(ValueError):
+        build(fx, fin=_budgets(fx, project))
+
+
+@pytest.mark.parametrize("bad", ["NaN", "Infinity"])
+def test_a_non_finite_time_progress_is_a_value_error(fx, bad):
+    with pytest.raises(ValueError):
+        build(fx, fin=_budgets(fx, fx.budget("旅行", 0.2, scope="project"), progress=bad))
+
+
+def test_a_refund_only_baseline_counts_as_no_baseline(fx):
+    week = {"旅遊": "600", "甲": "2100", "乙": "1600", "丙": "1100"}
+    base = {"旅遊": "-20000", "甲": "400", "乙": "400", "丙": "400"}  # excesses: 旅遊 600, others 2,000 / 1,500 / 1,000
+    found = build(fx, fin=spend(fx, week, base)).anomalies
+    assert [a.label for a in found] == ["甲", "乙", "丙"]
+    assert build(fx, fin=spend(fx, {"旅遊": "600"}, {"旅遊": "-20000"})).anomalies == [
+        Anomaly("旅遊", Decimal("600"), Decimal("0"))]
+
+
+def test_anomaly_at_exactly_one_and_a_half_times(fx):
+    assert [a.label for a in build(fx, fin=spend(fx, {"房租": "1500"}, {"房租": "4000"})).anomalies] == ["房租"]
+    assert build(fx, fin=spend(fx, {"房租": "1499"}, {"房租": "4000"})).anomalies == []
