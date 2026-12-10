@@ -181,5 +181,6 @@ def test_a_refund_only_baseline_counts_as_no_baseline(fx):
 
 
 def test_anomaly_at_exactly_one_and_a_half_times(fx):
-    assert [a.label for a in build(fx, fin=spend(fx, {"房租": "1500"}, {"房租": "4000"})).anomalies] == ["房租"]
-    assert build(fx, fin=spend(fx, {"房租": "1499"}, {"房租": "4000"})).anomalies == []
+    # usual 2,000: the excess is far above the minimum either way, so only the ratio decides
+    assert [a.label for a in build(fx, fin=spend(fx, {"房租": "3000"}, {"房租": "8000"})).anomalies] == ["房租"]
+    assert build(fx, fin=spend(fx, {"房租": "2999"}, {"房租": "8000"})).anomalies == []
