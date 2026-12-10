@@ -1,3 +1,4 @@
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -180,3 +181,44 @@ def test_hub_base_url_must_be_a_printable_http_url(tmp_path, bad):
 ])
 def test_hub_base_url_accepts_plain_urls(tmp_path, ok, stored):
     assert _hub(tmp_path, ok).hub_base_url == stored
+
+
+def test_weekly_finance_defaults(tmp_path):
+    p = tmp_path / "c.toml"
+    p.write_text(MINIMAL)
+    cfg = load_config(p)
+    assert cfg.weekly_finance is True
+    assert cfg.weekly_anomaly_min == Decimal("500") and cfg.weekly_budget_lead == 0.10
+
+
+def test_weekly_finance_values(tmp_path):
+    p = tmp_path / "c.toml"
+    p.write_text('weekly_finance = false\nweekly_anomaly_min = "1200"\nweekly_budget_lead = 0.25\n' + MINIMAL)
+    cfg = load_config(p)
+    assert cfg.weekly_finance is False
+    assert cfg.weekly_anomaly_min == Decimal("1200") and cfg.weekly_budget_lead == 0.25
+
+
+def test_weekly_anomaly_min_integer_and_budget_lead_int(tmp_path):
+    p = tmp_path / "c.toml"
+    p.write_text("weekly_anomaly_min = 800\nweekly_budget_lead = 1\n" + MINIMAL)
+    cfg = load_config(p)
+    assert cfg.weekly_anomaly_min == Decimal("800") and cfg.weekly_budget_lead == 1
+
+
+@pytest.mark.parametrize("line,key", [
+    ('weekly_finance = "yes"', "weekly_finance"),
+    ('weekly_anomaly_min = "-1"', "weekly_anomaly_min"),
+    ('weekly_anomaly_min = "abc"', "weekly_anomaly_min"),
+    ('weekly_anomaly_min = "NaN"', "weekly_anomaly_min"),
+    ("weekly_anomaly_min = true", "weekly_anomaly_min"),
+    ("weekly_budget_lead = 1.5", "weekly_budget_lead"),
+    ("weekly_budget_lead = -0.1", "weekly_budget_lead"),
+    ("weekly_budget_lead = true", "weekly_budget_lead"),
+    ('weekly_budget_lead = "0.1"', "weekly_budget_lead"),
+])
+def test_weekly_finance_bad_values_name_the_key(tmp_path, line, key):
+    p = tmp_path / "c.toml"
+    p.write_text(line + "\n" + MINIMAL)
+    with pytest.raises(ConfigError, match=key):
+        load_config(p)

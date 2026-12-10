@@ -18,13 +18,14 @@ import httpx
 
 from . import send
 from . import terms as terms_cmd
-from .api import TZ, ApiError, ReadClient, fetch_daily, fetch_weekly
+from .api import TZ, ApiError, ReadClient, fetch_daily, fetch_finance, fetch_weekly
 from .cathay import cathay_lines
 from .config import ConfigError, NotifyConfig, load_config, read_token
 from .cycles import CalendarExhausted
 from .debits import build_daily
 from .dedupe import apply
 from .digest import build_weekly
+from .finance import build_finance
 from .hermes_run import HermesError
 from .render import render_daily, render_failure, render_weekly
 from .sinopac_futures import futures_lines
@@ -32,6 +33,8 @@ from .state import LastSend, load_state, save_state
 from .terms_parse import TermsParseError
 from .terms_state import TermsStateError
 
+# the finance summary's own isolation: anything it raises is reduced to its type name, never the text
+FINANCE_FAILURES = (ApiError, CalendarExhausted, KeyError, TypeError, ValueError, ArithmeticError)
 DEFAULT_CONFIG = "~/.config/homehub-notify.toml"
 # OSError last: the backstop for file work that has no error class of its own (state files, a full disk)
 FAILURES = (ApiError, CalendarExhausted, ConfigError, httpx.HTTPError, send.SendError,
@@ -123,15 +126,29 @@ def _run(args: argparse.Namespace, cfg: NotifyConfig, today: date) -> None:
             elif messages:
                 state.last_send = LastSend(today, keys)
         else:
-            weekly = replace(build_weekly(fetch_weekly(client, today), cfg, state.last_daily_run), cathay=cathay,
-                             futures=futures)
+            snap = fetch_weekly(client, today)
+            weekly = replace(build_weekly(snap, cfg, state.last_daily_run), cathay=cathay, futures=futures)
+            if cfg.weekly_finance:
+                try:
+                    finance = build_finance(fetch_finance(client, today), snap, cfg,
+                                            last_net_worth=state.last_weekly_net_worth,
+                                            open_cases=sum(a.count for a in weekly.open_cases))
+                    weekly = replace(weekly, finance=finance)
+                except FINANCE_FAILURES as exc:
+                    weekly = replace(weekly, finance_error=True)
+                    print(f"weekly: finance summary skipped ({type(exc).__name__})", file=sys.stderr)
             messages = render_weekly(weekly, cfg)
     if not args.send:
         print("\n---\n".join(messages))
         return
     send.deliver(messages, cfg.discord_target)
     now = datetime.now(TZ)
-    state = replace(state, last_daily_run=now) if args.command == "daily" else replace(state, last_weekly_run=now)
+    if args.command == "daily":
+        state = replace(state, last_daily_run=now)
+    else:
+        state = replace(state, last_weekly_run=now)
+        if weekly.finance is not None:
+            state = replace(state, last_weekly_net_worth=weekly.finance.net_worth)
     save_state(cfg.state_file, state)
     failure_path(cfg).unlink(missing_ok=True)  # a stale reason must not be resent later
     noun = "message" if len(messages) == 1 else "messages"

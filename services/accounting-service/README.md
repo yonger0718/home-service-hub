@@ -292,10 +292,16 @@ debit reminder (07:00 Asia/Taipei, sent only when something is actionable (a new
 delivered through `hermes send` to `discord_target`. It only issues GET requests with a token labelled `notify`, scope `read`
 (`token_file` in the config, default `~/.config/homehub-notify-token`, mode 0600); it adds no tables, routes or frontend.
 Business days come from `GET /calendar/business-days`; a due date past its `last_known_day` is a failure.
+The weekly digest opens with a finance summary built from `GET /reports/breakdown` and `GET /reports/budgets/status`: last week's
+spending against the 4-week average with any unusual category, the month to date, budgets that are over or running ahead of
+the month, the card and scheduled debits of the next 7 days, and the net worth with its change since the previous digest.
+If the summary cannot be built, the digest says 「財務摘要這次無法產生」 and the rest is sent as usual.
 
 - Config: `~/.config/homehub-notify.toml` (mode 0600), copied from `deploy/notify/homehub-notify.example.toml`. Required keys
   `api_base`, `token_file`, `hub_base_url` (an `http`/`https` URL with a host name or IPv4 address and plain URL characters only, no userinfo, query or fragment; an IPv6 literal is refused: it is printed in every message), `discord_target` (write `<discord target>` placeholders in anything committed); optional
-  `lead_business_days`, `weekly_open_case_limit`, `expected_statement_grace_days`, `min_buffer`, `state_file`
+  `lead_business_days`, `weekly_open_case_limit`, `weekly_finance` (default `true`; `false` turns the finance summary off), `weekly_anomaly_min`
+  (default `500`, the smallest excess that makes a category unusual), `weekly_budget_lead` (default `0.10`, how far a budget may
+  run ahead of the month before it is flagged), `expected_statement_grace_days`, `min_buffer`, `state_file`
   (default `~/.local/state/homehub-notify/state.json`) and a `[lead_overrides]` table per account id.
   The 國泰證券 daily-statement status section is off unless `portfolio_base` is set (the portfolio API, e.g. `http://127.0.0.1:8001`);
   `portfolio_token_file` (optional) holds the portfolio API bearer token (#117; an unreadable or empty file makes the section's

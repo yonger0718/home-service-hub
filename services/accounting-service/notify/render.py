@@ -2,12 +2,13 @@
 from __future__ import annotations
 
 from datetime import date
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 
 from .api import TZ
 from .config import NotifyConfig
 from .debits import REASON_TEXT, DailyReport, DebitItem, Skip, SourceBlock
 from .digest import AccountCases, CaseLine, WeeklyReport
+from .finance import FinanceReport
 
 LIMIT = 2000
 _WEEKDAYS = "一二三四五六日"
@@ -19,6 +20,11 @@ def fmt_amount(d: Decimal) -> str:
     sign = _MINUS if d < 0 else ""
     d = abs(d)
     return sign + (f"{d:,.0f}" if d == d.to_integral_value() else f"{d:,.2f}")
+
+
+def _whole(d: Decimal) -> str:
+    """A figure shown without cents, half up (the report keeps the exact value)."""
+    return fmt_amount(d.quantize(Decimal(1), rounding=ROUND_HALF_UP))
 
 
 def weekday_zh(d: date) -> str:
@@ -128,6 +134,82 @@ def _account_cases(a: AccountCases, cfg: NotifyConfig) -> str:
     return "\n".join(lines)
 
 
+def _signed(d: Decimal) -> str:
+    """Whole-number figure with an explicit sign; rounded first, so a change that rounds to zero prints +0."""
+    d = d.quantize(Decimal(1), rounding=ROUND_HALF_UP)
+    return ("+" if d >= 0 else "") + fmt_amount(d)
+
+
+def _pct(ratio: float | Decimal) -> int:
+    """A ratio as a whole percent, half up (round() would take half to even)."""
+    return int((Decimal(str(ratio)) * 100).quantize(Decimal(1), rounding=ROUND_HALF_UP))
+
+
+def _budget_part(f: FinanceReport) -> str:
+    segs: list[str] = []
+    progress_shown = False
+    for flag in f.budget_flags:
+        pct = _pct(flag.ratio)
+        if flag.over:
+            segs.append(f"{flag.label} {pct}% 超支")
+        elif not progress_shown:
+            progress_shown = True
+            segs.append(f"{flag.label} {pct}%（月進度 {_pct(f.time_progress)}%）⚠")
+        else:
+            segs.append(f"{flag.label} {pct}% ⚠")
+    if f.budgets_on_pace > 0:
+        segs.append(f"其餘 {f.budgets_on_pace} 項在進度內" if f.budget_flags else f"{f.budgets_on_pace} 項皆在進度內")
+    return "預算：" + _join(segs)
+
+
+def _debit_line(f: FinanceReport) -> str:
+    segs: list[str] = []
+    if f.debit_count > 0:
+        segs.append(f"卡費 {_whole(f.debit_total)}（{f.debit_count} 筆）")
+    segs += [f"另 {cur} {amount:,.2f}" for cur, amount in f.debit_foreign]
+    if f.scheduled_count > 0:
+        segs.append(f"排程 {f.scheduled_count} 筆" + (f" {_whole(f.scheduled_total)}" if f.scheduled_total else ""))
+    if not segs:
+        return "沒有扣款"
+    if f.auto_debit_count > 0:
+        if not f.shortfalls:
+            segs.append("扣款帳戶餘額足夠")
+        for name, short in f.shortfalls:
+            segs.append(f"⚠ {name} 不足 {_whole(short)}" if short is not None else f"{name} 餘額未知")
+    return _join(segs)
+
+
+def _finance_block(f: FinanceReport) -> str:
+    week_start, week_end = f.week
+    spend = [f"支出 {_whole(f.week_expense)}"]
+    avg = f"近 4 週平均 {_whole(f.week_average)}"
+    if f.week_average > 0:
+        pct = _pct(abs(f.week_expense - f.week_average) / f.week_average)
+        arrow = "持平" if pct == 0 else ("↑" if f.week_expense > f.week_average else "↓") + f"{pct}%"
+        avg += f"（{arrow}）"
+    spend += [avg, f"收入 {_whole(f.week_income)}"]
+    lines = [f"**本週** {_md(week_start)}–{_md(week_end)}", _join(spend)]
+    if f.anomalies:
+        lines.append("異常：" + "、".join(
+            f"{a.label} {_whole(a.amount)}（平常約 {_whole(a.usual)}）" if a.usual > 0
+            else f"{a.label} {_whole(a.amount)}（平常沒有）" for a in f.anomalies))
+    lines += [f"**本月至今**（至 {_md(f.month[1])}，不含排除專案）",
+              f"支出 {_whole(f.month_expense)} · 收入 {_whole(f.month_income)} · 結餘 {_signed(f.month_net)}"]
+    if f.time_progress is not None:
+        lines.append(_budget_part(f))
+    lines += ["**未來 7 天**", _debit_line(f)]
+    net = f"**淨值** {_whole(f.net_worth)}"
+    if f.net_worth_change is not None:
+        net += f"（較上次週報 {_signed(f.net_worth_change)}）"
+    lines.append(net)
+    trust = ([f"含 {f.open_cases} 筆未對帳"] if f.open_cases > 0 else []) \
+        + ([f"缺匯率 {'、'.join(f.missing_rates)}"] if f.missing_rates else []) \
+        + ([f"淨值不含 {f.net_worth_missing} 個帳戶"] if f.net_worth_missing > 0 else [])
+    if trust:
+        lines.append("ⓘ " + _join(trust))
+    return "\n".join(lines)
+
+
 def render_weekly(rep: WeeklyReport, cfg: NotifyConfig) -> list[str]:
     header = f"📋 帳務週報 {rep.today.isoformat()}"
     blocks: list[str] = []
@@ -153,6 +235,10 @@ def render_weekly(rep: WeeklyReport, cfg: NotifyConfig) -> list[str]:
     if not blocks:
         stamp = rep.last_daily_run.astimezone(TZ).strftime("%m/%d %H:%M") if rep.last_daily_run else "尚無"
         blocks = [f"✅ 本週沒有待處理 · 最近一次每日檢查 {stamp}"]
+    if rep.finance is not None:
+        blocks.insert(0, _finance_block(rep.finance))
+    elif rep.finance_error:
+        blocks.insert(0, "財務摘要這次無法產生")
     return split_blocks([header] + blocks)
 
 

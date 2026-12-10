@@ -4,13 +4,16 @@ from __future__ import annotations
 import errno
 import stat
 import threading
+from decimal import Decimal
 from pathlib import Path
 from datetime import date, timedelta
 from types import SimpleNamespace
 
 import httpx
+import notify_fixtures
 import pytest
 from notify import cli, render, send
+from notify.cycles import CalendarExhausted
 from notify.cathay import LATEST_PATH, PENDING_PATH
 from notify.sinopac_futures import LATEST_PATH as FUTURES_LATEST, PENDING_PATH as FUTURES_PENDING
 from notify.state import load_state
@@ -68,6 +71,10 @@ def _routes(snap, *, status: int | None = None):
 
 PORTFOLIO = "http://portfolio.invalid"
 
+FINANCE_DEFAULTS = {"/reports/breakdown": notify_fixtures.breakdown,
+                    "/reports/budgets/status": notify_fixtures.budget_status}
+FINANCE_PATHS = tuple(FINANCE_DEFAULTS)
+
 
 def _portfolio_row(day: date, at: str = "06:41") -> dict:
     return {"run_at": f"{day.isoformat()}T{at}:00+08:00", "result": "ok", "code": None, "files_seen": 1, "posted": 1}
@@ -89,10 +96,17 @@ class Env:
         self.today = None  # the as-of day of the current run, captured below
         self.portfolio: dict = {}  # path -> JSON | httpx.Response overriding the healthy default
         self.portfolio_paths: list[str] = []  # every portfolio path the mock served
+        self.snap = snap
+        self.finance: dict = {}  # path -> JSON | httpx.Response overriding the healthy finance default
+        self.finance_paths: list[str] = []  # every finance path the mock served
         api = _routes(snap, status=status)
 
         def handler(request: httpx.Request) -> httpx.Response:
             path = request.url.path
+            if status is None and path in FINANCE_PATHS:
+                self.finance_paths.append(path)
+                value = self.finance.get(path, FINANCE_DEFAULTS[path]())
+                return value if isinstance(value, httpx.Response) else httpx.Response(200, json=value)
             if path not in (PENDING_PATH, LATEST_PATH, FUTURES_PENDING, FUTURES_LATEST):
                 return api(request)
             self.portfolio_paths.append(path)
@@ -225,6 +239,112 @@ def test_weekly_always_sends(cli_env_quiet):
     rc = main(["weekly", "--as-of", "2026-11-21", "--send", "--config", cli_env_quiet.cfg])
     assert rc == 0 and "✅ 本週沒有待處理" in cli_env_quiet.sent[0][1]
     assert load_state(cli_env_quiet.state_path).last_weekly_run is not None
+
+
+def test_weekly_sends_the_finance_summary_first(cli_env_quiet):
+    text = _sent_text(cli_env_quiet, ["weekly", "--as-of", "2026-11-21", "--config", cli_env_quiet.cfg])
+    assert text.index("**本週** 11/14–11/20") < text.index("✅ 本週沒有待處理")
+
+
+def test_weekly_saves_net_worth_only_on_send(cli_env_quiet):
+    main(["weekly", "--as-of", "2026-11-21", "--dry-run", "--config", cli_env_quiet.cfg])
+    assert load_state(cli_env_quiet.state_path).last_weekly_net_worth is None
+    main(["weekly", "--as-of", "2026-11-21", "--send", "--config", cli_env_quiet.cfg])
+    assert load_state(cli_env_quiet.state_path).last_weekly_net_worth == Decimal("52300")
+
+
+def test_second_weekly_shows_the_change(cli_env_quiet):
+    args = ["weekly", "--as-of", "2026-11-21", "--config", cli_env_quiet.cfg]
+    first = _sent_text(cli_env_quiet, args)
+    assert "較上次週報" not in first
+    account = next(a for a in cli_env_quiet.snap.accounts if a["id"] == 76)
+    account["balance"] = account["balance_main"] = "53000"
+    second = _sent_text(cli_env_quiet, args)
+    assert "（較上次週報 +700）" in second
+
+
+def _saved_net_worth(env, as_of="2026-11-07"):
+    """One healthy weekly send, so the state holds a figure that a later run can keep or lose."""
+    assert main(["weekly", "--as-of", as_of, "--send", "--config", env.cfg]) == 0
+    assert load_state(env.state_path).last_weekly_net_worth == Decimal("52300")
+    env.sent.clear()
+
+
+@pytest.mark.parametrize("path,value,name", [
+    ("/reports/breakdown", httpx.Response(500), "ApiError"),
+    ("/reports/budgets/status", httpx.Response(403), "ApiError"),
+    ("/reports/budgets/status", {"month": "2026-11"}, "ApiError"),  # unexpected shape
+    ("/reports/breakdown", {"currency": "TWD", "totals": {"income": "0"}, "rows": []}, "KeyError"),  # a missing key
+    ("/reports/breakdown", {"currency": "TWD", "totals": {"expense": "n/a", "income": "0"}, "rows": [],
+                            "missing_rates": []}, "InvalidOperation"),  # not a number
+])
+def test_finance_failure_still_sends_the_todo_digest(cli_env, capsys, path, value, name):
+    _saved_net_worth(cli_env)
+    capsys.readouterr()
+    cli_env.finance[path] = value
+    rc = main(["weekly", "--as-of", "2026-11-07", "--send", "--config", cli_env.cfg])
+    text = "\n".join(t for _, t in cli_env.sent)
+    assert rc == 0 and "財務摘要這次無法產生" in text and "**本週**" not in text
+    assert not cli_env.failure_file.exists()
+    assert load_state(cli_env.state_path).last_weekly_run is not None
+    assert load_state(cli_env.state_path).last_weekly_net_worth == Decimal("52300")  # kept, not cleared
+    err = capsys.readouterr().err
+    assert f"weekly: finance summary skipped ({name})\n" in err and SECRET not in err
+
+
+def test_calendar_exhausted_in_the_summary_still_sends_the_todo_digest(cli_env, monkeypatch, capsys):
+    _saved_net_worth(cli_env)
+    capsys.readouterr()
+
+    def exhausted(*args, **kwargs):
+        raise CalendarExhausted("x")
+
+    monkeypatch.setattr("notify.finance.upcoming", exhausted)
+    rc = main(["weekly", "--as-of", "2026-11-07", "--send", "--config", cli_env.cfg])
+    text = "\n".join(t for _, t in cli_env.sent)
+    assert rc == 0 and "財務摘要這次無法產生" in text and "**本週**" not in text
+    assert not cli_env.failure_file.exists()
+    assert load_state(cli_env.state_path).last_weekly_net_worth == Decimal("52300")
+    err = capsys.readouterr().err
+    assert "weekly: finance summary skipped (CalendarExhausted)" in err and SECRET not in err
+
+
+def test_weekly_api_failure_is_not_hidden_by_the_finance_isolation(cli_env_401, capsys):
+    rc = main(["weekly", "--as-of", "2026-11-07", "--send", "--config", cli_env_401.cfg])
+    assert rc == 1 and cli_env_401.sent == [] and not cli_env_401.state_path.exists()
+    assert cli_env_401.failure_file.read_text().startswith("❌ 帳務通知失敗：weekly 2026-11-07 ApiError 401")
+    assert "finance summary skipped" not in capsys.readouterr().err
+
+
+def test_weekly_send_failure_keeps_the_saved_net_worth(cli_env):
+    _saved_net_worth(cli_env)
+    account = next(a for a in cli_env.snap.accounts if a["id"] == 76)
+    account["balance"] = account["balance_main"] = "99000"
+    cli_env.fail_on_chunk(1)
+    rc = main(["weekly", "--as-of", "2026-11-07", "--send", "--config", cli_env.cfg])
+    assert rc == 1 and "SendError" in cli_env.failure_file.read_text()
+    assert load_state(cli_env.state_path).last_weekly_net_worth == Decimal("52300")
+
+
+def test_weekly_finance_off_makes_no_finance_request(cli_env_quiet):
+    _saved_net_worth(cli_env_quiet, "2026-11-21")
+    cli_env_quiet.finance_paths.clear()
+    with open(cli_env_quiet.cfg, "a") as fh:
+        fh.write("weekly_finance = false\n")
+    text = _sent_text(cli_env_quiet, ["weekly", "--as-of", "2026-11-21", "--config", cli_env_quiet.cfg])
+    assert cli_env_quiet.finance_paths == [] and "**本週**" not in text and "財務摘要" not in text
+    assert load_state(cli_env_quiet.state_path).last_weekly_net_worth == Decimal("52300")
+
+
+def test_daily_send_keeps_the_saved_net_worth(cli_env_quiet):
+    _saved_net_worth(cli_env_quiet, "2026-11-21")
+    main(["daily", "--as-of", "2026-11-21", "--send", "--config", cli_env_quiet.cfg])
+    assert load_state(cli_env_quiet.state_path).last_weekly_net_worth == Decimal("52300")
+
+
+def test_daily_makes_no_finance_request(cli_env):
+    main(["daily", "--as-of", "2026-11-03", "--send", "--config", cli_env.cfg])
+    assert cli_env.finance_paths == []
 
 
 def test_api_failure_writes_failure_file_and_sends_nothing(cli_env_401, capsys):

@@ -2,7 +2,8 @@ from datetime import date
 
 import httpx
 import pytest
-from notify.api import ApiError, CappedRead, ReadClient, fetch_daily, fetch_weekly
+from notify.api import (ApiError, CappedRead, ReadClient, fetch_daily, fetch_finance, fetch_weekly,
+                        finance_windows)
 from notify_fakes import make_client
 
 TODAY = date(2026, 10, 27)
@@ -122,3 +123,63 @@ def test_fetch_reads_every_kind_of_card_entry_per_group():
     every = [r for r in log if r.url.path == "/entries" and "kind" not in r.url.params]
     assert [r.url.params.get_list("account_id") for r in every] == [["100", "104"]]
     assert every[0].url.params["date_from"] == "2026-06-29" and every[0].url.params["date_to"] == "2026-10-27"
+
+
+FINANCE = {
+    "/reports/breakdown": {"totals": {"expense": "0"}, "rows": []},
+    "/reports/budgets/status": {"month": "2026-12", "budgets": []},
+}
+
+
+def test_finance_windows_on_a_saturday():
+    assert finance_windows(date(2026, 12, 12)) == (
+        (date(2026, 12, 5), date(2026, 12, 11)), (date(2026, 11, 7), date(2026, 12, 4)),
+        (date(2026, 12, 1), date(2026, 12, 11)))
+
+
+def test_finance_windows_on_the_first():
+    w, _, m = finance_windows(date(2026, 12, 1))
+    assert w == (date(2026, 11, 24), date(2026, 11, 30)) and m == (date(2026, 11, 1), date(2026, 11, 30))
+
+
+def test_finance_windows_in_the_first_week():
+    w, _, m = finance_windows(date(2026, 12, 3))
+    assert w == (date(2026, 11, 26), date(2026, 12, 2)) and m == (date(2026, 12, 1), date(2026, 12, 2))
+
+
+def test_fetch_finance_reads_four_times_with_these_parameters():
+    client, log = make_client(FINANCE)
+    fin = fetch_finance(ReadClient(client, "t"), date(2026, 12, 12))
+    sent = [(r.url.path, dict(r.url.params)) for r in log]
+    assert sent == [
+        ("/reports/breakdown", {"group_by": "category", "metric": "expense", "date_from": "2026-12-05", "date_to": "2026-12-11"}),
+        ("/reports/breakdown", {"group_by": "category", "metric": "expense", "date_from": "2026-11-07", "date_to": "2026-12-04"}),
+        ("/reports/breakdown", {"group_by": "category", "metric": "expense", "date_from": "2026-12-01", "date_to": "2026-12-11"}),
+        ("/reports/budgets/status", {"month": "2026-12"}),
+    ]
+    assert all(r.method == "GET" for r in log)
+    assert fin.week == fin.baseline == fin.month == FINANCE["/reports/breakdown"]
+    assert fin.budgets == FINANCE["/reports/budgets/status"]
+
+
+def test_fetch_finance_budget_month_is_the_month_of_yesterday():
+    client, log = make_client(FINANCE)
+    fetch_finance(ReadClient(client, "t"), date(2026, 12, 1))
+    assert dict(log[-1].url.params) == {"month": "2026-11"}
+
+
+@pytest.mark.parametrize("path,body", [
+    ("/reports/breakdown", {"rows": []}),
+    ("/reports/breakdown", {"totals": {}, "rows": 3}),
+    ("/reports/breakdown", {"totals": {}, "rows": [1]}),
+    ("/reports/breakdown", {"totals": [], "rows": []}),
+    ("/reports/breakdown", []),
+    ("/reports/budgets/status", {"month": "2026-12"}),
+    ("/reports/budgets/status", {"budgets": [3]}),
+    ("/reports/budgets/status", []),
+])
+def test_finance_unexpected_shape_is_api_error(path, body):
+    client, _ = make_client(FINANCE | {path: body})
+    with pytest.raises(ApiError) as exc:
+        fetch_finance(ReadClient(client, "t"), date(2026, 12, 12))
+    assert exc.value.path == path and exc.value.reason == "unexpected shape" and exc.value.status is None

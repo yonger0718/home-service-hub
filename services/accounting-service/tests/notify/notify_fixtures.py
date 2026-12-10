@@ -19,10 +19,10 @@ from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
 
-from notify.api import Snapshot
+from notify.api import FinanceSnapshot, Snapshot
 from notify.config import NotifyConfig
 from notify.cycles import Calendar
-from notify.debits import DailyReport, DebitItem, Skip, SourceBlock
+from notify.debits import DailyReport, DebitItem, Skip, SourceBlock, Upcoming
 
 TODAY = date(2026, 11, 3)
 HOLIDAYS = frozenset({date(2026, 11, 5)})
@@ -40,10 +40,14 @@ def cfg(**overrides) -> NotifyConfig:
 def account(*, id: int, name: str, currency: str = "TWD", balance: str | None = "0", is_credit: bool = True,
             is_archived: bool = False, closing_day: int | None = 15, due_rule: str | None = "fixed_day",
             due_value: int | None = 5, combined_account_id: int | None = None,
-            auto_pay_account_id: int | None = None) -> dict:
-    return {"id": id, "name": name, "currency": currency, "balance": balance, "is_credit": is_credit,
-            "is_archived": is_archived, "closing_day": closing_day, "due_rule": due_rule, "due_value": due_value,
-            "combined_account_id": combined_account_id, "auto_pay_account_id": auto_pay_account_id}
+            auto_pay_account_id: int | None = None, include_in_total: bool = True,
+            balance_main: str | None = _UNSET) -> dict:
+    """`balance_main` (the balance in the main currency) defaults to `balance`, even when that is None."""
+    return {"id": id, "name": name, "currency": currency, "balance": balance,
+            "balance_main": balance if balance_main is _UNSET else balance_main, "is_credit": is_credit,
+            "is_archived": is_archived, "include_in_total": include_in_total, "closing_day": closing_day,
+            "due_rule": due_rule, "due_value": due_value, "combined_account_id": combined_account_id,
+            "auto_pay_account_id": auto_pay_account_id}
 
 
 def statement(*, account_id: int | None = None, total: str = "1000", period_end: date, due_date=_UNSET,
@@ -97,8 +101,10 @@ def entry(*, account_id: int, kind: str, amount: str, entry_date: date, transfer
             "parent_entry_id": parent_entry_id, "transfer_group_id": transfer_group_id, "source": source}
 
 
-def line(account_id: int, amount: str, kind: str = "expense") -> dict:
-    return {"kind": kind, "account_id": account_id, "to_account_id": None, "amount": amount, "currency": "TWD"}
+def line(account_id: int, amount: str, kind: str = "expense", *, currency: str = "TWD",
+         to_account_id: int | None = None) -> dict:
+    return {"kind": kind, "account_id": account_id, "to_account_id": to_account_id, "amount": amount,
+            "currency": currency}
 
 
 def instance(*, lines: list[dict], due_date: date, status: str = "pending", id: int | None = None) -> dict:
@@ -183,6 +189,45 @@ def weekly_snapshot(*, inbox_items: dict[str, int] | None = None, oldest_created
     return snapshot(statements_for=statements_for, **overrides)
 
 
+# --- finance builders ---------------------------------------------------------------------------------------------
+
+
+def breakdown(rows: dict[str, str] | None = None, *, expense: str | None = None, income: str = "0",
+              missing_rates: list[str] | None = None) -> dict:
+    """BreakdownOut shape (currency "TWD"); rows = {category label: amount}; key = the label, except the label ""
+    whose key is None; totals.expense defaults to the sum of rows, totals.net = income − expense."""
+    rows = rows or {}
+    total = Decimal(expense) if expense is not None else sum((Decimal(a) for a in rows.values()), Decimal(0))
+    return {"currency": "TWD", "date_from": "2026-10-27", "date_to": "2026-11-02",
+            "totals": {"expense": str(total), "income": income, "net": str(Decimal(income) - total),
+                       "count": len(rows), "refund": "0"},
+            "rows": [{"key": label or None, "label": label, "color": None, "amount": amount, "refund": "0",
+                      "count": 1, "avg": amount} for label, amount in rows.items()],
+            "overlapping": False, "missing_rates": list(missing_rates or [])}
+
+
+def budget(label: str, ratio: float, *, over: bool = False, scope: str = "category") -> dict:
+    return {"id": next(_ids), "scope": scope, "category_id": None, "project_id": None, "label": label,
+            "color": None, "limit": "10000", "used": str(round(10000 * ratio)),
+            "remaining": str(10000 - round(10000 * ratio)), "ratio": ratio, "over": over,
+            "effective_from": "2026-11-01"}
+
+
+def budget_status(budgets: list[dict] | None = None, *, time_progress: float = 0.39) -> dict:
+    return {"month": "2026-11", "currency": "TWD", "time_progress": time_progress, "budgets": list(budgets or [])}
+
+
+def finance_snapshot(**overrides) -> FinanceSnapshot:
+    """Defaults: week {餐飲 5,100, 娛樂 3,100} income 0; baseline {餐飲 24,800, 娛樂 3,600};
+    month = breakdown(expense "21400", income "60000"); budgets [餐飲 0.62, 交通 0.30, 日用 0.35, 娛樂 0.41] at 0.39."""
+    parts = dict(week=breakdown({"餐飲": "5100", "娛樂": "3100"}),
+                 baseline=breakdown({"餐飲": "24800", "娛樂": "3600"}),
+                 month=breakdown(expense="21400", income="60000"),
+                 budgets=budget_status([budget("餐飲", 0.62), budget("交通", 0.30), budget("日用", 0.35),
+                                        budget("娛樂", 0.41)]))
+    return FinanceSnapshot(**{**parts, **overrides})
+
+
 # --- report helpers (for the dedupe / render tests) ---------------------------------------------------------------
 
 
@@ -192,6 +237,10 @@ def find(report: DailyReport, card_name: str) -> DebitItem | None:
         if it.card_name == card_name:
             return it
     return None
+
+
+def find_upcoming(up: Upcoming, card_name: str) -> DebitItem:
+    return next(i for i in up.items if i.card_name == card_name)
 
 
 def block(report: DailyReport, source_name: str) -> SourceBlock:
