@@ -179,18 +179,39 @@ export class AccountingAccountsComponent {
 
   readonly groups = computed(() => buildAccountGroups(this.accounts(), this.mainCurrency()));
   private readonly included = computed(() => this.accounts().filter(account => account.include_in_total));
+  /** Per-family sum of `balance_main` for members with `include_in_total`, netting master and children before splitting by sign. */
+  private readonly familyTotals = computed(() => {
+    const totals: number[] = [];
+    for (const group of this.groups()) {
+      for (const node of group.nodes) {
+        let sum = 0;
+        if (node.account.include_in_total) {
+          sum += value(node.account.balance_main);
+        }
+        for (const child of node.children) {
+          if (child.include_in_total) {
+            sum += value(child.balance_main);
+          }
+        }
+        totals.push(sum);
+      }
+    }
+    return totals;
+  });
   readonly total = computed(() => this.included().reduce((sum, account) => sum + value(account.balance_main), 0));
   readonly assets = computed(() =>
-    this.included().reduce((sum, account) => sum + Math.max(0, value(account.balance_main)), 0),
+    this.familyTotals().reduce((sum, familySum) => sum + Math.max(0, familySum), 0),
   );
   /** Open payables (loans) in the main currency; null until read, or when the read fails (the page never waits for it). */
   readonly debts = signal<DebtsSummary | null>(null);
   readonly loanCount = computed(() => this.debts()?.payables.count ?? 0);
   /** Card-statement auto-pay (switch + rows); null until read or when the read fails (the plain pills then). */
   private readonly autoPay = signal<{ readonly autoPay: AutoPaySwitch; readonly rows: readonly AutoPayRow[] } | null>(null);
+  /** Per child-account id: this cycle's spend from `GET /accounts/{id}/summary` over its master's statement period. */
+  private readonly childSpends = signal<ReadonlyMap<number, { spend: string; currency: string }>>(new Map());
   readonly liabilities = computed(
     () =>
-      this.included().reduce((sum, account) => sum + Math.max(0, -value(account.balance_main)), 0) +
+      this.familyTotals().reduce((sum, familySum) => sum + Math.max(0, -familySum), 0) +
       value(this.debts()?.payables.open_main),
   );
   readonly netWorth = computed(() => this.assets() - this.liabilities());
@@ -272,6 +293,7 @@ export class AccountingAccountsComponent {
         this.loadError.set(false);
         this.loaded.set(true);
         this.endRetry(true);
+        this.loadChildSpends(id);
         if (this.archived() !== null) {
           this.archived.set(null);
           if (this.archivedOpen()) {
@@ -301,6 +323,81 @@ export class AccountingAccountsComponent {
   private applyImport(result: ImportLookup): void {
     this.latestImport.set(result.v);
     this.importError.set(!result.ok);
+  }
+
+  /** Loads each shown child card's spend over its master's current statement period; keeps prior values in flight and drops failed/removed ones. */
+  private loadChildSpends(requestId: number): void {
+    const today = this.today();
+    const activeChildIds = new Set<number>();
+    const targets: { childId: number; start: string; end: string }[] = [];
+    for (const group of this.groups()) {
+      for (const node of group.nodes) {
+        if (node.children.length === 0) {
+          continue;
+        }
+        const period = statementPeriod(node.account.closing_day ?? null, today);
+        for (const child of node.children) {
+          activeChildIds.add(child.id);
+          targets.push({ childId: child.id, start: period.start, end: period.end });
+        }
+      }
+    }
+    this.childSpends.update(current => {
+      let hasStale = false;
+      for (const id of current.keys()) {
+        if (!activeChildIds.has(id)) {
+          hasStale = true;
+          break;
+        }
+      }
+      if (!hasStale) {
+        return current;
+      }
+      const next = new Map<number, { spend: string; currency: string }>();
+      for (const [id, entry] of current) {
+        if (activeChildIds.has(id)) {
+          next.set(id, entry);
+        }
+      }
+      return next;
+    });
+    for (const { childId, start, end } of targets) {
+      this.accountingService
+        .getAccountSummary(childId, start, end)
+        .pipe(catchError(() => of(null)))
+        .subscribe(summary => {
+          if (requestId !== this.accountsRequestId) {
+            return;
+          }
+          this.childSpends.update(current => {
+            if (summary === null) {
+              if (!current.has(childId)) {
+                return current;
+              }
+              const next = new Map(current);
+              next.delete(childId);
+              return next;
+            }
+            const next = new Map(current);
+            next.set(childId, { spend: summary.spend, currency: summary.currency });
+            return next;
+          });
+        });
+    }
+  }
+
+  hasChildSpend(account: LedgerAccount): boolean {
+    return this.childSpends().has(account.id);
+  }
+
+  childSpendText(account: LedgerAccount): string {
+    const entry = this.childSpends().get(account.id);
+    return entry ? `本期 ${formatMoney(entry.spend, entry.currency)}` : '本期 —';
+  }
+
+  childSpendNegative(account: LedgerAccount): boolean {
+    const entry = this.childSpends().get(account.id);
+    return entry !== undefined && Number(entry.spend) < 0;
   }
 
   /** The header's 新增帳戶 (app-btn renders a button, not a link). */
@@ -426,9 +523,13 @@ export class AccountingAccountsComponent {
   }
 
   /** The cycle pill (next closing and its due day), shown while nothing is left to pay on the current statement. */
-  duePill(account: LedgerAccount): string | null {
+  duePill(account: LedgerAccount, master: LedgerAccount | null = null): string | null {
     if (!account.is_credit) {
       return null;
+    }
+    if (master) {
+      const period = statementPeriod(master.closing_day ?? null, this.today());
+      return `結帳 ${shortDate(period.end)}`;
     }
     // A null closing day: the statement is the calendar month, closing on its last day.
     const period = statementPeriod(account.closing_day ?? null, this.today());

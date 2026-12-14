@@ -180,10 +180,31 @@ def _account_rows(
         )
     ).all()
     balances = {account.id: balance for account, _, balance, _, _ in rows}
+    by_id = {account.id: account for account, _, _, _, _ in rows}
     shared_balances: dict = defaultdict(Decimal)
     for account, _, balance, _, _ in rows:
         if account.credit_sharing_id is not None:
             shared_balances[account.credit_sharing_id] += balance
+
+    def _master_of(acc: Account) -> Account | None:
+        cid = acc.combined_account_id
+        if cid is None or cid == acc.id:
+            return None
+        return by_id.get(cid)
+
+    family_children: dict[int, list[Account]] = defaultdict(list)
+    for account, _, _, _, _ in rows:
+        master = _master_of(account)
+        if master is not None and _master_of(master) is None:
+            family_children[master.id].append(account)
+
+    family_balances: dict[int, Decimal] = {}
+    for master_id, children in family_children.items():
+        members = [by_id[master_id], *children]
+        if len({m.currency for m in members}) == 1 and not any(m.valuation_source for m in members):
+            total = sum((balances[m.id] for m in members), Decimal("0"))
+            for member in members:
+                family_balances[member.id] = total
 
     main = main_currency(db)
     rates = latest_rates(db, {account.currency for account, _, _, _, _ in rows}, main)
@@ -215,6 +236,7 @@ def _account_rows(
                 "balance_main": None if balance is None else (
                     balance if account.currency == main else _convert(balance, rates.get(account.currency))
                 ),
+                "family_balance": family_balances.get(account.id),
                 "balance_kind": balance_kind,
                 "stale": stale,
                 "valuation": valuation,

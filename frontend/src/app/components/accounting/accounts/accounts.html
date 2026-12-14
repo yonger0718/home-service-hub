@@ -16,7 +16,7 @@
     </p>
   }
 
-  <ng-template #row let-account let-node="node" let-sub="sub">
+  <ng-template #row let-account let-node="node" let-sub="sub" let-master="master">
     <a class="acc-row" [class.sub]="sub" [class.sel]="isSelected(account)" [attr.aria-current]="isSelected(account) ? 'true' : null" [routerLink]="['/accounting/accounts', account.id]">
       <app-account-icon class="ico" [accountId]="account.id" [logoHash]="account.logo_hash" [logo]="account.logo" [icon]="account.icon" fallback="folder" />
       <span class="name">{{ account.name }}@if (node?.children.length) {<span class="badge">主帳戶 {{ node.children.length }}</span>}</span>
@@ -27,6 +27,8 @@
         } @else {
           <span class="bal" [class.neg]="node.total < 0">{{ formatMoney(node.total, node.totalCurrency) }}</span>
         }
+      } @else if (sub) {
+        <span class="bal child-spend" [class.neg]="childSpendNegative(account)" [class.unavailable]="!hasChildSpend(account)">{{ childSpendText(account) }}</span>
       } @else {
         <span class="bal" [class.neg]="balanceNegative(account)" [class.unavailable]="account.balance === null">{{ balanceText(account) }}@if (valuationHint(account); as hint) {<small class="kind-hint">{{ hint }}</small>}</span>
       }
@@ -35,7 +37,7 @@
           <span class="owed">{{ owed.owedText }}</span>
           <span class="pill" [class.warn]="!owed.auto" [class.rv]="owed.auto" [class.overdue]="owed.overdue">{{ owed.pill }}</span>
         </span>
-      } @else if (duePill(account); as pill) {
+      } @else if (duePill(account, sub ? master : null); as pill) {
         <span class="due"><span class="pill rv">{{ pill }}</span></span>
       }
     </a>
@@ -89,7 +91,7 @@
         @for (node of group.nodes; track node.account.id) {
           <ng-container *ngTemplateOutlet="row; context: { $implicit: node.account, node: node, sub: false }" />
           @for (child of node.children; track child.id) {
-            <ng-container *ngTemplateOutlet="row; context: { $implicit: child, node: null, sub: true }" />
+            <ng-container *ngTemplateOutlet="row; context: { $implicit: child, node: null, sub: true, master: node.account }" />
           }
         }
       }

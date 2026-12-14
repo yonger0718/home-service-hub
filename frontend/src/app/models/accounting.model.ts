@@ -221,6 +221,8 @@ export interface LedgerAccount {
   balance: string | null;
   /** Balance in the main currency; null when no rate to the main currency is cached (or `balance` is null). */
   balance_main: string | null;
+  /** Combined-card family ledger sum as of `as_of`; null when standalone, mixed-currency, or valuation-backed. */
+  family_balance: string | null;
   /** "valuation" when `valuation_source` is set on the account: `balance` is a market value, labelled 市值. */
   balance_kind: 'ledger' | 'valuation';
   /** True when the valuation shown is older than today's (or missing). */

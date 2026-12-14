@@ -50,6 +50,22 @@
   b { font-size: 0.95rem; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 }
 
+.master-payment-hint {
+  color: var(--app-text-muted);
+  font-size: 0.72rem;
+  font-weight: 600;
+  margin-top: 2px;
+  overflow-wrap: anywhere;
+
+  a {
+    color: var(--app-primary);
+    font-weight: 700;
+    text-decoration: none;
+
+    &:hover { text-decoration: underline; }
+  }
+}
+
 .lbl { color: var(--app-text-muted); font-size: 0.72rem; font-weight: 800; letter-spacing: 0.06em; }
 .entry-list { display: flex; flex-direction: column; min-width: 0; }
 

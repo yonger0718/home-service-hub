@@ -54,8 +54,11 @@
     <div><small>新增花費</small><b class="neg">{{ periodSummary() ? formatMoney(periodSummary()!.spend, currency()) : '—' }}</b></div>
     <div><small>紅利回饋</small><b class="pos">{{ periodSummary() ? formatMoney(periodSummary()!.rewards, currency(), { sign: true }) : '—' }}</b></div>
     <div>
-      <small>餘額</small>
+      <small>{{ balanceLabel() }}</small>
       <b [class.neg]="+(periodSummary()?.end_balance ?? 0) < 0">{{ periodSummary() ? formatMoney(periodSummary()!.end_balance, currency()) : '—' }}</b>
+      @if (masterAccount(); as master) {
+        <span class="master-payment-hint">繳款記在 <a class="master-link" [routerLink]="['/accounting/accounts', master.id]">{{ master.name }}</a></span>
+      }
     </div>
   </div>
 

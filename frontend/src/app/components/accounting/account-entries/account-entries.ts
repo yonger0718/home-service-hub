@@ -39,6 +39,7 @@ export class AccountingAccountEntriesComponent implements OnInit {
   private readonly router = inject(Router);
   private requestId = 0;
   private summaryRequestId = 0;
+  private masterRequestId = 0;
 
   /** From `paramMap` (observable): at ≥ 760 px the pane reuses this component when only `:id` changes (Task 21). */
   readonly accountId = signal(0);
@@ -47,6 +48,16 @@ export class AccountingAccountEntriesComponent implements OnInit {
   readonly logoFile = viewChild.required<ElementRef<HTMLInputElement>>('logoFile');
   protected readonly LOGO_ACCEPT = LOGO_ACCEPT;
   readonly account = signal<AccountDetail | null>(null);
+  readonly masterAccount = signal<AccountDetail | null>(null);
+  /**
+   * The third tile's label. A combined card's payments are booked on its master, so its own balance is the purchases
+   * added up so far and not an amount owed: it reads 累計消費 there (also when the master could not be read).
+   */
+  readonly balanceLabel = computed(() => {
+    const account = this.account();
+    const master = account?.combined_account_id;
+    return account && master !== null && master !== undefined && master !== account.id ? '累計消費' : '餘額';
+  });
   readonly period = signal<Period | null>(null);
   /** Header totals of the whole period from `GET /accounts/{id}/summary`; never derived from the loaded page. */
   readonly periodSummary = signal<AccountPeriodSummary | null>(null);
@@ -212,8 +223,10 @@ export class AccountingAccountEntriesComponent implements OnInit {
       // Drop any page still in flight for the previous account.
       this.requestId++;
       this.summaryRequestId++;
+      this.masterRequestId++;
       this.accountId.set(Number(params.get('id')));
       this.account.set(null);
+      this.masterAccount.set(null);
       this.period.set(null);
       this.periodSummary.set(null);
       this.kind.set(null);
@@ -237,14 +250,42 @@ export class AccountingAccountEntriesComponent implements OnInit {
           return;
         }
         this.account.set(account);
-        this.period.set(statementPeriod(account.closing_day ?? null, this.today));
-        this.load(true);
+        if (account.combined_account_id !== null && account.combined_account_id !== undefined && account.combined_account_id !== account.id) {
+          this.loadMasterAccount(account.combined_account_id, account);
+        } else {
+          this.masterAccount.set(null);
+          this.period.set(statementPeriod(account.closing_day ?? null, this.today));
+          this.load(true);
+        }
       },
       error: () => {
         if (accountId === this.accountId()) {
           this.loadError.set(true);
           this.loading.set(false);
         }
+      },
+    });
+  }
+
+  private loadMasterAccount(masterId: number, account: AccountDetail): void {
+    const id = ++this.masterRequestId;
+    const accountId = account.id;
+    this.accountingService.getAccount(masterId).subscribe({
+      next: master => {
+        if (id !== this.masterRequestId || accountId !== this.accountId()) {
+          return;
+        }
+        this.masterAccount.set(master);
+        this.period.set(statementPeriod(master.closing_day ?? null, this.today));
+        this.load(true);
+      },
+      error: () => {
+        if (id !== this.masterRequestId || accountId !== this.accountId()) {
+          return;
+        }
+        this.masterAccount.set(null);
+        this.period.set(statementPeriod(account.closing_day ?? null, this.today));
+        this.load(true);
       },
     });
   }
@@ -279,6 +320,11 @@ export class AccountingAccountEntriesComponent implements OnInit {
 
   /** `keepRows`: on a reset, leave the current rows on screen until the new first page lands. */
   load(reset: boolean, keepRows = false): void {
+    // No period yet: a combined card is still waiting for its master's closing day. That answer starts the load,
+    // with whatever filters were set meanwhile, so a filter change must not fetch rows without period bounds.
+    if (!this.period()) {
+      return;
+    }
     const id = ++this.requestId;
     if (reset && !keepRows) {
       this.entries.set([]);
@@ -321,7 +367,9 @@ export class AccountingAccountEntriesComponent implements OnInit {
     if (!account || !period) {
       return;
     }
-    this.period.set(shiftPeriod(account.closing_day ?? null, period, delta));
+    const master = this.masterAccount();
+    const closingDay = master ? (master.closing_day ?? null) : (account.closing_day ?? null);
+    this.period.set(shiftPeriod(closingDay, period, delta));
     this.dateFrom.set(null);
     this.dateTo.set(null);
     this.load(true);
