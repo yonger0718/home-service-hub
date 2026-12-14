@@ -281,7 +281,7 @@ export interface AccountPeriodSummary {
   currency: string;
   date_from: string;
   date_to: string;
-  /** Σ negative expense / fee amounts (negative). */
+  /** Σ negative expense / fee amounts, net of refunds (negative when spend exceeds refunds). */
   spend: string;
   /** Σ positive income / interest / discount amounts. */
   income: string;
@@ -289,6 +289,13 @@ export interface AccountPeriodSummary {
   rewards: string;
   /** Σ all amounts in the period. */
   net: string;
+  /** Σ all non-`transfer_in` amounts in the period (signed); absent from an older API. */
+  charges?: string;
+  /**
+   * Bank statement total of a credit card: its non-retired statement ending nearest to `date_to` (within 5 days, as a
+   * bank's closing date drifts around the configured closing day); null without one; absent from an older API.
+   */
+  statement_total?: string | null;
   /** Balance as of `date_to` (posted-date based). */
   end_balance: string;
   count: number;
