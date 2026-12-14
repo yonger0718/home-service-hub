@@ -127,6 +127,17 @@ describe('header comparison', () => {
     expect(deltaWarns(0.4, 'TWD')).toBe(false);
   });
 
+  it("compares a card statement with the cycle's charges (a reward on the card, a charge paid for someone else)", () => {
+    const comparison = headerComparison(summary({ statement_total: '7000.0000' }), {
+      spend: '-6200.0000',
+      charges: '-7000.0000',
+      end_balance: '-7000.0000',
+    });
+    expect(comparison.ledgerAmount).toBe(7000);
+    expect(comparison.delta).toBe(0);
+    expect(deltaWarns(comparison.delta, 'TWD')).toBe(false);
+  });
+
   it('compares a bank ending balance with the ledger balance at period end', () => {
     const comparison = headerComparison(summary({ kind: 'bank', statement_total: '227189.0000' }), {
       spend: '-100.0000',
