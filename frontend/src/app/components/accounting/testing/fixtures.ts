@@ -21,6 +21,7 @@ export function makeAccount(overrides: Partial<LedgerAccount> = {}): LedgerAccou
     opening_balance: '0',
     balance: '0',
     balance_main: '0',
+    family_balance: null,
     balance_kind: 'ledger',
     stale: false,
     valuation: null,

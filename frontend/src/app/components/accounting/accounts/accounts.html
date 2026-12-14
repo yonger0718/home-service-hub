@@ -27,6 +27,8 @@
         } @else {
           <span class="bal" [class.neg]="node.total < 0">{{ formatMoney(node.total, node.totalCurrency) }}</span>
         }
+      } @else if (sub) {
+        <span class="bal child-spend" [class.neg]="childSpendNegative(account)" [class.unavailable]="!hasChildSpend(account)">{{ childSpendText(account) }}</span>
       } @else {
         <span class="bal" [class.neg]="balanceNegative(account)" [class.unavailable]="account.balance === null">{{ balanceText(account) }}@if (valuationHint(account); as hint) {<small class="kind-hint">{{ hint }}</small>}</span>
       }

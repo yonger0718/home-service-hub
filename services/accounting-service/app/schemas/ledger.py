@@ -124,6 +124,7 @@ class AccountOut(BaseModel):
     opening_balance: Decimal
     balance: Decimal | None
     balance_main: Decimal | None
+    family_balance: Decimal | None
     balance_kind: Literal["ledger", "valuation"] = "ledger"
     stale: bool = False
     valuation: ValuationOut | None = None

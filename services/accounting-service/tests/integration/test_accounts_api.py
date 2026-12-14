@@ -60,7 +60,7 @@ def test_accounts_list_shows_computed_balances_sorted_by_group_then_order_then_n
     assert (body[1]["balance"], body[1]["entry_count"]) == ("178500.0000", 1)
     assert body[3]["id"] == loose.id
     assert set(body[0]) >= {
-        "balance_main", "icon", "logo", "color", "is_archived", "include_in_total", "is_credit", "closing_day", "due_rule",
+        "balance_main", "family_balance", "icon", "logo", "color", "is_archived", "include_in_total", "is_credit", "closing_day", "due_rule",
         "due_value", "credit_limit", "available_credit", "combined_account_id", "credit_sharing_id",
         "auto_pay_account_id", "fx_fee_pct", "fx_fee_rounding", "fx_fee_refundable", "sort_order",
         "settings_locally_edited", "moze_id", "rule_summaries", "cash_equivalent",
@@ -125,6 +125,84 @@ def test_available_credit_uses_the_shared_limit_set(client, db_session):
     assert by_name["玉山 UNI"]["available_credit"] == "95000.0000"
     assert by_name["玉山 Pi"]["available_credit"] == "95000.0000"
     assert by_name["國泰 CUBE"]["available_credit"] == "49300.0000"
+
+
+def test_family_balance_sums_master_and_children_as_of_date(client, db_session):
+    master = _account(db_session, "Bank X Card", opening="0")
+    master.is_credit = True
+    child_a = _account(db_session, "Card A", opening="0")
+    child_a.is_credit, child_a.combined_account_id = True, master.id
+    child_b = _account(db_session, "Card B", opening="0")
+    child_b.is_credit, child_b.combined_account_id = True, master.id
+    solo = _account(db_session, "Solo Card", opening="0")
+    solo.is_credit = True
+
+    _entry(db_session, master, "4000", seq=1, kind="transfer_in", day=5)
+    _entry(db_session, child_a, "-3000", seq=2, day=10)  # posted on as_of
+    _entry(db_session, child_b, "-1500", seq=3, day=3)
+    _entry(db_session, child_a, "-900", seq=4, day=12)  # posted after as_of
+    _entry(db_session, solo, "-250", seq=5, day=2)
+    db_session.commit()
+
+    as_of_by_name = {a["name"]: a for a in client.get("/accounts", params={"as_of": "2026-09-10"}).json()}
+    assert as_of_by_name["Bank X Card"]["family_balance"] == "-500.0000"
+    assert as_of_by_name["Card A"]["family_balance"] == "-500.0000"
+    assert as_of_by_name["Card B"]["family_balance"] == "-500.0000"
+    assert as_of_by_name["Solo Card"]["family_balance"] is None
+
+    current_by_name = {a["name"]: a for a in client.get("/accounts").json()}
+    assert current_by_name["Bank X Card"]["family_balance"] == "-1400.0000"
+    assert current_by_name["Card A"]["family_balance"] == "-1400.0000"
+    assert current_by_name["Card B"]["family_balance"] == "-1400.0000"
+    assert current_by_name["Solo Card"]["family_balance"] is None
+
+    detail_as_of = client.get(f"/accounts/{child_a.id}", params={"as_of": "2026-09-10"}).json()
+    assert detail_as_of["family_balance"] == "-500.0000"
+    detail_current = client.get(f"/accounts/{child_a.id}").json()
+    assert detail_current["family_balance"] == "-1400.0000"
+
+
+def test_family_balance_is_null_for_mixed_currency_or_valuation_member(client, db_session):
+    master = _account(db_session, "Bank Y Master", currency="TWD", opening="0")
+    master.is_credit = True
+    usd_child = _account(db_session, "USD Child", currency="USD", opening="0")
+    usd_child.is_credit, usd_child.combined_account_id = True, master.id
+    _entry(db_session, master, "-1000", seq=1)
+    _entry(db_session, usd_child, "-50", seq=2)
+
+    val_master = _account(db_session, "Valuation Master", currency="TWD", opening="0")
+    val_child = _account(db_session, "Valuation Child", currency="TWD", opening="0")
+    val_child.combined_account_id = val_master.id
+    val_child.valuation_source = "brokerage"
+    db_session.commit()
+
+    by_name = {a["name"]: a for a in client.get("/accounts").json()}
+    assert by_name["Bank Y Master"]["family_balance"] is None
+    assert by_name["USD Child"]["family_balance"] is None
+    assert by_name["Valuation Master"]["family_balance"] is None
+    assert by_name["Valuation Child"]["family_balance"] is None
+
+
+def test_family_balance_includes_archived_child(client, db_session):
+    master = _account(db_session, "Bank Z Master", opening="0")
+    master.is_credit = True
+    active_child = _account(db_session, "Active Child", opening="0")
+    active_child.is_credit, active_child.combined_account_id = True, master.id
+    archived_child = _account(db_session, "Archived Child", opening="0", archived=True)
+    archived_child.is_credit, archived_child.combined_account_id = True, master.id
+    _entry(db_session, master, "2000", seq=1, kind="transfer_in")
+    _entry(db_session, active_child, "-1200", seq=2)
+    _entry(db_session, archived_child, "-1100", seq=3)
+    db_session.commit()
+
+    # Default GET /accounts hides archived rows, yet family_balance still counts the archived child.
+    by_name = {a["name"]: a for a in client.get("/accounts").json()}
+    assert "Archived Child" not in by_name
+    assert by_name["Bank Z Master"]["family_balance"] == "-300.0000"
+    assert by_name["Active Child"]["family_balance"] == "-300.0000"
+
+    archived_detail = client.get(f"/accounts/{archived_child.id}").json()
+    assert archived_detail["family_balance"] == "-300.0000"
 
 
 def test_rule_summaries_list_enabled_rules_and_detail_lists_all(client, db_session):

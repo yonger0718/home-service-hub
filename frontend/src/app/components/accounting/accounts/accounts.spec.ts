@@ -943,4 +943,110 @@ describe('AccountingAccountsComponent', () => {
     });
   });
 
+  describe('combined child cycle spend', () => {
+    const PREFERENCE_BODY = {
+      expense_income_colors: 'red_green', keypad_layout: 'calculator', week_start: 0, main_currency: 'TWD',
+      hide_rewards_on_timeline: false, abbreviate_totals: true,
+    };
+
+    function mountAccounts(list: LedgerAccount[]): ComponentFixture<AccountingAccountsComponent> {
+      const fixture = TestBed.createComponent(AccountingAccountsComponent);
+      fixture.detectChanges();
+      http.expectOne(r => r.url === '/api/accounting/accounts' && !r.urlWithParams.includes('include_archived=true')).flush(list);
+      http.expectOne('/api/accounting/imports/latest').flush({ detail: 'none' }, { status: 404, statusText: 'Not Found' });
+      http.expectOne('/api/accounting/preference').flush(PREFERENCE_BODY);
+      flushDebts(null);
+      fixture.detectChanges();
+      return fixture;
+    }
+
+    function rowFor(el: HTMLElement, id: number): HTMLElement {
+      return el.querySelector(`a.acc-row[href="/accounting/accounts/${id}"]`) as HTMLElement;
+    }
+
+    it('prints 本期 <spend> over the master statement period on child rows while master and standalone rows stay unchanged', () => {
+      const master = account({ ...CARD, id: 100, name: 'Bank X Card', closing_day: 15, balance: '4000', balance_main: '4000' });
+      const child = account({ ...CARD, id: 101, name: 'Card A', combined_account_id: 100, closing_day: 25, balance: '-4500', balance_main: '-4500' });
+      const solo = account({ ...CARD, id: 102, name: 'Solo Card', closing_day: 10, balance: '-1200', balance_main: '-1200' });
+
+      const fixture = mountAccounts([master, child, solo]);
+      const el = fixture.nativeElement as HTMLElement;
+
+      // While loading, child shows 本期 —
+      expect(rowFor(el, 101).querySelector('.bal')?.textContent?.trim()).toBe('本期 —');
+      expect(rowFor(el, 100).querySelector('.bal')?.textContent?.trim()).toBe('−$500');
+      expect(rowFor(el, 102).querySelector('.bal')?.textContent?.trim()).toBe('−$1,200');
+
+      const summaryReq = http.expectOne('/api/accounting/accounts/101/summary?date_from=2026-09-16&date_to=2026-10-15');
+      http.expectNone(r => r.url === '/api/accounting/accounts/102/summary');
+      summaryReq.flush({
+        account_id: 101, currency: 'TWD', date_from: '2026-09-16', date_to: '2026-10-15',
+        spend: '-2345.0000', income: '0', rewards: '0', net: '-2345.0000', end_balance: '-4500.0000', count: 3,
+      });
+      fixture.detectChanges();
+
+      const childBal = rowFor(el, 101).querySelector('.bal')!;
+      expect(childBal.textContent?.trim()).toBe('本期 −$2,345');
+      expect(childBal.classList.contains('neg')).toBe(true);
+      expect(rowFor(el, 100).querySelector('.bal')?.textContent?.trim()).toBe('−$500');
+      expect(rowFor(el, 102).querySelector('.bal')?.textContent?.trim()).toBe('−$1,200');
+    });
+
+    it('prints 本期 — when a child summary fails without breaking the page or sibling rows', () => {
+      const master = account({ ...CARD, id: 100, name: 'Bank X Card', closing_day: 15, balance: '3000', balance_main: '3000' });
+      const childA = account({ ...CARD, id: 101, name: 'Card A', combined_account_id: 100, balance: '-2000', balance_main: '-2000' });
+      const childB = account({ ...CARD, id: 102, name: 'Card B', combined_account_id: 100, balance: '-1500', balance_main: '-1500' });
+
+      const fixture = mountAccounts([master, childA, childB]);
+      const el = fixture.nativeElement as HTMLElement;
+
+      http.expectOne('/api/accounting/accounts/101/summary?date_from=2026-09-16&date_to=2026-10-15')
+        .flush({ detail: 'boom' }, { status: 500, statusText: 'Server Error' });
+      http.expectOne('/api/accounting/accounts/102/summary?date_from=2026-09-16&date_to=2026-10-15')
+        .flush({
+          account_id: 102, currency: 'TWD', date_from: '2026-09-16', date_to: '2026-10-15',
+          spend: '-800.0000', income: '0', rewards: '0', net: '-800.0000', end_balance: '-1500.0000', count: 1,
+        });
+      fixture.detectChanges();
+
+      expect(el.querySelector('.page-load-error')).toBeNull();
+      expect(rowFor(el, 101).querySelector('.bal')?.textContent?.trim()).toBe('本期 —');
+      expect(rowFor(el, 102).querySelector('.bal')?.textContent?.trim()).toBe('本期 −$800');
+    });
+
+    it('drops a stale child summary response after a reload', () => {
+      const master = account({ ...CARD, id: 100, name: 'Bank X Card', closing_day: 15, balance: '4000', balance_main: '4000' });
+      const child = account({ ...CARD, id: 101, name: 'Card A', combined_account_id: 100, balance: '-4500', balance_main: '-4500' });
+
+      const fixture = mountAccounts([master, child]);
+      const el = fixture.nativeElement as HTMLElement;
+      const staleReq = http.expectOne('/api/accounting/accounts/101/summary?date_from=2026-09-16&date_to=2026-10-15');
+
+      TestBed.inject(AccountingService).refreshAccounts();
+      fixture.detectChanges();
+      http.expectOne(r => r.url === '/api/accounting/accounts' && !r.urlWithParams.includes('include_archived=true')).flush([master, child]);
+      http.expectOne('/api/accounting/imports/latest').flush({ detail: 'none' }, { status: 404, statusText: 'Not Found' });
+      for (const req of http.match('/api/accounting/preference')) {
+        req.flush(PREFERENCE_BODY);
+      }
+      flushDebts(null);
+      fixture.detectChanges();
+
+      const freshReq = http.expectOne('/api/accounting/accounts/101/summary?date_from=2026-09-16&date_to=2026-10-15');
+      staleReq.flush({
+        account_id: 101, currency: 'TWD', date_from: '2026-09-16', date_to: '2026-10-15',
+        spend: '-9999.0000', income: '0', rewards: '0', net: '-9999.0000', end_balance: '-4500.0000', count: 1,
+      });
+      fixture.detectChanges();
+      expect(rowFor(el, 101).querySelector('.bal')?.textContent?.trim()).toBe('本期 —');
+
+      freshReq.flush({
+        account_id: 101, currency: 'TWD', date_from: '2026-09-16', date_to: '2026-10-15',
+        spend: '-350.0000', income: '0', rewards: '0', net: '-350.0000', end_balance: '-4500.0000', count: 1,
+      });
+      fixture.detectChanges();
+      expect(rowFor(el, 101).querySelector('.bal')?.textContent?.trim()).toBe('本期 −$350');
+    });
+  });
+
 });

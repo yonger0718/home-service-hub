@@ -707,4 +707,50 @@ describe('AccountingAccountEntriesComponent (passbook)', () => {
     expect(el.querySelector('.entry-batch')).toBeNull();
     expect(el.querySelectorAll('.entry').length).toBe(4);
   });
+
+  describe('combined card master payment hint', () => {
+    it('shows 繳款記在 <master name> with a router link under 餘額 for a child card', () => {
+      const childAccount = {
+        ...ACCOUNT, id: 7, name: 'Card A', combined_account_id: 100,
+      } as unknown as AccountDetail;
+      const masterAccount = {
+        ...ACCOUNT, id: 100, name: 'Bank X Card', combined_account_id: null,
+      } as unknown as AccountDetail;
+
+      const fixture = TestBed.createComponent(AccountingAccountEntriesComponent);
+      fixture.detectChanges();
+      http.expectOne('/api/accounting/accounts/7').flush(childAccount);
+      http.expectOne('/api/accounting/accounts/100').flush(masterAccount);
+      expectEntries().flush(page([]));
+      fixture.detectChanges();
+      expectSummary('2026-09-16', '2026-10-15').flush(SUMMARY);
+      fixture.detectChanges();
+
+      const el = fixture.nativeElement as HTMLElement;
+      const hint = el.querySelector('.master-payment-hint');
+      expect(hint?.textContent?.trim()).toBe('繳款記在 Bank X Card');
+      const link = hint?.querySelector('a');
+      expect(link?.textContent?.trim()).toBe('Bank X Card');
+      expect(link?.getAttribute('href')).toBe('/accounting/accounts/100');
+    });
+
+    it('omits the master hint on a master card page and on a standalone card page', () => {
+      for (const combinedId of [null, 7]) {
+        const card = {
+          ...ACCOUNT, id: 7, name: combinedId === null ? 'Solo Card' : 'Self Card', combined_account_id: combinedId,
+        } as unknown as AccountDetail;
+        const fixture = TestBed.createComponent(AccountingAccountEntriesComponent);
+        fixture.detectChanges();
+        http.expectOne('/api/accounting/accounts/7').flush(card);
+        expectEntries().flush(page([]));
+        fixture.detectChanges();
+        expectSummary('2026-09-16', '2026-10-15').flush(SUMMARY);
+        fixture.detectChanges();
+
+        const el = fixture.nativeElement as HTMLElement;
+        expect(el.querySelector('.master-payment-hint')).toBeNull();
+        fixture.destroy();
+      }
+    });
+  });
 });

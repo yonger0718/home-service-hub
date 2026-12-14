@@ -188,6 +188,8 @@ export class AccountingAccountsComponent {
   readonly loanCount = computed(() => this.debts()?.payables.count ?? 0);
   /** Card-statement auto-pay (switch + rows); null until read or when the read fails (the plain pills then). */
   private readonly autoPay = signal<{ readonly autoPay: AutoPaySwitch; readonly rows: readonly AutoPayRow[] } | null>(null);
+  /** Per child-account id: this cycle's spend from `GET /accounts/{id}/summary` over its master's statement period. */
+  private readonly childSpends = signal<ReadonlyMap<number, { spend: string; currency: string }>>(new Map());
   readonly liabilities = computed(
     () =>
       this.included().reduce((sum, account) => sum + Math.max(0, -value(account.balance_main)), 0) +
@@ -272,6 +274,7 @@ export class AccountingAccountsComponent {
         this.loadError.set(false);
         this.loaded.set(true);
         this.endRetry(true);
+        this.loadChildSpends(id);
         if (this.archived() !== null) {
           this.archived.set(null);
           if (this.archivedOpen()) {
@@ -301,6 +304,49 @@ export class AccountingAccountsComponent {
   private applyImport(result: ImportLookup): void {
     this.latestImport.set(result.v);
     this.importError.set(!result.ok);
+  }
+
+  /** Loads each shown child card's spend over its master's current statement period; failures stay `本期 —`. */
+  private loadChildSpends(requestId: number): void {
+    this.childSpends.set(new Map());
+    const today = this.today();
+    for (const group of this.groups()) {
+      for (const node of group.nodes) {
+        if (node.children.length === 0) {
+          continue;
+        }
+        const period = statementPeriod(node.account.closing_day ?? null, today);
+        for (const child of node.children) {
+          this.accountingService
+            .getAccountSummary(child.id, period.start, period.end)
+            .pipe(catchError(() => of(null)))
+            .subscribe(summary => {
+              if (requestId !== this.accountsRequestId || summary === null) {
+                return;
+              }
+              this.childSpends.update(current => {
+                const next = new Map(current);
+                next.set(child.id, { spend: summary.spend, currency: summary.currency });
+                return next;
+              });
+            });
+        }
+      }
+    }
+  }
+
+  hasChildSpend(account: LedgerAccount): boolean {
+    return this.childSpends().has(account.id);
+  }
+
+  childSpendText(account: LedgerAccount): string {
+    const entry = this.childSpends().get(account.id);
+    return entry ? `本期 ${formatMoney(entry.spend, entry.currency)}` : '本期 —';
+  }
+
+  childSpendNegative(account: LedgerAccount): boolean {
+    const entry = this.childSpends().get(account.id);
+    return entry !== undefined && Number(entry.spend) < 0;
   }
 
   /** The header's 新增帳戶 (app-btn renders a button, not a link). */
