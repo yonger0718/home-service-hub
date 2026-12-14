@@ -732,6 +732,7 @@ describe('AccountingAccountEntriesComponent (passbook)', () => {
       const link = hint?.querySelector('a');
       expect(link?.textContent?.trim()).toBe('Bank X Card');
       expect(link?.getAttribute('href')).toBe('/accounting/accounts/100');
+      expect(Array.from(el.querySelectorAll('.sum small')).map(small => small.textContent?.trim())).toEqual(['新增花費', '紅利回饋', '累計消費']);
     });
 
     it('a failed master read leaves the page without the hint', () => {
@@ -748,6 +749,7 @@ describe('AccountingAccountEntriesComponent (passbook)', () => {
       expect(fixture.componentInstance.masterAccount()).toBeNull();
       expect(el.querySelector('.master-payment-hint')).toBeNull();
       expect(headerValues(el)).toContain('−$4,905');
+      expect(Array.from(el.querySelectorAll('.sum small')).map(small => small.textContent?.trim())).toEqual(['新增花費', '紅利回饋', '累計消費']);
     });
 
     it('uses the master statement cycle for summary, entries, and period navigation on a child card', () => {
@@ -907,6 +909,7 @@ describe('AccountingAccountEntriesComponent (passbook)', () => {
 
         const el = fixture.nativeElement as HTMLElement;
         expect(el.querySelector('.master-payment-hint')).toBeNull();
+        expect(Array.from(el.querySelectorAll('.sum small')).map(small => small.textContent?.trim())).toEqual(['新增花費', '紅利回饋', '餘額']);
         fixture.destroy();
       }
     });

@@ -49,6 +49,15 @@ export class AccountingAccountEntriesComponent implements OnInit {
   protected readonly LOGO_ACCEPT = LOGO_ACCEPT;
   readonly account = signal<AccountDetail | null>(null);
   readonly masterAccount = signal<AccountDetail | null>(null);
+  /**
+   * The third tile's label. A combined card's payments are booked on its master, so its own balance is the purchases
+   * added up so far and not an amount owed: it reads 累計消費 there (also when the master could not be read).
+   */
+  readonly balanceLabel = computed(() => {
+    const account = this.account();
+    const master = account?.combined_account_id;
+    return account && master !== null && master !== undefined && master !== account.id ? '累計消費' : '餘額';
+  });
   readonly period = signal<Period | null>(null);
   /** Header totals of the whole period from `GET /accounts/{id}/summary`; never derived from the loaded page. */
   readonly periodSummary = signal<AccountPeriodSummary | null>(null);
