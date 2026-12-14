@@ -142,8 +142,39 @@ def test_numbers_accepted_and_canonicalised():
     assert rule["rate"] == "3" and rule["cap"] == "3"
     r = parse_result(fx.one_card(_announced("100", None)), CARDS[2:3]).cards[0]
     assert r.next_terms.rules[0]["rate"] == "100" and r.next_terms.rules[0]["cap"] is None
-    with pytest.raises(TermsParseError):
-        parse_result(fx.one_card(_announced("abc", None)), CARDS[2:3])
+    for bad in (True, [3], {"v": 3}):
+        with pytest.raises(TermsParseError):
+            parse_result(fx.one_card(_announced(bad, None)), CARDS[2:3])
+        with pytest.raises(TermsParseError):
+            parse_result(fx.one_card(_announced(3, bad)), CARDS[2:3])
+
+
+def _rule(rate, cap, notes=" a  b "):
+    card = _announced(rate, cap)
+    card["next_terms"]["rules"][0]["notes"] = notes
+    return parse_result(fx.one_card(card), CARDS[2:3]).cards[0].next_terms.rules[0]
+
+
+def test_worded_rate_and_cap_move_to_notes():
+    """A miles or points card has no percent rate; the model's wording must not fail the whole run."""
+    rule = _rule("NT$15=1旅遊積分", None)
+    assert rule["rate"] is None and rule["cap"] is None
+    assert rule["notes"] == "回饋率 NT$15=1旅遊積分； a  b "
+    rule = _rule("3", "每期  888 點", notes=None)
+    assert rule["rate"] == "3" and rule["cap"] is None and rule["notes"] == "上限 每期 888 點"
+    rule = _rule("abc", "無上限", notes="  ")
+    assert rule["rate"] is None and rule["cap"] is None and rule["notes"] == "回饋率 abc；上限 無上限"
+    rule = _rule("x" * 200, None, notes=None)
+    assert rule["notes"] == "回饋率 " + "x" * 80
+    rule = _rule(" ", "", notes="n")  # blank text is no value and no remark
+    assert rule["rate"] is None and rule["cap"] is None and rule["notes"] == "n"
+
+
+def test_percent_sign_on_rate_is_dropped():
+    assert _rule("0.88%", None)["rate"] == "0.88" and _rule("3 ％", None)["rate"] == "3"
+    assert _rule("1.5 %", None)["notes"] == " a  b "
+    rule = _rule(3, "200%", notes=None)  # only a rate is a percent
+    assert rule["cap"] is None and rule["notes"] == "上限 200%"
 
 
 def _prec(quote="same quote", rate=3, order=False):
@@ -219,9 +250,10 @@ def test_decimal_bounds():
     def rate(v):
         return parse_result(fx.one_card(_announced(v, None)), CARDS[2:3]).cards[0].next_terms.rules[0]["rate"]
     assert rate("1E+1") == "10" and rate("-0") == "0"
-    for bad in ("1e50000000", "1" * 41, "1e31", "NaN"):
+    for bad in ("1e50000000", "1" * 41, "1e31", "1e31%", float("nan"), float("inf")):
         with pytest.raises(TermsParseError):
             rate(bad)
+    assert rate("NaN") is None  # words, not a number: kept as a remark
 
 
 def test_unverified_finding_source_is_sanitised():
@@ -301,8 +333,11 @@ def test_truncated_read_whitelisted_and_log_keys_dropped():
 
 @pytest.mark.parametrize("bad", ["1_0", "\u0661\u0662", "1 0", "0x10"])
 def test_numeric_strings_ascii_only(bad):
-    with pytest.raises(TermsParseError):
-        parse_result(fx.one_card(_announced(bad, None)), CARDS[2:3])
+    """Python's lenient numerals are never read as a number: the text is a remark."""
+    for rate, cap in ((bad, None), (3, bad)):
+        rule = parse_result(fx.one_card(_announced(rate, cap)), CARDS[2:3]).cards[0].next_terms.rules[0]
+        assert (rule["rate"], rule["cap"]) == ((None, None) if rate == bad else ("3", None))
+        assert bad in rule["notes"]
 
 
 # --- C1: printable-URL rule (final fix A1) ---------------------------------------------------------------------

@@ -174,6 +174,37 @@ def _dec(value: object) -> str | None:
     return "0" if out in ("-0", "0") else out
 
 
+_PERCENT_SIGN = re.compile(r"\s*[%％]$")
+_WORDS_MAX = 80
+RATE_WORDS, CAP_WORDS = "回饋率", "上限"  # label of a worded value in the row's notes
+
+
+def _number_or_words(value: object, *, percent: bool = False) -> tuple[str | None, str]:
+    """A ``next_terms`` row's ``rate`` / ``cap``: (number, "") or, for text that is not a number, (None, the text
+    on one line, at most ``_WORDS_MAX`` characters).
+
+    A miles or points card has no percent rate, and the model then writes the earn ratio as words ("NT$15=1 point").
+    The words are a remark, not a reason to refuse the run. A trailing percent sign on a rate is dropped. Text that
+    is a number but out of bounds, and a value of any other type, is still refused."""
+    if not isinstance(value, str):
+        return _dec(value), ""
+    text = " ".join(value.split())
+    number = _PERCENT_SIGN.sub("", text) if percent else text
+    if _NUM.match(number):
+        return _dec(number), ""
+    return None, text[:_WORDS_MAX]
+
+
+def _row(raw: dict) -> dict:
+    rate, rate_words = _number_or_words(raw.get("rate"), percent=True)
+    cap, cap_words = _number_or_words(raw.get("cap"))
+    notes = _opt_str(raw.get("notes"))
+    words = [f"{label} {w}" for label, w in ((RATE_WORDS, rate_words), (CAP_WORDS, cap_words)) if w]
+    if words:
+        notes = "；".join(words + ([notes] if notes and notes.strip() else []))
+    return {"name": _text(raw.get("name")), "rate": rate, "cap": cap, "notes": notes}
+
+
 def _iso(value: object) -> str | None:
     if value is None:
         return None
@@ -257,8 +288,7 @@ def _next_terms(raw: object, domains: tuple[str, ...]) -> tuple[NextTerms | None
     for r in rules_raw:
         if not isinstance(r, dict):
             raise _bad()
-        rules.append({"name": _text(r.get("name")), "rate": _dec(r.get("rate")),
-                      "cap": _dec(r.get("cap")), "notes": _opt_str(r.get("notes"))})
+        rules.append(_row(r))
     src, quote = raw.get("source"), raw.get("quote")
     if src is not None and not isinstance(src, str):
         raise _bad()

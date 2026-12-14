@@ -388,6 +388,8 @@ If the summary cannot be built, the digest says 「財務摘要這次無法產�
   只有 `--send` 成功送出後才儲存 state。封存目錄已存在（時間戳碰撞）時以 `TermsArchiveError archive <dir>` 失敗，不覆寫。
 - 訊息：完整網址只印通過來源規則（銀行網域、僅 RFC 3986 可列印字元、無 `@`）的，並以 `<url>` 形式呈現（Discord 不展開預覽）；
   其餘只印主機名稱。發現的「系統」值取自 HomeHub 的規則列，不採用模型自述；`rule_id` 不是該卡現行規則的發現列為「未驗證（未知規則）」。
+- 下期條款各列的 `rate` / `cap` 只收數字。模型寫成文字時（哩程卡的「NT$15=1 積分」、「每期 888 點」）該欄留空，文字移到該列備註最前面
+  （`回饋率 …`、`上限 …`，各至多 80 字），不讓整次查核以 `TermsParseError` 失敗；`rate` 尾端的 `%` 會去掉。超出範圍的數字與非字串、非數字的值仍然拒絕。
 - 忽略清單（spec `docs/superpowers/specs/2026-11-23-terms-dismiss-list-design.md`）：已驗證的發現與「下期條款已公告」每次都會重印。
   owner 看過、決定不處理的項目，寫進該卡的 `[[terms.cards."<id>".dismiss]]`（範例見 example TOML）就不再出現。比對由 notifier 自己做，Hermes 看不到清單。
   - 規則欄位：`field` + `rule`（規則 id），可加 `value` 釘住官網的值（日期、`rate` / `fixed_amount` / `total_cap`、`is_basic`、`method`、`window`；
