@@ -543,6 +543,9 @@ def test_account_summary_charges_counts_everything_except_transfer_in(client, db
     seed.entry(card, "-1500", kind="receivable", day=date(2026, 9, 8))
     seed.entry(card, "200", kind="reward", day=date(2026, 9, 9))
     seed.entry(card, "-400", kind="transfer_out", day=date(2026, 9, 10))
+    seed.entry(card, "30", kind="discount", day=date(2026, 9, 11))
+    seed.entry(card, "-70", kind="interest", day=date(2026, 9, 12))
+    seed.entry(card, "-10", kind="balance_adjustment", day=date(2026, 9, 13))
     seed.entry(card, "6500", kind="transfer_in", day=date(2026, 9, 25))
     db_session.commit()
 
@@ -552,8 +555,8 @@ def test_account_summary_charges_counts_everything_except_transfer_in(client, db
 
     assert body["spend"] == "-4800.0000"
     assert body["rewards"] == "200.0000"
-    assert body["charges"] == "-6500.0000"
-    assert body["net"] == "0.0000"
+    assert body["charges"] == "-6550.0000"
+    assert body["net"] == "-50.0000"
     assert body["statement_total"] is None
 
 
@@ -577,6 +580,27 @@ def test_account_summary_statement_total_takes_the_nearest_statement(client, db_
     assert total("2026-09-27") == "100.0000"
     assert total("2026-09-29") == "200.0000"
     assert total("2026-09-28") == "200.0000"  # a tie goes to the later statement
+
+
+def test_account_summary_statement_total_skips_a_failed_first_import(client, db_session, seed, run):
+    """A first import is current even when its guardrails fail; its total is no bill until a passing one replaces it."""
+    card = _card(seed, db_session, name="Card D")
+
+    def total():
+        return client.get(
+            f"/accounts/{card.id}/summary", params={"date_from": "2026-09-01", "date_to": "2026-09-30"},
+        ).json()["statement_total"]
+
+    lines = [_line(1, date(2026, 9, 10), "Shop A", 580)]
+    _, _, failed = _submit(db_session, run, card, lines, period=SEP, total="999")
+    assert failed.revision.guardrail_ok is False
+    assert failed.statement.current_revision_id == failed.revision.id
+    assert total() is None
+
+    _, _, fixed = _submit(db_session, run, card, lines, period=SEP, parser_version="2")
+    assert fixed.revision.guardrail_ok is True
+    assert fixed.statement.current_revision_id == fixed.revision.id
+    assert total() == "580.0000"
 
 
 def test_account_summary_statement_total(client, db_session, seed, run):

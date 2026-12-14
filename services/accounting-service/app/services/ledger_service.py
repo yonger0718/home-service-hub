@@ -10,7 +10,7 @@ from decimal import Decimal
 from typing import Iterable
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import and_, case, func, or_, select
+from sqlalchemy import and_, case, exists, func, or_, select
 from sqlalchemy.orm import Session, aliased
 
 from ..models import (
@@ -31,6 +31,7 @@ from ..models import (
     Project,
     RewardAccrual,
     RewardRule,
+    StatementRevision,
 )
 from . import report_rules, valuation_service
 from .account_logo_service import HASH_PREFIX
@@ -888,8 +889,8 @@ def daily_summary(db: Session, month: str) -> dict:
 
 def period_summary(db: Session, account_id: int, date_from: date, date_to: date) -> dict:
     """Spend (refunds included, as in month_summary), income, rewards, net, charges (every entry except transfer_in),
-    bank statement_total (for a credit account: its non-retired statement in the account's currency that ends nearest
-    to date_to, within STATEMENT_MATCH_DAYS)
+    bank statement_total (for a credit account: its statement in the account's currency that ends nearest to date_to,
+    within STATEMENT_MATCH_DAYS, left out when retired or when its current revision failed the guardrails)
     and count for one account's entries posted within [date_from, date_to],
     plus the balance as of date_to. Computed over the whole period, never over a listing page."""
     account = db.get(Account, account_id)
@@ -921,6 +922,12 @@ def period_summary(db: Session, account_id: int, date_from: date, date_to: date)
                 AccountStatement.period_end >= date_to - timedelta(days=STATEMENT_MATCH_DAYS),
                 AccountStatement.period_end <= date_to + timedelta(days=STATEMENT_MATCH_DAYS),
                 ~retired.clause(AccountStatement.id),
+                # A first import is current even when its guardrails failed (its total may be a misread): such a
+                # statement is no bill; the passing correction that replaces it is.
+                ~exists().where(
+                    StatementRevision.id == AccountStatement.current_revision_id,
+                    StatementRevision.guardrail_ok.is_(False),
+                ),
             )
             .order_by(func.abs(AccountStatement.period_end - date_to), AccountStatement.period_end.desc())
             .limit(1)
