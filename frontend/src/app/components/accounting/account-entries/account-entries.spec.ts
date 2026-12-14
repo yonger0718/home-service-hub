@@ -823,6 +823,28 @@ describe('AccountingAccountEntriesComponent (passbook)', () => {
       expect(el.querySelector('.period-label')?.textContent?.trim()).toBe('08/06 – 09/05');
     });
 
+    it('a filter changed while the master read is open waits for it, then loads with the master period and the filter', () => {
+      const fixture = TestBed.createComponent(AccountingAccountEntriesComponent);
+      fixture.detectChanges();
+      http.expectOne('/api/accounting/accounts/7').flush({ ...ACCOUNT, id: 7, closing_day: 5, combined_account_id: 100 });
+      const master = http.expectOne('/api/accounting/accounts/100');
+      fixture.detectChanges();
+
+      fixture.componentInstance.setKind('reward');
+      fixture.componentInstance.setQuery('午餐');
+      http.expectNone(r => r.url === '/api/accounting/accounts/7/entries');
+
+      master.flush({ ...ACCOUNT, id: 100, name: 'Bank X Card', closing_day: 15, combined_account_id: null });
+      const entriesReq = expectEntries();
+      expect(entriesReq.request.params.get('date_from')).toBe('2026-09-16');
+      expect(entriesReq.request.params.get('date_to')).toBe('2026-10-15');
+      expect(entriesReq.request.params.get('kind')).toBe('reward');
+      expect(entriesReq.request.params.get('q')).toBe('午餐');
+      entriesReq.flush(page([]));
+      fixture.detectChanges();
+      expectSummary('2026-09-16', '2026-10-15').flush(SUMMARY);
+    });
+
     it('drops a late master answer after the passbook switches account, also when it switches back', () => {
       const child = { ...ACCOUNT, id: 7, name: 'Card A', closing_day: 5, combined_account_id: 100 };
       const master = (name: string, closingDay: number) => ({

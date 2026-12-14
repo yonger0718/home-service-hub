@@ -311,6 +311,11 @@ export class AccountingAccountEntriesComponent implements OnInit {
 
   /** `keepRows`: on a reset, leave the current rows on screen until the new first page lands. */
   load(reset: boolean, keepRows = false): void {
+    // No period yet: a combined card is still waiting for its master's closing day. That answer starts the load,
+    // with whatever filters were set meanwhile, so a filter change must not fetch rows without period bounds.
+    if (!this.period()) {
+      return;
+    }
     const id = ++this.requestId;
     if (reset && !keepRows) {
       this.entries.set([]);
