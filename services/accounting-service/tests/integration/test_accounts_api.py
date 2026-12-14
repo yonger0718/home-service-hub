@@ -205,6 +205,27 @@ def test_family_balance_includes_archived_child(client, db_session):
     assert archived_detail["family_balance"] == "-300.0000"
 
 
+def test_family_balance_is_one_level_in_a_three_level_chain(client, db_session):
+    top = _account(db_session, "Top Card", opening="0")
+    middle = _account(db_session, "Middle Card", opening="0")
+    middle.combined_account_id = top.id
+    leaf = _account(db_session, "Leaf Card", opening="0")
+    leaf.combined_account_id = middle.id
+    for account in (top, middle, leaf):
+        account.is_credit = True
+    _entry(db_session, top, "1000", seq=1, kind="transfer_in")
+    _entry(db_session, middle, "-400", seq=2)
+    _entry(db_session, leaf, "-250", seq=3)
+    db_session.commit()
+
+    # Only a child whose master is not itself combined joins a family: top + middle. The leaf is in none.
+    by_name = {a["name"]: a for a in client.get("/accounts").json()}
+    assert by_name["Top Card"]["family_balance"] == "600.0000"
+    assert by_name["Middle Card"]["family_balance"] == "600.0000"
+    assert by_name["Leaf Card"]["family_balance"] is None
+    assert client.get(f"/accounts/{leaf.id}").json()["family_balance"] is None
+
+
 def test_rule_summaries_list_enabled_rules_and_detail_lists_all(client, db_session):
     card = _account(db_session, "玉山 UNI", opening="0")
     card.is_credit = True

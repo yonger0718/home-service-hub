@@ -242,12 +242,12 @@ export class AccountingAccountEntriesComponent implements OnInit {
         }
         this.account.set(account);
         if (account.combined_account_id !== null && account.combined_account_id !== undefined && account.combined_account_id !== account.id) {
-          this.loadMasterAccount(account.combined_account_id, accountId);
+          this.loadMasterAccount(account.combined_account_id, account);
         } else {
           this.masterAccount.set(null);
+          this.period.set(statementPeriod(account.closing_day ?? null, this.today));
+          this.load(true);
         }
-        this.period.set(statementPeriod(account.closing_day ?? null, this.today));
-        this.load(true);
       },
       error: () => {
         if (accountId === this.accountId()) {
@@ -258,18 +258,25 @@ export class AccountingAccountEntriesComponent implements OnInit {
     });
   }
 
-  private loadMasterAccount(masterId: number, accountId: number): void {
+  private loadMasterAccount(masterId: number, account: AccountDetail): void {
     const id = ++this.masterRequestId;
+    const accountId = account.id;
     this.accountingService.getAccount(masterId).subscribe({
       next: master => {
-        if (id === this.masterRequestId && accountId === this.accountId()) {
-          this.masterAccount.set(master);
+        if (id !== this.masterRequestId || accountId !== this.accountId()) {
+          return;
         }
+        this.masterAccount.set(master);
+        this.period.set(statementPeriod(master.closing_day ?? null, this.today));
+        this.load(true);
       },
       error: () => {
-        if (id === this.masterRequestId && accountId === this.accountId()) {
-          this.masterAccount.set(null);
+        if (id !== this.masterRequestId || accountId !== this.accountId()) {
+          return;
         }
+        this.masterAccount.set(null);
+        this.period.set(statementPeriod(account.closing_day ?? null, this.today));
+        this.load(true);
       },
     });
   }
@@ -346,7 +353,9 @@ export class AccountingAccountEntriesComponent implements OnInit {
     if (!account || !period) {
       return;
     }
-    this.period.set(shiftPeriod(account.closing_day ?? null, period, delta));
+    const master = this.masterAccount();
+    const closingDay = master ? (master.closing_day ?? null) : (account.closing_day ?? null);
+    this.period.set(shiftPeriod(closingDay, period, delta));
     this.dateFrom.set(null);
     this.dateTo.set(null);
     this.load(true);

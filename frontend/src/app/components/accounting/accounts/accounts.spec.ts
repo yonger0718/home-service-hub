@@ -1047,6 +1047,123 @@ describe('AccountingAccountsComponent', () => {
       fixture.detectChanges();
       expect(rowFor(el, 101).querySelector('.bal')?.textContent?.trim()).toBe('本期 −$350');
     });
+
+    it('shows only the master closing date pill on nested child rows while master and standalone cards keep their pills', () => {
+      const master = account({
+        ...CARD, id: 100, name: 'Bank X Card', closing_day: 26, due_rule: 'days_after_closing', due_value: 20,
+        balance: '0', balance_main: '0',
+      });
+      const childWithDay = account({
+        ...CARD, id: 101, name: 'Card A', combined_account_id: 100, closing_day: 5, due_rule: 'days_after_closing', due_value: 15,
+        balance: '-500', balance_main: '-500',
+      });
+      const childNoDay = account({
+        ...CARD, id: 102, name: 'Card B', combined_account_id: 100, closing_day: null,
+        balance: '-300', balance_main: '-300',
+      });
+      const solo = account({
+        ...CARD, id: 103, name: 'Solo Card', closing_day: 10, due_rule: 'days_after_closing', due_value: 15,
+        balance: '-200', balance_main: '-200',
+      });
+
+      const fixture = mountAccounts([master, childWithDay, childNoDay, solo]);
+      flushBills();
+      fixture.detectChanges();
+      const el = fixture.nativeElement as HTMLElement;
+
+      expect(rowFor(el, 101).querySelector('.due .pill')?.textContent?.trim()).toBe('結帳 10/26');
+      expect(rowFor(el, 102).querySelector('.due .pill')?.textContent?.trim()).toBe('結帳 10/26');
+      expect(rowFor(el, 100).querySelector('.due .pill')?.textContent?.trim()).toBe('結帳 10/26 · 繳款 11/15');
+      expect(rowFor(el, 103).querySelector('.due .pill')?.textContent?.trim()).toBe('結帳 10/10 · 繳款 10/25');
+    });
+
+    it('keeps previous child spend values during a reload, updates on answer, and clears only a failed child', () => {
+      const master = account({ ...CARD, id: 100, name: 'Bank X Card', closing_day: 15, balance: '4000', balance_main: '4000' });
+      const childA = account({ ...CARD, id: 101, name: 'Card A', combined_account_id: 100, balance: '-500', balance_main: '-500' });
+      const childB = account({ ...CARD, id: 102, name: 'Card B', combined_account_id: 100, balance: '-200', balance_main: '-200' });
+      const list = [master, childA, childB];
+
+      const fixture = mountAccounts(list);
+      const el = fixture.nativeElement as HTMLElement;
+      http.expectOne('/api/accounting/accounts/101/summary?date_from=2026-09-16&date_to=2026-10-15').flush({
+        account_id: 101, currency: 'TWD', date_from: '2026-09-16', date_to: '2026-10-15',
+        spend: '-500.0000', income: '0', rewards: '0', net: '-500.0000', end_balance: '-500.0000', count: 1,
+      });
+      http.expectOne('/api/accounting/accounts/102/summary?date_from=2026-09-16&date_to=2026-10-15').flush({
+        account_id: 102, currency: 'TWD', date_from: '2026-09-16', date_to: '2026-10-15',
+        spend: '-200.0000', income: '0', rewards: '0', net: '-200.0000', end_balance: '-200.0000', count: 1,
+      });
+      fixture.detectChanges();
+      expect(rowFor(el, 101).querySelector('.bal')?.textContent?.trim()).toBe('本期 −$500');
+      expect(rowFor(el, 102).querySelector('.bal')?.textContent?.trim()).toBe('本期 −$200');
+
+      const triggerReload = () => {
+        TestBed.inject(AccountingService).refreshAccounts();
+        fixture.detectChanges();
+        http.expectOne(r => r.url === '/api/accounting/accounts' && !r.urlWithParams.includes('include_archived=true')).flush(list);
+        http.expectOne('/api/accounting/imports/latest').flush({ detail: 'none' }, { status: 404, statusText: 'Not Found' });
+        for (const req of http.match('/api/accounting/preference')) {
+          req.flush(PREFERENCE_BODY);
+        }
+        flushDebts(null);
+        fixture.detectChanges();
+      };
+
+      // Reload 1: values stay while requests are in flight, then update on answer.
+      triggerReload();
+      expect(rowFor(el, 101).querySelector('.bal')?.textContent?.trim()).toBe('本期 −$500');
+      expect(rowFor(el, 102).querySelector('.bal')?.textContent?.trim()).toBe('本期 −$200');
+      http.expectOne('/api/accounting/accounts/101/summary?date_from=2026-09-16&date_to=2026-10-15').flush({
+        account_id: 101, currency: 'TWD', date_from: '2026-09-16', date_to: '2026-10-15',
+        spend: '-750.0000', income: '0', rewards: '0', net: '-750.0000', end_balance: '-750.0000', count: 2,
+      });
+      http.expectOne('/api/accounting/accounts/102/summary?date_from=2026-09-16&date_to=2026-10-15').flush({
+        account_id: 102, currency: 'TWD', date_from: '2026-09-16', date_to: '2026-10-15',
+        spend: '-300.0000', income: '0', rewards: '0', net: '-300.0000', end_balance: '-300.0000', count: 2,
+      });
+      fixture.detectChanges();
+      expect(rowFor(el, 101).querySelector('.bal')?.textContent?.trim()).toBe('本期 −$750');
+      expect(rowFor(el, 102).querySelector('.bal')?.textContent?.trim()).toBe('本期 −$300');
+
+      // Reload 2: a failed child resets to 本期 — while its sibling keeps its value.
+      triggerReload();
+      http.expectOne('/api/accounting/accounts/101/summary?date_from=2026-09-16&date_to=2026-10-15')
+        .flush({ detail: 'boom' }, { status: 500, statusText: 'Server Error' });
+      const siblingReq = http.expectOne('/api/accounting/accounts/102/summary?date_from=2026-09-16&date_to=2026-10-15');
+      fixture.detectChanges();
+      expect(rowFor(el, 101).querySelector('.bal')?.textContent?.trim()).toBe('本期 —');
+      expect(rowFor(el, 102).querySelector('.bal')?.textContent?.trim()).toBe('本期 −$300');
+      siblingReq.flush({
+        account_id: 102, currency: 'TWD', date_from: '2026-09-16', date_to: '2026-10-15',
+        spend: '-350.0000', income: '0', rewards: '0', net: '-350.0000', end_balance: '-350.0000', count: 3,
+      });
+      fixture.detectChanges();
+      expect(rowFor(el, 101).querySelector('.bal')?.textContent?.trim()).toBe('本期 —');
+      expect(rowFor(el, 102).querySelector('.bal')?.textContent?.trim()).toBe('本期 −$350');
+    });
+
+    it('nets a card family before splitting assets and liabilities and skips excluded children', () => {
+      const bank = account({ id: 99, name: 'Bank X', balance: '88000', balance_main: '88000' });
+      const master = account({ ...CARD, id: 100, name: 'Bank X Card', closing_day: 15, balance: '4000', balance_main: '4000' });
+      const child = account({ ...CARD, id: 101, name: 'Card A', combined_account_id: 100, balance: '-4500', balance_main: '-4500' });
+      const solo = account({ ...CARD, id: 102, name: 'Solo Card', closing_day: 10, balance: '-1200', balance_main: '-1200' });
+
+      const el = render([bank, master, child, solo], LATEST, {}, debtsBody('0', 0)).nativeElement as HTMLElement;
+      expect(el.querySelector('.totals-line')?.textContent?.trim()).toBe('總資產 $88,000 · 總負債 $1,700');
+      expect(el.querySelector('.total-amount.net-worth')?.textContent?.trim()).toBe('$86,300');
+
+      TestBed.resetTestingModule();
+      TestBed.configureTestingModule({
+        imports: [AccountingAccountsComponent],
+        providers: [provideHttpClient(), provideHttpClientTesting(), provideRouter([])],
+      });
+      http = TestBed.inject(HttpTestingController);
+
+      const excludedChild = { ...child, include_in_total: false };
+      const elExcluded = render([bank, master, excludedChild, solo], LATEST, {}, debtsBody('0', 0)).nativeElement as HTMLElement;
+      expect(elExcluded.querySelector('.totals-line')?.textContent?.trim()).toBe('總資產 $92,000 · 總負債 $1,200');
+      expect(elExcluded.querySelector('.total-amount.net-worth')?.textContent?.trim()).toBe('$90,800');
+    });
   });
 
 });

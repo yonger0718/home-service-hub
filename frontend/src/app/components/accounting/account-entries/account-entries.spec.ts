@@ -734,6 +734,142 @@ describe('AccountingAccountEntriesComponent (passbook)', () => {
       expect(link?.getAttribute('href')).toBe('/accounting/accounts/100');
     });
 
+    it('a failed master read leaves the page without the hint', () => {
+      const fixture = TestBed.createComponent(AccountingAccountEntriesComponent);
+      fixture.detectChanges();
+      http.expectOne('/api/accounting/accounts/7').flush({ ...ACCOUNT, id: 7, combined_account_id: 100 });
+      http.expectOne('/api/accounting/accounts/100').flush('boom', { status: 500, statusText: 'Server Error' });
+      expectEntries().flush(page([]));
+      fixture.detectChanges();
+      expectSummary('2026-09-16', '2026-10-15').flush(SUMMARY);
+      fixture.detectChanges();
+
+      const el = fixture.nativeElement as HTMLElement;
+      expect(fixture.componentInstance.masterAccount()).toBeNull();
+      expect(el.querySelector('.master-payment-hint')).toBeNull();
+      expect(headerValues(el)).toContain('−$4,905');
+    });
+
+    it('uses the master statement cycle for summary, entries, and period navigation on a child card', () => {
+      const childAccount = {
+        ...ACCOUNT, id: 7, name: 'Card A', closing_day: 5, combined_account_id: 100,
+      } as unknown as AccountDetail;
+      const masterAccount = {
+        ...ACCOUNT, id: 100, name: 'Bank X Card', closing_day: 15, combined_account_id: null,
+      } as unknown as AccountDetail;
+
+      const fixture = TestBed.createComponent(AccountingAccountEntriesComponent);
+      fixture.detectChanges();
+      http.expectOne('/api/accounting/accounts/7').flush(childAccount);
+      // Entries and summary wait for the master account to answer.
+      http.expectNone(r => r.url === '/api/accounting/accounts/7/entries');
+      http.expectNone(r => r.url === '/api/accounting/accounts/7/summary');
+      http.expectOne('/api/accounting/accounts/100').flush(masterAccount);
+
+      const entriesReq = expectEntries();
+      expect(entriesReq.request.params.get('date_from')).toBe('2026-09-16');
+      expect(entriesReq.request.params.get('date_to')).toBe('2026-10-15');
+      entriesReq.flush(page([]));
+      fixture.detectChanges();
+      expectSummary('2026-09-16', '2026-10-15').flush(SUMMARY);
+      fixture.detectChanges();
+
+      const el = fixture.nativeElement as HTMLElement;
+      expect(el.querySelector('.period-label')?.textContent?.trim()).toBe('09/16 – 10/15');
+
+      el.querySelector<HTMLButtonElement>('.period-prev')!.click();
+      const prevEntries = expectEntries();
+      expect(prevEntries.request.params.get('date_from')).toBe('2026-08-16');
+      expect(prevEntries.request.params.get('date_to')).toBe('2026-09-15');
+      prevEntries.flush(page([]));
+      fixture.detectChanges();
+      expectSummary('2026-08-16', '2026-09-15').flush({ ...SUMMARY, date_from: '2026-08-16', date_to: '2026-09-15' });
+      fixture.detectChanges();
+      expect(el.querySelector('.period-label')?.textContent?.trim()).toBe('08/16 – 09/15');
+    });
+
+    it('falls back to the child own statement cycle when the master read fails', () => {
+      const childAccount = {
+        ...ACCOUNT, id: 7, name: 'Card A', closing_day: 5, combined_account_id: 100,
+      } as unknown as AccountDetail;
+
+      const fixture = TestBed.createComponent(AccountingAccountEntriesComponent);
+      fixture.detectChanges();
+      http.expectOne('/api/accounting/accounts/7').flush(childAccount);
+      http.expectOne('/api/accounting/accounts/100').flush('boom', { status: 500, statusText: 'Server Error' });
+
+      const entriesReq = expectEntries();
+      expect(entriesReq.request.params.get('date_from')).toBe('2026-09-06');
+      expect(entriesReq.request.params.get('date_to')).toBe('2026-10-05');
+      entriesReq.flush(page([]));
+      fixture.detectChanges();
+      expectSummary('2026-09-06', '2026-10-05').flush({ ...SUMMARY, date_from: '2026-09-06', date_to: '2026-10-05' });
+      fixture.detectChanges();
+
+      const el = fixture.nativeElement as HTMLElement;
+      expect(fixture.componentInstance.masterAccount()).toBeNull();
+      expect(el.querySelector('.master-payment-hint')).toBeNull();
+      expect(el.querySelector('.period-label')?.textContent?.trim()).toBe('09/06 – 10/05');
+      expect(headerValues(el)).toContain('−$4,905');
+
+      el.querySelector<HTMLButtonElement>('.period-prev')!.click();
+      const prevEntries = expectEntries();
+      expect(prevEntries.request.params.get('date_from')).toBe('2026-08-06');
+      expect(prevEntries.request.params.get('date_to')).toBe('2026-09-05');
+      prevEntries.flush(page([]));
+      fixture.detectChanges();
+      expectSummary('2026-08-06', '2026-09-05').flush({ ...SUMMARY, date_from: '2026-08-06', date_to: '2026-09-05' });
+      fixture.detectChanges();
+      expect(el.querySelector('.period-label')?.textContent?.trim()).toBe('08/06 – 09/05');
+    });
+
+    it('drops a late master answer after the passbook switches account, also when it switches back', () => {
+      const child = { ...ACCOUNT, id: 7, name: 'Card A', closing_day: 5, combined_account_id: 100 };
+      const master = (name: string, closingDay: number) => ({
+        ...ACCOUNT, id: 100, name, closing_day: closingDay, combined_account_id: null,
+      });
+      const fixture = TestBed.createComponent(AccountingAccountEntriesComponent);
+      fixture.detectChanges();
+      http.expectOne('/api/accounting/accounts/7').flush(child);
+      const first = http.expectOne('/api/accounting/accounts/100');
+      http.expectNone(r => r.url === '/api/accounting/accounts/7/entries');
+      http.expectNone(r => r.url === '/api/accounting/accounts/7/summary');
+      const el = fixture.nativeElement as HTMLElement;
+
+      // 7 -> 8 (standalone): switch away before 7's master answers.
+      params.next(convertToParamMap({ id: '8' }));
+      fixture.detectChanges();
+      http.expectOne('/api/accounting/accounts/8').flush({ ...ACCOUNT, id: 8, name: 'Solo Card' });
+      http.expectOne(r => r.url === '/api/accounting/accounts/8/entries').flush(page([]));
+      fixture.detectChanges();
+      http.expectOne(r => r.url === '/api/accounting/accounts/8/summary').flush(SUMMARY);
+      fixture.detectChanges();
+      expect(el.querySelector('.master-payment-hint')).toBeNull();
+
+      // 8 -> 7 again: a second master read is open; the first one's answer (old request id) changes nothing and starts no load.
+      params.next(convertToParamMap({ id: '7' }));
+      fixture.detectChanges();
+      http.expectOne('/api/accounting/accounts/7').flush(child);
+      const second = http.expectOne('/api/accounting/accounts/100');
+      first.flush(master('Stale Name', 20));
+      fixture.detectChanges();
+      expect(el.querySelector('.master-payment-hint')).toBeNull();
+      expect(fixture.componentInstance.period()).toBeNull();
+      http.expectNone(r => r.url === '/api/accounting/accounts/7/entries');
+      http.expectNone(r => r.url === '/api/accounting/accounts/7/summary');
+
+      second.flush(master('Bank X Card', 15));
+      const entriesReq = expectEntries();
+      expect(entriesReq.request.params.get('date_from')).toBe('2026-09-16');
+      expect(entriesReq.request.params.get('date_to')).toBe('2026-10-15');
+      entriesReq.flush(page([]));
+      fixture.detectChanges();
+      expectSummary('2026-09-16', '2026-10-15').flush(SUMMARY);
+      fixture.detectChanges();
+      expect(el.querySelector('.master-payment-hint')?.textContent?.trim()).toBe('繳款記在 Bank X Card');
+      expect(el.querySelector('.period-label')?.textContent?.trim()).toBe('09/16 – 10/15');
+    });
+
     it('omits the master hint on a master card page and on a standalone card page', () => {
       for (const combinedId of [null, 7]) {
         const card = {
