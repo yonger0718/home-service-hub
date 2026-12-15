@@ -14,7 +14,7 @@ import { AccountingService } from '../../../services/accounting.service';
 import { BusinessCalendarService } from '../../../services/business-calendar.service';
 import { AutoPayRow, AutoPaySwitch, autoPaidSince, autoPayPending, autoPayRowsSince } from '../billing/auto-pay';
 import { currentDues, duePillText } from '../billing/billing-math';
-import { BillState, BillingService } from '../billing/billing.service';
+import { BillState, BillingService, estimateMark } from '../billing/billing.service';
 import { dueDate, statementPeriod } from '../cycle';
 import { daysBetween, shortDate, todayIso } from '../dates';
 import { balanceNegative, balanceText, valuationHint } from '../account-balance';
@@ -515,7 +515,7 @@ export class AccountingAccountsComponent {
     const autoPay = this.autoPay();
     const auto = autoPayPending(autoPay?.autoPay ?? null, account, bill.payDate, this.today(), autoPay?.rows ?? null, bill.statement);
     return {
-      owedText: `待繳帳款 ${formatMoney(bill.remaining, bill.currency)}`,
+      owedText: `待繳帳款 ${formatMoney(bill.remaining, bill.currency)}${estimateMark(bill)}`,
       pill: auto ? `自動扣繳 ${shortDate(bill.payDate)}` : duePillText(bill.payDate, this.today()),
       overdue: !auto && daysBetween(this.today(), bill.payDate) < 0,
       auto,

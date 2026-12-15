@@ -33,6 +33,19 @@ export interface BillState {
    */
   paid: number;
   remaining: number;
+  /**
+   * True when no bank statement is imported for the cycle yet, so `statement` (and `remaining`) is the ledger's
+   * estimate: it can differ from the bank's bill when the bank posts a line in another cycle.
+   */
+  estimated: boolean;
+}
+
+/** Suffix of a bill figure the ledger estimated (`BillState.estimated`). */
+export const ESTIMATE_MARK = '（估算）';
+
+/** `ESTIMATE_MARK` for an estimated bill, otherwise nothing: appended to the figure every screen prints. */
+export function estimateMark(bill: Pick<BillState, 'estimated'>): string {
+  return bill.estimated ? ESTIMATE_MARK : '';
 }
 
 /**
@@ -277,6 +290,7 @@ export class BillingService {
       payDate: payDateOf(event),
       currency: master.currency,
       ...billBalance(String(signedTotal), payments.flatMap(page => page!)),
+      estimated: master.statementTotal === null,
     };
   }
 }

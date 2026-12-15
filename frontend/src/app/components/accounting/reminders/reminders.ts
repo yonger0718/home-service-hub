@@ -26,7 +26,7 @@ import { scheduleActionError } from '../http-errors';
 import { isHandledKey } from '../accounting-ui';
 import { BillingEvent, billingCards, dueCountdown, reminderDues } from '../billing/billing-math';
 import { AccountIconComponent } from '../account-icon/account-icon';
-import { BillState, BillingService } from '../billing/billing.service';
+import { BillState, BillingService, estimateMark } from '../billing/billing.service';
 import { AppInboxHandledListComponent } from '../inbox/handled-list/handled-list';
 import { AppInboxPanelComponent } from '../inbox/inbox-panel/inbox-panel';
 import { InboxOut } from '../inbox/inbox.model';
@@ -82,6 +82,8 @@ export interface CardReminder {
   due: string;
   /** `MM/DD 截止`, plus ` · MM/DD 扣款` when the bank debits on a later business day. */
   dueText: string;
+  /** 應繳 is the ledger's estimate (no bank statement matched the cycle): its figure carries the 估算 mark. */
+  estimated: boolean;
   figures: { label: string; text: string }[];
   /** Counted to the debit day (`BillState.payDate`), not the printed due date. */
   countdown: string;
@@ -187,8 +189,9 @@ export function cardReminders(
         periodEnd: bill.period.end,
         due: bill.due,
         dueText: bill.payDate === bill.due ? `${shortDate(bill.due)} 截止` : `${shortDate(bill.due)} 截止 · ${shortDate(bill.payDate)} 扣款`,
+        estimated: bill.estimated,
         figures: [
-          { label: '應繳', text: formatMoney(bill.statement, bill.currency) },
+          { label: '應繳', text: `${formatMoney(bill.statement, bill.currency)}${estimateMark(bill)}` },
           { label: '已繳', text: formatMoney(bill.paid, bill.currency) },
           { label: '剩餘', text: formatMoney(bill.remaining, bill.currency) },
         ],
@@ -201,8 +204,9 @@ export function cardReminders(
 }
 
 /**
- * When an imported statement exists for the cycle, its 應繳 sits next to the ledger's, labelled 帳單 / 帳本,
- * and the row gains a 對帳 k/n chip.
+ * When an imported statement exists for the cycle, the row gains a 對帳 k/n chip. 應繳 is then the bank's own total
+ * and is labelled 帳單; when it is still the ledger's estimate (the statement did not supply the bill), the
+ * statement's total sits beside it, labelled 帳單 / 帳本.
  */
 export function withImportedStatement(row: CardReminder, statements: readonly StatementSummary[]): CardReminder {
   const match = statementForPeriod(statements, row.periodEnd);
@@ -210,8 +214,10 @@ export function withImportedStatement(row: CardReminder, statements: readonly St
     return row;
   }
   const progress = reconProgress(match);
-  const figures = row.figures.map(figure => (figure.label === '應繳' ? { ...figure, label: '帳本' } : figure));
-  figures.unshift({ label: '帳單', text: formatMoney(match.statement_total, row.currency) });
+  const figures = row.figures.map(figure => (figure.label === '應繳' ? { ...figure, label: row.estimated ? '帳本' : '帳單' } : figure));
+  if (row.estimated) {
+    figures.unshift({ label: '帳單', text: formatMoney(match.statement_total, row.currency) });
+  }
   return { ...row, figures, recon: { statementId: match.id, k: progress.k, n: progress.n } };
 }
 

@@ -126,6 +126,7 @@ describe('withImportedStatement', () => {
     periodEnd: '2026-09-15',
     due: '2026-10-05',
     dueText: '10/05 截止',
+    estimated: true,
     figures: [
       { label: '應繳', text: '$100' },
       { label: '已繳', text: '$0' },
@@ -139,6 +140,18 @@ describe('withImportedStatement', () => {
 
   it('keeps the ledger figures when no statement closes on that day', () => {
     expect(withImportedStatement(row, [importedStatement({ period_end: '2026-08-15' })])).toBe(row);
+  });
+
+  it('puts the statement total beside a ledger estimate, labelled 帳單 / 帳本', () => {
+    const out = withImportedStatement(row, [importedStatement({ statement_total: '130.0000' })]);
+    expect(out.figures.map(figure => `${figure.label} ${figure.text}`)).toEqual(['帳單 $130', '帳本 $100', '已繳 $0', '剩餘 $100']);
+    expect(out.recon).toEqual({ statementId: 1, k: expect.any(Number), n: expect.any(Number) });
+  });
+
+  it('only relabels 應繳 to 帳單 when the bill already is the bank total', () => {
+    const out = withImportedStatement({ ...row, estimated: false }, [importedStatement({ statement_total: '100.0000' })]);
+    expect(out.figures.map(figure => `${figure.label} ${figure.text}`)).toEqual(['帳單 $100', '已繳 $0', '剩餘 $100']);
+    expect(out.recon?.statementId).toBe(1);
   });
 });
 
@@ -198,13 +211,13 @@ describe('AccountingRemindersComponent', () => {
     http.expectOne(r => r.url === INBOX_URL).flush(inbox);
   }
 
-  function flushBill(accountId: number, spend: string, payments: string[] = [], paidTo = '2026-10-03'): void {
+  function flushBill(accountId: number, spend: string, payments: string[] = [], paidTo = '2026-10-03', statementTotal: string | null = null): void {
     const { end } = CLOSINGS[accountId];
     http
       .expectOne(r => r.url === `/api/accounting/accounts/${accountId}/summary` && r.params.get('date_to') === end)
       .flush({
         account_id: accountId, currency: 'TWD', date_from: '', date_to: end, spend, income: '0', rewards: '0', net: spend,
-        end_balance: spend, count: 1,
+        end_balance: spend, count: 1, charges: spend, statement_total: statementTotal,
       });
     const paymentsReq = http.expectOne(
       r => r.url === `/api/accounting/accounts/${accountId}/entries` && r.params.get('date_from') === end,
@@ -258,11 +271,11 @@ describe('AccountingRemindersComponent', () => {
     expect(rows[0].querySelector('.countdown')!.classList).toContain('overdue');
     expect(rows[1].querySelector('.countdown')!.classList).not.toContain('soon');
     expect(rows[2].querySelector('.countdown')!.classList).not.toContain('soon');
-    expect(Array.from(rows[2].querySelectorAll('.figs .fig')).map(text)).toEqual(['應繳 $12,345', '已繳 $5,000', '剩餘 $7,345']);
+    expect(Array.from(rows[2].querySelectorAll('.figs .fig')).map(text)).toEqual(['應繳 $12,345（估算）', '已繳 $5,000', '剩餘 $7,345']);
     expect(text(rows[2].querySelector('.due-date'))).toBe('10/05 截止');
   });
 
-  it('places the imported statement beside the ledger bill and a sibling 對帳 chip', () => {
+  it('places an imported statement that did not supply the bill beside the ledger estimate, with a sibling 對帳 chip', () => {
     const { fixture, el } = render([SOON]);
     flushBill(9, '-12345.0000', ['5000.0000']);
     http.expectOne('/api/accounting/accounts/9/statements').flush([
@@ -273,7 +286,7 @@ describe('AccountingRemindersComponent', () => {
     const row = el.querySelector('.card-row')!;
     const chip = el.querySelector('a.recon-chip')!;
     expect(Array.from(row.querySelectorAll('.figs .fig')).map(text)).toEqual([
-      '帳單 $13,000', '帳本 $12,345', '已繳 $5,000', '剩餘 $7,345',
+      '帳單 $13,000', '帳本 $12,345（估算）', '已繳 $5,000', '剩餘 $7,345',
     ]);
     expect(text(chip)).toBe('對帳 37/51');
     expect(chip.getAttribute('href')).toBe('/accounting/accounts/9/statements/1');
@@ -286,7 +299,29 @@ describe('AccountingRemindersComponent', () => {
     http.expectOne('/api/accounting/accounts/9/statements').flush([importedStatement({ period_end: '2026-08-15' })]);
     fixture.detectChanges();
 
-    expect(text(el.querySelector('.card-row .fig'))).toBe('應繳 $100');
+    expect(text(el.querySelector('.card-row .fig'))).toBe('應繳 $100（估算）');
+    expect(el.querySelector('.recon-chip')).toBeNull();
+  });
+
+  it('labels the bill 帳單, once and unmarked, when the imported statement supplies it', () => {
+    const { fixture, el } = render([SOON]);
+    flushBill(9, '-12345.0000', ['5000.0000'], '2026-10-03', '13000.0000');
+    http.expectOne('/api/accounting/accounts/9/statements').flush([
+      importedStatement({ period_end: '2026-09-15', statement_total: '13000.0000', matched_count: 37, open_case_count: 14 }),
+    ]);
+    fixture.detectChanges();
+
+    expect(Array.from(el.querySelectorAll('.card-row .figs .fig')).map(text)).toEqual(['帳單 $13,000', '已繳 $5,000', '剩餘 $8,000']);
+    expect(text(el.querySelector('a.recon-chip')!)).toBe('對帳 37/51');
+  });
+
+  it('keeps an unmarked 應繳 when the bank statement supplying the bill closes on another day', () => {
+    const { fixture, el } = render([SOON]);
+    flushBill(9, '-12345.0000', [], '2026-10-03', '13000.0000');
+    http.expectOne('/api/accounting/accounts/9/statements').flush([importedStatement({ period_end: '2026-09-17' })]);
+    fixture.detectChanges();
+
+    expect(text(el.querySelector('.card-row .fig'))).toBe('應繳 $13,000');
     expect(el.querySelector('.recon-chip')).toBeNull();
   });
 
@@ -344,7 +379,7 @@ describe('AccountingRemindersComponent', () => {
 
     const rows = Array.from(el.querySelectorAll('.card-row'));
     expect(rows.map(row => text(row.querySelector('.name')))).toEqual(['玉山 UNI']);
-    expect(Array.from(rows[0].querySelectorAll('.fig')).map(text)).toEqual(['應繳 $1,345', '已繳 $345', '剩餘 $1,000']);
+    expect(Array.from(rows[0].querySelectorAll('.fig')).map(text)).toEqual(['應繳 $1,345（估算）', '已繳 $345', '剩餘 $1,000']);
   });
 
   it('shows 帳單讀取失敗 with 重試 instead of the empty state when a statement cannot be read', () => {

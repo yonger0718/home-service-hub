@@ -27,6 +27,7 @@ function state(overrides: Partial<BillState> = {}): BillState {
     statement: 16639,
     paid: 0,
     remaining: 16639,
+    estimated: false,
     ...overrides,
   };
 }
@@ -120,6 +121,13 @@ describe('billTasks', () => {
     const [t] = run(due(), state({ currency: 'USD', statement: 120.5, paid: 20.5, remaining: 100 }));
     expect(t.amount).toBe('US$100');
     expect(t.meta).toBe('帳單 US$120.5 · 已繳 US$20.5');
+  });
+
+  it('an estimated bill always prints its statement figure with the 估算 mark', () => {
+    expect(run(due(), state({ estimated: true }))[0]).toMatchObject({ meta: '帳單 $16,639（估算）', amount: '$16,639' });
+    expect(run(due(), state({ estimated: true, paid: 5000, remaining: 11639 }))[0].meta).toBe('帳單 $16,639（估算） · 已繳 $5,000');
+    // The mark is not part of what wakes a snoozed bill.
+    expect(run(due(), state({ estimated: true }))[0].wake).toEqual(run(due(), state())[0].wake);
   });
 
   it('a bill whose statement equals the row amount but with something paid keeps only the paid figure', () => {

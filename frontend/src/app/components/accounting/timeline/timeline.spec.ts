@@ -2425,7 +2425,9 @@ describe('LedgerTimelineComponent', () => {
       return { summary, payments };
     }
 
-    function answerBill(requests: { summary: TestRequest; payments: TestRequest }, spend: string, payments: string[] = []): void {
+    function answerBill(
+      requests: { summary: TestRequest; payments: TestRequest }, spend: string, payments: string[] = [], statementTotal: string | null = null,
+    ): void {
       requests.summary.flush({
         account_id: 9,
         currency: 'TWD',
@@ -2437,6 +2439,8 @@ describe('LedgerTimelineComponent', () => {
         net: spend,
         end_balance: spend,
         count: 4,
+        charges: spend,
+        statement_total: statementTotal,
       });
       requests.payments.flush({
         items: payments.map((amount, index) => makeEntry({ id: 40 + index, kind: 'transfer_in', account_id: 9, amount })),
@@ -2551,6 +2555,16 @@ describe('LedgerTimelineComponent', () => {
       expect(el.querySelector('.day-area app-calendar-day-panel')).not.toBeNull();
     });
 
+    it('prints the bank statement total without the 估算 mark once the statement is imported', () => {
+      const { fixture, el } = renderCalendarWith();
+      answerBill(billRequests(), '-12345.0000', [], '12000.0000');
+      fixture.detectChanges();
+
+      selectDay(fixture, el, '2026-10-05');
+      showDayRowsInList(fixture);
+      expect(text(el.querySelector('app-calendar-day-panel .bill'))).toBe('玉山 UNI 帳單 $12,000 · 到期');
+    });
+
     it('badges an unpaid statement only once it is resolved and shows its line on the due day', () => {
       const { fixture, el } = renderCalendarWith();
       const navigate = vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true);
@@ -2567,7 +2581,7 @@ describe('LedgerTimelineComponent', () => {
       showDayRowsInList(fixture);
       expectNoBillRequest();
       const line = el.querySelector<HTMLButtonElement>('app-calendar-day-panel .bill')!;
-      expect(text(line)).toBe('玉山 UNI 帳單 $12,345 · 到期');
+      expect(text(line)).toBe('玉山 UNI 帳單 $12,345（估算） · 到期');
       expect(line.querySelector('i.pi-credit-card[aria-hidden="true"]')).not.toBeNull();
       expect(line.compareDocumentPosition(el.querySelector('app-calendar-day-panel .dp-empty')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
       line.click();
@@ -2692,7 +2706,7 @@ describe('LedgerTimelineComponent', () => {
       selectDay(fixture, el, '2026-10-05');
       showDayRowsInList(fixture);
       const line = el.querySelector('app-calendar-day-panel .bill')!;
-      expect(text(line)).toBe('玉山 UNI 帳單 $12,345 · 到期 已繳 $5,000 · 剩餘 $7,345');
+      expect(text(line)).toBe('玉山 UNI 帳單 $12,345（估算） · 到期 已繳 $5,000 · 剩餘 $7,345');
       expect(line.querySelector('i.pi-credit-card[aria-hidden="true"]')).not.toBeNull();
       expect(line.classList).toContain('partial');
     });
@@ -2755,7 +2769,7 @@ describe('LedgerTimelineComponent', () => {
 
       expect(viewButton(el, '日曆').getAttribute('aria-checked')).toBe('true');
       expect(cell(el, '2026-10-05').getAttribute('aria-pressed')).toBe('true');
-      expect(text(el.querySelector('app-calendar-day-panel .bill'))).toBe('玉山 UNI 帳單 $12,345 · 到期');
+      expect(text(el.querySelector('app-calendar-day-panel .bill'))).toBe('玉山 UNI 帳單 $12,345（估算） · 到期');
       expect(el.querySelector('app-calendar-day-panel .bill i.pi-credit-card[aria-hidden="true"]')).not.toBeNull();
       expect(el.querySelector('.bill-banner')).toBeNull();
     });
@@ -2778,7 +2792,7 @@ describe('LedgerTimelineComponent', () => {
 
       expect(text(el.querySelector('.month-label'))).toBe('2026 年 11 月');
       expect(cell(el, '2026-11-04').getAttribute('aria-pressed')).toBe('true');
-      expect(text(el.querySelector('app-calendar-day-panel .bill'))).toBe('玉山 UNI 帳單 $200 · 到期');
+      expect(text(el.querySelector('app-calendar-day-panel .bill'))).toBe('玉山 UNI 帳單 $200（估算） · 到期');
       expect(el.querySelector('app-calendar-day-panel .bill i.pi-credit-card[aria-hidden="true"]')).not.toBeNull();
     });
 
@@ -2856,7 +2870,7 @@ describe('LedgerTimelineComponent', () => {
       expect(cell(el, '2026-10-05').getAttribute('aria-label')).toBe('10 月 5 日 週一，1 張卡繳費到期');
       selectDay(fixture, el, '2026-10-05');
       showDayRowsInList(fixture);
-      expect(Array.from(el.querySelectorAll('app-calendar-day-panel .bill')).map(text)).toEqual(['玉山 UNI 帳單 $1,234 · 到期']);
+      expect(Array.from(el.querySelectorAll('app-calendar-day-panel .bill')).map(text)).toEqual(['玉山 UNI 帳單 $1,234（估算） · 到期']);
       expect(el.querySelectorAll('app-calendar-day-panel .bill i.pi-credit-card').length).toBe(1);
     });
 
@@ -3457,7 +3471,7 @@ describe('LedgerTimelineComponent', () => {
       summary.flush({ account_id: 9, currency: 'TWD', date_from: '', date_to: '', spend: '-12345.0000', income: '0', rewards: '0', net: '-12345.0000', end_balance: '-12345.0000', count: 4 });
       payments.flush({ items: [], total: 0, limit: 100, offset: 0 });
       fixture.detectChanges();
-      expect(pane().monthDues()).toEqual([{ key: expect.any(String), accountId: 9, name: '玉山 UNI', date: '2026-10-05', amountText: '$12,345' }]);
+      expect(pane().monthDues()).toEqual([{ key: expect.any(String), accountId: 9, name: '玉山 UNI', date: '2026-10-05', amountText: '$12,345（估算）' }]);
     });
 
     it('publishes no month due for a fully paid statement', () => {

@@ -77,14 +77,16 @@ describe('AccountingAccountsComponent', () => {
   /**
    * Answers every open statement read (`BillingService`): summary spend per card id (default 0, i.e. nothing to pay)
    * and the payments made in its payment window (closing → day before the next closing, capped at today).
+   * `statementTotal` is the imported bank statement's total; without it the bill is the ledger's estimate.
    */
-  function flushBills(bills: Record<number, { spend: string; payments?: string[] }> = {}): void {
+  function flushBills(bills: Record<number, { spend: string; payments?: string[]; statementTotal?: string }> = {}): void {
     for (const req of http.match(r => /^\/api\/accounting\/accounts\/\d+\/summary$/.test(r.url))) {
       const id = Number(req.request.url.split('/')[4]);
       const spend = bills[id]?.spend ?? '0';
       req.flush({
         account_id: id, currency: 'TWD', date_from: req.request.params.get('date_from'), date_to: req.request.params.get('date_to'),
         spend, income: '0', rewards: '0', net: spend, end_balance: spend, count: 1,
+        charges: spend, statement_total: bills[id]?.statementTotal ?? null,
       });
     }
     for (const req of http.match(r => /^\/api\/accounting\/accounts\/\d+\/entries$/.test(r.url))) {
@@ -119,7 +121,7 @@ describe('AccountingAccountsComponent', () => {
   function render(
     accounts: LedgerAccount[],
     latest: ImportRun | null,
-    bills: Record<number, { spend: string; payments?: string[] }> = {},
+    bills: Record<number, { spend: string; payments?: string[]; statementTotal?: string }> = {},
     debts: object | null = null,
   ): ComponentFixture<AccountingAccountsComponent> {
     const fixture = TestBed.createComponent(AccountingAccountsComponent);
@@ -214,7 +216,7 @@ describe('AccountingAccountsComponent', () => {
 
     it('shows 待繳帳款 and the due date of a statement with something left to pay', () => {
       const el = render(ACCOUNTS, LATEST, UNPAID).nativeElement as HTMLElement;
-      expect(master(el).querySelector('.owed')?.textContent?.trim()).toBe('待繳帳款 $7,345');
+      expect(master(el).querySelector('.owed')?.textContent?.trim()).toBe('待繳帳款 $7,345（估算）');
       expect(master(el).querySelector('.due .pill')?.textContent?.trim()).toBe('10/05 繳費截止');
       expect(master(el).querySelector('.due .pill')?.classList).toContain('warn');
       // 可用額度 keeps its line.
@@ -256,7 +258,7 @@ describe('AccountingAccountsComponent', () => {
       const wallet = account({ id: 31, name: '現金袋', closing_day: null, due_rule: 'fixed_day', due_value: 5 });
       const el = render([wallet, monthly], LATEST, { 30: { spend: '-900.0000' } }).nativeElement as HTMLElement;
       const row = rows(el).find(r => r.querySelector('.name')?.textContent?.trim() === '月結卡')!;
-      expect(row.querySelector('.owed')?.textContent?.trim()).toBe('待繳帳款 $900');
+      expect(row.querySelector('.owed')?.textContent?.trim()).toBe('待繳帳款 $900（估算）');
       expect(row.querySelector('.due .pill')?.textContent?.trim()).toBe('10/05 繳費截止');
       expect(rows(el).find(r => r.querySelector('.name')?.textContent?.trim() === '現金袋')!.querySelector('.due')).toBeNull();
     });
@@ -267,10 +269,16 @@ describe('AccountingAccountsComponent', () => {
       expect(rows(el)[0].querySelector('.due .pill')?.textContent?.trim()).toBe('結帳 10/31 · 繳款 11/05');
     });
 
+    it('drops the 估算 mark once the bank statement supplies the bill', () => {
+      const el = render(ACCOUNTS, LATEST, { 10: { spend: '-12345.0000', payments: ['5000.0000'], statementTotal: '12000.0000' } })
+        .nativeElement as HTMLElement;
+      expect(master(el).querySelector('.owed')?.textContent?.trim()).toBe('待繳帳款 $7,000');
+    });
+
     it("adds the combined cards' spend to the master's 待繳帳款 and gives them no due pill", () => {
       const el = render(ACCOUNTS, LATEST, { 10: { spend: '-12345.0000', payments: ['5000.0000'] }, 12: { spend: '-1000.0000' } })
         .nativeElement as HTMLElement;
-      expect(master(el).querySelector('.owed')?.textContent?.trim()).toBe('待繳帳款 $8,345');
+      expect(master(el).querySelector('.owed')?.textContent?.trim()).toBe('待繳帳款 $8,345（估算）');
       const uni = rows(el).find(r => r.querySelector('.name')?.textContent?.trim() === '玉山 UNI')!;
       expect(uni.querySelector('.owed')).toBeNull();
       expect(uni.querySelector('.due .pill')?.textContent).not.toContain('繳費截止');
@@ -298,7 +306,7 @@ describe('AccountingAccountsComponent', () => {
         const pill = master(fixture.nativeElement).querySelector('.due .pill')!;
         expect(pill.textContent?.trim()).toBe('自動扣繳 10/05');
         expect(pill.classList).not.toContain('warn');
-        expect(master(fixture.nativeElement).querySelector('.owed')?.textContent?.trim()).toBe('待繳帳款 $7,345');
+        expect(master(fixture.nativeElement).querySelector('.owed')?.textContent?.trim()).toBe('待繳帳款 $7,345（估算）');
       });
 
       it.each([
