@@ -44,6 +44,13 @@ const STATUS_LABELS: Record<ImportRun['status'], string> = {
 export interface AccountNode {
   account: LedgerAccount;
   children: LedgerAccount[];
+  /**
+   * Archived cards combined into this listed master. They are not rows, but they stay in the family's sums: their
+   * payments are booked on the master, so dropping their purchases would overstate the family (#480).
+   */
+  archivedChildren: LedgerAccount[];
+  /** Σ of `archivedChildren` in `totalCurrency`; null when the family has no total. */
+  archivedTotal: number | null;
   /** Family total; null for a mixed-currency family with a member that has no main-currency rate (never as 0). */
   total: number | null;
   totalCurrency: string;
@@ -65,8 +72,16 @@ function value(amount: string | null | undefined): number {
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
-/** Groups in API order; children of a 主帳戶 nest under it when the master is itself top-level. */
-export function buildAccountGroups(accounts: LedgerAccount[], mainCurrency: string): AccountGroupView[] {
+/**
+ * Groups in API order; children of a 主帳戶 nest under it when the master is itself top-level. `archived` accounts
+ * are never rows; one combined into a listed top-level master joins that family's sums (a family follows its master:
+ * with the master archived too, none of it is counted).
+ */
+export function buildAccountGroups(
+  accounts: LedgerAccount[],
+  mainCurrency: string,
+  archived: readonly LedgerAccount[] = [],
+): AccountGroupView[] {
   const byId = new Map(accounts.map(account => [account.id, account]));
   const masterOf = (account: LedgerAccount): LedgerAccount | null => {
     const id = account.combined_account_id;
@@ -87,6 +102,14 @@ export function buildAccountGroups(accounts: LedgerAccount[], mainCurrency: stri
       childrenOf.set(parent.id, [...(childrenOf.get(parent.id) ?? []), account]);
     }
   }
+  const archivedOf = new Map<number, LedgerAccount[]>();
+  for (const account of archived) {
+    const master = masterOf(account);
+    // A master that is itself a combined card is never a node, so what is filed under it is never read.
+    if (master) {
+      archivedOf.set(master.id, [...(archivedOf.get(master.id) ?? []), account]);
+    }
+  }
 
   const groups = new Map<string, AccountGroupView>();
   for (const account of accounts) {
@@ -100,16 +123,23 @@ export function buildAccountGroups(accounts: LedgerAccount[], mainCurrency: stri
       groups.set(name, group);
     }
     const children = childrenOf.get(account.id) ?? [];
-    const family = [account, ...children];
-    const sameCurrency = children.every(child => child.currency === account.currency);
+    const archivedChildren = archivedOf.get(account.id) ?? [];
+    const family = [account, ...children, ...archivedChildren];
+    const sameCurrency = family.every(member => member.currency === account.currency);
     // No total for a family that cannot be summed: a mixed-currency member without a main-currency rate, or a member
     // whose valuation is unavailable (`balance` null) — never a silent 0 for either.
     const unrated = family.some(member => member.balance === null)
       || (!sameCurrency && family.some(member => member.balance_main === null || member.balance_main === undefined));
-    const total = unrated
-      ? null
-      : family.reduce((sum, member) => sum + value(sameCurrency ? member.balance : member.balance_main), 0);
-    group.nodes.push({ account, children, total, totalCurrency: sameCurrency ? account.currency : mainCurrency });
+    const sumOf = (members: LedgerAccount[]): number | null =>
+      unrated ? null : members.reduce((sum, member) => sum + value(sameCurrency ? member.balance : member.balance_main), 0);
+    group.nodes.push({
+      account,
+      children,
+      archivedChildren,
+      archivedTotal: sumOf(archivedChildren),
+      total: sumOf(family),
+      totalCurrency: sameCurrency ? account.currency : mainCurrency,
+    });
     for (const member of family) {
       if (member.balance_main === null || member.balance_main === undefined) {
         group.partial = true;
@@ -173,12 +203,17 @@ export class AccountingAccountsComponent {
   readonly importError = signal(false);
   readonly collapsed = signal<ReadonlySet<string>>(new Set());
   readonly archivedOpen = signal(false);
-  readonly archived = signal<LedgerAccount[] | null>(null);
+  /** Archived accounts, from the same read as `accounts` (the 封存 section, and archived members of a listed family). */
+  readonly archived = signal<LedgerAccount[]>([]);
   /** Refreshed on every load, so a list left open past midnight moves its pills on the next reload. */
   readonly today = signal(todayIso());
 
-  readonly groups = computed(() => buildAccountGroups(this.accounts(), this.mainCurrency()));
-  private readonly included = computed(() => this.accounts().filter(account => account.include_in_total));
+  readonly groups = computed(() => buildAccountGroups(this.accounts(), this.mainCurrency(), this.archived()));
+  /** Accounts counted in the totals: listed ones, and archived cards of a listed family, with `include_in_total`. */
+  private readonly included = computed(() =>
+    [...this.accounts(), ...this.groups().flatMap(group => group.nodes.flatMap(node => node.archivedChildren))]
+      .filter(account => account.include_in_total),
+  );
   /** Per-family sum of `balance_main` for members with `include_in_total`, netting master and children before splitting by sign. */
   private readonly familyTotals = computed(() => {
     const totals: number[] = [];
@@ -188,7 +223,7 @@ export class AccountingAccountsComponent {
         if (node.account.include_in_total) {
           sum += value(node.account.balance_main);
         }
-        for (const child of node.children) {
+        for (const child of [...node.children, ...node.archivedChildren]) {
           if (child.include_in_total) {
             sum += value(child.balance_main);
           }
@@ -277,7 +312,7 @@ export class AccountingAccountsComponent {
       }
     });
     forkJoin({
-      accounts: this.accountingService.getAccounts(),
+      accounts: this.accountingService.getAccounts(true),
       latest: this.importLookup(),
       preference: this.accountingService.getPreference().pipe(catchError(() => of(null))),
     }).subscribe({
@@ -288,18 +323,13 @@ export class AccountingAccountsComponent {
         if (id !== this.accountsRequestId) {
           return;
         }
-        this.accounts.set(accounts);
+        this.accounts.set(accounts.filter(account => !account.is_archived));
+        this.archived.set(accounts.filter(account => account.is_archived));
         this.mainCurrency.set(preference?.main_currency ?? 'TWD');
         this.loadError.set(false);
         this.loaded.set(true);
         this.endRetry(true);
         this.loadChildSpends(id);
-        if (this.archived() !== null) {
-          this.archived.set(null);
-          if (this.archivedOpen()) {
-            this.loadArchived();
-          }
-        }
       },
       error: () => {
         if (id !== this.accountsRequestId) {
@@ -439,25 +469,6 @@ export class AccountingAccountsComponent {
     this.load();
   }
 
-  private archivedRequest = 0;
-
-  /** Only the latest request's answer is applied (reopened section, reload after a write). */
-  private loadArchived(): void {
-    const id = ++this.archivedRequest;
-    this.accountingService.getAccounts(true).subscribe({
-      next: all => {
-        if (id === this.archivedRequest) {
-          this.archived.set(all.filter(account => account.is_archived));
-        }
-      },
-      error: () => {
-        if (id === this.archivedRequest) {
-          this.archived.set([]);
-        }
-      },
-    });
-  }
-
   statusLabel(run: ImportRun): string {
     return STATUS_LABELS[run.status];
   }
@@ -478,9 +489,6 @@ export class AccountingAccountsComponent {
 
   toggleArchived(): void {
     this.archivedOpen.set(!this.archivedOpen());
-    if (this.archivedOpen() && this.archived() === null) {
-      this.loadArchived();
-    }
   }
 
   /** Second line: a foreign currency (with its main-currency value) or available credit, rules, exclusion. */
