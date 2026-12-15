@@ -31,6 +31,7 @@ function billOf(event: BillingEvent, remaining: number): BillState {
     statement: remaining,
     paid: 0,
     remaining,
+    estimated: false,
   };
 }
 

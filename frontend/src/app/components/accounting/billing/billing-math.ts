@@ -197,7 +197,7 @@ export function paymentWindowEnd(event: Pick<BillingEvent, 'date' | 'payDate' | 
 
 /** A statement's figures: `remaining > 0` is the only case the billing hints show. */
 export interface BillBalance {
-  /** −spend of the cycle: positive for a bill, ≤ 0 for a zero or refund-heavy statement. */
+  /** The cycle's bill (bank statement total, or the ledger's estimate): positive for a bill, ≤ 0 for a zero or credit-heavy statement. */
   statement: number;
   /** Σ `transfer_in` to the card from the closing date through `paymentWindowEnd` (inclusive). */
   paid: number;

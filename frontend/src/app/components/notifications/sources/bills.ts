@@ -1,5 +1,5 @@
 import { BillingEvent } from '../../accounting/billing/billing-math';
-import { BillState } from '../../accounting/billing/billing.service';
+import { BillState, estimateMark } from '../../accounting/billing/billing.service';
 import { addDays, daysBetween, shortDate } from '../../accounting/dates';
 import { formatMoney } from '../../accounting/format';
 import { NotifTask, NotifTier } from '../notif-task';
@@ -15,11 +15,14 @@ export interface BillTaskInput {
   readonly autoPay?: (event: BillingEvent, state: BillState) => boolean;
 }
 
-/** The figures beside the row's own amount (the remaining): the statement total when it differs, and what was paid. Null when it would only repeat. */
+/**
+ * The figures beside the row's own amount (the remaining): the statement total when it differs or is the ledger's
+ * estimate (then marked 估算), and what was paid. Null when it would only repeat.
+ */
 function billMeta(state: BillState, currency: string, amount: string): string | null {
   const parts: string[] = [];
   const statement = formatMoney(state.statement, currency);
-  if (statement !== amount) parts.push(`帳單 ${statement}`);
+  if (state.estimated || statement !== amount) parts.push(`帳單 ${statement}${estimateMark(state)}`);
   if (state.paid > 0) parts.push(`已繳 ${formatMoney(state.paid, currency)}`);
   return parts.length ? parts.join(' · ') : null;
 }

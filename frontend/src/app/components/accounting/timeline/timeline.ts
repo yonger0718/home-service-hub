@@ -39,7 +39,7 @@ import { BusinessCalendarService } from '../../../services/business-calendar.ser
 import { LayoutModeService } from '../../../services/layout-mode.service';
 import { AccountingLayoutComponent } from '../accounting-layout/accounting-layout';
 import { BillingEvent, billingEvents, payDateOf, reminderDues, upcomingDues } from '../billing/billing-math';
-import { BillState, BillingService, billKey } from '../billing/billing.service';
+import { BillState, BillingService, billKey, estimateMark } from '../billing/billing.service';
 import { SkeletonComponent } from '../skeleton/skeleton';
 import { FolderIcon, SplitFolderComponent } from '../split-folder/split-folder';
 import { GroupNavState, groupCommands, listOpenState, readGroupNavState, stepState } from '../split-group/group-nav';
@@ -631,7 +631,7 @@ export class LedgerTimelineComponent implements OnInit {
       this.reminderEvents().flatMap(event => {
         const bill = this.openBill(event);
         return bill
-          ? [{ key: billKey(event), name: event.name, date: event.date, payDate: payDateOf(event), amountText: formatMoney(bill.statement, bill.currency) }]
+          ? [{ key: billKey(event), name: event.name, date: event.date, payDate: payDateOf(event), amountText: `${formatMoney(bill.statement, bill.currency)}${estimateMark(bill)}` }]
           : [];
       }),
       this.queue(),
@@ -697,7 +697,7 @@ export class LedgerTimelineComponent implements OnInit {
           key: billKey(event),
           accountId: event.accountId,
           name: event.name,
-          amountText: formatMoney(bill.statement, bill.currency),
+          amountText: `${formatMoney(bill.statement, bill.currency)}${estimateMark(bill)}`,
           paidText:
             bill.paid > 0
               ? `已繳 ${formatMoney(bill.paid, bill.currency)} · 剩餘 ${formatMoney(bill.remaining, bill.currency)}`
@@ -1037,7 +1037,7 @@ export class LedgerTimelineComponent implements OnInit {
           accountId: event.accountId,
           name: event.name,
           date: event.date,
-          amountText: formatMoney(bill.statement, bill.currency),
+          amountText: `${formatMoney(bill.statement, bill.currency)}${estimateMark(bill)}`,
         });
       }
     }

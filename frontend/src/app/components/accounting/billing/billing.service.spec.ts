@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { AccountingService } from '../../../services/accounting.service';
 import { makeEntry } from '../testing/fixtures';
 import { BillingEvent } from './billing-math';
-import { BILL_PAYMENT_LIMIT, BillingService } from './billing.service';
+import { BILL_PAYMENT_LIMIT, BillingService, ESTIMATE_MARK, estimateMark } from './billing.service';
 
 const SEPT: BillingEvent = {
   accountId: 9,
@@ -91,6 +91,7 @@ describe('BillingService', () => {
       statement: 12345,
       paid: 5000,
       remaining: 7345,
+      estimated: true,
     });
   });
 
@@ -569,7 +570,13 @@ describe('BillingService', () => {
       total: 1, limit: BILL_PAYMENT_LIMIT, offset: 0,
     });
 
-    expect(billing.bill(combined)).toMatchObject({ statement: 6900, paid: 6900, remaining: 0 });
+    expect(billing.bill(combined)).toMatchObject({ statement: 6900, paid: 6900, remaining: 0, estimated: false });
+  });
+
+  it('marks only an estimated bill', () => {
+    expect(estimateMark({ estimated: true })).toBe(ESTIMATE_MARK);
+    expect(ESTIMATE_MARK).toBe('（估算）');
+    expect(estimateMark({ estimated: false })).toBe('');
   });
 
   it('falls back to spend when an older API omits charges', () => {
@@ -582,7 +589,7 @@ describe('BillingService', () => {
     });
     reqs.payments.flush(noPayments);
 
-    expect(billing.bill(SEPT)).toMatchObject({ statement: 4200, paid: 0, remaining: 4200 });
+    expect(billing.bill(SEPT)).toMatchObject({ statement: 4200, paid: 0, remaining: 4200, estimated: true });
   });
 
   it('treats a statement_total of 0 as a zero bill rather than missing', () => {
@@ -595,7 +602,7 @@ describe('BillingService', () => {
     });
     reqs.payments.flush(noPayments);
 
-    expect(billing.bill(SEPT)).toMatchObject({ statement: 0, paid: 0, remaining: 0 });
+    expect(billing.bill(SEPT)).toMatchObject({ statement: 0, paid: 0, remaining: 0, estimated: false });
   });
 
   it("adds the combined cards' charges to the master's when no bank statement is imported", () => {
@@ -616,7 +623,7 @@ describe('BillingService', () => {
     });
     master.payments.flush(noPayments);
 
-    expect(billing.bill(combined)).toMatchObject({ statement: 1750, paid: 0, remaining: 1750 });
+    expect(billing.bill(combined)).toMatchObject({ statement: 1750, paid: 0, remaining: 1750, estimated: true });
   });
 
   it("still fails on a combined card in another currency when the master has a bank statement", () => {
@@ -649,6 +656,6 @@ describe('BillingService', () => {
     });
     reqs.payments.flush(noPayments);
 
-    expect(billing.bill(SEPT)).toMatchObject({ statement: -250, paid: 0, remaining: -250 });
+    expect(billing.bill(SEPT)).toMatchObject({ statement: -250, paid: 0, remaining: -250, estimated: false });
   });
 });
