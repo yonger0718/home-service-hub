@@ -511,4 +511,144 @@ describe('BillingService', () => {
     expect(ensured).toEqual({ resolved: true, rejected: false });
     expect(refreshed).toEqual({ resolved: true, rejected: false });
   });
+
+  // ---- charges and bank statement_total --------------------------------------------------------------------------
+
+  it('uses charges (net of rewards on the card) instead of spend when no bank statement is imported', () => {
+    billing.ensure([SEPT], TODAY);
+    const reqs = requests();
+    reqs.summary.flush({
+      account_id: 9, currency: 'TWD', date_from: '', date_to: '',
+      spend: '-7200.0000', income: '0', rewards: '200.0000', net: '-7000.0000',
+      charges: '-7000.0000', statement_total: null, end_balance: '-7000.0000', count: 2,
+    });
+    reqs.payments.flush({
+      items: [makeEntry({ id: 90, kind: 'transfer_in', amount: '7000.0000' })],
+      total: 1, limit: BILL_PAYMENT_LIMIT, offset: 0,
+    });
+
+    expect(billing.bill(SEPT)).toMatchObject({ statement: 7000, paid: 7000, remaining: 0 });
+  });
+
+  it('follows charges when charges is more negative than spend (e.g. a receivable on the card)', () => {
+    billing.ensure([SEPT], TODAY);
+    const reqs = requests();
+    reqs.summary.flush({
+      account_id: 9, currency: 'TWD', date_from: '', date_to: '',
+      spend: '-5000.0000', income: '0', rewards: '0', net: '-6500.0000',
+      charges: '-6500.0000', statement_total: null, end_balance: '-6500.0000', count: 2,
+    });
+    reqs.payments.flush(noPayments);
+
+    expect(billing.bill(SEPT)).toMatchObject({ statement: 6500, paid: 0, remaining: 6500 });
+  });
+
+  it("uses the master's statement_total for the whole card family without adding children's charges, while summing all payments", () => {
+    const combined: BillingEvent = { ...SEPT, childIds: [11] };
+    billing.ensure([combined], TODAY);
+    const master = requests(combined);
+    const childSummary = summaryFor(11);
+    const childPayments = paymentsFor(11);
+
+    master.summary.flush({
+      account_id: 9, currency: 'TWD', date_from: '', date_to: '',
+      spend: '-7000.0000', income: '0', rewards: '0', net: '-7000.0000',
+      charges: '-7000.0000', statement_total: '6900.0000', end_balance: '-7000.0000', count: 1,
+    });
+    childSummary.flush({
+      account_id: 11, currency: 'TWD', date_from: '', date_to: '',
+      spend: '-300.0000', income: '0', rewards: '0', net: '-300.0000',
+      charges: '-300.0000', statement_total: null, end_balance: '-300.0000', count: 1,
+    });
+    master.payments.flush({
+      items: [makeEntry({ id: 91, kind: 'transfer_in', amount: '6000.0000' })],
+      total: 1, limit: BILL_PAYMENT_LIMIT, offset: 0,
+    });
+    childPayments.flush({
+      items: [makeEntry({ id: 92, kind: 'transfer_in', amount: '900.0000' })],
+      total: 1, limit: BILL_PAYMENT_LIMIT, offset: 0,
+    });
+
+    expect(billing.bill(combined)).toMatchObject({ statement: 6900, paid: 6900, remaining: 0 });
+  });
+
+  it('falls back to spend when an older API omits charges', () => {
+    billing.ensure([SEPT], TODAY);
+    const reqs = requests();
+    reqs.summary.flush({
+      account_id: 9, currency: 'TWD', date_from: '', date_to: '',
+      spend: '-4200.0000', income: '0', rewards: '0', net: '-4200.0000',
+      end_balance: '-4200.0000', count: 1,
+    });
+    reqs.payments.flush(noPayments);
+
+    expect(billing.bill(SEPT)).toMatchObject({ statement: 4200, paid: 0, remaining: 4200 });
+  });
+
+  it('treats a statement_total of 0 as a zero bill rather than missing', () => {
+    billing.ensure([SEPT], TODAY);
+    const reqs = requests();
+    reqs.summary.flush({
+      account_id: 9, currency: 'TWD', date_from: '', date_to: '',
+      spend: '-1500.0000', income: '0', rewards: '0', net: '-1500.0000',
+      charges: '-1500.0000', statement_total: '0.0000', end_balance: '-1500.0000', count: 1,
+    });
+    reqs.payments.flush(noPayments);
+
+    expect(billing.bill(SEPT)).toMatchObject({ statement: 0, paid: 0, remaining: 0 });
+  });
+
+  it("adds the combined cards' charges to the master's when no bank statement is imported", () => {
+    const combined: BillingEvent = { ...SEPT, childIds: [11] };
+    billing.ensure([combined], TODAY);
+    const master = requests(combined);
+    const childSummary = summaryFor(11);
+    paymentsFor(11).flush(noPayments);
+
+    master.summary.flush({
+      account_id: 9, currency: 'TWD', date_from: '', date_to: '', income: '0', rewards: '0', count: 1,
+      spend: '-1000.0000', net: '-1400.0000', charges: '-1400.0000', statement_total: null, end_balance: '-1400.0000',
+    });
+    // The child's own statement_total (a child is never billed on its own) is ignored.
+    childSummary.flush({
+      account_id: 11, currency: 'TWD', date_from: '', date_to: '', income: '0', rewards: '0', count: 1,
+      spend: '-200.0000', net: '-350.0000', charges: '-350.0000', statement_total: '9999.0000', end_balance: '-350.0000',
+    });
+    master.payments.flush(noPayments);
+
+    expect(billing.bill(combined)).toMatchObject({ statement: 1750, paid: 0, remaining: 1750 });
+  });
+
+  it("still fails on a combined card in another currency when the master has a bank statement", () => {
+    const combined: BillingEvent = { ...SEPT, childIds: [11] };
+    billing.ensure([combined], TODAY);
+    const master = requests(combined);
+    const childSummary = summaryFor(11);
+    paymentsFor(11).flush(noPayments);
+
+    master.summary.flush({
+      account_id: 9, currency: 'TWD', date_from: '', date_to: '', income: '0', rewards: '0', count: 1,
+      spend: '-1000.0000', net: '-1000.0000', charges: '-1000.0000', statement_total: '1000.0000', end_balance: '-1000.0000',
+    });
+    childSummary.flush({
+      account_id: 11, currency: 'USD', date_from: '', date_to: '', income: '0', rewards: '0', count: 1,
+      spend: '-50.0000', net: '-50.0000', charges: '-50.0000', statement_total: null, end_balance: '-50.0000',
+    });
+    master.payments.flush(noPayments);
+
+    expect(billing.bill(combined)).toBeNull();
+    expect(billing.failureReason(combined)).toBe('幣別不同');
+  });
+
+  it('keeps a negative statement_total (the bank owes the card) as a credit, never as something to pay', () => {
+    billing.ensure([SEPT], TODAY);
+    const reqs = requests();
+    reqs.summary.flush({
+      account_id: 9, currency: 'TWD', date_from: '', date_to: '', income: '0', rewards: '0', count: 1,
+      spend: '300.0000', net: '300.0000', charges: '300.0000', statement_total: '-250.0000', end_balance: '300.0000',
+    });
+    reqs.payments.flush(noPayments);
+
+    expect(billing.bill(SEPT)).toMatchObject({ statement: -250, paid: 0, remaining: -250 });
+  });
 });

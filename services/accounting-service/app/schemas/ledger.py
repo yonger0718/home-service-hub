@@ -455,6 +455,8 @@ class AccountPeriodSummaryOut(BaseModel):
     income: Decimal
     rewards: Decimal
     net: Decimal
+    charges: Decimal
+    statement_total: Decimal | None
     end_balance: Decimal
     count: int
 

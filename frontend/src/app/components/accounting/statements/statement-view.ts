@@ -175,12 +175,13 @@ export function statementForPeriod(
 }
 
 /**
- * Card: 帳單應繳 (`statement_total`) vs 帳本本期 (−period spend, the cycle's bill, not today's remaining payment).
+ * Card: 帳單應繳 (`statement_total`) vs 帳本本期 (−period charges: every entry of the cycle but the payments, as the
+ * bank bills it; −spend against an older API. The cycle's bill, not today's remaining payment).
  * Bank: 期末餘額 (`statement_total`) vs 帳本餘額 (balance as of `period_end`).
  */
 export function headerComparison(
   statement: Pick<StatementSummary, 'kind' | 'statement_total'>,
-  summary: Pick<AccountPeriodSummary, 'spend' | 'end_balance'>,
+  summary: Pick<AccountPeriodSummary, 'spend' | 'charges' | 'end_balance'>,
 ): HeaderComparison {
   const statementAmount = Number(statement.statement_total);
   if (statement.kind === 'bank') {
@@ -193,7 +194,7 @@ export function headerComparison(
       delta: round4(statementAmount - ledgerAmount),
     };
   }
-  const ledgerAmount = round4(-Number(summary.spend));
+  const ledgerAmount = round4(-Number(summary.charges ?? summary.spend));
   return {
     statementLabel: '帳單應繳',
     ledgerLabel: '帳本本期',

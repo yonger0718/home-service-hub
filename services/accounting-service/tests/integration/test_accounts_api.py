@@ -5,9 +5,12 @@ from decimal import Decimal
 import pytest
 
 from app import auth
-from app.models import Account, AccountGroup, Category, EntryGroup, FxRate, LedgerEntry, Preference, Project, RewardRule
-from app.services import ledger_service
+from app.models import (
+    Account, AccountGroup, AccountStatement, Category, EntryGroup, FxRate, LedgerEntry, Preference, Project, RewardRule,
+)
+from app.services import ledger_service, statement_retire_service
 from tests.integration.settlement_fixtures import settlement_bank
+from tests.integration.statement_fixtures import SEP, _card, _line, _submit, run  # noqa: F401  (run is a fixture)
 
 
 def _account(db, name="錢包", currency="TWD", opening="2000", archived=False) -> Account:
@@ -493,6 +496,7 @@ def test_account_summary_totals_entries_posted_in_the_period(client, db_session)
     assert response.json() == {
         "account_id": wallet.id, "currency": "TWD", "date_from": "2026-09-02", "date_to": "2026-09-30",
         "spend": "-185.0000", "income": "3012.0000", "rewards": "30.0000", "net": "2357.0000",  # the refund cuts spend
+        "charges": "2357.0000", "statement_total": None,
         "end_balance": "3257.0000", "count": 8,
     }
     summary = ledger_service.period_summary(db_session, wallet.id, date(2026, 9, 2), date(2026, 9, 30))
@@ -529,6 +533,125 @@ def test_account_summary_unknown_account_is_404_and_bad_range_is_422(client, db_
     assert client.get(f"/accounts/{wallet.id}/summary", params={"date_from": "2026-09-01"}).status_code == 422
     empty = client.get(f"/accounts/{wallet.id}/summary", params={"date_from": "2026-09-30", "date_to": "2026-09-30"}).json()
     assert (empty["count"], empty["net"], empty["end_balance"]) == (0, "0", "2000.0000")
+
+
+def test_account_summary_charges_counts_everything_except_transfer_in(client, db_session, seed):
+    card = seed.account("Bank X Card", is_credit=True)
+    seed.entry(card, "-5000", kind="expense", day=date(2026, 9, 5))
+    seed.entry(card, "-100", kind="fee", day=date(2026, 9, 6))
+    seed.entry(card, "300", kind="refund", day=date(2026, 9, 7))
+    seed.entry(card, "-1500", kind="receivable", day=date(2026, 9, 8))
+    seed.entry(card, "200", kind="reward", day=date(2026, 9, 9))
+    seed.entry(card, "-400", kind="transfer_out", day=date(2026, 9, 10))
+    seed.entry(card, "30", kind="discount", day=date(2026, 9, 11))
+    seed.entry(card, "-70", kind="interest", day=date(2026, 9, 12))
+    seed.entry(card, "-10", kind="balance_adjustment", day=date(2026, 9, 13))
+    seed.entry(card, "6500", kind="transfer_in", day=date(2026, 9, 25))
+    db_session.commit()
+
+    body = client.get(
+        f"/accounts/{card.id}/summary", params={"date_from": "2026-09-01", "date_to": "2026-09-30"},
+    ).json()
+
+    assert body["spend"] == "-4800.0000"
+    assert body["rewards"] == "200.0000"
+    assert body["charges"] == "-6550.0000"
+    assert body["net"] == "-50.0000"
+    assert body["statement_total"] is None
+
+
+def test_account_summary_statement_total_takes_the_nearest_statement(client, db_session, seed):
+    card = seed.account("Card C", is_credit=True)
+    db_session.flush()
+    for end, total in ((date(2026, 9, 26), "100"), (date(2026, 9, 30), "200")):
+        db_session.add(
+            AccountStatement(
+                account_id=card.id, kind="card", currency=card.currency, period_start=end - timedelta(days=3),
+                period_end=end, statement_total=Decimal(total), origin="import", mode="live",
+            )
+        )
+    db_session.commit()
+
+    def total(date_to):
+        return client.get(
+            f"/accounts/{card.id}/summary", params={"date_from": "2026-09-01", "date_to": date_to},
+        ).json()["statement_total"]
+
+    assert total("2026-09-27") == "100.0000"
+    assert total("2026-09-29") == "200.0000"
+    assert total("2026-09-28") == "200.0000"  # a tie goes to the later statement
+
+
+def test_account_summary_statement_total_skips_a_failed_first_import(client, db_session, seed, run):
+    """A first import is current even when its guardrails fail; its total is no bill until a passing one replaces it."""
+    card = _card(seed, db_session, name="Card D")
+
+    def total():
+        return client.get(
+            f"/accounts/{card.id}/summary", params={"date_from": "2026-09-01", "date_to": "2026-09-30"},
+        ).json()["statement_total"]
+
+    lines = [_line(1, date(2026, 9, 10), "Shop A", 580)]
+    _, _, failed = _submit(db_session, run, card, lines, period=SEP, total="999")
+    assert failed.revision.guardrail_ok is False
+    assert failed.statement.current_revision_id == failed.revision.id
+    assert total() is None
+
+    _, _, fixed = _submit(db_session, run, card, lines, period=SEP, parser_version="2")
+    assert fixed.revision.guardrail_ok is True
+    assert fixed.statement.current_revision_id == fixed.revision.id
+    assert total() == "580.0000"
+
+
+def test_account_summary_statement_total(client, db_session, seed, run):
+    card = _card(seed, db_session, name="Card A")
+    stmt, _, _ = _submit(db_session, run, card, [_line(1, date(2026, 9, 10), "Shop A", 6900)], period=SEP)
+
+    exact = client.get(
+        f"/accounts/{card.id}/summary", params={"date_from": "2026-09-01", "date_to": "2026-09-30"},
+    ).json()
+    assert exact["statement_total"] == "6900.0000"
+
+    # The bank's closing date drifts around the configured closing day: within 5 days either side still matches.
+    for near in ("2026-09-25", "2026-09-28", "2026-10-05"):
+        body = client.get(f"/accounts/{card.id}/summary", params={"date_from": "2026-09-01", "date_to": near}).json()
+        assert body["statement_total"] == "6900.0000", near
+    for far in ("2026-09-24", "2026-10-06"):
+        body = client.get(f"/accounts/{card.id}/summary", params={"date_from": "2026-09-01", "date_to": far}).json()
+        assert body["statement_total"] is None, far
+
+    statement_retire_service.retire_statement(
+        db_session, account_id=card.id, statement_id=stmt.id, note="duplicate", label="owner", request_id=None,
+    )
+    db_session.commit()
+    after_retire = client.get(
+        f"/accounts/{card.id}/summary", params={"date_from": "2026-09-01", "date_to": "2026-09-30"},
+    ).json()
+    assert after_retire["statement_total"] is None
+
+    fx_card = _card(seed, db_session, name="Card B", currency="TWD")
+    db_session.add(
+        AccountStatement(
+            account_id=fx_card.id, kind="card", currency="USD", period_start=SEP[0], period_end=SEP[1],
+            statement_total=Decimal("250"), origin="import", mode="live",
+        )
+    )
+    db_session.commit()
+    other_currency = client.get(
+        f"/accounts/{fx_card.id}/summary", params={"date_from": "2026-09-01", "date_to": "2026-09-30"},
+    ).json()
+    assert other_currency["statement_total"] is None
+
+    bank = seed.account("Bank A", is_credit=False)
+    db_session.commit()
+    _submit(
+        db_session, run, bank, [_line(1, date(2026, 9, 10), "Deposit A", 5000, kind="deposit")],
+        kind="bank", period=SEP, opening=0,
+    )
+    non_credit = client.get(
+        f"/accounts/{bank.id}/summary", params={"date_from": "2026-09-01", "date_to": "2026-09-30"},
+    ).json()
+    assert non_credit["statement_total"] is None
 
 
 

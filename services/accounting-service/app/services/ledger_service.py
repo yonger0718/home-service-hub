@@ -5,12 +5,12 @@ listings use the canonical order (entry_date, entry_time NULLS FIRST, seq) or it
 """
 
 from collections import defaultdict
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Iterable
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import and_, case, func, or_, select
+from sqlalchemy import and_, case, exists, func, or_, select
 from sqlalchemy.orm import Session, aliased
 
 from ..models import (
@@ -18,6 +18,7 @@ from ..models import (
     Account,
     AccountGroup,
     AccountLogoImage,
+    AccountStatement,
     Category,
     Counterparty,
     EinvoiceItem,
@@ -30,11 +31,13 @@ from ..models import (
     Project,
     RewardAccrual,
     RewardRule,
+    StatementRevision,
 )
 from . import report_rules, valuation_service
 from .account_logo_service import HASH_PREFIX
 from .moze_import_service import import_locked
 from .settled_value import settled_value
+from .statements import retired
 
 LEDGER_TZ = ZoneInfo("Asia/Taipei")  # ledger dates are naive Taipei dates (D8)
 DEFAULT_MAIN_CURRENCY = "TWD"
@@ -42,6 +45,10 @@ AMOUNT_QUANTUM = report_rules.AMOUNT_QUANTUM
 EXPENSE_KINDS = report_rules.EXPENSE_KINDS
 INCOME_KINDS = report_rules.INCOME_KINDS
 PERIOD_INCOME_KINDS = ("income", "interest", "discount")  # period_summary reports rewards separately
+# A bank's closing date drifts a few days around the configured closing day (weekends, holidays): period_summary
+# takes the statement that ends nearest to date_to within this many days. Statements are monthly, so the window
+# never holds two cycles' statements for the same reason.
+STATEMENT_MATCH_DAYS = 5
 
 CANONICAL_ORDER = (LedgerEntry.entry_date, LedgerEntry.entry_time.asc().nulls_first(), LedgerEntry.seq)
 NEWEST_FIRST = (LedgerEntry.entry_date.desc(), LedgerEntry.entry_time.desc().nulls_last(), LedgerEntry.seq.desc())
@@ -881,8 +888,10 @@ def daily_summary(db: Session, month: str) -> dict:
 
 
 def period_summary(db: Session, account_id: int, date_from: date, date_to: date) -> dict:
-    """Spend (refunds included, as in month_summary), income, rewards, net and count for one account's entries
-    posted within [date_from, date_to],
+    """Spend (refunds included, as in month_summary), income, rewards, net, charges (every entry except transfer_in),
+    bank statement_total (for a credit account: its statement in the account's currency that ends nearest to date_to,
+    within STATEMENT_MATCH_DAYS, left out when retired or when its current revision failed the guardrails)
+    and count for one account's entries posted within [date_from, date_to],
     plus the balance as of date_to. Computed over the whole period, never over a listing page."""
     account = db.get(Account, account_id)
     if account is None:
@@ -890,12 +899,13 @@ def period_summary(db: Session, account_id: int, date_from: date, date_to: date)
     if date_from > date_to:
         raise ValueError("date_from is after date_to")
     amount = LedgerEntry.amount
-    spend, income, rewards, net, count = db.execute(
+    spend, income, rewards, net, charges, count = db.execute(
         select(
             func.coalesce(func.sum(amount).filter(_spend_filter()), 0),
             func.coalesce(func.sum(amount).filter(LedgerEntry.kind.in_(PERIOD_INCOME_KINDS), amount > 0), 0),
             func.coalesce(func.sum(amount).filter(LedgerEntry.kind == "reward"), 0),
             func.coalesce(func.sum(amount), 0),
+            func.coalesce(func.sum(amount).filter(LedgerEntry.kind != "transfer_in"), 0),
             func.count(LedgerEntry.id),
         ).where(
             LedgerEntry.account_id == account_id,
@@ -903,6 +913,28 @@ def period_summary(db: Session, account_id: int, date_from: date, date_to: date)
             LedgerEntry.posted_date <= date_to,
         )
     ).one()
+    statement_total = (
+        db.scalar(
+            select(AccountStatement.statement_total)
+            .where(
+                AccountStatement.account_id == account_id,
+                AccountStatement.currency == account.currency,
+                AccountStatement.period_end >= date_to - timedelta(days=STATEMENT_MATCH_DAYS),
+                AccountStatement.period_end <= date_to + timedelta(days=STATEMENT_MATCH_DAYS),
+                ~retired.clause(AccountStatement.id),
+                # A first import is current even when its guardrails failed (its total may be a misread): such a
+                # statement is no bill; the passing correction that replaces it is.
+                ~exists().where(
+                    StatementRevision.id == AccountStatement.current_revision_id,
+                    StatementRevision.guardrail_ok.is_(False),
+                ),
+            )
+            .order_by(func.abs(AccountStatement.period_end - date_to), AccountStatement.period_end.desc())
+            .limit(1)
+        )
+        if account.is_credit
+        else None
+    )
     return {
         "account_id": account.id,
         "currency": account.currency,
@@ -912,6 +944,8 @@ def period_summary(db: Session, account_id: int, date_from: date, date_to: date)
         "income": income,
         "rewards": rewards,
         "net": net,
+        "charges": charges,
+        "statement_total": statement_total,
         "end_balance": account_balance(db, account_id, as_of=date_to),
         "count": count,
     }

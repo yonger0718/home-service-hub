@@ -21,7 +21,10 @@ export interface BillState {
   /** The bank's debit day: the first business day on or after `due` (equal to `due` when nothing shifts). */
   payDate: string;
   currency: string;
-  /** −spend of the cycle: positive for a bill, ≤ 0 for a zero or refund-heavy statement. */
+  /**
+   * Bank statement total when imported, otherwise −Σ period charges of the master and its combined cards: positive
+   * for a bill, ≤ 0 for a zero or credit-heavy statement.
+   */
   statement: number;
   /**
    * Σ `transfer_in` to the master and its combined cards (副卡) from the closing date through `paymentWindowEnd` (the
@@ -41,8 +44,8 @@ interface Pending {
   /** The round's inputs beyond its key (combined cards, period start): a change starts a new round at once. */
   fingerprint: string;
   id: number;
-  /** Per account id: its period spend and currency. */
-  spends: Map<number, { spend: string; currency: string } | null>;
+  /** Per account id: its billed ledger sum (`charges`, fallback `spend`), currency, and (for the master) bank statement total. */
+  summaries: Map<number, { billed: string; currency: string; statementTotal: string | null } | null>;
   /** Per account id: the amounts of its `transfer_in` entries in the payment window. */
   payments: Map<number, string[] | null>;
   /** True once every read of the round has landed (ok or failed) and the state was committed. */
@@ -62,12 +65,12 @@ export function billKey(event: Pick<BillingEvent, 'accountId' | 'period' | 'date
 
 /** A completed round's failure: undefined when none, null for a failed read, `幣別不同` for a currency mismatch. */
 function failureOf(round: Pending, cards: number[]): string | null | undefined {
-  const spends = cards.map(id => round.spends.get(id));
-  if (cards.some(id => round.payments.get(id) === null) || spends.some(spend => spend === null)) {
+  const summaries = cards.map(id => round.summaries.get(id));
+  if (cards.some(id => round.payments.get(id) === null) || summaries.some(summary => summary === null)) {
     return null;
   }
-  const currency = spends[0]?.currency;
-  return spends.some(spend => spend?.currency !== currency) ? '幣別不同' : undefined;
+  const currency = summaries[0]?.currency;
+  return summaries.some(summary => summary?.currency !== currency) ? '幣別不同' : undefined;
 }
 
 /**
@@ -89,7 +92,7 @@ export class BillingService {
   private readonly states = signal<ReadonlyMap<string, BillState | null>>(new Map());
   /**
    * Keys whose latest round failed: a failed read (reason null) or a combined card in another currency than the
-   * master's (`幣別不同`; the spends cannot be added without a conversion).
+   * master's (`幣別不同`; the charges cannot be added without a conversion).
    */
   private readonly failures = signal<ReadonlyMap<string, string | null>>(new Map());
   private readonly rounds = new Map<string, Pending>();
@@ -160,13 +163,13 @@ export class BillingService {
   private start(event: BillingEvent, today: string, generation: number): void {
     const key = billKey(event);
     const round: Pending = {
-      generation, fingerprint: fingerprint(event), id: ++this.requestId, spends: new Map(), payments: new Map(),
+      generation, fingerprint: fingerprint(event), id: ++this.requestId, summaries: new Map(), payments: new Map(),
       committed: false,
     };
     this.rounds.set(key, round);
     const cards = [event.accountId, ...(event.childIds ?? [])];
     const commit = () => {
-      if (cards.some(id => !round.spends.has(id) || !round.payments.has(id))) {
+      if (cards.some(id => !round.summaries.has(id) || !round.payments.has(id))) {
         return;
       }
       const failure = failureOf(round, cards);
@@ -196,13 +199,17 @@ export class BillingService {
       this.accounting.getAccountSummary(accountId, event.period.start, event.period.end).subscribe({
         next: summary => {
           if (current()) {
-            round.spends.set(accountId, { spend: summary.spend, currency: summary.currency });
+            round.summaries.set(accountId, {
+              billed: summary.charges ?? summary.spend,
+              currency: summary.currency,
+              statementTotal: accountId === event.accountId ? (summary.statement_total ?? null) : null,
+            });
             commit();
           }
         },
         error: () => {
           if (current()) {
-            round.spends.set(accountId, null);
+            round.summaries.set(accountId, null);
             commit();
           }
         },
@@ -247,17 +254,21 @@ export class BillingService {
   }
 
   /**
-   * The statement: Σ period spend of the master and its combined cards, less the payments to any of them. Unresolved
-   * (and failed, see `failureOf`) when any read failed or a combined card's currency differs from the master's.
+   * The statement: the master's bank `statement_total` when present (covering the whole card family), otherwise
+   * −Σ period charges of the master and its combined cards, less the payments to any of them. Unresolved (and
+   * failed, see `failureOf`) when any read failed or a combined card's currency differs from the master's.
    */
   private resolve(event: BillingEvent, round: Pending, cards: number[]): BillState | null {
-    const spends = cards.map(id => round.spends.get(id));
+    const summaries = cards.map(id => round.summaries.get(id));
     const payments = cards.map(id => round.payments.get(id));
-    const master = spends[0];
-    if (!master || payments.some(page => !Array.isArray(page)) || spends.some(spend => !spend || spend.currency !== master.currency)) {
+    const master = summaries[0];
+    if (!master || payments.some(page => !Array.isArray(page)) || summaries.some(summary => !summary || summary.currency !== master.currency)) {
       return null;
     }
-    const total = spends.reduce((sum, spend) => sum + Number(spend!.spend), 0);
+    const signedTotal =
+      master.statementTotal !== null
+        ? -Number(master.statementTotal)
+        : summaries.reduce((sum, summary) => sum + Number(summary!.billed), 0);
     return {
       accountId: event.accountId,
       name: event.name,
@@ -265,7 +276,7 @@ export class BillingService {
       due: event.date,
       payDate: payDateOf(event),
       currency: master.currency,
-      ...billBalance(String(total), payments.flatMap(page => page!)),
+      ...billBalance(String(signedTotal), payments.flatMap(page => page!)),
     };
   }
 }
