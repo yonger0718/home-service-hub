@@ -97,7 +97,7 @@
             <div class="acc-row sub archived-members">
               <span class="name">已封存附卡 {{ node.archivedChildren.length }} 張</span>
               <span class="meta">仍計入主帳戶合計</span>
-              <span class="bal" [class.neg]="node.archivedTotal !== null && node.archivedTotal < 0">{{ node.archivedTotal === null ? '—' : formatMoney(node.archivedTotal, node.totalCurrency) }}</span>
+              <span class="bal">{{ node.archivedTotal === null ? '—' : formatMoney(node.archivedTotal, node.totalCurrency) }}</span>
             </div>
           }
         }

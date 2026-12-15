@@ -680,6 +680,8 @@ describe('AccountingAccountsComponent', () => {
       expect(line.tagName).toBe('DIV');
       expect(line.querySelector('.name')?.textContent?.trim()).toBe('已封存附卡 1 張');
       expect(line.querySelector('.bal')?.textContent?.trim()).toBe('−$1,100');
+      // Already inside the master's total: muted like the rest of the line, not a red balance of its own.
+      expect(line.querySelector('.bal')?.classList.contains('neg')).toBe(false);
       expect(el.querySelectorAll('a.acc-row[href="/accounting/accounts/42"]')).toHaveLength(0);
       const cards = Array.from(el.querySelectorAll<HTMLElement>('.grp:not(.archived-toggle)')).find(g => g.textContent?.includes('信用卡'))!;
       expect(cards.querySelector('b')?.textContent?.trim()).toBe('−$300');
