@@ -6,6 +6,8 @@ from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date as date_type, datetime
 from decimal import Decimal, InvalidOperation
+import math
+import time
 from typing import Iterable
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -108,6 +110,71 @@ def _date_from_index(value: object) -> date_type:
     return date_type.fromisoformat(str(value)[:10])
 
 
+def _now_epoch() -> float:
+    return time.time()
+
+
+def _exchange_timezone(meta: dict[str, object]) -> ZoneInfo | None:
+    raw_tz = meta.get("exchangeTimezoneName")
+    if not isinstance(raw_tz, str) or not raw_tz.strip():
+        return None
+    try:
+        return ZoneInfo(raw_tz.strip())
+    except (ZoneInfoNotFoundError, ValueError, KeyError):
+        return None
+
+
+def _epoch_seconds(raw: object) -> float | None:
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        value = float(raw)
+        return value if math.isfinite(value) else None
+    if hasattr(raw, "timestamp") and callable(raw.timestamp):
+        try:
+            value = float(raw.timestamp())
+            return value if math.isfinite(value) else None
+        except (TypeError, ValueError, OverflowError, OSError):
+            return None
+    return None
+
+
+def _drop_unfinished_session(
+    frame: pd.DataFrame,
+    meta: dict[str, object],
+    now_epoch: float,
+) -> pd.DataFrame:
+    """Drop bar(s) dated on the active regular trading session so intraday prices are not stored as closes."""
+    if frame.empty:
+        return frame
+
+    periods = meta.get("currentTradingPeriod")
+    if not isinstance(periods, dict):
+        return frame
+    regular = periods.get("regular")
+    if not isinstance(regular, dict):
+        return frame
+
+    start = _epoch_seconds(regular.get("start"))
+    end = _epoch_seconds(regular.get("end"))
+    if start is None or end is None or end <= start:
+        return frame
+    if not (start <= now_epoch < end):
+        return frame
+
+    tz = _exchange_timezone(meta)
+    if tz is None:
+        return frame
+
+    try:
+        session_date = datetime.fromtimestamp(start, tz=tz).date()
+    except (TypeError, ValueError, OverflowError, OSError):
+        return frame
+
+    keep_mask = [_date_from_index(idx) != session_date for idx in frame.index]
+    if all(keep_mask):
+        return frame
+    return frame.loc[keep_mask].copy()
+
+
 def _fill_close_from_quote(
     frame: pd.DataFrame,
     meta: dict[str, object],
@@ -122,23 +189,12 @@ def _fill_close_from_quote(
     if frame.empty or "Close" not in frame:
         return frame
 
-    raw_tz = meta.get("exchangeTimezoneName")
-    if not isinstance(raw_tz, str) or not raw_tz.strip():
-        return frame
-    try:
-        tz = ZoneInfo(raw_tz.strip())
-    except (ZoneInfoNotFoundError, ValueError, KeyError):
+    tz = _exchange_timezone(meta)
+    if tz is None:
         return frame
 
-    raw_time = meta.get("regularMarketTime")
-    if isinstance(raw_time, (int, float)) and not isinstance(raw_time, bool):
-        epoch = float(raw_time)
-    elif hasattr(raw_time, "timestamp") and callable(raw_time.timestamp):
-        try:
-            epoch = float(raw_time.timestamp())
-        except (TypeError, ValueError, OverflowError, OSError):
-            return frame
-    else:
+    epoch = _epoch_seconds(meta.get("regularMarketTime"))
+    if epoch is None:
         return frame
 
     try:
@@ -201,6 +257,7 @@ def fetch(items: list[tuple[str, str]]) -> tuple[list[QuoteRow], list[str]]:
                     raise ValueError("missing currency")
                 market_price = _regular_market_price(meta)
                 frame = _frame_for_symbol(history, yf_symbol, len(market_items))
+                frame = _drop_unfinished_session(frame, meta, _now_epoch())
                 frame = _fill_close_from_quote(frame, meta, market_price)
                 row_date_raw, row = _latest_ohlc_row(frame)
                 close = _decimal_required(row.get("Close"), "close")
@@ -338,6 +395,7 @@ def fetch_history(
                 if not isinstance(currency, str) or not currency.strip():
                     raise ValueError("missing currency")
                 frame = _frame_for_symbol(history, yf_symbol, len(market_items))
+                frame = _drop_unfinished_session(frame, meta, _now_epoch())
                 if frame.empty:
                     raise ValueError("missing price history")
                 for row_index, row in frame.iterrows():

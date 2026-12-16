@@ -259,3 +259,79 @@ def test_foreign_holding_without_price_history_returns_none_price_date(db_sessio
         summary = portfolio_service.get_portfolio_summary(db_session)
 
     assert summary.holdings[0].price_date is None
+
+
+def test_tw_holding_carries_quote_price_date(db_session) -> None:
+    db_session.add(
+        models.Transaction(
+            symbol="0050",
+            market="TW",
+            name="0050",
+            type=models.TransactionType.BUY,
+            quantity=Decimal("10"),
+            price=Decimal("100"),
+            fee=Decimal("0"),
+            tax=Decimal("0"),
+            trade_date=datetime(2026, 1, 1),
+        )
+    )
+    db_session.commit()
+    quotes = {
+        "0050": {
+            "symbol": "0050",
+            "name": "0050",
+            "current_price": Decimal("120"),
+            "yesterday_close": Decimal("119"),
+            "date": date(2026, 6, 5),
+        }
+    }
+
+    with patch("app.services.portfolio_service.get_stock_quotes", return_value=quotes):
+        summary = portfolio_service.get_portfolio_summary(db_session)
+
+    assert summary.holdings[0].price_date == date(2026, 6, 5)
+
+
+def test_tw_holding_missing_quote_or_missing_date_has_none_price_date(db_session) -> None:
+    db_session.add_all(
+        [
+            models.Transaction(
+                symbol="0050",
+                market="TW",
+                name="0050",
+                type=models.TransactionType.BUY,
+                quantity=Decimal("10"),
+                price=Decimal("100"),
+                fee=Decimal("0"),
+                tax=Decimal("0"),
+                trade_date=datetime(2026, 1, 1),
+            ),
+            models.Transaction(
+                symbol="00919",
+                market="TW",
+                name="00919",
+                type=models.TransactionType.BUY,
+                quantity=Decimal("10"),
+                price=Decimal("20"),
+                fee=Decimal("0"),
+                tax=Decimal("0"),
+                trade_date=datetime(2026, 1, 1),
+            ),
+        ]
+    )
+    db_session.commit()
+    quotes = {
+        "0050": {
+            "symbol": "0050",
+            "name": "0050",
+            "current_price": Decimal("120"),
+            "yesterday_close": Decimal("119"),
+        }
+    }
+
+    with patch("app.services.portfolio_service.get_stock_quotes", return_value=quotes):
+        summary = portfolio_service.get_portfolio_summary(db_session)
+
+    by_symbol = {h.symbol: h for h in summary.holdings}
+    assert by_symbol["0050"].price_date is None
+    assert by_symbol["00919"].price_date is None

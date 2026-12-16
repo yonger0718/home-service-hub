@@ -535,3 +535,407 @@ def test_regular_market_time_as_aware_datetime_fills_empty_close(monkeypatch) ->
     assert row.high == Decimal("8090.0")
     assert row.low == Decimal("8010.0")
     assert row.volume == 150000
+
+
+def _us_session_period(
+    start_dt: datetime = datetime(2026, 6, 5, 13, 30, tzinfo=timezone.utc),
+    end_dt: datetime = datetime(2026, 6, 5, 20, 0, tzinfo=timezone.utc),
+) -> dict[str, dict[str, int]]:
+    return {
+        "regular": {
+            "start": int(start_dt.timestamp()),
+            "end": int(end_dt.timestamp()),
+        }
+    }
+
+
+def test_open_session_drops_today_bar_and_returns_prior_close(monkeypatch) -> None:
+    history = pd.concat(
+        {
+            "AAPL": _bars_df(
+                [
+                    (date(2026, 6, 4), 185.0, 189.0, 184.0, 188.25, 1000.0),
+                    (date(2026, 6, 5), 189.0, 193.0, 188.5, 192.40, 500.0),
+                ]
+            )
+        },
+        axis=1,
+    )
+    monkeypatch.setattr(yfinance_fetcher.yf, "download", lambda *a, **kw: history)
+    monkeypatch.setattr(yfinance_fetcher.yf, "Ticker", _FakeTicker)
+    monkeypatch.setattr(
+        yfinance_fetcher,
+        "_now_epoch",
+        lambda: datetime(2026, 6, 5, 15, 0, tzinfo=timezone.utc).timestamp(),
+    )
+    _FakeTicker.metadata = {
+        "AAPL": {
+            "currency": "USD",
+            "regularMarketPrice": "192.40",
+            "exchangeTimezoneName": "America/New_York",
+            "currentTradingPeriod": _us_session_period(),
+        }
+    }
+
+    rows, errors = yfinance_fetcher.fetch([("AAPL", "US")])
+
+    assert errors == []
+    assert len(rows) == 1
+    assert rows[0].date == date(2026, 6, 4)
+    assert rows[0].close == Decimal("188.25")
+
+
+def test_after_session_end_keeps_today_bar(monkeypatch) -> None:
+    history = pd.concat(
+        {
+            "AAPL": _bars_df(
+                [
+                    (date(2026, 6, 4), 185.0, 189.0, 184.0, 188.25, 1000.0),
+                    (date(2026, 6, 5), 189.0, 193.0, 188.5, 192.40, 1500.0),
+                ]
+            )
+        },
+        axis=1,
+    )
+    monkeypatch.setattr(yfinance_fetcher.yf, "download", lambda *a, **kw: history)
+    monkeypatch.setattr(yfinance_fetcher.yf, "Ticker", _FakeTicker)
+    monkeypatch.setattr(
+        yfinance_fetcher,
+        "_now_epoch",
+        lambda: datetime(2026, 6, 5, 21, 0, tzinfo=timezone.utc).timestamp(),
+    )
+    _FakeTicker.metadata = {
+        "AAPL": {
+            "currency": "USD",
+            "regularMarketPrice": "192.40",
+            "exchangeTimezoneName": "America/New_York",
+            "currentTradingPeriod": _us_session_period(),
+        }
+    }
+
+    rows, errors = yfinance_fetcher.fetch([("AAPL", "US")])
+
+    assert errors == []
+    assert len(rows) == 1
+    assert rows[0].date == date(2026, 6, 5)
+    assert rows[0].close == Decimal("192.40")
+
+
+def test_next_session_trading_period_keeps_newest_bar(monkeypatch) -> None:
+    history = pd.concat(
+        {
+            "AAPL": _bars_df(
+                [
+                    (date(2026, 6, 4), 185.0, 189.0, 184.0, 188.25, 1000.0),
+                    (date(2026, 6, 5), 189.0, 193.0, 188.5, 192.40, 1500.0),
+                ]
+            )
+        },
+        axis=1,
+    )
+    monkeypatch.setattr(yfinance_fetcher.yf, "download", lambda *a, **kw: history)
+    monkeypatch.setattr(yfinance_fetcher.yf, "Ticker", _FakeTicker)
+    monkeypatch.setattr(
+        yfinance_fetcher,
+        "_now_epoch",
+        lambda: datetime(2026, 6, 5, 21, 0, tzinfo=timezone.utc).timestamp(),
+    )
+    _FakeTicker.metadata = {
+        "AAPL": {
+            "currency": "USD",
+            "regularMarketPrice": "192.40",
+            "exchangeTimezoneName": "America/New_York",
+            "currentTradingPeriod": _us_session_period(
+                start_dt=datetime(2026, 6, 8, 13, 30, tzinfo=timezone.utc),
+                end_dt=datetime(2026, 6, 8, 20, 0, tzinfo=timezone.utc),
+            ),
+        }
+    }
+
+    rows, errors = yfinance_fetcher.fetch([("AAPL", "US")])
+
+    assert errors == []
+    assert len(rows) == 1
+    assert rows[0].date == date(2026, 6, 5)
+    assert rows[0].close == Decimal("192.40")
+
+
+def test_session_open_and_close_boundaries(monkeypatch) -> None:
+    history = pd.concat(
+        {
+            "AAPL": _bars_df(
+                [
+                    (date(2026, 6, 4), 185.0, 189.0, 184.0, 188.25, 1000.0),
+                    (date(2026, 6, 5), 189.0, 193.0, 188.5, 192.40, 1500.0),
+                ]
+            )
+        },
+        axis=1,
+    )
+    start_dt = datetime(2026, 6, 5, 13, 30, tzinfo=timezone.utc)
+    end_dt = datetime(2026, 6, 5, 20, 0, tzinfo=timezone.utc)
+    monkeypatch.setattr(yfinance_fetcher.yf, "download", lambda *a, **kw: history)
+    monkeypatch.setattr(yfinance_fetcher.yf, "Ticker", _FakeTicker)
+    _FakeTicker.metadata = {
+        "AAPL": {
+            "currency": "USD",
+            "regularMarketPrice": "192.40",
+            "exchangeTimezoneName": "America/New_York",
+            "currentTradingPeriod": _us_session_period(start_dt=start_dt, end_dt=end_dt),
+        }
+    }
+
+    monkeypatch.setattr(yfinance_fetcher, "_now_epoch", lambda: start_dt.timestamp())
+    at_start_rows, at_start_errors = yfinance_fetcher.fetch([("AAPL", "US")])
+    assert at_start_errors == []
+    assert at_start_rows[0].date == date(2026, 6, 4)
+
+    monkeypatch.setattr(yfinance_fetcher, "_now_epoch", lambda: end_dt.timestamp())
+    at_end_rows, at_end_errors = yfinance_fetcher.fetch([("AAPL", "US")])
+    assert at_end_errors == []
+    assert at_end_rows[0].date == date(2026, 6, 5)
+
+
+def test_session_date_uses_exchange_timezone(monkeypatch) -> None:
+    history = pd.concat(
+        {
+            "AAPL": _bars_df(
+                [
+                    (date(2026, 6, 4), 185.0, 189.0, 184.0, 188.25, 1000.0),
+                    (date(2026, 6, 5), 189.0, 193.0, 188.5, 192.40, 500.0),
+                ]
+            )
+        },
+        axis=1,
+    )
+    # 2026-06-04 22:00 UTC is 2026-06-05 10:00 in Pacific/Auckland (UTC+12)
+    start_dt = datetime(2026, 6, 4, 22, 0, tzinfo=timezone.utc)
+    end_dt = datetime(2026, 6, 5, 4, 45, tzinfo=timezone.utc)
+    monkeypatch.setattr(yfinance_fetcher.yf, "download", lambda *a, **kw: history)
+    monkeypatch.setattr(yfinance_fetcher.yf, "Ticker", _FakeTicker)
+    monkeypatch.setattr(
+        yfinance_fetcher,
+        "_now_epoch",
+        lambda: datetime(2026, 6, 4, 23, 0, tzinfo=timezone.utc).timestamp(),
+    )
+    _FakeTicker.metadata = {
+        "AAPL": {
+            "currency": "USD",
+            "regularMarketPrice": "192.40",
+            "exchangeTimezoneName": "Pacific/Auckland",
+            "currentTradingPeriod": _us_session_period(start_dt=start_dt, end_dt=end_dt),
+        }
+    }
+
+    rows, errors = yfinance_fetcher.fetch([("AAPL", "US")])
+
+    assert errors == []
+    assert len(rows) == 1
+    assert rows[0].date == date(2026, 6, 4)
+    assert rows[0].close == Decimal("188.25")
+
+
+def test_open_session_empty_close_today_is_dropped_not_filled(monkeypatch) -> None:
+    nan = float("nan")
+    history = pd.concat(
+        {
+            "AAPL": _bars_df(
+                [
+                    (date(2026, 6, 4), 185.0, 189.0, 184.0, 188.25, 1000.0),
+                    (date(2026, 6, 5), 189.0, 193.0, 188.5, nan, 500.0),
+                ]
+            )
+        },
+        axis=1,
+    )
+    now_dt = datetime(2026, 6, 5, 15, 0, tzinfo=timezone.utc)
+    monkeypatch.setattr(yfinance_fetcher.yf, "download", lambda *a, **kw: history)
+    monkeypatch.setattr(yfinance_fetcher.yf, "Ticker", _FakeTicker)
+    monkeypatch.setattr(yfinance_fetcher, "_now_epoch", lambda: now_dt.timestamp())
+    _FakeTicker.metadata = {
+        "AAPL": {
+            "currency": "USD",
+            "regularMarketPrice": "192.40",
+            "regularMarketTime": int(now_dt.timestamp()),
+            "exchangeTimezoneName": "America/New_York",
+            "currentTradingPeriod": _us_session_period(),
+        }
+    }
+
+    rows, errors = yfinance_fetcher.fetch([("AAPL", "US")])
+
+    assert errors == []
+    assert len(rows) == 1
+    assert rows[0].date == date(2026, 6, 4)
+    assert rows[0].close == Decimal("188.25")
+
+
+@pytest.mark.parametrize(
+    "extra_meta",
+    [
+        {"exchangeTimezoneName": "America/New_York"},
+        {"exchangeTimezoneName": "America/New_York", "currentTradingPeriod": "invalid"},
+        {"exchangeTimezoneName": "America/New_York", "currentTradingPeriod": {}},
+        {
+            "exchangeTimezoneName": "America/New_York",
+            "currentTradingPeriod": {
+                "regular": {
+                    "start": "not-an-epoch",
+                    "end": int(datetime(2026, 6, 5, 20, 0, tzinfo=timezone.utc).timestamp()),
+                }
+            },
+        },
+        {
+            "exchangeTimezoneName": "America/New_York",
+            "currentTradingPeriod": _us_session_period(
+                start_dt=datetime(2026, 6, 5, 20, 0, tzinfo=timezone.utc),
+                end_dt=datetime(2026, 6, 5, 13, 30, tzinfo=timezone.utc),
+            ),
+        },
+        {
+            "exchangeTimezoneName": "Nowhere/Nope",
+            "currentTradingPeriod": _us_session_period(),
+        },
+    ],
+)
+def test_unusable_session_metadata_keeps_newest_bar_without_error(
+    monkeypatch, extra_meta
+) -> None:
+    history = pd.concat(
+        {
+            "AAPL": _bars_df(
+                [
+                    (date(2026, 6, 4), 185.0, 189.0, 184.0, 188.25, 1000.0),
+                    (date(2026, 6, 5), 189.0, 193.0, 188.5, 192.40, 1500.0),
+                ]
+            )
+        },
+        axis=1,
+    )
+    monkeypatch.setattr(yfinance_fetcher.yf, "download", lambda *a, **kw: history)
+    monkeypatch.setattr(yfinance_fetcher.yf, "Ticker", _FakeTicker)
+    monkeypatch.setattr(
+        yfinance_fetcher,
+        "_now_epoch",
+        lambda: datetime(2026, 6, 5, 15, 0, tzinfo=timezone.utc).timestamp(),
+    )
+    _FakeTicker.metadata = {
+        "AAPL": {
+            "currency": "USD",
+            "regularMarketPrice": "192.40",
+            **extra_meta,
+        }
+    }
+
+    rows, errors = yfinance_fetcher.fetch([("AAPL", "US")])
+
+    assert errors == []
+    assert len(rows) == 1
+    assert rows[0].date == date(2026, 6, 5)
+    assert rows[0].close == Decimal("192.40")
+
+
+def test_open_session_with_only_today_bar_skips_ticker_without_affecting_sibling(
+    monkeypatch,
+) -> None:
+    history = pd.concat(
+        {
+            "AAPL": _bars_df(
+                [
+                    (date(2026, 6, 5), 189.0, 193.0, 188.5, 192.40, 500.0),
+                ]
+            ),
+            "MSFT": _bars_df(
+                [
+                    (date(2026, 6, 4), 415.0, 422.0, 414.0, 420.50, 1000.0),
+                    (date(2026, 6, 5), 421.0, 426.0, 420.0, 425.00, 600.0),
+                ]
+            ),
+        },
+        axis=1,
+        sort=True,
+    )
+    monkeypatch.setattr(yfinance_fetcher.yf, "download", lambda *a, **kw: history)
+    monkeypatch.setattr(yfinance_fetcher.yf, "Ticker", _FakeTicker)
+    monkeypatch.setattr(
+        yfinance_fetcher,
+        "_now_epoch",
+        lambda: datetime(2026, 6, 5, 15, 0, tzinfo=timezone.utc).timestamp(),
+    )
+    period = _us_session_period()
+    _FakeTicker.metadata = {
+        "AAPL": {
+            "currency": "USD",
+            "regularMarketPrice": "192.40",
+            "exchangeTimezoneName": "America/New_York",
+            "currentTradingPeriod": period,
+        },
+        "MSFT": {
+            "currency": "USD",
+            "regularMarketPrice": "425.00",
+            "exchangeTimezoneName": "America/New_York",
+            "currentTradingPeriod": period,
+        },
+    }
+
+    rows, errors = yfinance_fetcher.fetch([("AAPL", "US"), ("MSFT", "US")])
+
+    assert [row.symbol for row in rows] == ["MSFT"]
+    assert rows[0].date == date(2026, 6, 4)
+    assert rows[0].close == Decimal("420.50")
+    assert len(errors) == 1
+    assert "AAPL" in errors[0]
+
+
+def test_fetch_history_with_open_session_excludes_today(monkeypatch) -> None:
+    history = pd.concat(
+        {
+            "AAPL": _bars_df(
+                [
+                    (date(2026, 6, 3), 182.0, 186.0, 181.0, 185.00, 900.0),
+                    (date(2026, 6, 4), 185.0, 189.0, 184.0, 188.25, 1000.0),
+                    (date(2026, 6, 5), 189.0, 193.0, 188.5, 192.40, 500.0),
+                ]
+            )
+        },
+        axis=1,
+    )
+    monkeypatch.setattr(yfinance_fetcher.yf, "download", lambda *a, **kw: history)
+    monkeypatch.setattr(yfinance_fetcher.yf, "Ticker", _FakeTicker)
+    monkeypatch.setattr(
+        yfinance_fetcher,
+        "_now_epoch",
+        lambda: datetime(2026, 6, 5, 15, 0, tzinfo=timezone.utc).timestamp(),
+    )
+    _FakeTicker.metadata = {
+        "AAPL": {
+            "currency": "USD",
+            "exchangeTimezoneName": "America/New_York",
+            "currentTradingPeriod": _us_session_period(),
+        }
+    }
+
+    rows, errors = yfinance_fetcher.fetch_history([("AAPL", "US")], period="5d")
+
+    assert errors == []
+    assert [row.date for row in rows] == [date(2026, 6, 3), date(2026, 6, 4)]
+    assert [row.close for row in rows] == [Decimal("185.00"), Decimal("188.25")]
+
+
+def test_drop_unfinished_session_does_not_mutate_input_frame() -> None:
+    frame = _bars_df(
+        [
+            (date(2026, 6, 4), 185.0, 189.0, 184.0, 188.25, 1000.0),
+            (date(2026, 6, 5), 189.0, 193.0, 188.5, 192.40, 500.0),
+        ]
+    )
+    meta = {
+        "exchangeTimezoneName": "America/New_York",
+        "currentTradingPeriod": _us_session_period(),
+    }
+    now_epoch = datetime(2026, 6, 5, 15, 0, tzinfo=timezone.utc).timestamp()
+
+    filtered = yfinance_fetcher._drop_unfinished_session(frame, meta, now_epoch)
+
+    assert [d.date() for d in filtered.index] == [date(2026, 6, 4)]
+    assert [d.date() for d in frame.index] == [date(2026, 6, 4), date(2026, 6, 5)]
