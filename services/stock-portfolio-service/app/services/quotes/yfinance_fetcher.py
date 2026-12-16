@@ -4,9 +4,10 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass
-from datetime import date as date_type
+from datetime import date as date_type, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Iterable
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import pandas as pd
 import structlog
@@ -107,6 +108,57 @@ def _date_from_index(value: object) -> date_type:
     return date_type.fromisoformat(str(value)[:10])
 
 
+def _fill_close_from_quote(
+    frame: pd.DataFrame,
+    meta: dict[str, object],
+    price: Decimal,
+) -> pd.DataFrame:
+    """Fill an empty Close on the quote-date bar from regularMarketPrice.
+
+    For hours after a session ends, yfinance may return the session's daily bar
+    with OHLCV populated except an empty Close while ticker metadata already
+    carries regularMarketPrice for that session.
+    """
+    if frame.empty or "Close" not in frame:
+        return frame
+
+    raw_tz = meta.get("exchangeTimezoneName")
+    if not isinstance(raw_tz, str) or not raw_tz.strip():
+        return frame
+    try:
+        tz = ZoneInfo(raw_tz.strip())
+    except (ZoneInfoNotFoundError, ValueError, KeyError):
+        return frame
+
+    raw_time = meta.get("regularMarketTime")
+    if isinstance(raw_time, (int, float)) and not isinstance(raw_time, bool):
+        epoch = float(raw_time)
+    elif hasattr(raw_time, "timestamp") and callable(raw_time.timestamp):
+        try:
+            epoch = float(raw_time.timestamp())
+        except (TypeError, ValueError, OverflowError, OSError):
+            return frame
+    else:
+        return frame
+
+    try:
+        quote_date = datetime.fromtimestamp(epoch, tz=tz).date()
+    except (TypeError, ValueError, OverflowError, OSError):
+        return frame
+
+    mask = [
+        _date_from_index(idx) == quote_date and pd.isna(close_val)
+        for idx, close_val in zip(frame.index, frame["Close"])
+    ]
+    if not any(mask):
+        return frame
+
+    filled = frame.copy()
+    filled["Close"] = filled["Close"].astype(object)
+    filled.loc[mask, "Close"] = price
+    return filled
+
+
 def _skip(symbol: str, reason: str, errors: list[str]) -> None:
     error = f"{symbol}: {reason}"
     errors.append(error)
@@ -147,8 +199,9 @@ def fetch(items: list[tuple[str, str]]) -> tuple[list[QuoteRow], list[str]]:
                 currency = meta.get("currency")
                 if not isinstance(currency, str) or not currency.strip():
                     raise ValueError("missing currency")
-                _regular_market_price(meta)
+                market_price = _regular_market_price(meta)
                 frame = _frame_for_symbol(history, yf_symbol, len(market_items))
+                frame = _fill_close_from_quote(frame, meta, market_price)
                 row_date_raw, row = _latest_ohlc_row(frame)
                 close = _decimal_required(row.get("Close"), "close")
                 rows.append(

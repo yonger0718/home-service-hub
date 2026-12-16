@@ -1,9 +1,10 @@
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime, timezone
 from decimal import Decimal
 
 import pandas as pd
+import pytest
 
 from app.models.price_history import PriceHistory
 from app.services.quotes import yfinance_fetcher
@@ -265,3 +266,272 @@ def test_one_bad_ticker_does_not_abort_siblings(monkeypatch) -> None:
     assert [row.symbol for row in rows] == ["AAPL"]
     assert len(errors) == 1
     assert "ZZZZ" in errors[0]
+
+
+def _bars_df(
+    bars: list[tuple[date, float, float, float, float, float]],
+) -> pd.DataFrame:
+    return pd.DataFrame(
+        {
+            "Open": [o for _d, o, _h, _l, _c, _v in bars],
+            "High": [h for _d, _o, h, _l, _c, _v in bars],
+            "Low": [low for _d, _o, _h, low, _c, _v in bars],
+            "Close": [c for _d, _o, _h, _l, c, _v in bars],
+            "Volume": [v for _d, _o, _h, _l, _c, v in bars],
+        },
+        index=pd.to_datetime([d for d, _o, _h, _l, _c, _v in bars]),
+    )
+
+
+def test_empty_close_on_quote_date_filled_from_regular_market_price(monkeypatch) -> None:
+    nan = float("nan")
+    history = pd.concat(
+        {
+            "VOD.L": _bars_df(
+                [
+                    (date(2026, 6, 4), 8000.0, 8040.0, 7990.0, 8020.0, 120000.0),
+                    (date(2026, 6, 5), 8030.0, 8090.0, 8010.0, nan, 150000.0),
+                ]
+            )
+        },
+        axis=1,
+    )
+    monkeypatch.setattr(yfinance_fetcher.yf, "download", lambda *a, **kw: history)
+    monkeypatch.setattr(yfinance_fetcher.yf, "Ticker", _FakeTicker)
+    quote_ts = int(datetime(2026, 6, 5, 15, 35, tzinfo=timezone.utc).timestamp())
+    _FakeTicker.metadata = {
+        "VOD.L": {
+            "currency": "GBp",
+            "regularMarketPrice": "8075.5",
+            "regularMarketTime": quote_ts,
+            "exchangeTimezoneName": "Europe/London",
+        }
+    }
+
+    rows, errors = yfinance_fetcher.fetch([("VOD", "LSE")])
+
+    assert errors == []
+    assert len(rows) == 1
+    row = rows[0]
+    assert row.date == date(2026, 6, 5)
+    assert row.close == Decimal("8075.5")
+    assert row.open == Decimal("8030.0")
+    assert row.high == Decimal("8090.0")
+    assert row.low == Decimal("8010.0")
+    assert row.volume == 150000
+
+
+def test_quote_date_uses_exchange_timezone(monkeypatch) -> None:
+    nan = float("nan")
+    history = pd.concat(
+        {
+            "AAPL": _bars_df(
+                [
+                    (date(2026, 6, 3), 185.0, 188.0, 184.0, 187.0, 1000.0),
+                    (date(2026, 6, 4), 188.0, 192.0, 187.5, nan, 1500.0),
+                ]
+            )
+        },
+        axis=1,
+    )
+    monkeypatch.setattr(yfinance_fetcher.yf, "download", lambda *a, **kw: history)
+    monkeypatch.setattr(yfinance_fetcher.yf, "Ticker", _FakeTicker)
+    # 2026-06-05 01:00 UTC is 2026-06-04 21:00 in America/New_York
+    quote_ts = int(datetime(2026, 6, 5, 1, 0, tzinfo=timezone.utc).timestamp())
+    _FakeTicker.metadata = {
+        "AAPL": {
+            "currency": "USD",
+            "regularMarketPrice": "191.25",
+            "regularMarketTime": quote_ts,
+            "exchangeTimezoneName": "America/New_York",
+        }
+    }
+
+    rows, errors = yfinance_fetcher.fetch([("AAPL", "US")])
+
+    assert errors == []
+    assert len(rows) == 1
+    assert rows[0].date == date(2026, 6, 4)
+    assert rows[0].close == Decimal("191.25")
+    assert rows[0].open == Decimal("188.0")
+
+
+def test_stale_quote_time_does_not_fill_newer_empty_bar(monkeypatch) -> None:
+    nan = float("nan")
+    history = pd.concat(
+        {
+            "AAPL": _bars_df(
+                [
+                    (date(2026, 6, 3), 185.0, 188.0, 184.0, 187.0, 1000.0),
+                    (date(2026, 6, 4), 188.0, 192.0, 187.5, nan, 1500.0),
+                ]
+            )
+        },
+        axis=1,
+    )
+    monkeypatch.setattr(yfinance_fetcher.yf, "download", lambda *a, **kw: history)
+    monkeypatch.setattr(yfinance_fetcher.yf, "Ticker", _FakeTicker)
+    quote_ts = int(datetime(2026, 6, 3, 20, 0, tzinfo=timezone.utc).timestamp())
+    _FakeTicker.metadata = {
+        "AAPL": {
+            "currency": "USD",
+            "regularMarketPrice": "191.25",
+            "regularMarketTime": quote_ts,
+            "exchangeTimezoneName": "America/New_York",
+        }
+    }
+
+    rows, errors = yfinance_fetcher.fetch([("AAPL", "US")])
+
+    assert errors == []
+    assert len(rows) == 1
+    assert rows[0].date == date(2026, 6, 3)
+    assert rows[0].close == Decimal("187.0")
+
+
+@pytest.mark.parametrize(
+    "extra_meta",
+    [
+        {"exchangeTimezoneName": "America/New_York"},
+        {"regularMarketTime": int(datetime(2026, 6, 4, 20, 0, tzinfo=timezone.utc).timestamp())},
+        {
+            "regularMarketTime": int(datetime(2026, 6, 4, 20, 0, tzinfo=timezone.utc).timestamp()),
+            "exchangeTimezoneName": "Nowhere/Nope",
+        },
+    ],
+)
+def test_missing_or_invalid_time_or_timezone_skips_fill_without_error(
+    monkeypatch, extra_meta
+) -> None:
+    nan = float("nan")
+    history = pd.concat(
+        {
+            "AAPL": _bars_df(
+                [
+                    (date(2026, 6, 3), 185.0, 188.0, 184.0, 187.0, 1000.0),
+                    (date(2026, 6, 4), 188.0, 192.0, 187.5, nan, 1500.0),
+                ]
+            )
+        },
+        axis=1,
+    )
+    monkeypatch.setattr(yfinance_fetcher.yf, "download", lambda *a, **kw: history)
+    monkeypatch.setattr(yfinance_fetcher.yf, "Ticker", _FakeTicker)
+    _FakeTicker.metadata = {
+        "AAPL": {
+            "currency": "USD",
+            "regularMarketPrice": "191.25",
+            **extra_meta,
+        }
+    }
+
+    rows, errors = yfinance_fetcher.fetch([("AAPL", "US")])
+
+    assert errors == []
+    assert len(rows) == 1
+    assert rows[0].date == date(2026, 6, 3)
+    assert rows[0].close == Decimal("187.0")
+
+
+def test_existing_close_on_quote_date_is_not_overwritten(monkeypatch) -> None:
+    history = pd.concat(
+        {
+            "AAPL": _bars_df(
+                [
+                    (date(2026, 6, 4), 188.0, 192.0, 187.5, 190.0, 1500.0),
+                ]
+            )
+        },
+        axis=1,
+    )
+    monkeypatch.setattr(yfinance_fetcher.yf, "download", lambda *a, **kw: history)
+    monkeypatch.setattr(yfinance_fetcher.yf, "Ticker", _FakeTicker)
+    quote_ts = int(datetime(2026, 6, 4, 20, 0, tzinfo=timezone.utc).timestamp())
+    _FakeTicker.metadata = {
+        "AAPL": {
+            "currency": "USD",
+            "regularMarketPrice": "195.50",
+            "regularMarketTime": quote_ts,
+            "exchangeTimezoneName": "America/New_York",
+        }
+    }
+
+    rows, errors = yfinance_fetcher.fetch([("AAPL", "US")])
+
+    assert errors == []
+    assert len(rows) == 1
+    assert rows[0].date == date(2026, 6, 4)
+    assert rows[0].close == Decimal("190.0")
+
+
+def test_trailing_all_empty_bar_after_quote_date_is_skipped(monkeypatch) -> None:
+    nan = float("nan")
+    history = pd.concat(
+        {
+            "AAPL": _bars_df(
+                [
+                    (date(2026, 6, 3), 185.0, 188.0, 184.0, 187.0, 1000.0),
+                    (date(2026, 6, 4), 188.0, 192.0, 187.5, nan, 1500.0),
+                    (date(2026, 6, 5), nan, nan, nan, nan, nan),
+                ]
+            )
+        },
+        axis=1,
+    )
+    monkeypatch.setattr(yfinance_fetcher.yf, "download", lambda *a, **kw: history)
+    monkeypatch.setattr(yfinance_fetcher.yf, "Ticker", _FakeTicker)
+    quote_ts = int(datetime(2026, 6, 4, 20, 0, tzinfo=timezone.utc).timestamp())
+    _FakeTicker.metadata = {
+        "AAPL": {
+            "currency": "USD",
+            "regularMarketPrice": "191.25",
+            "regularMarketTime": quote_ts,
+            "exchangeTimezoneName": "America/New_York",
+        }
+    }
+
+    rows, errors = yfinance_fetcher.fetch([("AAPL", "US")])
+
+    assert errors == []
+    assert len(rows) == 1
+    assert rows[0].date == date(2026, 6, 4)
+    assert rows[0].close == Decimal("191.25")
+    assert rows[0].open == Decimal("188.0")
+    assert rows[0].volume == 1500
+
+
+def test_regular_market_time_as_aware_datetime_fills_empty_close(monkeypatch) -> None:
+    nan = float("nan")
+    history = pd.concat(
+        {
+            "VOD.L": _bars_df(
+                [
+                    (date(2026, 6, 4), 8000.0, 8040.0, 7990.0, 8020.0, 120000.0),
+                    (date(2026, 6, 5), 8030.0, 8090.0, 8010.0, nan, 150000.0),
+                ]
+            )
+        },
+        axis=1,
+    )
+    monkeypatch.setattr(yfinance_fetcher.yf, "download", lambda *a, **kw: history)
+    monkeypatch.setattr(yfinance_fetcher.yf, "Ticker", _FakeTicker)
+    _FakeTicker.metadata = {
+        "VOD.L": {
+            "currency": "GBp",
+            "regularMarketPrice": "8075.5",
+            "regularMarketTime": datetime(2026, 6, 5, 15, 35, tzinfo=timezone.utc),
+            "exchangeTimezoneName": "Europe/London",
+        }
+    }
+
+    rows, errors = yfinance_fetcher.fetch([("VOD", "LSE")])
+
+    assert errors == []
+    assert len(rows) == 1
+    row = rows[0]
+    assert row.date == date(2026, 6, 5)
+    assert row.close == Decimal("8075.5")
+    assert row.open == Decimal("8030.0")
+    assert row.high == Decimal("8090.0")
+    assert row.low == Decimal("8010.0")
+    assert row.volume == 150000
