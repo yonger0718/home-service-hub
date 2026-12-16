@@ -708,6 +708,7 @@ class _ForeignRevalue:
     live_fx_rate_to_twd: Optional[Decimal]
     prev_close_twd: Optional[Decimal] = None
     prev_native_close: Optional[Decimal] = None
+    price_date: Optional[date_type] = None
 
     @property
     def available(self) -> bool:
@@ -736,6 +737,7 @@ def _revalue_foreign_holding(db: Session, holding: Dict[str, object]) -> _Foreig
 
     row = rows[0]
     native_close = Decimal(row.close)
+    price_date = row.date
     native_currency = str(getattr(row, "currency", "TWD") or "TWD").strip()
     if native_currency == "GBp":
         native_close_in_base = native_close / Decimal("100")
@@ -752,6 +754,7 @@ def _revalue_foreign_holding(db: Session, holding: Dict[str, object]) -> _Foreig
             native_close=native_close,
             native_currency=native_currency,
             live_fx_rate_to_twd=None,
+            price_date=price_date,
         )
 
     current_price_twd = (native_close_in_base * live_fx).quantize(
@@ -778,6 +781,7 @@ def _revalue_foreign_holding(db: Session, holding: Dict[str, object]) -> _Foreig
         live_fx_rate_to_twd=live_fx,
         prev_close_twd=prev_close_twd,
         prev_native_close=prev_native_close,
+        price_date=price_date,
     )
 
 
@@ -1301,6 +1305,7 @@ def get_portfolio_summary(db: Session) -> schemas.PortfolioSummary:
                 native_close=revalue.native_close,
                 native_currency=revalue.native_currency,
                 live_fx_rate_to_twd=revalue.live_fx_rate_to_twd,
+                price_date=revalue.price_date,
             ))
 
             if market_value is not None:
