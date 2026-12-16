@@ -17,13 +17,42 @@ def _job_ids(monkeypatch, enabled: str) -> set[str]:
 
 
 def test_foreign_jobs_registered_when_scheduler_enabled(monkeypatch) -> None:
-    assert {"fx_rate_refresh", "foreign_price_refresh", "foreign_dividend_refresh"} <= _job_ids(monkeypatch, "true")
+    assert {
+        "fx_rate_refresh",
+        "foreign_price_refresh",
+        "foreign_price_refresh_morning",
+        "foreign_dividend_refresh",
+    } <= _job_ids(monkeypatch, "true")
 
 
 def test_foreign_jobs_absent_when_scheduler_disabled(monkeypatch) -> None:
     assert "fx_rate_refresh" not in _job_ids(monkeypatch, "false")
     assert "foreign_price_refresh" not in _job_ids(monkeypatch, "false")
+    assert "foreign_price_refresh_morning" not in _job_ids(monkeypatch, "false")
     assert "foreign_dividend_refresh" not in _job_ids(monkeypatch, "false")
+
+
+def test_foreign_price_refresh_schedules_afternoon_and_morning_jobs(monkeypatch) -> None:
+    monkeypatch.setenv("SCHEDULER_ENABLED", "true")
+    scheduler = sched.build_scheduler(MagicMock())
+
+    afternoon = scheduler.get_job("foreign_price_refresh")
+    assert afternoon is not None
+    assert afternoon.func is sched.run_foreign_price_refresh
+    afternoon_fields = {f.name: str(f) for f in afternoon.trigger.fields}
+    assert afternoon_fields["hour"] == "17"
+    assert afternoon_fields["minute"] == "30"
+    assert afternoon_fields["day_of_week"] == "*"
+    assert str(afternoon.trigger.timezone) == "Asia/Taipei"
+
+    morning = scheduler.get_job("foreign_price_refresh_morning")
+    assert morning is not None
+    assert morning.func is sched.run_foreign_price_refresh
+    morning_fields = {f.name: str(f) for f in morning.trigger.fields}
+    assert morning_fields["hour"] == "6"
+    assert morning_fields["minute"] == "30"
+    assert morning_fields["day_of_week"] == "tue-sat"
+    assert str(morning.trigger.timezone) == "Asia/Taipei"
 
 
 def test_foreign_dividend_refresh_uses_17_45_taipei(monkeypatch) -> None:

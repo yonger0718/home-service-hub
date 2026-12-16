@@ -246,6 +246,7 @@ class StockHolding(BaseModel):
     native_close: Optional[Decimal] = None
     native_currency: Optional[str] = None
     live_fx_rate_to_twd: Optional[Decimal] = None
+    price_date: date | None = None
     # Native KPIs (foreign rows only). avg_cost_native: cost basis in native currency.
     avg_cost_native: Optional[Decimal] = None
     market_value_native: Optional[Decimal] = None

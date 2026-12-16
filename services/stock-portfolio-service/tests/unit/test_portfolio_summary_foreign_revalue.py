@@ -214,3 +214,48 @@ def test_tw_only_portfolio_summary_is_byte_equal(db_session) -> None:
         after = portfolio_service.get_portfolio_summary(db_session).model_dump_json()
 
     assert after == before
+
+
+def test_foreign_holding_returns_newest_stored_price_date(db_session, monkeypatch) -> None:
+    monkeypatch.setattr(portfolio_service, "date_type", FrozenDate)
+    db_session.add_all(
+        [
+            _buy("DEMO", "US", "100", "30"),
+            PriceHistory(
+                symbol="DEMO",
+                market="US",
+                date=date(2026, 6, 3),
+                close=Decimal("105"),
+                currency="USD",
+                source="yfinance",
+            ),
+            PriceHistory(
+                symbol="DEMO",
+                market="US",
+                date=date(2026, 6, 4),
+                close=Decimal("112"),
+                currency="USD",
+                source="yfinance",
+            ),
+            _fx("USD", "32"),
+        ]
+    )
+    db_session.commit()
+
+    with patch("app.services.portfolio_service.get_stock_quotes", return_value={}):
+        summary = portfolio_service.get_portfolio_summary(db_session)
+
+    holding = summary.holdings[0]
+    assert holding.native_close == Decimal("112.0000")
+    assert holding.price_date == date(2026, 6, 4)
+
+
+def test_foreign_holding_without_price_history_returns_none_price_date(db_session, monkeypatch) -> None:
+    monkeypatch.setattr(portfolio_service, "date_type", FrozenDate)
+    db_session.add_all([_buy("DEMO", "US", "100", "30"), _fx("USD", "32")])
+    db_session.commit()
+
+    with patch("app.services.portfolio_service.get_stock_quotes", return_value={}):
+        summary = portfolio_service.get_portfolio_summary(db_session)
+
+    assert summary.holdings[0].price_date is None

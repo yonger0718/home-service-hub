@@ -11,6 +11,10 @@ to ``Asia/Taipei``:
   the session.
 - ``portfolio_snapshot`` — 15:30 daily — stub placeholder until the next
   change wires the snapshot table.
+- ``foreign_price_refresh`` — 17:30 daily — refreshes foreign OHLC rows
+  into ``price_history``.
+- ``foreign_price_refresh_morning`` — 06:30 Tue-Sat — refreshes foreign
+  OHLC rows after the US market close.
 
 The scheduler is started from the FastAPI ``startup`` event when
 ``SCHEDULER_ENABLED`` is truthy (default ``true``) and stopped on
@@ -372,6 +376,13 @@ def build_scheduler(session_factory: Callable[[], ContextManager]) -> Background
             run_foreign_price_refresh,
             CronTrigger(hour=17, minute=30, timezone=TW_TIMEZONE),
             id="foreign_price_refresh",
+            kwargs={"session_factory": session_factory},
+            replace_existing=True,
+        )
+        scheduler.add_job(
+            run_foreign_price_refresh,
+            CronTrigger(hour=6, minute=30, day_of_week="tue-sat", timezone=TW_TIMEZONE),
+            id="foreign_price_refresh_morning",
             kwargs={"session_factory": session_factory},
             replace_existing=True,
         )
