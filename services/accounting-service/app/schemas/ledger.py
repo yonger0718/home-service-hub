@@ -130,6 +130,10 @@ class AccountOut(BaseModel):
     # same members itself (the listed ones and, for a listed master, its archived cards), so the two agree wherever
     # this is not null; where it is null the SPA prints its own sum in the main currency, or none.
     family_balance: Decimal | None
+    # The accounts combined into this one (the same family: one level, archived cards included), ascending; empty
+    # outside a family and on a combined card itself. The default list hides archived accounts, so this is how the SPA
+    # learns of an archived card whose purchases are still billed on this account's statement.
+    combined_child_ids: list[int]
     balance_kind: Literal["ledger", "valuation"] = "ledger"
     stale: bool = False
     valuation: ValuationOut | None = None

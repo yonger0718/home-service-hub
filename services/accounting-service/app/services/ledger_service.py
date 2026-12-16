@@ -244,6 +244,7 @@ def _account_rows(
                     balance if account.currency == main else _convert(balance, rates.get(account.currency))
                 ),
                 "family_balance": family_balances.get(account.id),
+                "combined_child_ids": sorted(child.id for child in family_children.get(account.id, ())),
                 "balance_kind": balance_kind,
                 "stale": stale,
                 "valuation": valuation,

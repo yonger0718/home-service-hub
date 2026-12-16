@@ -286,6 +286,14 @@ describe('AccountingAccountsComponent', () => {
       http.expectNone(r => /\/accounts\/1[123]\/entries$/.test(r.url));
     });
 
+    it("adds the purchases of an archived combined card the master names to its 待繳帳款 (#484)", () => {
+      // Card 19 was archived during the cycle: the account list leaves it out, yet the master still names it.
+      const named = ACCOUNTS.map(a => (a.id === 10 ? { ...a, combined_child_ids: [11, 12, 13, 19] } : a));
+      const el = render(named, LATEST, { 10: { spend: '-12345.0000', payments: ['5000.0000'] }, 19: { spend: '-900.0000' } })
+        .nativeElement as HTMLElement;
+      expect(master(el).querySelector('.owed')?.textContent?.trim()).toBe('待繳帳款 $8,245（估算）');
+    });
+
     describe('自動扣繳 (E3b)', () => {
       const linked = () => ACCOUNTS.map(a => (a.id === 10 ? { ...a, auto_pay_account_id: 1 } : a));
       function answerAutoPay(enabled_from: string | null, rows: unknown[] = [], enabled = true, max_amount = '200000'): void {

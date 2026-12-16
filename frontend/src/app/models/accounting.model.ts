@@ -223,6 +223,12 @@ export interface LedgerAccount {
   balance_main: string | null;
   /** Combined-card family ledger sum as of `as_of`; null when standalone, mixed-currency, or valuation-backed. */
   family_balance: string | null;
+  /**
+   * Ids of the accounts combined into this one (one level, archived cards included), ascending; empty outside a
+   * family. The account list leaves archived accounts out, so this is where an archived card still billed on this
+   * account's statement shows. Absent from an API older than the field.
+   */
+  combined_child_ids?: number[];
   /** "valuation" when `valuation_source` is set on the account: `balance` is a market value, labelled 市值. */
   balance_kind: 'ledger' | 'valuation';
   /** True when the valuation shown is older than today's (or missing). */
