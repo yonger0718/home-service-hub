@@ -113,12 +113,6 @@ class ParsedRow:
     # differ from the owning statement). Rows that
     # fail to parse never become a ParsedRow — they live in ``errors``.
     status: RowStatus | None = None
-    # Why, when the status alone does not say: ``reshaped_fill`` on a ``duplicate`` that matches stored fills only
-    # as a group (see ``_reshaped_fills``). None otherwise.
-    status_reason: str | None = None
-    # True when the payload's quantity lost digits to the 4-decimal rounding of the column (a 5-decimal fractional
-    # fill). Set by parsers that round at parse time; such a quantity is not the fill's exact size.
-    quantity_rounded: bool = False
 
 
 @dataclass
@@ -759,7 +753,6 @@ def _claim_fingerprint_matches(
     return owned
 
 
-REASON_RESHAPED_FILL = "reshaped_fill"
 # A quantity is stored rounded half up to 4 decimals, so each row is within this much of the fill it records.
 _ROUNDING_STEP = _AMOUNT_QUANT / 2
 
@@ -774,17 +767,13 @@ def _plain(value: Decimal) -> str:
     return format(value.normalize(), "f")
 
 
-def _whole(quantity: Decimal) -> bool:
-    return quantity == quantity.to_integral_value()
-
-
 def _reshaped_fills(
     parsed: ParseResult,
     fingerprint_owned: set[int],
     existing_transactions: set[str],
     stored_trades: Counter,
-) -> tuple[set[int], dict[int, str]]:
-    """Rows (by ``id``) that are stored already in another shape, and rows that might be (with the message to report).
+) -> dict[int, str]:
+    """Rows (by ``id``) that may be stored already in another shape, with the message to report for each.
 
     A broker export lists an order's partial fills as separate rows until the order settles, then as one row with
     the summed quantity. Row by row the two shapes never match (the quantity is part of the fingerprint and of the
@@ -792,21 +781,18 @@ def _reshaped_fills(
 
     The comparison is made per symbol, side, price and day, over what row-by-row matching leaves: the incoming rows
     no stored row answers, and the stored rows no incoming row answers. An export covers whole days, so a stored
-    fill the file does not list as it is must be in the file in another shape. What the totals can prove depends
-    on whether the quantities are exact:
+    fill the file does not list as it is must be in the file in another shape. When a group has both, its incoming
+    rows are not written and are reported as errors. Writing them would count the stored fills twice.
 
-    - Exact quantities on both sides and equal totals: the incoming rows are those stored fills. Duplicates.
-      Stored side: every quantity is a whole number of shares. This rests on one assumption: a stored whole number
-      is the fill's exact size, not a fractional fill within 0.00005 of it that the column rounded. Incoming side:
-      no quantity lost digits to the column's rounding (it may be a fraction: 0.5 + 0.5 against a stored 1).
-    - A stored fraction or a rounded incoming quantity, totals within rounding of each other: undecidable. The
-      column keeps 4 decimals and the export has 5, so stored 0.1112 + 0.2223 may be 0.11115 + 0.22225, and a merged
-      0.33360 may be those two fills alone or those plus a new 0.00020 inside the same row. No rule on the totals
-      separates the two, so the rows are reported as errors and not written.
-    - Totals that differ (by more than rounding, when the quantities are not exact): some of the incoming quantity is
-      stored and some may not be (an export taken between two partial fills), and nothing says which. Reported as
-      errors and not written; inserting them would count the stored part twice, dropping them would lose the rest.
-    - Nothing stored is left over: the rows are new, as before.
+    They are never called duplicates either, whatever the totals say. The column keeps 4 decimals and the export
+    has 5, and a stored row does not record whether it was rounded: 1.0000 may be a fill of 0.99996. So equal
+    totals do not prove equal fills: stored 0.1112 + 0.2223 against a merged 0.33360 may be the same two fills, or
+    those two and a new 0.00020 inside the merged row, and stored 1 + 2 against 3.00000 may hide a new 0.00008.
+    Dropping the rows in silence could lose such a fill; an error leaves it to the user. The message says whether
+    the totals agree to the stored precision (most likely the same fills) or differ (an export taken between two
+    partial fills, or something else).
+
+    A group with nothing stored left over is not in the result: its rows are new, as before.
     """
     remaining = Counter(stored_trades)
     seen: set[str] = set()
@@ -831,35 +817,28 @@ def _reshaped_fills(
         if count > 0:
             stored_quantities[_fill_group_key(key)] += [key[3]] * count
 
-    duplicates: set[int] = set()
     conflicts: dict[int, str] = {}
     for group, rows in unmatched.items():
         stored = stored_quantities.get(group)
         if not stored:
             continue
-        quantities = [_as_stored(row.payload["quantity"]) for row in rows]
-        stored_total, file_total = sum(stored, Decimal("0")), sum(quantities, Decimal("0"))
-        rounded = any(row.quantity_rounded or Decimal(row.payload["quantity"]) != quantity for row, quantity in zip(rows, quantities))
-        exact = all(map(_whole, stored)) and not rounded
-        tolerance = Decimal("0") if exact else _ROUNDING_STEP * (len(stored) + len(rows))
+        stored_total = sum(stored, Decimal("0"))
+        file_total = sum((_as_stored(row.payload["quantity"]) for row in rows), Decimal("0"))
         _broker, symbol, type_, price, day = group
         where = f"{symbol} {type_} {price} on {day.isoformat()}"
-        if abs(file_total - stored_total) > tolerance:
+        if abs(file_total - stored_total) > _ROUNDING_STEP * (len(stored) + len(rows)):
             message = (
                 f"{where}: stored quantity {_plain(stored_total)}, this file {_plain(file_total)} in rows that match "
                 "no stored row. The same fill may be split differently in the two; not imported, compare by hand."
             )
-        elif not exact:
-            message = (
-                f"{where}: stored quantity {_plain(stored_total)} and this file's {_plain(file_total)} agree within "
-                "rounding, but fractional quantities are stored to 4 decimals, so the same fill split differently "
-                "cannot be told from one with a small new fill in it; not imported, compare by hand."
-            )
         else:
-            duplicates.update(id(row) for row in rows)
-            continue
+            message = (
+                f"{where}: stored quantity {_plain(stored_total)} and this file's {_plain(file_total)} agree to the "
+                "4 decimals stored, in rows that do not match one to one. Probably the same fills listed in another "
+                "shape, which rounded quantities cannot prove; not imported, compare by hand."
+            )
         conflicts.update((id(row), message) for row in rows)
-    return duplicates, conflicts
+    return conflicts
 
 
 def apply_stored_names(db: Session, parsed: ParseResult) -> None:
@@ -966,7 +945,7 @@ def _commit_broker_rows(
     fingerprint_owned = _claim_fingerprint_matches(
         db, parsed, existing_transactions, stored_trades, stored_flows
     )
-    reshaped, reshape_conflicts = _reshaped_fills(parsed, fingerprint_owned, existing_transactions, stored_trades)
+    reshape_conflicts = _reshaped_fills(parsed, fingerprint_owned, existing_transactions, stored_trades)
     apply_stored_names(db, parsed)
     _backfill_missing_fx(db, parsed)
     seen_transactions: set[str] = set()
@@ -1008,17 +987,12 @@ def _commit_broker_rows(
             row.status = "duplicate" if result.skipped_duplicates else "new"
             continue
 
-        if id(row) in reshaped or id(row) in reshape_conflicts:
-            # Decided as a group above. The fingerprint counts as seen, as in that walk: a later row carrying the
+        if id(row) in reshape_conflicts:
+            # Flagged as a group above. The fingerprint counts as seen, as in that walk: a later row carrying the
             # same one is the in-batch duplicate it would otherwise be.
             seen_transactions.add(row.fingerprint)
-            if id(row) in reshaped:
-                skipped += 1
-                row.status = "duplicate"
-                row.status_reason = REASON_RESHAPED_FILL
-            else:
-                errors.append(ParseError(row_index=row.row_index, message=reshape_conflicts[id(row)]))
-                row.status = "error"
+            errors.append(ParseError(row_index=row.row_index, message=reshape_conflicts[id(row)]))
+            row.status = "error"
             continue
         if content_matched and _consume(stored_trades, _row_content_key(payload)):
             skipped += 1

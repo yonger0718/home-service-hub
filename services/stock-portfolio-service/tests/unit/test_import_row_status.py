@@ -514,31 +514,6 @@ def test_broker_csv_endpoint_dry_run_rows_carry_status(client, db_session):
     assert again["counts"]["skipped"] == _wire_statuses(rows)["duplicate"]
 
 
-def test_broker_csv_endpoint_names_a_fill_stored_in_another_shape(client, db_session):
-    """One order as two partial rows, then as one settled row: the second upload reports why it is a duplicate."""
-    _seed_usd(db_session, date(2026, 6, 5))
-    header = (FIXTURES / "firstrade_sample.csv").read_text(encoding="utf-8-sig").splitlines()[0]
-    partial = '"2026/6/5","買進","1","Energy Fuels Inc","UUUU","融資","15.65","-15.65"'
-    settled = '"2026/6/5","買進","2","***ENERGY FUELS INC UNSOLICITED S/D: 06/08/2026","UUUU","融資","15.65","-31.30"'
-
-    def upload(dry: bool, *lines: str) -> dict:
-        raw = ("\n".join([header, *lines]) + "\n").encode("utf-8")
-        return client.post(
-            f"/api/portfolio/imports/csv?dry_run={'true' if dry else 'false'}",
-            files={"file": ("firstrade.csv", BytesIO(raw), "text/csv")},
-        ).json()
-
-    first = upload(False, partial, partial)
-    assert first["created"] == 2
-    assert [row["status_reason"] for row in first["transactions"]] == [None, None]
-
-    for body in (upload(True, settled), upload(False, settled)):
-        assert [(row["status"], row["status_reason"]) for row in body["transactions"]] == [("duplicate", "reshaped_fill")]
-        assert body["counts"]["skipped"] == 1
-        assert body["created"] == 0
-        assert body["errors"] == []
-
-
 def test_serializer_emits_null_status_for_unstamped_row():
     parsed = import_service.parse_transactions_csv(_tx_csv(ROW_A))
     assert parsed.rows[0].status is None
@@ -547,4 +522,3 @@ def test_serializer_emits_null_status_for_unstamped_row():
 
     assert "status" in serialized[0]
     assert serialized[0]["status"] is None
-    assert serialized[0]["status_reason"] is None

@@ -110,8 +110,7 @@ def parse(raw_bytes: bytes) -> ParseResult:
                 symbol = (raw.get("代號") or "").strip().upper()
                 # Rounded the way Numeric(_, 4) stores them, so the ordinal below,
                 # the fingerprint and the stored row all agree (0.47445 -> 0.4745).
-                exact_quantity = abs(_decimal(raw.get("數量") or "0"))
-                quantity = _as_stored(exact_quantity)
+                quantity = _as_stored(abs(_decimal(raw.get("數量") or "0")))
                 price = _as_stored(_decimal(raw.get("價格") or "0"))
                 type_ = "BUY" if action == "買進" else "SELL"
                 fee = _sell_fee(quantity, price, amount) if type_ == "SELL" else Decimal("0")
@@ -142,7 +141,6 @@ def parse(raw_bytes: bytes) -> ParseResult:
                     ParsedRow(
                         row_index=row_index,
                         fingerprint=fingerprint,
-                        quantity_rounded=quantity != exact_quantity,
                         payload={
                             "_kind": "transaction",
                             "broker": models.Broker.FIRSTRADE.value,

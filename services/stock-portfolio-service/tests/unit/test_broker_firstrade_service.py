@@ -550,12 +550,18 @@ def test_backfill_sell_fees_counts_a_row_repeated_in_overlapping_files_once(db_s
 
 # --- one fill, split in one export and merged in another -------------------------------------------------------------
 # Firstrade lists an order's partial fills as separate rows until it settles, then as one row with the summed quantity.
+# Row by row the two shapes never match. The later shape is not written (it would count the shares twice) and not
+# called a duplicate (rounded quantities cannot prove it): its rows are errors for the user to compare.
 
 _SPLIT = (
     '"2026/6/5","買進","1","Energy Fuels Inc","UUUU","融資","15.65","-15.65"',
     '"2026/6/5","買進","1","Energy Fuels Inc","UUUU","融資","15.65","-15.65"',
 )
 _MERGED = ('"2026/6/5","買進","2","***ENERGY FUELS INC UNSOLICITED S/D: 06/08/2026","UUUU","融資","15.65","-31.30"',)
+_AT_1565 = "UUUU BUY 15.6500 on 2026-06-05"
+_AT_7 = "UUUU BUY 7.0000 on 2026-06-05"
+_AGREE = "agree to the 4 decimals stored, in rows that do not match one to one"
+_DIFFER = "in rows that match no stored row"
 
 
 def _import(db_session, *lines: str, dry_run: bool = False):
@@ -568,34 +574,39 @@ def _stored_quantities(db_session, type_=models.TransactionType.BUY) -> list[Dec
     return [tx.quantity for tx in rows]
 
 
-@pytest.mark.parametrize("first, second", [(_SPLIT, _MERGED), (_MERGED, _SPLIT)], ids=["split-then-merged", "merged-then-split"])
-def test_a_fill_reshaped_between_exports_is_duplicate(db_session, first, second) -> None:
+def _assert_flagged(db_session, stored: tuple[str, ...], incoming: tuple[str, ...], wording: str) -> None:
+    """Every incoming row is an error carrying `wording`, in dry run and commit, and nothing stored changes."""
     _seed_usd_fx(db_session, date(2026, 6, 5))
-    _, stored = _import(db_session, *first)
+    _, first = _import(db_session, *stored)
+    assert (first.created, first.errors) == (len(stored), [])
     before = _stored_quantities(db_session)
 
-    preview_rows, preview = _import(db_session, *second, dry_run=True)
-    rows, result = _import(db_session, *second)
+    for dry_run in (True, False):
+        rows, result = _import(db_session, *incoming, dry_run=dry_run)
 
-    assert stored.created == len(first)
-    assert [row.status for row in preview_rows.rows] == ["duplicate"] * len(second)
-    assert {row.status_reason for row in preview_rows.rows} == {"reshaped_fill"}
-    assert (preview.created, preview.skipped_duplicates, preview.errors) == (0, len(second), [])
-    assert (result.created, result.skipped_duplicates, result.errors) == (0, len(second), [])
-    assert [row.status for row in rows.rows] == ["duplicate"] * len(second)
+        assert [row.status for row in rows.rows] == ["error"] * len(incoming)
+        assert (result.created, result.skipped_duplicates) == (0, 0)
+        assert [error.row_index for error in result.errors] == list(range(1, len(incoming) + 1))
+        assert all(wording in error.message for error in result.errors), [error.message for error in result.errors]
     assert _stored_quantities(db_session) == before
 
 
-def test_reshaped_fill_keeps_importing_a_second_time_as_duplicate(db_session) -> None:
+@pytest.mark.parametrize("first, second", [(_SPLIT, _MERGED), (_MERGED, _SPLIT)], ids=["split-then-merged", "merged-then-split"])
+def test_a_fill_reshaped_between_exports_is_flagged_and_not_written(db_session, first, second) -> None:
+    _assert_flagged(db_session, first, second, f"{_AT_1565}: stored quantity 2 and this file's 2 {_AGREE}")
+
+
+def test_a_reshaped_fill_is_flagged_on_every_import_and_the_stored_shape_stays_duplicate(db_session) -> None:
     _seed_usd_fx(db_session, date(2026, 6, 5))
     _import(db_session, *_SPLIT)
     _import(db_session, *_MERGED)
 
-    _, again = _import(db_session, *_MERGED)
+    rows, again = _import(db_session, *_MERGED)
     _, back = _import(db_session, *_SPLIT)
 
-    assert (again.created, again.skipped_duplicates) == (0, 1)
-    assert (back.created, back.skipped_duplicates) == (0, 2)
+    assert [row.status for row in rows.rows] == ["error"]
+    assert (again.created, again.skipped_duplicates, len(again.errors)) == (0, 0, 1)
+    assert (back.created, back.skipped_duplicates, back.errors) == (0, 2, [])
     assert _stored_quantities(db_session) == [Decimal("1.0000"), Decimal("1.0000")]
 
 
@@ -606,7 +617,7 @@ def test_an_extra_fill_at_the_same_price_and_day_is_still_imported(db_session) -
     rows, result = _import(db_session, *_SPLIT, _SPLIT[0])
 
     assert (result.created, result.skipped_duplicates, result.errors) == (1, 2, [])
-    assert [(row.status, row.status_reason) for row in rows.rows] == [("duplicate", None), ("duplicate", None), ("new", None)]
+    assert [row.status for row in rows.rows] == ["duplicate", "duplicate", "new"]
     assert _stored_quantities(db_session) == [Decimal("1.0000")] * 3
 
 
@@ -617,8 +628,11 @@ def test_rows_that_match_as_they_are_leave_the_rest_to_be_compared(db_session) -
 
     rows, result = _import(db_session, five, *_MERGED)
 
-    assert (result.created, result.skipped_duplicates, result.errors) == (0, 2, [])
-    assert [(row.status, row.status_reason) for row in rows.rows] == [("duplicate", None), ("duplicate", "reshaped_fill")]
+    # The 5 answers its stored row and stays out of the totals: 2 against 2, not 7 against 7.
+    assert [row.status for row in rows.rows] == ["duplicate", "error"]
+    assert (result.created, result.skipped_duplicates) == (0, 1)
+    assert [error.row_index for error in result.errors] == [2]
+    assert f"{_AT_1565}: stored quantity 2 and this file's 2 {_AGREE}" in result.errors[0].message
 
 
 @pytest.mark.parametrize(
@@ -636,22 +650,7 @@ def test_rows_that_match_as_they_are_leave_the_rest_to_be_compared(db_session) -
     ids=["file-has-more", "file-has-less", "merged-row-beside-another-fill"],
 )
 def test_totals_that_differ_are_flagged_and_nothing_is_guessed(db_session, stored, incoming, stored_total, file_total) -> None:
-    _seed_usd_fx(db_session, date(2026, 6, 5))
-    _import(db_session, *stored)
-    before = _stored_quantities(db_session)
-
-    preview_rows, preview = _import(db_session, *incoming, dry_run=True)
-    rows, result = _import(db_session, *incoming)
-
-    for parsed, outcome in ((preview_rows, preview), (rows, result)):
-        assert [row.status for row in parsed.rows] == ["error"] * len(incoming)
-        assert (outcome.created, outcome.skipped_duplicates) == (0, 0)
-        assert [error.row_index for error in outcome.errors] == list(range(1, len(incoming) + 1))
-        assert all(
-            f"UUUU BUY 15.6500 on 2026-06-05: stored quantity {stored_total}, this file {file_total}" in error.message
-            for error in outcome.errors
-        )
-    assert _stored_quantities(db_session) == before
+    _assert_flagged(db_session, stored, incoming, f"{_AT_1565}: stored quantity {stored_total}, this file {file_total} {_DIFFER}")
 
 
 def test_only_the_same_side_price_and_day_are_compared(db_session) -> None:
@@ -670,7 +669,7 @@ def test_only_the_same_side_price_and_day_are_compared(db_session) -> None:
     assert {row.status for row in rows.rows} == {"new"}
 
 
-def test_a_sell_reshaped_between_exports_is_duplicate_and_keeps_its_stored_fees(db_session) -> None:
+def test_a_sell_reshaped_between_exports_is_flagged_and_the_stored_rows_keep_their_fees(db_session) -> None:
     _seed_usd_fx(db_session, date(2026, 6, 5))
     _import(
         db_session,
@@ -680,8 +679,9 @@ def test_a_sell_reshaped_between_exports_is_duplicate_and_keeps_its_stored_fees(
 
     rows, result = _import(db_session, '"2026/6/5","賣出","100","Energy Fuels Inc","UUUU","融資","15.65","1564.96"')
 
-    assert (result.created, result.skipped_duplicates, result.errors) == (0, 1, [])
-    assert rows.rows[0].payload["fee"] == Decimal("0.04")
+    assert [row.status for row in rows.rows] == ["error"]
+    assert (result.created, result.skipped_duplicates) == (0, 0)
+    assert f"UUUU SELL 15.6500 on 2026-06-05: stored quantity 100 and this file's 100 {_AGREE}" in result.errors[0].message
     sells = db_session.query(models.Transaction).filter_by(symbol="UUUU", type=models.TransactionType.SELL)
     assert sorted((tx.quantity, tx.fee) for tx in sells) == [(Decimal("30.0000"), Decimal("0.01")), (Decimal("70.0000"), Decimal("0.02"))]
 
@@ -710,17 +710,18 @@ def test_a_row_matched_by_content_is_not_part_of_the_comparison(db_session) -> N
     rows, result = _import(db_session, ten, *_MERGED)
 
     # 10 answers the legacy row. That leaves stored 1 against the file's 2: flagged, and only that row.
-    assert [(row.status, row.status_reason) for row in rows.rows] == [("duplicate", None), ("error", None)]
+    assert [row.status for row in rows.rows] == ["duplicate", "error"]
     assert (result.created, result.skipped_duplicates) == (0, 1)
     assert [error.row_index for error in result.errors] == [2]
-    assert "stored quantity 1, this file 2" in result.errors[0].message
+    assert f"stored quantity 1, this file 2 {_DIFFER}" in result.errors[0].message
 
     _, second = _import(db_session, ten, *_SPLIT)  # the second partial fill arrives
     assert (second.created, second.skipped_duplicates, second.errors) == (1, 2, [])
     rows, result = _import(db_session, ten, *_MERGED)
 
-    assert [(row.status, row.status_reason) for row in rows.rows] == [("duplicate", None), ("duplicate", "reshaped_fill")]
-    assert (result.created, result.skipped_duplicates, result.errors) == (0, 2, [])
+    assert [row.status for row in rows.rows] == ["duplicate", "error"]
+    assert (result.created, result.skipped_duplicates) == (0, 1)
+    assert f"stored quantity 2 and this file's 2 {_AGREE}" in result.errors[0].message
 
 
 def test_a_fingerprint_match_takes_one_stored_row_only(db_session) -> None:
@@ -732,12 +733,13 @@ def test_a_fingerprint_match_takes_one_stored_row_only(db_session) -> None:
 
     assert [row.status for row in rows.rows] == ["duplicate", "error"]
     assert (result.created, result.skipped_duplicates) == (0, 1)
-    assert "stored quantity 1, this file 4" in result.errors[0].message
+    assert f"stored quantity 1, this file 4 {_DIFFER}" in result.errors[0].message
     assert _stored_quantities(db_session) == [Decimal("1.0000"), Decimal("1.0000")]
 
 
-# Fractional shares: the export has 5 decimals and the column 4, so a stored fraction is not the fill's exact size
-# and the totals cannot prove that two shapes are the same fill. Such a group is flagged, never guessed.
+# Why equal totals are never called a duplicate: the export has 5 decimals and the column 4, and a stored row does not
+# record whether it was rounded. Each case below is flagged; some are the same fills, some hide a new one, and the
+# stored quantities cannot tell which.
 _PART_A = '"2026/6/5","買進","0.12345","Energy Fuels Inc","UUUU","融資","7.00","-0.86"'  # stored 0.1235
 _PART_B = '"2026/6/5","買進","0.23445","Energy Fuels Inc","UUUU","融資","7.00","-1.64"'  # stored 0.2345
 _WHOLE = '"2026/6/5","買進","0.35790","***ENERGY FUELS INC UNSOLICITED S/D: 06/08/2026","UUUU","融資","7.00","-2.51"'  # 0.3579
@@ -747,26 +749,6 @@ def _fraction_row(quantity: str) -> str:
     return f'"2026/6/5","買進","{quantity}","Energy Fuels Inc","UUUU","融資","7.00","-1.00"'
 
 
-def _assert_flagged(db_session, stored: tuple[str, ...], incoming: tuple[str, ...], wording: str) -> None:
-    """Every incoming row is an error carrying `wording`, in dry run and commit, and nothing stored changes."""
-    _seed_usd_fx(db_session, date(2026, 6, 5))
-    _, first = _import(db_session, *stored)
-    assert (first.created, first.errors) == (len(stored), [])
-    before = _stored_quantities(db_session)
-
-    for dry_run in (True, False):
-        rows, result = _import(db_session, *incoming, dry_run=dry_run)
-
-        assert [(row.status, row.status_reason) for row in rows.rows] == [("error", None)] * len(incoming)
-        assert (result.created, result.skipped_duplicates) == (0, 0)
-        assert [error.row_index for error in result.errors] == list(range(1, len(incoming) + 1))
-        assert all(wording in error.message for error in result.errors), [error.message for error in result.errors]
-    assert _stored_quantities(db_session) == before
-
-
-_AGREE = "agree within rounding, but fractional quantities are stored to 4 decimals"
-
-
 @pytest.mark.parametrize(
     "stored, incoming, totals",
     [
@@ -774,75 +756,30 @@ _AGREE = "agree within rounding, but fractional quantities are stored to 4 decim
         ((_PART_A, _PART_B), (_WHOLE,), "stored quantity 0.358 and this file's 0.3579"),
         ((_WHOLE,), (_PART_A, _PART_B), "stored quantity 0.3579 and this file's 0.358"),
         # Stored 0.1112 + 0.2223 = 0.3335 (from 0.11115 + 0.22225); a later 0.00020 fill is inside the merged 0.33360.
-        # The totals are as close as in the case above, and here a fill would be lost.
         ((_fraction_row("0.11115"), _fraction_row("0.22225")), (_fraction_row("0.33360"),), "stored quantity 0.3335 and this file's 0.3336"),
         # A new fill of its own beside the merged row, exactly making up the rounding.
         ((_PART_A, _PART_B), (_WHOLE, _fraction_row("0.00010")), "stored quantity 0.358 and this file's 0.358"),
-        # Totals equal to the last digit still prove nothing once a fraction is involved.
         ((_fraction_row("0.5"), _fraction_row("0.25")), (_fraction_row("0.75"),), "stored quantity 0.75 and this file's 0.75"),
-        # A whole part and a fractional part, as a fractional order fills.
-        ((_fraction_row("2"), _fraction_row("0.5")), (_fraction_row("2.5"),), "stored quantity 2.5 and this file's 2.5"),
-        # Stored fractions against a whole incoming row: the stored halves may each be a rounded 0.49996.
-        ((_fraction_row("0.5"), _fraction_row("0.5")), (_fraction_row("1"),), "stored quantity 1 and this file's 1"),
+        # Stored whole numbers are no more exact: 0.99996 + 1.99996 is stored as 1 + 2, and the merged 3.00000 holds
+        # a new 0.00008.
+        ((_fraction_row("0.99996"), _fraction_row("1.99996")), (_fraction_row("3.00000"),), "stored quantity 3 and this file's 3"),
+        # Nor is an incoming one: 1.99996 against stored 1 + 1.
+        ((_fraction_row("1"), _fraction_row("1")), (_fraction_row("1.99996"),), "stored quantity 2 and this file's 2"),
     ],
     ids=[
         "rounds-apart", "rounds-apart-reversed", "new-fill-inside-the-merged-row", "new-fill-beside-it",
-        "equal-fractions", "whole-plus-fraction", "stored-fractions-incoming-whole",
+        "equal-fractions", "stored-whole-numbers-that-were-rounded", "incoming-rounds-to-a-whole-number",
     ],
 )
-def test_a_group_with_a_fractional_quantity_is_flagged_not_decided(db_session, stored, incoming, totals) -> None:
-    _assert_flagged(db_session, stored, incoming, f"UUUU BUY 7.0000 on 2026-06-05: {totals} {_AGREE}")
+def test_totals_that_agree_are_flagged_too_because_rounding_hides_small_fills(db_session, stored, incoming, totals) -> None:
+    _assert_flagged(db_session, stored, incoming, f"{_AT_7}: {totals} {_AGREE}")
 
 
-def test_exact_incoming_fractions_against_a_stored_whole_fill_are_duplicates(db_session) -> None:
-    """Stored 1 share, incoming 0.5 + 0.5 as the export gives them (nothing rounded): the totals are exact."""
-    _seed_usd_fx(db_session, date(2026, 6, 5))
-    _import(db_session, _fraction_row("1"))
-
-    rows, result = _import(db_session, _fraction_row("0.5"), _fraction_row("0.5"))
-
-    assert [(row.status, row.status_reason) for row in rows.rows] == [("duplicate", "reshaped_fill")] * 2
-    assert (result.created, result.skipped_duplicates, result.errors) == (0, 2, [])
-    assert _stored_quantities(db_session) == [Decimal("1.0000")]
-
-
-def test_a_hand_built_row_with_more_decimals_than_the_column_is_not_exact(db_session) -> None:
-    """A caller that leaves `quantity_rounded` unset still gets the check: the payload quantity itself is compared."""
-    _seed_usd_fx(db_session, date(2026, 6, 5))
-    _import(db_session, *_SPLIT)
-
-    parsed = import_service.ParseResult(rows=[_hand_row("1.99996", "hand", 1)], errors=[])
-    result = import_service.commit_transactions(db_session, parsed, dry_run=False)
-
-    assert [row.status for row in parsed.rows] == ["error"]
-    assert result.created == 0 and "agree within rounding" in result.errors[0].message
-
-
-def test_a_quantity_that_only_rounds_to_a_whole_number_is_not_exact(db_session) -> None:
-    """Stored 1 + 1 against an incoming 1.99996: the column would show 2.0000, the fill is not 2 shares."""
-    _assert_flagged(
-        db_session,
-        (_fraction_row("1"), _fraction_row("1")),
-        (_fraction_row("1.99996"),),
-        f"UUUU BUY 7.0000 on 2026-06-05: stored quantity 2 and this file's 2 {_AGREE}",
-    )
-
-
-def test_fractional_totals_further_apart_than_rounding_are_a_plain_conflict(db_session) -> None:
+def test_fractional_totals_further_apart_than_rounding_are_reported_as_differing(db_session) -> None:
     # Stored 0.3580 in 2 rows, 1 incoming row: rounding explains up to 0.00015; 0.3582 is 0.0002 away.
     _assert_flagged(
-        db_session,
-        (_PART_A, _PART_B),
-        (_fraction_row("0.35820"),),
-        "UUUU BUY 7.0000 on 2026-06-05: stored quantity 0.358, this file 0.3582 in rows that match no stored row",
+        db_session, (_PART_A, _PART_B), (_fraction_row("0.35820"),), f"{_AT_7}: stored quantity 0.358, this file 0.3582 {_DIFFER}"
     )
-
-
-def test_the_parser_marks_a_quantity_the_column_rounds(db_session) -> None:
-    parsed = broker_firstrade_service.parse(_csv(_fraction_row("0.12345"), _fraction_row("0.1235"), _fraction_row("2"), _fraction_row("2.00000")))
-
-    assert [row.payload["quantity"] for row in parsed.rows] == [Decimal("0.1235"), Decimal("0.1235"), Decimal("2.0000"), Decimal("2.0000")]
-    assert [row.quantity_rounded for row in parsed.rows] == [True, False, False, False]
 
 
 def _hand_row(quantity: str, fingerprint: str, row_index: int) -> import_service.ParsedRow:
@@ -852,8 +789,19 @@ def _hand_row(quantity: str, fingerprint: str, row_index: int) -> import_service
     )
 
 
-@pytest.mark.parametrize("quantity, first_status", [("2", "duplicate"), ("5", "error")], ids=["reshaped", "conflict"])
-def test_a_fingerprint_repeated_after_a_group_decision_is_an_in_batch_duplicate(db_session, quantity, first_status) -> None:
+def test_a_row_built_with_more_decimals_than_the_column_is_compared_as_it_would_be_stored(db_session) -> None:
+    _seed_usd_fx(db_session, date(2026, 6, 5))
+    _import(db_session, *_SPLIT)
+
+    parsed = import_service.ParseResult(rows=[_hand_row("1.99996", "hand", 1)], errors=[])
+    result = import_service.commit_transactions(db_session, parsed, dry_run=False)
+
+    assert [row.status for row in parsed.rows] == ["error"]
+    assert f"{_AT_1565}: stored quantity 2 and this file's 2 {_AGREE}" in result.errors[0].message
+
+
+@pytest.mark.parametrize("quantity", ["2", "5"], ids=["totals-agree", "totals-differ"])
+def test_a_fingerprint_repeated_after_a_flagged_row_is_an_in_batch_duplicate(db_session, quantity) -> None:
     """The parser never repeats a fingerprint, but the walk that finds the groups and the one that writes must agree
     when a caller does: the second row is the in-batch duplicate it always was, not a new trade."""
     _seed_usd_fx(db_session, date(2026, 6, 5))
@@ -863,6 +811,6 @@ def test_a_fingerprint_repeated_after_a_group_decision_is_an_in_batch_duplicate(
         parsed = import_service.ParseResult(rows=[_hand_row(quantity, "same", 1), _hand_row(quantity, "same", 2)], errors=[])
         result = import_service.commit_transactions(db_session, parsed, dry_run=dry_run)
 
-        assert [row.status for row in parsed.rows] == [first_status, "duplicate"]
-        assert result.created == 0
+        assert [row.status for row in parsed.rows] == ["error", "duplicate"]
+        assert (result.created, len(result.errors)) == (0, 1)
     assert _stored_quantities(db_session) == [Decimal("1.0000"), Decimal("1.0000")]

@@ -58,7 +58,6 @@ def _serialize_parse(parsed: import_service.ParseResult) -> list[dict]:
                 for key, value in row.payload.items()
             },
             "status": row.status,
-            "status_reason": row.status_reason,
         }
         for row in parsed.rows
     ]
