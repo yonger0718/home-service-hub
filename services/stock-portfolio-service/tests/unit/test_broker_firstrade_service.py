@@ -736,61 +736,113 @@ def test_a_fingerprint_match_takes_one_stored_row_only(db_session) -> None:
     assert _stored_quantities(db_session) == [Decimal("1.0000"), Decimal("1.0000")]
 
 
-# Fractional shares: the export has 5 decimals, the column 4, and rounding does not add up.
+# Fractional shares: the export has 5 decimals and the column 4, so a stored fraction is not the fill's exact size
+# and the totals cannot prove that two shapes are the same fill. Such a group is flagged, never guessed.
 _PART_A = '"2026/6/5","買進","0.12345","Energy Fuels Inc","UUUU","融資","7.00","-0.86"'  # stored 0.1235
 _PART_B = '"2026/6/5","買進","0.23445","Energy Fuels Inc","UUUU","融資","7.00","-1.64"'  # stored 0.2345
 _WHOLE = '"2026/6/5","買進","0.35790","***ENERGY FUELS INC UNSOLICITED S/D: 06/08/2026","UUUU","融資","7.00","-2.51"'  # 0.3579
-_SLIVER = '"2026/6/5","買進","0.00010","Energy Fuels Inc","UUUU","融資","7.00","0.00"'
 
 
-@pytest.mark.parametrize("first, second", [((_PART_A, _PART_B), (_WHOLE,)), ((_WHOLE,), (_PART_A, _PART_B))], ids=["split-then-merged", "merged-then-split"])
-def test_fractional_fills_that_round_apart_are_still_the_same_fill(db_session, first, second) -> None:
-    """0.1235 + 0.2345 = 0.3580 is stored against a merged 0.3579: one rounding step per row is not a difference."""
+def _fraction_row(quantity: str) -> str:
+    return f'"2026/6/5","買進","{quantity}","Energy Fuels Inc","UUUU","融資","7.00","-1.00"'
+
+
+def _assert_flagged(db_session, stored: tuple[str, ...], incoming: tuple[str, ...], wording: str) -> None:
+    """Every incoming row is an error carrying `wording`, in dry run and commit, and nothing stored changes."""
     _seed_usd_fx(db_session, date(2026, 6, 5))
-    _import(db_session, *first)
-    before = _stored_quantities(db_session)
-
-    rows, result = _import(db_session, *second)
-
-    assert [(row.status, row.status_reason) for row in rows.rows] == [("duplicate", "reshaped_fill")] * len(second)
-    assert (result.created, result.skipped_duplicates, result.errors) == (0, len(second), [])
-    assert _stored_quantities(db_session) == before
-
-
-def test_a_new_fill_no_larger_than_the_rounding_is_flagged_not_swallowed(db_session) -> None:
-    """Stored 0.3580 equals merged 0.3579 + a new 0.0001 exactly, and equals merged 0.3579 alone within rounding."""
-    _seed_usd_fx(db_session, date(2026, 6, 5))
-    _import(db_session, _PART_A, _PART_B)
+    _, first = _import(db_session, *stored)
+    assert (first.created, first.errors) == (len(stored), [])
     before = _stored_quantities(db_session)
 
     for dry_run in (True, False):
-        rows, result = _import(db_session, _WHOLE, _SLIVER, dry_run=dry_run)
+        rows, result = _import(db_session, *incoming, dry_run=dry_run)
 
-        assert [row.status for row in rows.rows] == ["error", "error"]
+        assert [(row.status, row.status_reason) for row in rows.rows] == [("error", None)] * len(incoming)
         assert (result.created, result.skipped_duplicates) == (0, 0)
-        assert [error.row_index for error in result.errors] == [1, 2]
-        assert all(
-            "UUUU BUY 7.0000 on 2026-06-05: stored quantity 0.358 and this file's 0.358 agree within rounding, but a "
-            "row of 0.0001 is too small to tell" in error.message
-            for error in result.errors
-        )
+        assert [error.row_index for error in result.errors] == list(range(1, len(incoming) + 1))
+        assert all(wording in error.message for error in result.errors), [error.message for error in result.errors]
     assert _stored_quantities(db_session) == before
 
 
-def test_a_difference_beyond_the_rounding_is_still_a_conflict(db_session) -> None:
+_AGREE = "agree within rounding, but fractional quantities are stored to 4 decimals"
+
+
+@pytest.mark.parametrize(
+    "stored, incoming, totals",
+    [
+        # 0.12345 + 0.23445 is stored as 0.3580; its merged row as 0.3579. The same fill, as far as anyone can say.
+        ((_PART_A, _PART_B), (_WHOLE,), "stored quantity 0.358 and this file's 0.3579"),
+        ((_WHOLE,), (_PART_A, _PART_B), "stored quantity 0.3579 and this file's 0.358"),
+        # Stored 0.1112 + 0.2223 = 0.3335 (from 0.11115 + 0.22225); a later 0.00020 fill is inside the merged 0.33360.
+        # The totals are as close as in the case above, and here a fill would be lost.
+        ((_fraction_row("0.11115"), _fraction_row("0.22225")), (_fraction_row("0.33360"),), "stored quantity 0.3335 and this file's 0.3336"),
+        # A new fill of its own beside the merged row, exactly making up the rounding.
+        ((_PART_A, _PART_B), (_WHOLE, _fraction_row("0.00010")), "stored quantity 0.358 and this file's 0.358"),
+        # Totals equal to the last digit still prove nothing once a fraction is involved.
+        ((_fraction_row("0.5"), _fraction_row("0.25")), (_fraction_row("0.75"),), "stored quantity 0.75 and this file's 0.75"),
+        # A whole part and a fractional part, as a fractional order fills.
+        ((_fraction_row("2"), _fraction_row("0.5")), (_fraction_row("2.5"),), "stored quantity 2.5 and this file's 2.5"),
+        # Stored fractions against a whole incoming row: the stored halves may each be a rounded 0.49996.
+        ((_fraction_row("0.5"), _fraction_row("0.5")), (_fraction_row("1"),), "stored quantity 1 and this file's 1"),
+    ],
+    ids=[
+        "rounds-apart", "rounds-apart-reversed", "new-fill-inside-the-merged-row", "new-fill-beside-it",
+        "equal-fractions", "whole-plus-fraction", "stored-fractions-incoming-whole",
+    ],
+)
+def test_a_group_with_a_fractional_quantity_is_flagged_not_decided(db_session, stored, incoming, totals) -> None:
+    _assert_flagged(db_session, stored, incoming, f"UUUU BUY 7.0000 on 2026-06-05: {totals} {_AGREE}")
+
+
+def test_exact_incoming_fractions_against_a_stored_whole_fill_are_duplicates(db_session) -> None:
+    """Stored 1 share, incoming 0.5 + 0.5 as the export gives them (nothing rounded): the totals are exact."""
     _seed_usd_fx(db_session, date(2026, 6, 5))
-    _import(db_session, _PART_A, _PART_B)  # 0.3580 in 2 rows; with 1 incoming row the tolerance is 0.00015
+    _import(db_session, _fraction_row("1"))
 
-    over = '"2026/6/5","買進","0.35820","Energy Fuels Inc","UUUU","融資","7.00","-2.51"'  # 0.0002 away
-    rows, result = _import(db_session, over)
+    rows, result = _import(db_session, _fraction_row("0.5"), _fraction_row("0.5"))
 
-    assert [row.status for row in rows.rows] == ["error"]
-    assert "stored quantity 0.358, this file 0.3582 in rows that match no stored row" in result.errors[0].message
+    assert [(row.status, row.status_reason) for row in rows.rows] == [("duplicate", "reshaped_fill")] * 2
+    assert (result.created, result.skipped_duplicates, result.errors) == (0, 2, [])
+    assert _stored_quantities(db_session) == [Decimal("1.0000")]
 
-    edge = '"2026/6/5","買進","0.35810","Energy Fuels Inc","UUUU","融資","7.00","-2.51"'  # 0.0001 away: inside
-    rows, result = _import(db_session, edge)
 
-    assert [(row.status, row.status_reason) for row in rows.rows] == [("duplicate", "reshaped_fill")]
+def test_a_hand_built_row_with_more_decimals_than_the_column_is_not_exact(db_session) -> None:
+    """A caller that leaves `quantity_rounded` unset still gets the check: the payload quantity itself is compared."""
+    _seed_usd_fx(db_session, date(2026, 6, 5))
+    _import(db_session, *_SPLIT)
+
+    parsed = import_service.ParseResult(rows=[_hand_row("1.99996", "hand", 1)], errors=[])
+    result = import_service.commit_transactions(db_session, parsed, dry_run=False)
+
+    assert [row.status for row in parsed.rows] == ["error"]
+    assert result.created == 0 and "agree within rounding" in result.errors[0].message
+
+
+def test_a_quantity_that_only_rounds_to_a_whole_number_is_not_exact(db_session) -> None:
+    """Stored 1 + 1 against an incoming 1.99996: the column would show 2.0000, the fill is not 2 shares."""
+    _assert_flagged(
+        db_session,
+        (_fraction_row("1"), _fraction_row("1")),
+        (_fraction_row("1.99996"),),
+        f"UUUU BUY 7.0000 on 2026-06-05: stored quantity 2 and this file's 2 {_AGREE}",
+    )
+
+
+def test_fractional_totals_further_apart_than_rounding_are_a_plain_conflict(db_session) -> None:
+    # Stored 0.3580 in 2 rows, 1 incoming row: rounding explains up to 0.00015; 0.3582 is 0.0002 away.
+    _assert_flagged(
+        db_session,
+        (_PART_A, _PART_B),
+        (_fraction_row("0.35820"),),
+        "UUUU BUY 7.0000 on 2026-06-05: stored quantity 0.358, this file 0.3582 in rows that match no stored row",
+    )
+
+
+def test_the_parser_marks_a_quantity_the_column_rounds(db_session) -> None:
+    parsed = broker_firstrade_service.parse(_csv(_fraction_row("0.12345"), _fraction_row("0.1235"), _fraction_row("2"), _fraction_row("2.00000")))
+
+    assert [row.payload["quantity"] for row in parsed.rows] == [Decimal("0.1235"), Decimal("0.1235"), Decimal("2.0000"), Decimal("2.0000")]
+    assert [row.quantity_rounded for row in parsed.rows] == [True, False, False, False]
 
 
 def _hand_row(quantity: str, fingerprint: str, row_index: int) -> import_service.ParsedRow:

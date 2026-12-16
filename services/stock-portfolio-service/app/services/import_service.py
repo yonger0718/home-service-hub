@@ -116,6 +116,9 @@ class ParsedRow:
     # Why, when the status alone does not say: ``reshaped_fill`` on a ``duplicate`` that matches stored fills only
     # as a group (see ``_reshaped_fills``). None otherwise.
     status_reason: str | None = None
+    # True when the payload's quantity lost digits to the 4-decimal rounding of the column (a 5-decimal fractional
+    # fill). Set by parsers that round at parse time; such a quantity is not the fill's exact size.
+    quantity_rounded: bool = False
 
 
 @dataclass
@@ -771,6 +774,10 @@ def _plain(value: Decimal) -> str:
     return format(value.normalize(), "f")
 
 
+def _whole(quantity: Decimal) -> bool:
+    return quantity == quantity.to_integral_value()
+
+
 def _reshaped_fills(
     parsed: ParseResult,
     fingerprint_owned: set[int],
@@ -785,20 +792,20 @@ def _reshaped_fills(
 
     The comparison is made per symbol, side, price and day, over what row-by-row matching leaves: the incoming rows
     no stored row answers, and the stored rows no incoming row answers. An export covers whole days, so a stored
-    fill the file does not list as it is must be in the file in another shape.
+    fill the file does not list as it is must be in the file in another shape. What the totals can prove depends
+    on whether the quantities are exact:
 
-    Quantities are compared as stored, rounded to 4 decimals, and rounding does not add up: 0.12345 + 0.23445 is
-    stored as 0.1235 + 0.2345 = 0.3580, their merged row as 0.3579. So the two totals agree when they are within
-    ``tolerance``, one rounding step per row on either side.
-
-    - The totals agree and every incoming row is larger than rounding could account for: the incoming rows are
-      those stored fills. Duplicates.
-    - The totals agree but an incoming row is no larger than twice the tolerance: the stored fills plus a new fill
-      that small would give the same totals, so the rows are reported as errors and not written. (If some incoming
-      rows are new, their quantity is at most twice the tolerance; rows all larger than that leave no room for one.)
-    - The totals differ: some of the incoming quantity is stored and some may not be (an export taken between two
-      partial fills), and nothing says which. Reported as errors and not written; inserting them would count the
-      stored part twice, dropping them would lose the rest.
+    - Exact quantities on both sides and equal totals: the incoming rows are those stored fills. Duplicates.
+      Stored side: every quantity is a whole number of shares. This rests on one assumption: a stored whole number
+      is the fill's exact size, not a fractional fill within 0.00005 of it that the column rounded. Incoming side:
+      no quantity lost digits to the column's rounding (it may be a fraction: 0.5 + 0.5 against a stored 1).
+    - A stored fraction or a rounded incoming quantity, totals within rounding of each other: undecidable. The
+      column keeps 4 decimals and the export has 5, so stored 0.1112 + 0.2223 may be 0.11115 + 0.22225, and a merged
+      0.33360 may be those two fills alone or those plus a new 0.00020 inside the same row. No rule on the totals
+      separates the two, so the rows are reported as errors and not written.
+    - Totals that differ (by more than rounding, when the quantities are not exact): some of the incoming quantity is
+      stored and some may not be (an export taken between two partial fills), and nothing says which. Reported as
+      errors and not written; inserting them would count the stored part twice, dropping them would lose the rest.
     - Nothing stored is left over: the rows are new, as before.
     """
     remaining = Counter(stored_trades)
@@ -819,22 +826,22 @@ def _reshaped_fills(
         seen.add(row.fingerprint)
         unmatched[_fill_group_key(key)].append(row)
 
-    stored_totals: dict[tuple, Decimal] = defaultdict(Decimal)
-    stored_rows: Counter = Counter()
+    stored_quantities: dict[tuple, list[Decimal]] = defaultdict(list)
     for key, count in remaining.items():
         if count > 0:
-            stored_totals[_fill_group_key(key)] += key[3] * count
-            stored_rows[_fill_group_key(key)] += count
+            stored_quantities[_fill_group_key(key)] += [key[3]] * count
 
     duplicates: set[int] = set()
     conflicts: dict[int, str] = {}
     for group, rows in unmatched.items():
-        if not stored_rows[group]:
+        stored = stored_quantities.get(group)
+        if not stored:
             continue
-        stored_total = stored_totals[group]
         quantities = [_as_stored(row.payload["quantity"]) for row in rows]
-        file_total = sum(quantities, Decimal("0"))
-        tolerance = _ROUNDING_STEP * (stored_rows[group] + len(rows))
+        stored_total, file_total = sum(stored, Decimal("0")), sum(quantities, Decimal("0"))
+        rounded = any(row.quantity_rounded or Decimal(row.payload["quantity"]) != quantity for row, quantity in zip(rows, quantities))
+        exact = all(map(_whole, stored)) and not rounded
+        tolerance = Decimal("0") if exact else _ROUNDING_STEP * (len(stored) + len(rows))
         _broker, symbol, type_, price, day = group
         where = f"{symbol} {type_} {price} on {day.isoformat()}"
         if abs(file_total - stored_total) > tolerance:
@@ -842,11 +849,11 @@ def _reshaped_fills(
                 f"{where}: stored quantity {_plain(stored_total)}, this file {_plain(file_total)} in rows that match "
                 "no stored row. The same fill may be split differently in the two; not imported, compare by hand."
             )
-        elif min(quantities) <= 2 * tolerance:
+        elif not exact:
             message = (
                 f"{where}: stored quantity {_plain(stored_total)} and this file's {_plain(file_total)} agree within "
-                f"rounding, but a row of {_plain(min(quantities))} is too small to tell from a rounding difference; "
-                "not imported, compare by hand."
+                "rounding, but fractional quantities are stored to 4 decimals, so the same fill split differently "
+                "cannot be told from one with a small new fill in it; not imported, compare by hand."
             )
         else:
             duplicates.update(id(row) for row in rows)
