@@ -95,7 +95,7 @@ describe('billingEvents', () => {
     const orphan = card({ id: 13, ...rule, combined_account_id: 99 });
 
     it("roll into the master's events and produce none of their own", () => {
-      const events = billingEvents([master, child, archivedChild, orphan], '2026-10');
+      const events = billingEvents([master, child, orphan], '2026-10');
       expect(events.map(event => [event.accountId, event.kind, event.childIds])).toEqual([
         [10, 'due', [11]],
         [10, 'closing', [11]],
@@ -104,6 +104,42 @@ describe('billingEvents', () => {
         [10, [11]],
       ]);
       expect(reminderDues([child, orphan], '2026-10-03')).toEqual([]);
+    });
+
+    describe('archived (#484): the bank still bills the cycle on the master', () => {
+      const ids = (events: { accountId: number; childIds?: number[] }[]) => events.map(event => [event.accountId, event.childIds]);
+
+      it('count when the list holds the archived card', () => {
+        expect(ids(currentDues([master, child, archivedChild], '2026-10-03'))).toEqual([[10, [11, 12]]]);
+        expect(ids(billingEvents([master, archivedChild], '2026-10'))).toEqual([[10, [12]], [10, [12]]]);
+      });
+
+      it('count when only the master names it (the list leaves archived accounts out)', () => {
+        const named = { ...master, combined_child_ids: [11, 12] };
+        // Listed cards first, in list order; then the ones only the master names. Never twice.
+        expect(ids(currentDues([named, child], '2026-10-03'))).toEqual([[10, [11, 12]]]);
+        expect(ids(billingEvents([named, child], '2026-10'))).toEqual([[10, [11, 12]], [10, [11, 12]]]);
+        expect(ids(reminderDues([{ ...master, combined_child_ids: [12] }], '2026-10-03'))).toEqual([[10, [12]]]);
+        expect(ids(upcomingDues([{ ...master, combined_child_ids: [12] }], '2026-10-01'))).toEqual([[10, [12]]]);
+      });
+
+      it('keep the listed order ahead of the ids the master names', () => {
+        const second = card({ id: 9, ...rule, combined_account_id: 10 });
+        const named = { ...master, combined_child_ids: [9, 11, 12] };
+        expect(ids(currentDues([named, child, second], '2026-10-03'))).toEqual([[10, [11, 9, 12]]]);
+      });
+
+      it('give an archived master no events, whatever it names', () => {
+        const archivedMaster = { ...master, is_archived: true, combined_child_ids: [11, 12] };
+        expect(currentDues([archivedMaster], '2026-10-03')).toEqual([]);
+        expect(billingEvents([archivedMaster, archivedChild], '2026-10')).toEqual([]);
+      });
+
+      it('leave a card without combined cards as it was (an empty or absent list adds no field)', () => {
+        const solo = card({ id: 30, ...rule, combined_child_ids: [] });
+        const older = { ...card({ id: 31, ...rule }), combined_child_ids: undefined };
+        expect(currentDues([solo, older], '2026-10-03').map(event => 'childIds' in event)).toEqual([false, false]);
+      });
     });
 
     it('treat a self-referencing combined_account_id as a plain card', () => {

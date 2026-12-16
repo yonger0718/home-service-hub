@@ -63,7 +63,7 @@ def test_accounts_list_shows_computed_balances_sorted_by_group_then_order_then_n
     assert (body[1]["balance"], body[1]["entry_count"]) == ("178500.0000", 1)
     assert body[3]["id"] == loose.id
     assert set(body[0]) >= {
-        "balance_main", "family_balance", "icon", "logo", "color", "is_archived", "include_in_total", "is_credit", "closing_day", "due_rule",
+        "balance_main", "family_balance", "combined_child_ids", "icon", "logo", "color", "is_archived", "include_in_total", "is_credit", "closing_day", "due_rule",
         "due_value", "credit_limit", "available_credit", "combined_account_id", "credit_sharing_id",
         "auto_pay_account_id", "fx_fee_pct", "fx_fee_rounding", "fx_fee_refundable", "sort_order",
         "settings_locally_edited", "moze_id", "rule_summaries", "cash_equivalent",
@@ -206,6 +206,53 @@ def test_family_balance_includes_archived_child(client, db_session):
 
     archived_detail = client.get(f"/accounts/{archived_child.id}").json()
     assert archived_detail["family_balance"] == "-300.0000"
+
+
+def test_combined_child_ids_name_every_card_billed_on_the_master(client, db_session):
+    master = _account(db_session, "Bank W Master", opening="0")
+    master.is_credit = True
+    active_child = _account(db_session, "Listed Child", opening="0")
+    active_child.is_credit, active_child.combined_account_id = True, master.id
+    archived_child = _account(db_session, "Archived Child W", opening="0", archived=True)
+    archived_child.is_credit, archived_child.combined_account_id = True, master.id
+    nested = _account(db_session, "Nested Card", opening="0")
+    nested.is_credit, nested.combined_account_id = True, active_child.id
+    solo = _account(db_session, "Lone Card", opening="0")
+    solo.is_credit = True
+    db_session.commit()
+
+    # The default list hides the archived card, yet the master still names it: its purchases are billed there.
+    by_name = {a["name"]: a for a in client.get("/accounts").json()}
+    assert "Archived Child W" not in by_name
+    # Ascending by id, whatever the list order: the archived card comes first by name and second by id.
+    assert active_child.id < archived_child.id
+    assert by_name["Bank W Master"]["combined_child_ids"] == [active_child.id, archived_child.id]
+    # One level, as family_balance: a card combined into a combined card is not a member of the family.
+    assert by_name["Listed Child"]["combined_child_ids"] == []
+    assert by_name["Nested Card"]["combined_child_ids"] == []
+    assert by_name["Lone Card"]["combined_child_ids"] == []
+
+    assert client.get(f"/accounts/{master.id}").json()["combined_child_ids"] == [active_child.id, archived_child.id]
+
+
+def test_an_archived_combined_card_still_answers_the_bill_reads(client, db_session):
+    """The SPA reads a period summary and the payments of every id in `combined_child_ids`, archived or not."""
+    master = _account(db_session, "Bank V Master", opening="0")
+    master.is_credit = True
+    archived_child = _account(db_session, "Archived Child V", opening="0", archived=True)
+    archived_child.is_credit, archived_child.combined_account_id = True, master.id
+    _entry(db_session, archived_child, "-900", seq=1, day=10)
+    _entry(db_session, archived_child, "400", seq=2, kind="transfer_in", day=20)
+    db_session.commit()
+    period = {"date_from": "2026-09-01", "date_to": "2026-09-30"}
+
+    summary = client.get(f"/accounts/{archived_child.id}/summary", params=period)
+    payments = client.get(f"/accounts/{archived_child.id}/entries", params={**period, "kind": "transfer_in", "limit": 100})
+
+    assert summary.status_code == 200
+    assert (summary.json()["charges"], summary.json()["currency"]) == ("-900.0000", "TWD")
+    assert payments.status_code == 200
+    assert [(item["kind"], item["amount"]) for item in payments.json()["items"]] == [("transfer_in", "400.0000")]
 
 
 def test_family_balance_is_one_level_in_a_three_level_chain(client, db_session):

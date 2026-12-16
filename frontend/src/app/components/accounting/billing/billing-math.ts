@@ -6,7 +6,8 @@ import { BusinessCalendar, WEEKENDS_ONLY, nextBusinessDay } from './business-day
 
 export type BillingCard = Pick<
   LedgerAccount,
-  'id' | 'name' | 'is_credit' | 'is_archived' | 'closing_day' | 'due_rule' | 'due_value' | 'combined_account_id'
+  | 'id' | 'name' | 'is_credit' | 'is_archived' | 'closing_day' | 'due_rule' | 'due_value' | 'combined_account_id'
+  | 'combined_child_ids'
 >;
 
 /** A card's statement closing day or payment due day; `period` is the statement cycle it belongs to. */
@@ -19,8 +20,8 @@ export interface BillingEvent {
   /** Closing date of the cycle after `period`: payments from then on belong to the next statement. */
   nextClosing: string;
   /**
-   * Non-archived combined cards (副卡, `combined_account_id` = this card) whose period spend rolls into this
-   * statement; omitted when there are none.
+   * Combined cards (副卡, `combined_account_id` = this card), archived ones included, whose period spend rolls into
+   * this statement; omitted when there are none.
    */
   childIds?: number[];
   /**
@@ -64,13 +65,28 @@ export function billingCards<T extends BillingCard>(accounts: T[]): T[] {
   return accounts.filter(account => account.is_credit && !account.is_archived && !isCombinedChild(account));
 }
 
-/** Per master card id: its non-archived combined cards' ids, in list order. */
+/**
+ * Per master card id: its combined cards' ids. The cards of `accounts` come first, in list order; then the ones only
+ * the master names (`combined_child_ids`). An archived card counts either way: the bank still bills the purchases it
+ * made in the cycle on the master's statement, and the account list the screens read leaves archived cards out, so
+ * the master's own list is the only place they show.
+ */
 function childrenByMaster(accounts: BillingCard[]): Map<number, number[]> {
   const children = new Map<number, number[]>();
+  const add = (master: number, id: number) => {
+    const ids = children.get(master) ?? [];
+    if (!ids.includes(id)) {
+      children.set(master, [...ids, id]);
+    }
+  };
   for (const account of accounts) {
-    if (isCombinedChild(account) && !account.is_archived) {
-      const master = account.combined_account_id as number;
-      children.set(master, [...(children.get(master) ?? []), account.id]);
+    if (isCombinedChild(account)) {
+      add(account.combined_account_id as number, account.id);
+    }
+  }
+  for (const account of accounts) {
+    for (const id of account.combined_child_ids ?? []) {
+      add(account.id, id);
     }
   }
   return children;
