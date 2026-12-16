@@ -21,7 +21,7 @@
       <app-account-icon class="ico" [accountId]="account.id" [logoHash]="account.logo_hash" [logo]="account.logo" [icon]="account.icon" fallback="folder" />
       <span class="name">{{ account.name }}@if (node?.children.length) {<span class="badge">主帳戶 {{ node.children.length }}</span>}</span>
       <span class="meta">{{ meta(account) }}</span>
-      @if (node?.children.length) {
+      @if (node?.children.length || node?.archivedChildren.length) {
         @if (node.total === null) {
           <span class="bal">—<small class="partial-hint family-hint">部分帳戶未換算</small></span>
         } @else {
@@ -93,21 +93,26 @@
           @for (child of node.children; track child.id) {
             <ng-container *ngTemplateOutlet="row; context: { $implicit: child, node: null, sub: true, master: node.account }" />
           }
+          @if (node.archivedChildren.length) {
+            <div class="acc-row sub archived-members">
+              <span class="name">已封存附卡 {{ node.archivedChildren.length }} 張</span>
+              <span class="meta">仍計入主帳戶合計</span>
+              <span class="bal">{{ node.archivedTotal === null ? '—' : formatMoney(node.archivedTotal, node.totalCurrency) }}</span>
+            </div>
+          }
         }
       }
     }
 
     <button type="button" class="grp archived-toggle" [attr.aria-expanded]="archivedOpen()" (click)="toggleArchived()">
-      <span>封存{{ archived() !== null ? ' (' + archived()!.length + ')' : '' }} {{ archivedOpen() ? '⌄' : '›' }}</span>
+      <span>封存 ({{ archived().length }}) {{ archivedOpen() ? '⌄' : '›' }}</span>
     </button>
     @if (archivedOpen()) {
       <div class="archived">
-        @for (account of archived() ?? []; track account.id) {
+        @for (account of archived(); track account.id) {
           <ng-container *ngTemplateOutlet="row; context: { $implicit: account, node: null, sub: false }" />
         } @empty {
-          @if (archived() !== null) {
-            <p class="muted">沒有封存的帳戶</p>
-          }
+          <p class="muted">沒有封存的帳戶</p>
         }
       </div>
     }

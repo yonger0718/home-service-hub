@@ -48,6 +48,10 @@
 }
 
 .acc-row.sub { padding-left: 22px; }
+// Archived cards of a listed family (#480): one muted line, not a link. The amount is already in the master's total,
+// so it stays muted too (never the red of a balance) and does not read as one more figure to add.
+.acc-row.archived-members { color: var(--app-text-muted); }
+.acc-row.archived-members .name, .acc-row.archived-members .bal { font-weight: 700; }
 
 .acc-row.sel {
   background: var(--app-primary-soft);

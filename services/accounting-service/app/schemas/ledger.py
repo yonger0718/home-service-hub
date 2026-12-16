@@ -126,9 +126,9 @@ class AccountOut(BaseModel):
     balance_main: Decimal | None
     # Combined-card family: a master plus the accounts combined into it (one level, archived members included).
     # The sum of the members' ledger balances as of `as_of`, the same value on every member; null outside a family,
-    # for a family with more than one currency and when a member is valuation-backed. It is not the total the SPA
-    # prints on a master row: that one sums only the rows it lists (no archived members), converted to the main
-    # currency, so the two can differ.
+    # for a family with more than one currency and when a member is valuation-backed. The SPA's master row sums the
+    # same members itself (the listed ones and, for a listed master, its archived cards), so the two agree wherever
+    # this is not null; where it is null the SPA prints its own sum in the main currency, or none.
     family_balance: Decimal | None
     balance_kind: Literal["ledger", "valuation"] = "ledger"
     stale: bool = False

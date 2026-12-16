@@ -126,7 +126,7 @@ describe('AccountingAccountsComponent', () => {
   ): ComponentFixture<AccountingAccountsComponent> {
     const fixture = TestBed.createComponent(AccountingAccountsComponent);
     fixture.detectChanges();
-    http.expectOne(r => r.url === '/api/accounting/accounts' && !r.urlWithParams.includes('include_archived=true')).flush(accounts);
+    http.expectOne(r => r.url === '/api/accounting/accounts' && r.urlWithParams.includes('include_archived=true')).flush(accounts);
     const latestReq = http.expectOne('/api/accounting/imports/latest');
     if (latest) {
       latestReq.flush(latest);
@@ -356,7 +356,7 @@ describe('AccountingAccountsComponent', () => {
     it('falls back to the cycle pill when the statement cannot be read', () => {
       const fixture = TestBed.createComponent(AccountingAccountsComponent);
       fixture.detectChanges();
-      http.expectOne(r => r.url === '/api/accounting/accounts' && !r.urlWithParams.includes('include_archived=true')).flush(ACCOUNTS);
+      http.expectOne(r => r.url === '/api/accounting/accounts' && r.urlWithParams.includes('include_archived=true')).flush(ACCOUNTS);
       http.expectOne('/api/accounting/imports/latest').flush(LATEST);
       http.expectOne('/api/accounting/preference').flush({
         expense_income_colors: 'red_green', keypad_layout: 'calculator', week_start: 0, main_currency: 'TWD',
@@ -432,7 +432,7 @@ describe('AccountingAccountsComponent', () => {
     const fixture = TestBed.createComponent(AccountingAccountsComponent);
     fixture.detectChanges();
     const listed = (r: { url: string; urlWithParams: string; method: string }) =>
-      r.method === 'GET' && r.url === '/api/accounting/accounts' && !r.urlWithParams.includes('include_archived=true');
+      r.method === 'GET' && r.url === '/api/accounting/accounts' && r.urlWithParams.includes('include_archived=true');
     const firstDebts = http.expectOne('/api/accounting/accounts/debts');
     http.expectOne(listed).flush(ACCOUNTS);
     http.expectOne('/api/accounting/imports/latest').flush(LATEST);
@@ -493,37 +493,26 @@ describe('AccountingAccountsComponent', () => {
     expect(el.querySelector('.grp')?.getAttribute('aria-expanded')).toBe('false');
   });
 
-  it('loads archived accounts into the collapsed 封存 section on demand', () => {
-    const fixture = render(ACCOUNTS, LATEST);
+  it('lists archived accounts in the collapsed 封存 section from the same read, never as group rows', () => {
+    const fixture = render([...ACCOUNTS, account({ id: 30, name: '舊帳戶', is_archived: true, group_name: null })], LATEST);
     const el = fixture.nativeElement as HTMLElement;
+    expect(el.querySelector('.archived-toggle')?.textContent).toContain('封存 (1)');
+    expect(rows(el).map(r => r.querySelector('.name')?.textContent?.trim())).not.toContain('舊帳戶');
+
     el.querySelector<HTMLButtonElement>('.archived-toggle')!.click();
-    http
-      .expectOne(r => r.url === '/api/accounting/accounts' && r.urlWithParams.includes('include_archived=true'))
-      .flush([...ACCOUNTS, account({ id: 30, name: '舊帳戶', is_archived: true, group_name: null })]);
     fixture.detectChanges();
 
     const archived = Array.from(el.querySelectorAll('.archived .acc-row')).map(r => r.querySelector('.name')?.textContent?.trim());
     expect(archived).toEqual(['舊帳戶']);
-    expect(el.querySelector('.archived-toggle')?.textContent).toContain('封存 (1)');
   });
 
-  it('applies only the latest archived-accounts answer', () => {
+  it('says so when no account is archived', () => {
     const fixture = render(ACCOUNTS, LATEST);
     const el = fixture.nativeElement as HTMLElement;
-    const toggle = () => {
-      el.querySelector<HTMLButtonElement>('.archived-toggle')!.click();
-      fixture.detectChanges();
-    };
-    toggle();
-    toggle();
-    toggle();
-    const [first, second] = http.match(r => r.url === '/api/accounting/accounts' && r.urlWithParams.includes('include_archived=true'));
-    second.flush([account({ id: 31, name: '新封存', is_archived: true })]);
-    first.flush([account({ id: 30, name: '舊帳戶', is_archived: true })]);
+    expect(el.querySelector('.archived-toggle')?.textContent).toContain('封存 (0)');
+    el.querySelector<HTMLButtonElement>('.archived-toggle')!.click();
     fixture.detectChanges();
-
-    const archived = Array.from(el.querySelectorAll('.archived .acc-row')).map(r => r.querySelector('.name')?.textContent?.trim());
-    expect(archived).toEqual(['新封存']);
+    expect(el.querySelector('.archived .muted')?.textContent?.trim()).toBe('沒有封存的帳戶');
   });
 
   it('keeps the latest import line with the review count', () => {
@@ -559,7 +548,7 @@ describe('AccountingAccountsComponent', () => {
 
     // getPreference() is cached per session, so only the list and the latest import are fetched again.
     http
-      .expectOne(r => r.method === 'GET' && r.url === '/api/accounting/accounts' && !r.urlWithParams.includes('include_archived=true'))
+      .expectOne(r => r.method === 'GET' && r.url === '/api/accounting/accounts' && r.urlWithParams.includes('include_archived=true'))
       .flush([account({ id: 1, name: '零錢包', balance: '3070', balance_main: '3070' }), ...ACCOUNTS.slice(1)]);
     http.expectOne('/api/accounting/imports/latest').flush(LATEST);
     fixture.detectChanges();
@@ -578,7 +567,7 @@ describe('AccountingAccountsComponent', () => {
     fixture.detectChanges();
 
     http
-      .expectOne(r => r.method === 'GET' && r.url === '/api/accounting/accounts' && !r.urlWithParams.includes('include_archived=true'))
+      .expectOne(r => r.method === 'GET' && r.url === '/api/accounting/accounts' && r.urlWithParams.includes('include_archived=true'))
       .flush([account({ id: 1, name: '錢包', balance: '9999', balance_main: '9999' }), ...ACCOUNTS.slice(1)]);
     http.expectOne('/api/accounting/imports/latest').flush(LATEST);
     fixture.detectChanges();
@@ -633,6 +622,108 @@ describe('AccountingAccountsComponent', () => {
     expect(group.nodes[0].total).toBeNull();
     expect(group.subtotal).toBe(100);
     expect(group.partial).toBe(true);
+  });
+
+  describe('archived cards of a listed family (#480)', () => {
+    const master = account({ ...CARD, id: 40, name: 'Bank Y Card', balance: '2000', balance_main: '2000' });
+    const active = account({ ...CARD, id: 41, name: 'Card B', combined_account_id: 40, balance: '-1200', balance_main: '-1200' });
+    const retired = account({ ...CARD, id: 42, name: 'Card C', combined_account_id: 40, is_archived: true, balance: '-1100', balance_main: '-1100' });
+
+    it('buildAccountGroups: an archived card of a listed master joins the family total and the group subtotal', () => {
+      const [group] = buildAccountGroups([master, active], 'TWD', [retired]);
+      const [node] = group.nodes;
+      expect(node.children.map(child => child.id)).toEqual([41]);
+      expect(node.archivedChildren.map(child => child.id)).toEqual([42]);
+      expect(node.total).toBe(-300);
+      expect(node.archivedTotal).toBe(-1100);
+      expect(group.subtotal).toBe(-300);
+      expect(group.nodes).toHaveLength(1);
+    });
+
+    it('buildAccountGroups: without archived accounts the family is the listed members only', () => {
+      const [group] = buildAccountGroups([master, active], 'TWD');
+      expect(group.nodes[0].archivedChildren).toEqual([]);
+      expect(group.nodes[0].archivedTotal).toBe(0);
+      expect(group.nodes[0].total).toBe(800);
+      expect(group.subtotal).toBe(800);
+    });
+
+    it('buildAccountGroups: an archived card counts nowhere when its master is not listed or is itself a combined card', () => {
+      const orphan = account({ ...CARD, id: 43, combined_account_id: 77, is_archived: true, balance: '-500', balance_main: '-500' });
+      const underChild = account({ ...CARD, id: 44, combined_account_id: 41, is_archived: true, balance: '-900', balance_main: '-900' });
+      const standalone = account({ ...CARD, id: 45, is_archived: true, balance: '-70', balance_main: '-70' });
+      const [group] = buildAccountGroups([master, active], 'TWD', [orphan, underChild, standalone]);
+      expect(group.nodes).toHaveLength(1);
+      expect(group.nodes[0].archivedChildren).toEqual([]);
+      expect(group.nodes[0].total).toBe(800);
+      expect(group.subtotal).toBe(800);
+    });
+
+    it('buildAccountGroups: an archived member of another currency without a rate leaves the family without a total', () => {
+      const foreign = account({ ...CARD, id: 46, currency: 'USD', combined_account_id: 40, is_archived: true, balance: '-10', balance_main: null });
+      const [group] = buildAccountGroups([master, active], 'TWD', [foreign]);
+      expect(group.nodes[0].total).toBeNull();
+      expect(group.nodes[0].archivedTotal).toBeNull();
+      expect(group.subtotal).toBe(800);
+      expect(group.partial).toBe(true);
+    });
+
+    it('counts the archived card in the master row, the group subtotal and 淨值, on one muted line under the family', () => {
+      const bank = account({ id: 39, name: 'Bank Y', balance: '50000', balance_main: '50000' });
+      const fixture = render([bank, master, active, retired], LATEST, {}, debtsBody('0', 0));
+      const el = fixture.nativeElement as HTMLElement;
+
+      const masterRow = rows(el).find(row => row.querySelector('.name')?.textContent?.includes('Bank Y Card'))!;
+      expect(masterRow.querySelector('.bal')?.textContent?.trim()).toBe('−$300');
+      expect(masterRow.querySelector('.badge')?.textContent?.trim()).toBe('主帳戶 1');
+      const line = el.querySelector('.acc-row.archived-members')!;
+      expect(line.tagName).toBe('DIV');
+      expect(line.querySelector('.name')?.textContent?.trim()).toBe('已封存附卡 1 張');
+      expect(line.querySelector('.bal')?.textContent?.trim()).toBe('−$1,100');
+      // Already inside the master's total: muted like the rest of the line, not a red balance of its own.
+      expect(line.querySelector('.bal')?.classList.contains('neg')).toBe(false);
+      expect(el.querySelectorAll('a.acc-row[href="/accounting/accounts/42"]')).toHaveLength(0);
+      const cards = Array.from(el.querySelectorAll<HTMLElement>('.grp:not(.archived-toggle)')).find(g => g.textContent?.includes('信用卡'))!;
+      expect(cards.querySelector('b')?.textContent?.trim()).toBe('−$300');
+      expect(el.querySelector('.totals-line')?.textContent?.trim()).toBe('總資產 $50,000 · 總負債 $300');
+      expect(el.querySelector('.total-amount.net-worth')?.textContent?.trim()).toBe('$49,700');
+
+      el.querySelector<HTMLButtonElement>('.archived-toggle')!.click();
+      fixture.detectChanges();
+      expect(el.querySelectorAll('.archived a.acc-row[href="/accounting/accounts/42"]')).toHaveLength(1);
+    });
+
+    it('prints the family total on a master whose only combined card is archived, without a 主帳戶 badge', () => {
+      const el = render([master, retired], LATEST, {}, debtsBody('0', 0)).nativeElement as HTMLElement;
+      const masterRow = rows(el).find(row => row.querySelector('.name')?.textContent?.includes('Bank Y Card'))!;
+      expect(masterRow.querySelector('.bal')?.textContent?.trim()).toBe('$900');
+      expect(masterRow.querySelector('.badge')).toBeNull();
+      expect(el.querySelector('.totals-line')?.textContent?.trim()).toBe('總資產 $900 · 總負債 $0');
+    });
+
+    it('leaves an archived card out of the totals when it is not counted in the total, and out of everything when its master is archived too', () => {
+      const uncounted = { ...retired, include_in_total: false };
+      const el = render([master, active, uncounted], LATEST, {}, debtsBody('0', 0)).nativeElement as HTMLElement;
+      expect(el.querySelector('.totals-line')?.textContent?.trim()).toBe('總資產 $800 · 總負債 $0');
+
+      TestBed.resetTestingModule();
+      TestBed.configureTestingModule({
+        imports: [AccountingAccountsComponent],
+        providers: [provideHttpClient(), provideHttpClientTesting(), provideRouter([])],
+      });
+      http = TestBed.inject(HttpTestingController);
+      const goneMaster = { ...master, is_archived: true };
+      const bank = account({ id: 39, name: 'Bank Y', balance: '50000', balance_main: '50000' });
+      const elGone = render([bank, goneMaster, retired], LATEST, {}, debtsBody('0', 0)).nativeElement as HTMLElement;
+      expect(elGone.querySelector('.acc-row.archived-members')).toBeNull();
+      expect(elGone.querySelector('.totals-line')?.textContent?.trim()).toBe('總資產 $50,000 · 總負債 $0');
+      expect(elGone.querySelector('.archived-toggle')?.textContent).toContain('封存 (2)');
+    });
+
+    it('counts the archived card in 總額 when the open-payables read fails', () => {
+      const el = render([master, active, retired], LATEST).nativeElement as HTMLElement;
+      expect(el.querySelector('.total-amount')?.textContent?.trim()).toBe('−$300');
+    });
   });
 
   it('shows no excluded hint when every counted account has a rate (an excluded-from-total one does not count)', () => {
@@ -698,7 +789,7 @@ describe('AccountingAccountsComponent', () => {
     hide_rewards_on_timeline: false, abbreviate_totals: true,
   };
   const ACCOUNTS_GET = (r: { url: string; urlWithParams: string; method: string }) =>
-    r.method === 'GET' && r.url === '/api/accounting/accounts' && !r.urlWithParams.includes('include_archived=true');
+    r.method === 'GET' && r.url === '/api/accounting/accounts' && r.urlWithParams.includes('include_archived=true');
 
   it('shows the skeleton until the first load answers', () => {
     const fixture = TestBed.createComponent(AccountingAccountsComponent);
@@ -960,7 +1051,7 @@ describe('AccountingAccountsComponent', () => {
     function mountAccounts(list: LedgerAccount[]): ComponentFixture<AccountingAccountsComponent> {
       const fixture = TestBed.createComponent(AccountingAccountsComponent);
       fixture.detectChanges();
-      http.expectOne(r => r.url === '/api/accounting/accounts' && !r.urlWithParams.includes('include_archived=true')).flush(list);
+      http.expectOne(r => r.url === '/api/accounting/accounts' && r.urlWithParams.includes('include_archived=true')).flush(list);
       http.expectOne('/api/accounting/imports/latest').flush({ detail: 'none' }, { status: 404, statusText: 'Not Found' });
       http.expectOne('/api/accounting/preference').flush(PREFERENCE_BODY);
       flushDebts(null);
@@ -1032,7 +1123,7 @@ describe('AccountingAccountsComponent', () => {
 
       TestBed.inject(AccountingService).refreshAccounts();
       fixture.detectChanges();
-      http.expectOne(r => r.url === '/api/accounting/accounts' && !r.urlWithParams.includes('include_archived=true')).flush([master, child]);
+      http.expectOne(r => r.url === '/api/accounting/accounts' && r.urlWithParams.includes('include_archived=true')).flush([master, child]);
       http.expectOne('/api/accounting/imports/latest').flush({ detail: 'none' }, { status: 404, statusText: 'Not Found' });
       for (const req of http.match('/api/accounting/preference')) {
         req.flush(PREFERENCE_BODY);
@@ -1108,7 +1199,7 @@ describe('AccountingAccountsComponent', () => {
       const triggerReload = () => {
         TestBed.inject(AccountingService).refreshAccounts();
         fixture.detectChanges();
-        http.expectOne(r => r.url === '/api/accounting/accounts' && !r.urlWithParams.includes('include_archived=true')).flush(list);
+        http.expectOne(r => r.url === '/api/accounting/accounts' && r.urlWithParams.includes('include_archived=true')).flush(list);
         http.expectOne('/api/accounting/imports/latest').flush({ detail: 'none' }, { status: 404, statusText: 'Not Found' });
         for (const req of http.match('/api/accounting/preference')) {
           req.flush(PREFERENCE_BODY);
