@@ -757,6 +757,8 @@ def _claim_fingerprint_matches(
 
 
 REASON_RESHAPED_FILL = "reshaped_fill"
+# A quantity is stored rounded half up to 4 decimals, so each row is within this much of the fill it records.
+_ROUNDING_STEP = _AMOUNT_QUANT / 2
 
 
 def _fill_group_key(content_key: tuple) -> tuple:
@@ -785,10 +787,18 @@ def _reshaped_fills(
     no stored row answers, and the stored rows no incoming row answers. An export covers whole days, so a stored
     fill the file does not list as it is must be in the file in another shape.
 
-    - The two quantities are equal: the incoming rows are those stored fills. Duplicates.
-    - They differ: some of the incoming quantity is stored and some may not be (an export taken between two partial
-      fills), and nothing says which. Those rows are reported as errors and not written; inserting them would count
-      the stored part twice, dropping them would lose the rest.
+    Quantities are compared as stored, rounded to 4 decimals, and rounding does not add up: 0.12345 + 0.23445 is
+    stored as 0.1235 + 0.2345 = 0.3580, their merged row as 0.3579. So the two totals agree when they are within
+    ``tolerance``, one rounding step per row on either side.
+
+    - The totals agree and every incoming row is larger than rounding could account for: the incoming rows are
+      those stored fills. Duplicates.
+    - The totals agree but an incoming row is no larger than twice the tolerance: the stored fills plus a new fill
+      that small would give the same totals, so the rows are reported as errors and not written. (If some incoming
+      rows are new, their quantity is at most twice the tolerance; rows all larger than that leave no room for one.)
+    - The totals differ: some of the incoming quantity is stored and some may not be (an export taken between two
+      partial fills), and nothing says which. Reported as errors and not written; inserting them would count the
+      stored part twice, dropping them would lose the rest.
     - Nothing stored is left over: the rows are new, as before.
     """
     remaining = Counter(stored_trades)
@@ -810,26 +820,37 @@ def _reshaped_fills(
         unmatched[_fill_group_key(key)].append(row)
 
     stored_totals: dict[tuple, Decimal] = defaultdict(Decimal)
+    stored_rows: Counter = Counter()
     for key, count in remaining.items():
         if count > 0:
             stored_totals[_fill_group_key(key)] += key[3] * count
+            stored_rows[_fill_group_key(key)] += count
 
     duplicates: set[int] = set()
     conflicts: dict[int, str] = {}
     for group, rows in unmatched.items():
-        stored_total = stored_totals.get(group)
-        if not stored_total:
+        if not stored_rows[group]:
             continue
-        file_total = sum((_as_stored(row.payload["quantity"]) for row in rows), Decimal("0"))
-        if file_total == stored_total:
+        stored_total = stored_totals[group]
+        quantities = [_as_stored(row.payload["quantity"]) for row in rows]
+        file_total = sum(quantities, Decimal("0"))
+        tolerance = _ROUNDING_STEP * (stored_rows[group] + len(rows))
+        _broker, symbol, type_, price, day = group
+        where = f"{symbol} {type_} {price} on {day.isoformat()}"
+        if abs(file_total - stored_total) > tolerance:
+            message = (
+                f"{where}: stored quantity {_plain(stored_total)}, this file {_plain(file_total)} in rows that match "
+                "no stored row. The same fill may be split differently in the two; not imported, compare by hand."
+            )
+        elif min(quantities) <= 2 * tolerance:
+            message = (
+                f"{where}: stored quantity {_plain(stored_total)} and this file's {_plain(file_total)} agree within "
+                f"rounding, but a row of {_plain(min(quantities))} is too small to tell from a rounding difference; "
+                "not imported, compare by hand."
+            )
+        else:
             duplicates.update(id(row) for row in rows)
             continue
-        _broker, symbol, type_, price, day = group
-        message = (
-            f"{symbol} {type_} {price} on {day.isoformat()}: stored quantity {_plain(stored_total)}, this file "
-            f"{_plain(file_total)} in rows that match no stored row. The same fill may be split differently in the "
-            "two; not imported, compare by hand."
-        )
         conflicts.update((id(row), message) for row in rows)
     return duplicates, conflicts
 
@@ -980,14 +1001,17 @@ def _commit_broker_rows(
             row.status = "duplicate" if result.skipped_duplicates else "new"
             continue
 
-        if id(row) in reshaped:
-            skipped += 1
-            row.status = "duplicate"
-            row.status_reason = REASON_RESHAPED_FILL
-            continue
-        if id(row) in reshape_conflicts:
-            errors.append(ParseError(row_index=row.row_index, message=reshape_conflicts[id(row)]))
-            row.status = "error"
+        if id(row) in reshaped or id(row) in reshape_conflicts:
+            # Decided as a group above. The fingerprint counts as seen, as in that walk: a later row carrying the
+            # same one is the in-batch duplicate it would otherwise be.
+            seen_transactions.add(row.fingerprint)
+            if id(row) in reshaped:
+                skipped += 1
+                row.status = "duplicate"
+                row.status_reason = REASON_RESHAPED_FILL
+            else:
+                errors.append(ParseError(row_index=row.row_index, message=reshape_conflicts[id(row)]))
+                row.status = "error"
             continue
         if content_matched and _consume(stored_trades, _row_content_key(payload)):
             skipped += 1
