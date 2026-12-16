@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, datetime, timezone
 from decimal import Decimal
 
 import pytest
@@ -9,6 +9,7 @@ from sqlalchemy.exc import IntegrityError
 from app.models.broker_account import BrokerAccount, BrokerEnum
 from app.models.cash_transaction import CashTransaction, CashTxnSource, CashTxnType
 from app.models.fx_rate import FxRate
+from app.models.portfolio import Broker, BrokerCashFlow, BrokerCashFlowType, Transaction, TransactionType
 from app.schemas.cash_account import CashTransactionCreate
 from app.services import cash_account_service, portfolio_snapshot_service
 
@@ -465,3 +466,148 @@ def test_fingerprint_helpers_are_deterministic_and_distinct() -> None:
     assert cash_account_service.compute_backfill_fingerprint("transactions", 1, "fee") != (
         cash_account_service.compute_csv_fingerprint("cathay", "abc", "fee")
     )
+
+
+def test_get_total_balance_in_uses_cash_flow_balance_matching_list_accounts(db_session) -> None:
+    ib = _account(broker=BrokerEnum.IB, nickname="Sample IB", currency="USD", opening_balance="4100")
+    db_session.add(ib)
+    db_session.commit()
+    db_session.add(_cash(ib.id, date(2026, 5, 1), CashTxnType.DEPOSIT, "500"))
+    db_session.add(
+        BrokerCashFlow(
+            broker=Broker.IB.value,
+            date=date(2026, 6, 1),
+            type=BrokerCashFlowType.DEPOSIT.value,
+            amount=Decimal("1500"),
+            currency="USD",
+        )
+    )
+    db_session.add(
+        Transaction(
+            symbol="DEMO",
+            market="US",
+            type=TransactionType.BUY,
+            quantity=Decimal("10"),
+            price=Decimal("59"),
+            currency="USD",
+            trade_date=datetime(2026, 6, 2, tzinfo=timezone.utc),
+            fee=Decimal("10"),
+            tax=Decimal("0"),
+            broker=Broker.IB.value,
+        )
+    )
+    db_session.add(
+        FxRate(
+            date=date(2026, 6, 5),
+            base_currency="USD",
+            quote_currency="TWD",
+            rate=Decimal("32.0"),
+            source="test",
+        )
+    )
+    db_session.commit()
+
+    total, skipped = cash_account_service.get_total_balance_in(
+        db_session,
+        "TWD",
+        asof=date(2026, 6, 5),
+    )
+    listed = cash_account_service.list_accounts(
+        db_session,
+        in_currency="TWD",
+        asof=date(2026, 6, 5),
+    )
+
+    assert skipped == []
+    assert total == listed.total_target_balance
+    assert total == Decimal("28800.00000")
+
+
+def test_get_total_balance_in_falls_back_to_legacy_without_cash_flow_entry(db_session) -> None:
+    ft = _account(broker=BrokerEnum.FIRSTRADE, nickname="Sample FT", currency="USD", opening_balance="700")
+    other = _account(broker=BrokerEnum.OTHER, nickname="Sample Local", currency="TWD", opening_balance="10000")
+    db_session.add_all([ft, other])
+    db_session.commit()
+    db_session.add(_cash(ft.id, date(2026, 6, 1), CashTxnType.DEPOSIT, "50"))
+    db_session.add(
+        FxRate(
+            date=date(2026, 6, 5),
+            base_currency="USD",
+            quote_currency="TWD",
+            rate=Decimal("30.0"),
+            source="test",
+        )
+    )
+    db_session.commit()
+
+    total, skipped = cash_account_service.get_total_balance_in(
+        db_session,
+        "TWD",
+        asof=date(2026, 6, 5),
+    )
+    listed = cash_account_service.list_accounts(
+        db_session,
+        in_currency="TWD",
+        asof=date(2026, 6, 5),
+    )
+
+    assert skipped == []
+    assert total == listed.total_target_balance
+    assert total == Decimal("32500.00000")
+
+
+def test_get_total_balance_in_and_list_accounts_honour_asof_for_cash_flows(db_session) -> None:
+    ib = _account(broker=BrokerEnum.IB, nickname="Sample IB", currency="USD", opening_balance="5000")
+    db_session.add(ib)
+    db_session.add_all(
+        [
+            BrokerCashFlow(
+                broker=Broker.IB.value,
+                date=date(2026, 6, 1),
+                type=BrokerCashFlowType.DEPOSIT.value,
+                amount=Decimal("1000"),
+                currency="USD",
+            ),
+            BrokerCashFlow(
+                broker=Broker.IB.value,
+                date=date(2026, 6, 10),
+                type=BrokerCashFlowType.DEPOSIT.value,
+                amount=Decimal("400"),
+                currency="USD",
+            ),
+            FxRate(
+                date=date(2026, 6, 1),
+                base_currency="USD",
+                quote_currency="TWD",
+                rate=Decimal("32.0"),
+                source="test",
+            ),
+        ]
+    )
+    db_session.commit()
+
+    past_total, past_skipped = cash_account_service.get_total_balance_in(
+        db_session,
+        "TWD",
+        asof=date(2026, 6, 5),
+    )
+    past_listed = cash_account_service.list_accounts(
+        db_session,
+        in_currency="TWD",
+        asof=date(2026, 6, 5),
+    )
+    later_total, later_skipped = cash_account_service.get_total_balance_in(
+        db_session,
+        "TWD",
+        asof=date(2026, 6, 15),
+    )
+    later_listed = cash_account_service.list_accounts(
+        db_session,
+        in_currency="TWD",
+        asof=date(2026, 6, 15),
+    )
+
+    assert past_skipped == []
+    assert past_total == past_listed.total_target_balance == Decimal("32000.00000")
+    assert later_skipped == []
+    assert later_total == later_listed.total_target_balance == Decimal("44800.00000")

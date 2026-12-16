@@ -506,6 +506,28 @@ def get_balance_history(
     return points
 
 
+def native_balances(
+    session: Session,
+    accounts: list[BrokerAccount],
+    asof_date: date,
+) -> dict[int, Decimal]:
+    if not accounts:
+        return {}
+    cash_flow_index: dict[tuple[str, str], Decimal] = {
+        (str(row["broker"]), str(row["currency"])): Decimal(str(row["balance"]))
+        for row in cash_flow_service.list_balances(session, as_of_date=asof_date)
+    }
+    balances: dict[int, Decimal] = {}
+    for account in accounts:
+        phase4_broker = _BROKER_ENUM_TO_PHASE4.get(account.broker)
+        account_currency = _normalize_currency(account.currency)
+        if phase4_broker is not None and (phase4_broker, account_currency) in cash_flow_index:
+            balances[account.id] = cash_flow_index[(phase4_broker, account_currency)]
+        else:
+            balances[account.id] = get_balance(session, account.id, asof_date)
+    return balances
+
+
 def get_total_balance_in(
     session: Session,
     target_currency: str,
@@ -518,10 +540,12 @@ def get_total_balance_in(
     if not include_inactive:
         stmt = stmt.where(BrokerAccount.is_active.is_(True))
 
+    accounts = list(session.execute(stmt.order_by(BrokerAccount.id.asc())).scalars())
+    balances = native_balances(session, accounts, asof_date)
     total = Decimal("0")
     skipped_currencies: list[str] = []
-    for account in session.execute(stmt.order_by(BrokerAccount.id.asc())).scalars():
-        native_balance = get_balance(session, account.id, asof_date)
+    for account in accounts:
+        native_balance = balances[account.id]
         source_currency = _normalize_currency(account.currency)
         if source_currency == target:
             total += native_balance
@@ -885,18 +909,12 @@ def list_accounts(
     total_target_balance = Decimal("0") if target_currency else None
     skipped_currencies: list[str] = []
 
-    cash_flow_index: dict[tuple[str, str], Decimal] = {
-        (str(row["broker"]), str(row["currency"])): Decimal(str(row["balance"]))
-        for row in cash_flow_service.list_balances(session, as_of_date=asof_date)
-    }
+    accounts = list(session.execute(stmt.order_by(BrokerAccount.id.asc())).scalars())
+    balances = native_balances(session, accounts, asof_date)
 
-    for account in session.execute(stmt.order_by(BrokerAccount.id.asc())).scalars():
-        phase4_broker = _BROKER_ENUM_TO_PHASE4.get(account.broker)
+    for account in accounts:
         account_currency = _normalize_currency(account.currency)
-        if phase4_broker is not None and (phase4_broker, account_currency) in cash_flow_index:
-            native_balance = cash_flow_index[(phase4_broker, account_currency)]
-        else:
-            native_balance = get_balance(session, account.id, asof_date)
+        native_balance = balances[account.id]
         target_balance: Decimal | None = None
         if target_currency is not None:
             if account_currency == target_currency:
