@@ -611,3 +611,34 @@ def test_get_total_balance_in_and_list_accounts_honour_asof_for_cash_flows(db_se
     assert past_total == past_listed.total_target_balance == Decimal("32000.00000")
     assert later_skipped == []
     assert later_total == later_listed.total_target_balance == Decimal("44800.00000")
+
+
+def test_cash_flow_balance_is_taken_per_currency_of_the_broker(db_session) -> None:
+    """A broker with cash flows in USD only: its TWD account keeps the legacy balance, not the USD figure."""
+    usd = _account(broker=BrokerEnum.IB, nickname="Sample IB USD", currency="USD", opening_balance="4100")
+    twd = _account(broker=BrokerEnum.IB, nickname="Sample IB TWD", currency="TWD", opening_balance="7000")
+    db_session.add_all(
+        [
+            usd,
+            twd,
+            BrokerCashFlow(
+                broker=Broker.IB.value,
+                date=date(2026, 6, 1),
+                type=BrokerCashFlowType.DEPOSIT.value,
+                amount=Decimal("1500"),
+                currency="USD",
+            ),
+            FxRate(date=date(2026, 6, 5), base_currency="USD", quote_currency="TWD", rate=Decimal("32.0"), source="test"),
+        ]
+    )
+    db_session.commit()
+
+    total, skipped = cash_account_service.get_total_balance_in(db_session, "TWD", asof=date(2026, 6, 5))
+    listed = cash_account_service.list_accounts(db_session, in_currency="TWD", asof=date(2026, 6, 5))
+
+    assert skipped == []
+    assert {item.nickname: item.native_balance for item in listed.items} == {
+        "Sample IB USD": Decimal("1500"),
+        "Sample IB TWD": Decimal("7000"),
+    }
+    assert total == listed.total_target_balance == Decimal("55000.0")
