@@ -546,3 +546,191 @@ def test_backfill_sell_fees_counts_a_row_repeated_in_overlapping_files_once(db_s
     assert [u.transaction_id for u in updates] == [first.id]
     db_session.expire_all()
     assert db_session.get(models.Transaction, second.id).fee == Decimal("0")
+
+
+# --- one fill, split in one export and merged in another -------------------------------------------------------------
+# Firstrade lists an order's partial fills as separate rows until it settles, then as one row with the summed quantity.
+
+_SPLIT = (
+    '"2026/6/5","買進","1","Energy Fuels Inc","UUUU","融資","15.65","-15.65"',
+    '"2026/6/5","買進","1","Energy Fuels Inc","UUUU","融資","15.65","-15.65"',
+)
+_MERGED = ('"2026/6/5","買進","2","***ENERGY FUELS INC UNSOLICITED S/D: 06/08/2026","UUUU","融資","15.65","-31.30"',)
+
+
+def _import(db_session, *lines: str, dry_run: bool = False):
+    parsed = broker_firstrade_service.parse(_csv(*lines))
+    return parsed, import_service.commit_transactions(db_session, parsed, dry_run=dry_run)
+
+
+def _stored_quantities(db_session, type_=models.TransactionType.BUY) -> list[Decimal]:
+    rows = db_session.query(models.Transaction).filter_by(symbol="UUUU", type=type_).order_by(models.Transaction.id)
+    return [tx.quantity for tx in rows]
+
+
+@pytest.mark.parametrize("first, second", [(_SPLIT, _MERGED), (_MERGED, _SPLIT)], ids=["split-then-merged", "merged-then-split"])
+def test_a_fill_reshaped_between_exports_is_duplicate(db_session, first, second) -> None:
+    _seed_usd_fx(db_session, date(2026, 6, 5))
+    _, stored = _import(db_session, *first)
+    before = _stored_quantities(db_session)
+
+    preview_rows, preview = _import(db_session, *second, dry_run=True)
+    rows, result = _import(db_session, *second)
+
+    assert stored.created == len(first)
+    assert [row.status for row in preview_rows.rows] == ["duplicate"] * len(second)
+    assert {row.status_reason for row in preview_rows.rows} == {"reshaped_fill"}
+    assert (preview.created, preview.skipped_duplicates, preview.errors) == (0, len(second), [])
+    assert (result.created, result.skipped_duplicates, result.errors) == (0, len(second), [])
+    assert [row.status for row in rows.rows] == ["duplicate"] * len(second)
+    assert _stored_quantities(db_session) == before
+
+
+def test_reshaped_fill_keeps_importing_a_second_time_as_duplicate(db_session) -> None:
+    _seed_usd_fx(db_session, date(2026, 6, 5))
+    _import(db_session, *_SPLIT)
+    _import(db_session, *_MERGED)
+
+    _, again = _import(db_session, *_MERGED)
+    _, back = _import(db_session, *_SPLIT)
+
+    assert (again.created, again.skipped_duplicates) == (0, 1)
+    assert (back.created, back.skipped_duplicates) == (0, 2)
+    assert _stored_quantities(db_session) == [Decimal("1.0000"), Decimal("1.0000")]
+
+
+def test_an_extra_fill_at_the_same_price_and_day_is_still_imported(db_session) -> None:
+    _seed_usd_fx(db_session, date(2026, 6, 5))
+    _import(db_session, *_SPLIT)
+
+    rows, result = _import(db_session, *_SPLIT, _SPLIT[0])
+
+    assert (result.created, result.skipped_duplicates, result.errors) == (1, 2, [])
+    assert [(row.status, row.status_reason) for row in rows.rows] == [("duplicate", None), ("duplicate", None), ("new", None)]
+    assert _stored_quantities(db_session) == [Decimal("1.0000")] * 3
+
+
+def test_rows_that_match_as_they_are_leave_the_rest_to_be_compared(db_session) -> None:
+    _seed_usd_fx(db_session, date(2026, 6, 5))
+    five = '"2026/6/5","買進","5","Energy Fuels Inc","UUUU","融資","15.65","-78.25"'
+    _import(db_session, *_SPLIT, five)
+
+    rows, result = _import(db_session, five, *_MERGED)
+
+    assert (result.created, result.skipped_duplicates, result.errors) == (0, 2, [])
+    assert [(row.status, row.status_reason) for row in rows.rows] == [("duplicate", None), ("duplicate", "reshaped_fill")]
+
+
+@pytest.mark.parametrize(
+    "stored, incoming, stored_total, file_total",
+    [
+        ((_SPLIT[0],), _MERGED, "1", "2"),  # an export taken before the second partial fill
+        (_MERGED, (_SPLIT[0],), "2", "1"),  # that early export, imported late
+        (
+            _SPLIT,
+            (*_MERGED, '"2026/6/5","買進","3","Energy Fuels Inc","UUUU","融資","15.65","-46.95"'),
+            "2",
+            "5",
+        ),
+    ],
+    ids=["file-has-more", "file-has-less", "merged-row-beside-another-fill"],
+)
+def test_totals_that_differ_are_flagged_and_nothing_is_guessed(db_session, stored, incoming, stored_total, file_total) -> None:
+    _seed_usd_fx(db_session, date(2026, 6, 5))
+    _import(db_session, *stored)
+    before = _stored_quantities(db_session)
+
+    preview_rows, preview = _import(db_session, *incoming, dry_run=True)
+    rows, result = _import(db_session, *incoming)
+
+    for parsed, outcome in ((preview_rows, preview), (rows, result)):
+        assert [row.status for row in parsed.rows] == ["error"] * len(incoming)
+        assert (outcome.created, outcome.skipped_duplicates) == (0, 0)
+        assert [error.row_index for error in outcome.errors] == list(range(1, len(incoming) + 1))
+        assert all(
+            f"UUUU BUY 15.6500 on 2026-06-05: stored quantity {stored_total}, this file {file_total}" in error.message
+            for error in outcome.errors
+        )
+    assert _stored_quantities(db_session) == before
+
+
+def test_only_the_same_side_price_and_day_are_compared(db_session) -> None:
+    _seed_usd_fx(db_session, date(2026, 6, 5), date(2026, 6, 8))
+    _import(db_session, *_SPLIT)
+
+    rows, result = _import(
+        db_session,
+        '"2026/6/5","賣出","2","Energy Fuels Inc","UUUU","融資","15.65","31.30"',
+        '"2026/6/5","買進","2","Energy Fuels Inc","UUUU","融資","15.66","-31.32"',
+        '"2026/6/8","買進","2","Energy Fuels Inc","UUUU","融資","15.65","-31.30"',
+        '"2026/6/5","買進","2","Energy Transfer LP","ET","融資","15.65","-31.30"',
+    )
+
+    assert (result.created, result.skipped_duplicates, result.errors) == (4, 0, [])
+    assert {row.status for row in rows.rows} == {"new"}
+
+
+def test_a_sell_reshaped_between_exports_is_duplicate_and_keeps_its_stored_fees(db_session) -> None:
+    _seed_usd_fx(db_session, date(2026, 6, 5))
+    _import(
+        db_session,
+        '"2026/6/5","賣出","30","Energy Fuels Inc","UUUU","融資","15.65","469.49"',
+        '"2026/6/5","賣出","70","Energy Fuels Inc","UUUU","融資","15.65","1095.48"',
+    )
+
+    rows, result = _import(db_session, '"2026/6/5","賣出","100","Energy Fuels Inc","UUUU","融資","15.65","1564.96"')
+
+    assert (result.created, result.skipped_duplicates, result.errors) == (0, 1, [])
+    assert rows.rows[0].payload["fee"] == Decimal("0.04")
+    sells = db_session.query(models.Transaction).filter_by(symbol="UUUU", type=models.TransactionType.SELL)
+    assert sorted((tx.quantity, tx.fee) for tx in sells) == [(Decimal("30.0000"), Decimal("0.01")), (Decimal("70.0000"), Decimal("0.02"))]
+
+
+def test_a_row_claimed_by_its_fingerprint_is_not_counted_again(db_session) -> None:
+    """The merged row is stored under its own fingerprint; a later split export must not see it as spare quantity."""
+    _seed_usd_fx(db_session, date(2026, 6, 5))
+    _import(db_session, *_MERGED)
+
+    rows, result = _import(db_session, *_MERGED, *_SPLIT)
+
+    # The merged row owns the stored row, so nothing stored is left for the two partial rows: one export never lists
+    # a fill in both shapes, so they are fills of their own.
+    assert [row.status for row in rows.rows] == ["duplicate", "new", "new"]
+    assert (result.created, result.skipped_duplicates, result.errors) == (2, 1, [])
+
+
+def test_a_row_matched_by_content_is_not_part_of_the_comparison(db_session) -> None:
+    """A stored row under an older fingerprint answers its own incoming row; only what is left is compared."""
+    _seed_usd_fx(db_session, date(2026, 6, 5))
+    _add_existing_trade(db_session, name="Energy Fuels Inc", fingerprint="legacy-name-based-hash")  # 10 @ 15.65
+    ten = '"2026/6/5","買進","10","Energy Fuels Inc","UUUU","融資","15.65","-156.50"'
+
+    _, first = _import(db_session, ten, _SPLIT[0])  # one partial fill stored beside it
+    assert (first.created, first.skipped_duplicates, first.errors) == (1, 1, [])
+    rows, result = _import(db_session, ten, *_MERGED)
+
+    # 10 answers the legacy row. That leaves stored 1 against the file's 2: flagged, and only that row.
+    assert [(row.status, row.status_reason) for row in rows.rows] == [("duplicate", None), ("error", None)]
+    assert (result.created, result.skipped_duplicates) == (0, 1)
+    assert [error.row_index for error in result.errors] == [2]
+    assert "stored quantity 1, this file 2" in result.errors[0].message
+
+    _, second = _import(db_session, ten, *_SPLIT)  # the second partial fill arrives
+    assert (second.created, second.skipped_duplicates, second.errors) == (1, 2, [])
+    rows, result = _import(db_session, ten, *_MERGED)
+
+    assert [(row.status, row.status_reason) for row in rows.rows] == [("duplicate", None), ("duplicate", "reshaped_fill")]
+    assert (result.created, result.skipped_duplicates, result.errors) == (0, 2, [])
+
+
+def test_a_fingerprint_match_takes_one_stored_row_only(db_session) -> None:
+    """Two identical partial fills are stored and the file lists one: the other is still spare quantity."""
+    _seed_usd_fx(db_session, date(2026, 6, 5))
+    _import(db_session, *_SPLIT)
+
+    rows, result = _import(db_session, _SPLIT[0], '"2026/6/5","買進","4","Energy Fuels Inc","UUUU","融資","15.65","-62.60"')
+
+    assert [row.status for row in rows.rows] == ["duplicate", "error"]
+    assert (result.created, result.skipped_duplicates) == (0, 1)
+    assert "stored quantity 1, this file 4" in result.errors[0].message
+    assert _stored_quantities(db_session) == [Decimal("1.0000"), Decimal("1.0000")]

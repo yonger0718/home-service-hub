@@ -22,7 +22,7 @@ from __future__ import annotations
 import csv
 import io
 from dataclasses import dataclass, field
-from collections import Counter
+from collections import Counter, defaultdict
 from datetime import date as date_type, datetime, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from hashlib import sha256
@@ -113,6 +113,9 @@ class ParsedRow:
     # differ from the owning statement). Rows that
     # fail to parse never become a ParsedRow — they live in ``errors``.
     status: RowStatus | None = None
+    # Why, when the status alone does not say: ``reshaped_fill`` on a ``duplicate`` that matches stored fills only
+    # as a group (see ``_reshaped_fills``). None otherwise.
+    status_reason: str | None = None
 
 
 @dataclass
@@ -753,6 +756,84 @@ def _claim_fingerprint_matches(
     return owned
 
 
+REASON_RESHAPED_FILL = "reshaped_fill"
+
+
+def _fill_group_key(content_key: tuple) -> tuple:
+    """A trade content key without its quantity: the fills of one symbol and side at one price on one day."""
+    broker, symbol, type_, _quantity, price, day = content_key
+    return (broker, symbol, type_, price, day)
+
+
+def _plain(value: Decimal) -> str:
+    return format(value.normalize(), "f")
+
+
+def _reshaped_fills(
+    parsed: ParseResult,
+    fingerprint_owned: set[int],
+    existing_transactions: set[str],
+    stored_trades: Counter,
+) -> tuple[set[int], dict[int, str]]:
+    """Rows (by ``id``) that are stored already in another shape, and rows that might be (with the message to report).
+
+    A broker export lists an order's partial fills as separate rows until the order settles, then as one row with
+    the summed quantity. Row by row the two shapes never match (the quantity is part of the fingerprint and of the
+    content key), so the later export would add the same shares again.
+
+    The comparison is made per symbol, side, price and day, over what row-by-row matching leaves: the incoming rows
+    no stored row answers, and the stored rows no incoming row answers. An export covers whole days, so a stored
+    fill the file does not list as it is must be in the file in another shape.
+
+    - The two quantities are equal: the incoming rows are those stored fills. Duplicates.
+    - They differ: some of the incoming quantity is stored and some may not be (an export taken between two partial
+      fills), and nothing says which. Those rows are reported as errors and not written; inserting them would count
+      the stored part twice, dropping them would lose the rest.
+    - Nothing stored is left over: the rows are new, as before.
+    """
+    remaining = Counter(stored_trades)
+    seen: set[str] = set()
+    unmatched: dict[tuple, list[ParsedRow]] = defaultdict(list)
+    # The same walk as `_commit_broker_rows`, so "left over" means the same thing there.
+    for row in parsed.rows:
+        payload = row.payload
+        if payload.get("_kind", "transaction") != "transaction":
+            continue
+        if payload.get("broker") not in _CONTENT_MATCHED_BROKERS or id(row) in fingerprint_owned:
+            continue
+        key = _row_content_key(payload)
+        if _consume(remaining, key):
+            continue
+        if row.fingerprint in existing_transactions or row.fingerprint in seen:
+            continue
+        seen.add(row.fingerprint)
+        unmatched[_fill_group_key(key)].append(row)
+
+    stored_totals: dict[tuple, Decimal] = defaultdict(Decimal)
+    for key, count in remaining.items():
+        if count > 0:
+            stored_totals[_fill_group_key(key)] += key[3] * count
+
+    duplicates: set[int] = set()
+    conflicts: dict[int, str] = {}
+    for group, rows in unmatched.items():
+        stored_total = stored_totals.get(group)
+        if not stored_total:
+            continue
+        file_total = sum((_as_stored(row.payload["quantity"]) for row in rows), Decimal("0"))
+        if file_total == stored_total:
+            duplicates.update(id(row) for row in rows)
+            continue
+        _broker, symbol, type_, price, day = group
+        message = (
+            f"{symbol} {type_} {price} on {day.isoformat()}: stored quantity {_plain(stored_total)}, this file "
+            f"{_plain(file_total)} in rows that match no stored row. The same fill may be split differently in the "
+            "two; not imported, compare by hand."
+        )
+        conflicts.update((id(row), message) for row in rows)
+    return duplicates, conflicts
+
+
 def apply_stored_names(db: Session, parsed: ParseResult) -> None:
     """Reuse the name a content-matched broker's symbol already has, so one
     holding keeps one name whatever wording the broker export uses."""
@@ -857,6 +938,7 @@ def _commit_broker_rows(
     fingerprint_owned = _claim_fingerprint_matches(
         db, parsed, existing_transactions, stored_trades, stored_flows
     )
+    reshaped, reshape_conflicts = _reshaped_fills(parsed, fingerprint_owned, existing_transactions, stored_trades)
     apply_stored_names(db, parsed)
     _backfill_missing_fx(db, parsed)
     seen_transactions: set[str] = set()
@@ -898,6 +980,15 @@ def _commit_broker_rows(
             row.status = "duplicate" if result.skipped_duplicates else "new"
             continue
 
+        if id(row) in reshaped:
+            skipped += 1
+            row.status = "duplicate"
+            row.status_reason = REASON_RESHAPED_FILL
+            continue
+        if id(row) in reshape_conflicts:
+            errors.append(ParseError(row_index=row.row_index, message=reshape_conflicts[id(row)]))
+            row.status = "error"
+            continue
         if content_matched and _consume(stored_trades, _row_content_key(payload)):
             skipped += 1
             row.status = "duplicate"
