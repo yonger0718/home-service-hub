@@ -511,18 +511,42 @@ def native_balances(
     accounts: list[BrokerAccount],
     asof_date: date,
 ) -> dict[int, Decimal]:
+    """Return each account's native-currency balance as of ``asof_date``.
+
+    Because each ``(broker, currency)`` entry in the phase-4 cash-flow index is
+    broker-wide, at most one passed account owns that entry so it is counted
+    once: the lowest-id active account for that key, or the lowest-id account
+    if none of the passed accounts for that key is active. All other accounts
+    (extra accounts for the same key, unmapped brokers, or keys without an
+    index entry) fall back to their own legacy balance via ``get_balance``.
+    """
     if not accounts:
         return {}
     cash_flow_index: dict[tuple[str, str], Decimal] = {
         (str(row["broker"]), str(row["currency"])): Decimal(str(row["balance"]))
         for row in cash_flow_service.list_balances(session, as_of_date=asof_date)
     }
-    balances: dict[int, Decimal] = {}
+    owner_by_key: dict[tuple[str, str], BrokerAccount] = {}
     for account in accounts:
         phase4_broker = _BROKER_ENUM_TO_PHASE4.get(account.broker)
-        account_currency = _normalize_currency(account.currency)
-        if phase4_broker is not None and (phase4_broker, account_currency) in cash_flow_index:
-            balances[account.id] = cash_flow_index[(phase4_broker, account_currency)]
+        if phase4_broker is None:
+            continue
+        key = (phase4_broker, _normalize_currency(account.currency))
+        if key not in cash_flow_index:
+            continue
+        current = owner_by_key.get(key)
+        if current is None or (not bool(account.is_active), account.id) < (
+            not bool(current.is_active),
+            current.id,
+        ):
+            owner_by_key[key] = account
+
+    owner_key_by_id = {account.id: key for key, account in owner_by_key.items()}
+    balances: dict[int, Decimal] = {}
+    for account in accounts:
+        owned_key = owner_key_by_id.get(account.id)
+        if owned_key is not None:
+            balances[account.id] = cash_flow_index[owned_key]
         else:
             balances[account.id] = get_balance(session, account.id, asof_date)
     return balances

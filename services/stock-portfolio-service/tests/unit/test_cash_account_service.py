@@ -642,3 +642,168 @@ def test_cash_flow_balance_is_taken_per_currency_of_the_broker(db_session) -> No
         "Sample IB TWD": Decimal("7000"),
     }
     assert total == listed.total_target_balance == Decimal("55000.0")
+
+
+def test_two_active_cathay_twd_accounts_do_not_double_count(db_session) -> None:
+    first = _account(broker=BrokerEnum.CATHAY, nickname="Sample Cathay A", currency="TWD", opening_balance="100")
+    second = _account(broker=BrokerEnum.CATHAY, nickname="Sample Cathay B", currency="TWD", opening_balance="40")
+    db_session.add(first)
+    db_session.flush()
+    db_session.add(second)
+    db_session.commit()
+    assert first.id < second.id
+
+    total, skipped = cash_account_service.get_total_balance_in(db_session, "TWD", asof=date(2026, 6, 5))
+    listed = cash_account_service.list_accounts(db_session, in_currency="TWD", asof=date(2026, 6, 5))
+
+    assert skipped == []
+    assert {item.nickname: item.native_balance for item in listed.items} == {
+        "Sample Cathay A": Decimal("100"),
+        "Sample Cathay B": Decimal("40"),
+    }
+    assert total == listed.total_target_balance == Decimal("140")
+
+
+def test_two_active_same_currency_cash_flow_accounts_assign_index_once(db_session) -> None:
+    first = _account(broker=BrokerEnum.IB, nickname="Sample IB Primary", currency="USD", opening_balance="900")
+    second = _account(broker=BrokerEnum.IB, nickname="Sample IB Secondary", currency="USD", opening_balance="300")
+    db_session.add(first)
+    db_session.flush()
+    db_session.add(second)
+    db_session.add_all(
+        [
+            BrokerCashFlow(
+                broker=Broker.IB.value,
+                date=date(2026, 6, 1),
+                type=BrokerCashFlowType.DEPOSIT.value,
+                amount=Decimal("1500"),
+                currency="USD",
+            ),
+            FxRate(date=date(2026, 6, 5), base_currency="USD", quote_currency="TWD", rate=Decimal("32.0"), source="test"),
+        ]
+    )
+    db_session.commit()
+    assert first.id < second.id
+
+    total, skipped = cash_account_service.get_total_balance_in(db_session, "TWD", asof=date(2026, 6, 5))
+    listed = cash_account_service.list_accounts(db_session, in_currency="TWD", asof=date(2026, 6, 5))
+
+    assert skipped == []
+    assert {item.nickname: item.native_balance for item in listed.items} == {
+        "Sample IB Primary": Decimal("1500"),
+        "Sample IB Secondary": Decimal("300"),
+    }
+    assert total == listed.total_target_balance == Decimal("57600.0")
+
+
+def test_active_account_owns_index_over_lower_id_inactive_account(db_session) -> None:
+    inactive_cathay = _account(
+        broker=BrokerEnum.CATHAY,
+        nickname="Sample Cathay Old",
+        currency="TWD",
+        opening_balance="40",
+        is_active=False,
+    )
+    active_cathay = _account(
+        broker=BrokerEnum.CATHAY,
+        nickname="Sample Cathay Active",
+        currency="TWD",
+        opening_balance="100",
+        is_active=True,
+    )
+    inactive_ib = _account(
+        broker=BrokerEnum.IB,
+        nickname="Sample IB Old",
+        currency="USD",
+        opening_balance="200",
+        is_active=False,
+    )
+    active_ib = _account(
+        broker=BrokerEnum.IB,
+        nickname="Sample IB Active",
+        currency="USD",
+        opening_balance="999",
+        is_active=True,
+    )
+    db_session.add(inactive_cathay)
+    db_session.flush()
+    db_session.add(active_cathay)
+    db_session.flush()
+    db_session.add(inactive_ib)
+    db_session.flush()
+    db_session.add(active_ib)
+    db_session.add_all(
+        [
+            BrokerCashFlow(
+                broker=Broker.IB.value,
+                date=date(2026, 6, 1),
+                type=BrokerCashFlowType.DEPOSIT.value,
+                amount=Decimal("1500"),
+                currency="USD",
+            ),
+            FxRate(date=date(2026, 6, 5), base_currency="USD", quote_currency="TWD", rate=Decimal("30.0"), source="test"),
+        ]
+    )
+    db_session.commit()
+    assert inactive_cathay.id < active_cathay.id
+    assert inactive_ib.id < active_ib.id
+
+    total, skipped = cash_account_service.get_total_balance_in(
+        db_session,
+        "TWD",
+        asof=date(2026, 6, 5),
+        include_inactive=True,
+    )
+    listed = cash_account_service.list_accounts(
+        db_session,
+        include_inactive=True,
+        in_currency="TWD",
+        asof=date(2026, 6, 5),
+    )
+
+    assert skipped == []
+    assert {item.nickname: item.native_balance for item in listed.items} == {
+        "Sample Cathay Old": Decimal("40"),
+        "Sample Cathay Active": Decimal("100"),
+        "Sample IB Old": Decimal("200"),
+        "Sample IB Active": Decimal("1500"),
+    }
+    assert total == listed.total_target_balance == Decimal("51140.0")
+
+
+def test_all_inactive_same_currency_accounts_assign_index_to_lowest_id(db_session) -> None:
+    first = _account(
+        broker=BrokerEnum.IB,
+        nickname="Sample IB Old 1",
+        currency="USD",
+        opening_balance="100",
+        is_active=False,
+    )
+    second = _account(
+        broker=BrokerEnum.IB,
+        nickname="Sample IB Old 2",
+        currency="USD",
+        opening_balance="250",
+        is_active=False,
+    )
+    db_session.add(first)
+    db_session.flush()
+    db_session.add(second)
+    db_session.add(
+        BrokerCashFlow(
+            broker=Broker.IB.value,
+            date=date(2026, 6, 1),
+            type=BrokerCashFlowType.DEPOSIT.value,
+            amount=Decimal("800"),
+            currency="USD",
+        )
+    )
+    db_session.commit()
+    assert first.id < second.id
+
+    balances = cash_account_service.native_balances(db_session, [second, first], date(2026, 6, 5))
+
+    assert balances == {
+        first.id: Decimal("800"),
+        second.id: Decimal("250"),
+    }
