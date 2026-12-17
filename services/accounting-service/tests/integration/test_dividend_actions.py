@@ -704,3 +704,7 @@ def test_an_owner_income_entry_claimed_by_another_line_does_not_retire_the_divid
     assert db_session.get(LedgerEntry, system_id) is not None
     assert [c.entry_id for c in _active(db_session, sid)] == [system_id]
     assert [c.entry_id for c in _active(db_session, other_sid)] == [owner.id]
+    # the locked re-check applies the same rule as the sweep: called directly, it refuses and leaves the entry alone
+    assert ds.retire_twin(db_session, row) is None
+    db_session.rollback()
+    assert db_session.get(LedgerEntry, system_id) is not None

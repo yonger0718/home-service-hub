@@ -142,6 +142,11 @@ def test_claimed_stand_in_is_retired_only_by_an_unclaimed_owner_transfer(seed, d
     assert (booking.status, booking.reason) == ("booked", None)
     assert [c.entry_id for c in _active(db_session, sid)] == [booking.out_entry_id]
     assert [c.entry_id for c in _active(db_session, other_sid)] == [out_leg.id]
+    # the locked re-check applies the same rule as the sweep: called directly, it refuses and leaves the pair alone
+    assert tss.retire_pair(db_session, booking, reason="twin") is None
+    db_session.rollback()
+    db_session.refresh(booking)
+    assert (booking.status, db_session.get(LedgerEntry, booking.out_entry_id) is not None) == ("booked", True)
     # Releasing the other statement's claim makes the same owner transfer unclaimed, so it now retires the pair.
     statement_retire_service.retire_statement(db_session, account_id=bank.id, statement_id=other_sid, note="t",
                                               label="owner-test", request_id=None)
