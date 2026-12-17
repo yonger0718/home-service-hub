@@ -1163,6 +1163,7 @@ def get_portfolio_summary(db: Session) -> schemas.PortfolioSummary:
                 xirr_3m=stock_windowed_xirr["3m"],
                 xirr_1y=stock_windowed_xirr["1y"],
                 xirr_ytd=stock_windowed_xirr["ytd"],
+                price_date=quote.get("date"),
             ))
 
             if current_price > 0:

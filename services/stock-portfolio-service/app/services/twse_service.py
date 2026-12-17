@@ -1,7 +1,8 @@
 import time
 import logging
 import json
-from typing import Dict, List, Any
+from datetime import date
+from typing import Dict, List, Any, Optional
 from decimal import Decimal, InvalidOperation
 from shared_lib import get_tracer
 from .twse_client import get_twse_client
@@ -12,6 +13,18 @@ logger = logging.getLogger(__name__)
 
 class TWSEapiError(Exception):
     pass
+
+def _parse_twse_date(val: Any) -> Optional[date]:
+    if not isinstance(val, str):
+        return None
+    clean = val.strip()
+    if len(clean) != 8 or not clean.isascii() or not clean.isdigit():
+        return None
+    try:
+        return date(int(clean[0:4]), int(clean[4:6]), int(clean[6:8]))
+    except ValueError:
+        return None
+
 
 def _to_decimal(val: Any) -> Decimal:
     """
@@ -83,6 +96,7 @@ def parse_twse_msg_array(msg_array: List[Dict], target_symbols: List[str]) -> Di
         # 優先順序策略：成交 > 試算 > 買價 > 賣價 > 昨收
         price_val = _to_decimal(z)
         source = "z (成交)"
+        from_live_day = True
         
         if price_val == 0:
             price_val = _to_decimal(pz)
@@ -96,11 +110,14 @@ def parse_twse_msg_array(msg_array: List[Dict], target_symbols: List[str]) -> Di
         if price_val == 0:
             price_val = _to_decimal(y)
             source = "y (昨收)"
+            from_live_day = False
         
         y_close_val = _to_decimal(y)
         # 如果昨收也沒了，拿目前的價格當基準 (漲跌為 0)
         if y_close_val == 0:
             y_close_val = price_val
+
+        quote_date = _parse_twse_date(item.get("d")) if from_live_day else None
 
         # 寫入結果，若重複 symbol 則優先保留有報價的物件
         if symbol not in results or price_val > 0:
@@ -109,7 +126,8 @@ def parse_twse_msg_array(msg_array: List[Dict], target_symbols: List[str]) -> Di
                 "name": item.get("n"),
                 "current_price": price_val,
                 "yesterday_close": y_close_val,
-                "time": item.get("t") or item.get("%")
+                "time": item.get("t") or item.get("%"),
+                "date": quote_date,
             }
             logger.debug(f"解析股票 [{symbol}]: 價格={price_val}, 來源={source}, 昨收={y_close_val}")
             
