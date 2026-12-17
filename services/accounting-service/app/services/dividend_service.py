@@ -370,7 +370,8 @@ def housekeep(db: Session, account_id: int) -> dict[str, int]:
 
 def _twins(db: Session, row: SettlementBooking, entry: LedgerEntry, window_days: int) -> list[int]:
     return tss.find_twins(db, account_id=row.account_id, target_account_id=None, amount=entry.amount,
-                          settlement_date=entry.entry_date, window_days=window_days, exclude=[entry.id])
+                          settlement_date=entry.entry_date, window_days=window_days, exclude=[entry.id],
+                          kinds=("income",), unclaimed=tss.active_on(db, [entry.id]))
 
 
 def retire_twin(db: Session, row: SettlementBooking) -> set[int] | None:
