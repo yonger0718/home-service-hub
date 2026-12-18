@@ -9,6 +9,7 @@ all (FX cache rows excepted).
 """
 
 from dataclasses import dataclass
+from datetime import date
 
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
@@ -18,7 +19,9 @@ from ..schemas.writes import MAX_SPLIT_MEMBERS, EntryIn, SplitIn, SplitKeepIn, S
 from . import reward_engine, schedule_entry_hooks
 from .edit_lock import assert_editable
 from .entry_write_service import (
+    DEFAULT_BASIC_RULE_KINDS,
     EDITABLE_KINDS,
+    InferredRules,
     PreparedEntry,
     apply_prepared_update,
     attached_rule_ids,
@@ -31,6 +34,7 @@ from .entry_write_service import (
     locked_entry,
     prepare_entry,
     remember_all_defaults,
+    resolve_default_rules,
     stored_child_names,
 )
 from .errors import (
@@ -51,6 +55,33 @@ from .split_protection import protected_reason, protected_reasons
 
 SHARED_FIELDS = ("entry_date", "entry_time", "posted_date", "project_id", "tags")
 KEEP_FIELDS = ("name", "project_id", "tags", "description")  # what SplitKeepIn may change
+
+
+def with_default_split_reward_rules(db: Session, payload: SplitIn) -> tuple[SplitIn, InferredRules]:
+    """Fill `reward_rule_ids` on every new full split member (no `id`) whose HTTP body omitted the field (#503), and
+    return what was inferred for `default_rules_confirmed`. All members are resolved by one `resolve_default_rules`
+    call, so two members on the same card and day always get the same rule. `model_copy(update=...)` leaves each
+    member's `model_fields_set` for the other fields intact for `member_payload`'s group-inheritance loop.
+    Called at the HTTP boundary only."""
+    keys: dict[int, tuple[int, date]] = {}
+    for index, item in enumerate(payload.members):
+        if (
+            isinstance(item, SplitMemberIn)
+            and item.id is None
+            and "reward_rule_ids" not in item.model_fields_set
+            and item.kind in DEFAULT_BASIC_RULE_KINDS
+        ):
+            keys[index] = (item.account_id, item.entry_date or payload.entry_date)
+    if not keys:
+        return payload, InferredRules()
+    chosen = resolve_default_rules(db, keys.values())
+    members = list(payload.members)
+    filled = set()
+    for index, key in keys.items():
+        if chosen[key] is not None:
+            members[index] = members[index].model_copy(update={"reward_rule_ids": [chosen[key]]})
+            filled.add(f"members.{index}.reward_rule_ids")  # the name `_prepare` gives this member's errors
+    return payload.model_copy(update={"members": members}), InferredRules(chosen, frozenset(filled))
 
 
 def member_payload(payload: SplitIn, member: SplitMemberIn) -> EntryIn:

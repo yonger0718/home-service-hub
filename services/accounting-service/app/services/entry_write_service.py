@@ -4,7 +4,8 @@ Services never commit; routers commit after a successful call. `prepare_entry` r
 lookup before anything is written, so a multi-entry write (split) inserts all of its rows or none.
 """
 
-from dataclasses import dataclass
+from contextlib import contextmanager
+from dataclasses import dataclass, field
 from datetime import date
 from decimal import ROUND_CEILING, ROUND_FLOOR, ROUND_HALF_UP, Decimal
 from typing import Collection, Iterable
@@ -136,6 +137,107 @@ def check_category(db: Session, category_id: int | None, kind: str) -> Category 
 def check_project(db: Session, project_id: int | None) -> None:
     if project_id is not None:
         _require(db, Project, project_id, "project_id", "project")
+
+
+DEFAULT_BASIC_RULE_KINDS = ("expense", "receivable")
+BASIC_RULE_AMBIGUOUS = "basic_rule_ambiguous"
+DefaultKey = tuple[int, date]  # (account id, entry date) of a new entry that sent no `reward_rule_ids`
+DefaultRules = dict[DefaultKey, int | None]  # the basic rule inferred for each key; None = the card has none that day
+
+
+@dataclass(frozen=True)
+class InferredRules:
+    """What one request had filled in for it: the rule resolved for each (account, day), and the error-field paths
+    of the `reward_rule_ids` this server wrote (`reward_rule_ids`, or `members.{i}.reward_rule_ids` in a split).
+    A validation error on one of those paths is never about something the caller sent."""
+
+    chosen: DefaultRules = field(default_factory=dict)
+    fields: frozenset[str] = frozenset()
+
+
+def resolve_default_rules(db: Session, keys: Iterable[DefaultKey]) -> DefaultRules:
+    """The basic rule active on each (account, date): `is_basic`, `is_enabled`, the date inside starts_on..ends_on.
+    ONE statement for every key, so all the new entries of one request are answered from the same view of the rules
+    (two members of a split never get different defaults). An unknown account resolves to None; the write path then
+    answers its usual 422. Two basic rules active on one day (only a race between two rule writes can leave that,
+    `basic_rule_overlap` refuses it otherwise) is the 409 `basic_rule_ambiguous`: the caller names the rule itself."""
+    wanted = sorted(set(keys))
+    if not wanted:
+        return {}
+    rows = db.execute(
+        select(RewardRule.id, RewardRule.account_id, RewardRule.starts_on, RewardRule.ends_on)
+        .where(
+            RewardRule.account_id.in_(sorted({account_id for account_id, _ in wanted})),
+            RewardRule.is_basic.is_(True),
+            RewardRule.is_enabled.is_(True),
+        )
+        .order_by(RewardRule.id)
+    ).all()
+    chosen: DefaultRules = {}
+    for account_id, on in wanted:
+        active = [
+            row.id
+            for row in rows
+            if row.account_id == account_id
+            and (row.starts_on is None or row.starts_on <= on)
+            and (row.ends_on is None or on <= row.ends_on)
+        ]
+        if len(active) > 1:
+            raise CodedConflictError(
+                BASIC_RULE_AMBIGUOUS,
+                f"rules {', '.join(map(str, active))} are all basic on {on.isoformat()}; send reward_rule_ids",
+            )
+        chosen[(account_id, on)] = active[0] if active else None
+    return chosen
+
+
+def with_default_reward_rules(db: Session, payload: EntryIn) -> tuple[EntryIn, InferredRules]:
+    """Fill `reward_rule_ids` with the account's active basic rule when the HTTP body omitted the field (#503), and
+    return what was inferred for `default_rules_confirmed`. Called at the HTTP boundary only, so the `EntryIn(...)`
+    built in code (schedules, reconciliation) keeps "no field = no rule"."""
+    if "reward_rule_ids" in payload.model_fields_set or payload.kind not in DEFAULT_BASIC_RULE_KINDS:
+        return payload, InferredRules()
+    key = (payload.account_id, payload.entry_date)
+    chosen = resolve_default_rules(db, [key])
+    rule_id = chosen[key]
+    if rule_id is None:
+        return payload, InferredRules(chosen)
+    return payload.model_copy(update={"reward_rule_ids": [rule_id]}), InferredRules(chosen, frozenset({"reward_rule_ids"}))
+
+
+def confirm_default_rules(db: Session, chosen: DefaultRules) -> None:
+    """After the write and before the commit: the inferred rules are read before the write path takes any lock, so a
+    rule write could have slipped in between (a basic rule demoted, ended, or a new one added). Take the inferred
+    rules FOR SHARE (`reward_engine.share_rules`; the accrual path usually holds them already, and from here to the
+    commit no rule write can change them), resolve the same keys again and refuse the write with the retryable 409
+    `retry` when the answer moved. Nothing inferred (every caller sent the field) is a no-op."""
+    if not chosen:
+        return
+    inferred = sorted({rule_id for rule_id in chosen.values() if rule_id is not None})
+    if inferred:
+        reward_engine.share_rules(db, inferred)
+    if resolve_default_rules(db, chosen) != chosen:
+        raise CodedConflictError(RETRY, "a reward rule of the card changed during the write; try again")
+
+
+@contextmanager
+def default_rules_confirmed(db: Session, inferred: InferredRules):
+    """Wrap the write of a request whose defaults were inferred (nothing inferred: this does nothing). The rules are
+    read before the write path takes any lock, so a rule write can land in between:
+
+    - before the write validates its links: `check_rules` then refuses the inferred id with a 422 on a
+      `reward_rule_ids` field the caller never sent. A validation error on a field this server filled in
+      (`inferred.fields`) can only come from such a change, whatever the rules look like by now, and becomes the
+      retryable 409 `retry`; an error on any other field, a `reward_rule_ids` the caller did send included, is the
+      caller's and passes unchanged.
+    - after it: `confirm_default_rules` on the way out."""
+    try:
+        yield
+    except ValidationError as exc:
+        if exc.field in inferred.fields:
+            raise CodedConflictError(RETRY, "a reward rule of the card changed during the write; try again") from exc
+        raise
+    confirm_default_rules(db, inferred.chosen)
 
 
 def attached_rule_ids(db: Session, entry_id: int) -> set[int]:
