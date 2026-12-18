@@ -4,6 +4,7 @@
     <header class="cr-phone-head">
       <button type="button" class="cr-back" aria-label="返回報表" (click)="back()">‹</button>
       <h1>{{ isNew() ? '新報表' : (report()?.name ?? '自訂報表') }}</h1>
+      <app-header-bell />
       @if (report()) {
         <button type="button" class="cr-edit" (click)="openSheet()">編輯條件</button>
       }

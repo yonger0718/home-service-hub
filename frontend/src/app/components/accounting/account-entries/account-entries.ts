@@ -6,6 +6,7 @@ import { NgTemplateOutlet } from '@angular/common';
 
 import { AccountDetail, AccountPeriodSummary, ENTRY_KIND_LABELS, EntryKind, LedgerEntry } from '../../../models/accounting.model';
 import { AccountingService } from '../../../services/accounting.service';
+import { HeaderBellComponent } from '../../shell/header-bell/header-bell';
 import { AccountIconComponent } from '../account-icon/account-icon';
 import { injectToasts } from '../../../services/toast.service';
 import { guardedRetry } from '../../../services/toast-retry';
@@ -25,7 +26,7 @@ export const PAGE_SIZE = 200;
 @Component({
   selector: 'app-accounting-account-entries',
   standalone: true,
-  imports: [RouterLink, NgTemplateOutlet, SkeletonComponent, AccountIconComponent],
+  imports: [RouterLink, NgTemplateOutlet, SkeletonComponent, AccountIconComponent, HeaderBellComponent],
   templateUrl: './account-entries.html',
   styleUrls: ['../filters.scss', './account-entries.scss'],
   changeDetection: ChangeDetectionStrategy.OnPush,

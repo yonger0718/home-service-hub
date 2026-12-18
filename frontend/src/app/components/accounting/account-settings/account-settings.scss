@@ -4,9 +4,9 @@
   align-items: center;
   display: grid;
   /* Equal side columns keep the title centred while 有 N 項未儲存 sits beside ✓. */
-  grid-template-columns: minmax(2.5rem, 1fr) auto minmax(2.5rem, 1fr);
+  grid-template-columns: minmax(2.5rem, 1fr) minmax(0, auto) minmax(2.5rem, 1fr);
 
-  h1 { font-size: 1.05rem; font-weight: 800; margin: 0; text-align: center; }
+  h1 { font-size: 1.05rem; font-weight: 800; margin: 0; min-width: 0; overflow: hidden; text-align: center; text-overflow: ellipsis; white-space: nowrap; }
   .topbar-end { align-items: center; display: flex; gap: 4px; justify-content: flex-end; }
   .ib { min-width: 2.5rem; }
 }

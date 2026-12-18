@@ -245,4 +245,17 @@ describe('StatementListComponent', () => {
     expect(back.getAttribute('aria-label')).toBe('返回存摺');
     expect(back.getAttribute('href')).toBe('/accounting/accounts/6');
   });
+
+  it('shows the notification bell in the header on phone only', () => {
+    const layoutMode = TestBed.inject(LayoutModeService);
+    layoutMode.set('phone');
+    const fixture = render();
+    http.expectOne('/api/accounting/accounts/6/statements').flush([]);
+    fixture.detectChanges();
+    const el = fixture.nativeElement as HTMLElement;
+    expect(el.querySelector('header a.header-bell')).not.toBeNull();
+    layoutMode.set('panes');
+    fixture.detectChanges();
+    expect(el.querySelector('header a.header-bell')).toBeNull();
+  });
 });

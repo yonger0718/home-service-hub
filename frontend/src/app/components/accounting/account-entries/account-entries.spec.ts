@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { AccountDetail, AccountPeriodSummary, EntryPage, LedgerEntry } from '../../../models/accounting.model';
 import { AccountingService } from '../../../services/accounting.service';
+import { LayoutModeService } from '../../../services/layout-mode.service';
 import { ToastService } from '../../../services/toast.service';
 import { MAX_LOGO_FILE_BYTES } from '../logo-upload-errors';
 import { AccountingLayoutComponent } from '../accounting-layout/accounting-layout';
@@ -913,5 +914,16 @@ describe('AccountingAccountEntriesComponent (passbook)', () => {
         fixture.destroy();
       }
     });
+  });
+
+  it('shows the notification bell in the header on phone only', () => {
+    const layoutMode = TestBed.inject(LayoutModeService);
+    layoutMode.set('phone');
+    const fixture = render(page([]));
+    const el = fixture.nativeElement as HTMLElement;
+    expect(el.querySelector('header a.header-bell')).not.toBeNull();
+    layoutMode.set('panes');
+    fixture.detectChanges();
+    expect(el.querySelector('header a.header-bell')).toBeNull();
   });
 });

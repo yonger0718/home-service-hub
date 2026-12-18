@@ -13,6 +13,7 @@ import {
   statementChips,
 } from '../statement-view';
 import { StatementsService } from '../statements.service';
+import { HeaderBellComponent } from '../../../shell/header-bell/header-bell';
 import { BannerComponent } from '../../../ui/banner/banner';
 import { focusPageIfLost, focusRetryIfLost } from '../../retry-focus';
 
@@ -20,7 +21,7 @@ import { focusPageIfLost, focusRetryIfLost } from '../../retry-focus';
 @Component({
   selector: 'app-statement-list',
   standalone: true,
-  imports: [RouterLink, SkeletonComponent, BannerComponent],
+  imports: [RouterLink, SkeletonComponent, BannerComponent, HeaderBellComponent],
   templateUrl: './statement-list.html',
   styleUrls: ['../../entry-row.scss', './statement-list.scss'],
   changeDetection: ChangeDetectionStrategy.OnPush,

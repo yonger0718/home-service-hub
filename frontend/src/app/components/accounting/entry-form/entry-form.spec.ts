@@ -2224,4 +2224,16 @@ describe('EntryFormComponent', () => {
     expect(JSON.parse(localStorage.getItem(RECENT_ACCOUNTS_KEY)!)).toEqual([1]);
   });
 
+  it('shows the notification bell in the header on phone only', async () => {
+    const layoutMode = TestBed.inject(LayoutModeService);
+    layoutMode.set('phone');
+    const { el } = await open('/accounting/entry');
+    respond('/api/accounting/categories', [FOOD]);
+    respond('/api/accounting/accounts/1', makeAccountDetail({ id: 1 }));
+    expect(el.querySelector('header a.header-bell')).not.toBeNull();
+    layoutMode.set('panes');
+    settle();
+    expect(el.querySelector('header a.header-bell')).toBeNull();
+  });
+
 });

@@ -19,6 +19,7 @@ import { writeErrorMessage } from '../http-errors';
 import {
   RULE_STATE_LABELS, RewardUnit, mutedLine, postingSummary, rateChip, rewardFigure, ruleTitle, usageUnit, windowText,
 } from '../reward-rule-text';
+import { HeaderBellComponent } from '../../shell/header-bell/header-bell';
 import { BannerComponent } from '../../ui/banner/banner';
 import { focusPageIfLost, focusRetryIfLost } from '../retry-focus';
 
@@ -175,7 +176,7 @@ export function headlineText(shown: number, accounts: RewardRuleOverviewAccount[
 /** 回饋規則總覽 (D3): one card per account with rules, their period usage as cap bars, filtered by state through the URL. */
 @Component({
   selector: 'app-reward-rules',
-  imports: [BannerComponent, RouterLink, AccountIconComponent, CapBarComponent],
+  imports: [BannerComponent, HeaderBellComponent, RouterLink, AccountIconComponent, CapBarComponent],
   templateUrl: './reward-rules.html',
   styleUrl: './reward-rules.scss',
   changeDetection: ChangeDetectionStrategy.OnPush,

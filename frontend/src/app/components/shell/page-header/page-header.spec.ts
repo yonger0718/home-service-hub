@@ -343,8 +343,8 @@ describe('PageHeaderComponent', () => {
       const gear = el.querySelector('.header-gear')!;
       expect(gear).not.toBeNull();
       expect(actions.nextElementSibling).toBe(b.parentElement);
-      expect(b.parentElement!.nextElementSibling).toBe(el.querySelector('.header-bell'));
-      expect(el.querySelector('.header-bell')!.nextElementSibling).toBe(gear);
+      expect(b.parentElement!.nextElementSibling).toBe(el.querySelector('app-header-bell'));
+      expect(el.querySelector('app-header-bell')!.nextElementSibling).toBe(gear);
       expect(panel()).toBeNull();
     });
 
@@ -354,8 +354,8 @@ describe('PageHeaderComponent', () => {
       TestBed.resetTestingModule();
       const empty = await renderMenu('phone', []);
       expect(empty.more()).toBeNull();
-      expect(empty.el.querySelector('.page-actions')!.nextElementSibling).toBe(empty.el.querySelector('.header-bell'));
-      expect(empty.el.querySelector('.header-bell')!.nextElementSibling).toBe(empty.el.querySelector('.header-gear'));
+      expect(empty.el.querySelector('.page-actions')!.nextElementSibling).toBe(empty.el.querySelector('app-header-bell'));
+      expect(empty.el.querySelector('app-header-bell')!.nextElementSibling).toBe(empty.el.querySelector('.header-gear'));
     });
 
     it('opens on click, focuses the first item and lists the items in order', async () => {
@@ -627,7 +627,7 @@ describe('PageHeaderComponent bell', () => {
     expect(pill.getAttribute('aria-hidden')).toBe('true');
     const gear = el.querySelector('.header-gear')!;
     expect(gear).not.toBeNull();
-    expect(b.nextElementSibling).toBe(gear);
+    expect(el.querySelector('app-header-bell')!.nextElementSibling).toBe(gear);
   });
 
   it('a primary pill when nothing is overdue', async () => {
@@ -668,7 +668,7 @@ describe('PageHeaderComponent bell', () => {
   });
 
   it('the bell target is 44 × 44 px', () => {
-    const scss = readFileSync(join(process.cwd(), 'src/app/components/shell/page-header/page-header.scss'), 'utf8');
+    const scss = readFileSync(join(process.cwd(), 'src/app/components/shell/header-bell/header-bell.scss'), 'utf8');
     const rule = /\.header-bell[^{]*\{[^}]*\}/.exec(scss.replace(/\/\*[\s\S]*?\*\//g, ''))![0];
     expect(rule).toContain('flex: 0 0 44px');
     expect(rule).toContain('height: 44px');

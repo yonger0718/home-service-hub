@@ -21,12 +21,28 @@
   gap: 4px;
   min-width: 0;
 
+  @media (max-width: 759.98px) {
+    flex: 1 1 100%;
+  }
+
   h1 {
     font-size: 1.75rem;
     font-weight: 800;
     letter-spacing: -0.03em;
     margin: 0;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
+}
+
+.rr-title-row {
+  align-items: center;
+  display: flex;
+  gap: 8px;
+  justify-content: space-between;
+  min-width: 0;
 }
 
 .rr-back {

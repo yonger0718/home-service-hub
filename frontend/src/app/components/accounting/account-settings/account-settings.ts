@@ -43,6 +43,7 @@ import { RewardRuleSheetComponent } from '../reward-rule-sheet/reward-rule-sheet
 import { AccountLookSectionComponent, lookSummary } from './look-section/look-section';
 import { AccountRulesComponent } from './rules-section/rules-section';
 import { basicOverlapRuleId, ruleState, ruleToInput } from '../reward-rule-text';
+import { HeaderBellComponent } from '../../shell/header-bell/header-bell';
 import { SwitchComponent } from '../../ui/switch/switch';
 import { StepperComponent } from '../../ui/stepper/stepper';
 import { AmountFieldComponent, groupAmount } from '../../ui/amount-field/amount-field';
@@ -267,7 +268,7 @@ interface LoadedAccount {
   imports: [
     RouterLink, AccountIconComponent, RewardRuleSheetComponent, SwitchComponent, StepperComponent, AmountFieldComponent,
     PickerComponent, SegToggleComponent, NgTemplateOutlet, AccountLookSectionComponent, AccountRulesComponent,
-    SheetPullDirective,
+    SheetPullDirective, HeaderBellComponent,
   ],
   templateUrl: './account-settings.html',
   styleUrls: ['../sheet.scss', './account-settings.scss'],

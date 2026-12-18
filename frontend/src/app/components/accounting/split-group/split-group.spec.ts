@@ -9,6 +9,7 @@ import { BehaviorSubject, of } from 'rxjs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { EntryDetail, EntryGroupSummary } from '../../../models/accounting.model';
+import { LayoutModeService } from '../../../services/layout-mode.service';
 import { formatMoney } from '../format';
 import { makeEntryDetail, makeGroupMember } from '../testing/fixtures';
 import { SplitGroupComponent } from './split-group';
@@ -425,5 +426,15 @@ describe('SplitGroupComponent (多類別 group view)', () => {
     expect(cells[0].style.background).toBe('rgb(74, 144, 226)');
     expect(folder.querySelector('.badge')?.textContent).toBe('5');
     expect(el(fixture).querySelectorAll('.split-child')).toHaveLength(5);
+  });
+
+  it('shows the notification bell in the header on phone only', () => {
+    const layoutMode = TestBed.inject(LayoutModeService);
+    layoutMode.set('phone');
+    const fixture = render();
+    expect(el(fixture).querySelector('.group-head a.header-bell')).not.toBeNull();
+    layoutMode.set('panes');
+    fixture.detectChanges();
+    expect(el(fixture).querySelector('a.header-bell')).toBeNull();
   });
 });

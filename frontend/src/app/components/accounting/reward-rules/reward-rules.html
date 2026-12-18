@@ -2,7 +2,10 @@
   <header class="rr-header">
     <div class="rr-heading">
       <button type="button" class="rr-back" (click)="back()">‹ 記帳設定</button>
-      <h1 tabindex="-1">回饋規則</h1>
+      <div class="rr-title-row">
+        <h1 tabindex="-1">回饋規則</h1>
+        <app-header-bell />
+      </div>
       @if (overview()) {
         <p class="rr-headline">{{ headline() }}</p>
       }

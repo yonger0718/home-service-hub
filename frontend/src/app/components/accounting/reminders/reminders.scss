@@ -15,9 +15,14 @@
   gap: 6px;
 
   h1 {
+    flex: 1 1 auto;
     font-size: 1.15rem;
     font-weight: 800;
     margin: 0;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 }
 

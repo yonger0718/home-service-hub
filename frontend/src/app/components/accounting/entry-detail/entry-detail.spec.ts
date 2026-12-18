@@ -1844,6 +1844,17 @@ describe('EntryDetailComponent', () => {
     });
   });
 
+  it('shows the notification bell in the header on phone only', () => {
+    const layoutMode = TestBed.inject(LayoutModeService);
+    layoutMode.set('phone');
+    const fixture = render(RECEIVABLE);
+    const root = fixture.nativeElement as HTMLElement;
+    expect(root.querySelector('.dhead a.header-bell')).not.toBeNull();
+    layoutMode.set('panes');
+    fixture.detectChanges();
+    expect(root.querySelector('a.header-bell')).toBeNull();
+  });
+
 });
 
 describe('settledValue', () => {

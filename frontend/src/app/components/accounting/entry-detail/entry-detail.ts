@@ -52,6 +52,7 @@ import { AppEntryRewardRepriceCardComponent } from './reward-reprice-card';
 import { RewardAmountText } from './reward-cards';
 import { AppEntryRewardSectionComponent } from './reward-section';
 import { storedGroupNet } from './split-card';
+import { HeaderBellComponent } from '../../shell/header-bell/header-bell';
 import { BannerComponent } from '../../ui/banner/banner';
 import { focusPageIfLost, focusRetryIfLost } from '../retry-focus';
 
@@ -106,7 +107,7 @@ interface Chip {
 @Component({
   selector: 'app-entry-detail',
   standalone: true,
-  imports: [BannerComponent, NgTemplateOutlet, RouterLink, LockBannerComponent, AppEntryEinvoiceCardComponent, AppEntryRewardRepriceCardComponent, AppEntryRewardSectionComponent],
+  imports: [BannerComponent, HeaderBellComponent, NgTemplateOutlet, RouterLink, LockBannerComponent, AppEntryEinvoiceCardComponent, AppEntryRewardRepriceCardComponent, AppEntryRewardSectionComponent],
   templateUrl: './entry-detail.html',
   styleUrl: './entry-detail.scss',
   changeDetection: ChangeDetectionStrategy.OnPush,

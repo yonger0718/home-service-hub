@@ -717,4 +717,12 @@ describe('RewardRulesOverviewComponent', () => {
     expect(scroll).not.toHaveBeenCalled();
     expect(document.activeElement).toBe(before);
   });
+
+  it('shows the notification bell in the header on phone only', async () => {
+    const { harness, el } = await open('/accounting/reward-rules');
+    expect(el.querySelector('header a.header-bell')).toBeNull();
+    TestBed.inject(LayoutModeService).set('phone');
+    harness.detectChanges();
+    expect(el.querySelector('header a.header-bell')).not.toBeNull();
+  });
 });

@@ -6,6 +6,7 @@
       @if (dirtyCount() > 0 && !phone()) {
         <span class="dirty-count">有 {{ dirtyCount() }} 項未儲存</span>
       }
+      <app-header-bell />
       <button type="button" class="ib ok save" aria-label="儲存" [disabled]="saving() || loading() || loadFailed()" (click)="save()">✓</button>
     </span>
   </header>

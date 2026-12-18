@@ -3,7 +3,10 @@
   @if (loadError()) {
     @if (!detail() && !inSheet()) {
       <div class="error-head">
-        <button type="button" class="close" aria-label="關閉" (click)="close()">✕</button>
+        <div class="dhead-actions">
+          <app-header-bell />
+          <button type="button" class="close" aria-label="關閉" (click)="close()">✕</button>
+        </div>
       </div>
     }
     <app-banner class="page-load-error" tone="error" heading="記錄讀取失敗，請稍後再試。" actionLabel="重試" [actionDisabled]="retrying()" (action)="retry()" />
@@ -14,7 +17,10 @@
 
     <div class="dhead group-head">
       @if (!inSheet()) {
-        <button type="button" class="close" aria-label="關閉" (click)="close()">✕</button>
+        <div class="dhead-actions">
+          <app-header-bell />
+          <button type="button" class="close" aria-label="關閉" (click)="close()">✕</button>
+        </div>
       }
       <app-split-folder [icons]="icons()" [count]="d.group?.count ?? members().length" />
       <span class="cat">多類別</span>

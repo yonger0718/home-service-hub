@@ -1,4 +1,5 @@
 import { AccountPickerComponent } from '../account-picker/account-picker';
+import { HeaderBellComponent } from '../../shell/header-bell/header-bell';
 import { rememberRecentAccounts } from '../account-picker/recent-accounts';
 import { Location, NgTemplateOutlet } from '@angular/common';
 import {
@@ -247,6 +248,7 @@ function prefillOf(query: ParamMap): EntryPrefill {
     FeeSheetComponent,
     TransferPanelComponent,
     ScheduleTabsComponent,
+    HeaderBellComponent,
   ],
   templateUrl: './entry-form.html',
   styleUrl: './entry-form.scss',

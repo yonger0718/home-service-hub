@@ -36,6 +36,7 @@ import {
   groupParentUrl,
   readGroupNavState,
 } from './group-nav';
+import { HeaderBellComponent } from '../../shell/header-bell/header-bell';
 import { BannerComponent } from '../../ui/banner/banner';
 import { focusPageIfLost, focusRetryIfLost } from '../retry-focus';
 
@@ -48,7 +49,7 @@ import { focusPageIfLost, focusRetryIfLost } from '../retry-focus';
 @Component({
   selector: 'app-split-group',
   standalone: true,
-  imports: [BannerComponent, RouterLink, LockBannerComponent, SplitFolderComponent],
+  imports: [BannerComponent, HeaderBellComponent, RouterLink, LockBannerComponent, SplitFolderComponent],
   templateUrl: './split-group.html',
   styleUrls: ['../entry-detail/entry-detail.scss', './split-group.scss'],
   changeDetection: ChangeDetectionStrategy.OnPush,

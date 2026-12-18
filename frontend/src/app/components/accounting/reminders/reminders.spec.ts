@@ -1579,4 +1579,19 @@ describe('AccountingRemindersComponent', () => {
       expect(rows(el).length).toBe(1);
     });
   });
+
+  it('shows the notification bell in the header on phone only', () => {
+    const layoutMode = TestBed.inject(LayoutModeService);
+    layoutMode.set('phone');
+    const fixture = TestBed.createComponent(AccountingRemindersComponent);
+    fixture.detectChanges();
+    flushLoad([], [], []);
+    http.expectOne(r => r.url === REVIEWS_URL).flush({ items: [], total: 0 });
+    fixture.detectChanges();
+    const el = fixture.nativeElement as HTMLElement;
+    expect(el.querySelector('header a.header-bell')).not.toBeNull();
+    layoutMode.set('panes');
+    fixture.detectChanges();
+    expect(el.querySelector('header a.header-bell')).toBeNull();
+  });
 });
