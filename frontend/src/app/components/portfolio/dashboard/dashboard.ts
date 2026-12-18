@@ -31,7 +31,7 @@ import {
   StockHolding,
   holdingKey,
 } from '../../../models/portfolio.model';
-import { NativeAmountPipe } from '../../../pipes/native-amount.pipe';
+import { NativeAmountPipe, formatNativeAmount } from '../../../pipes/native-amount.pipe';
 import { BtnComponent } from '../../ui/btn/btn';
 import { SegToggleComponent, SegToggleOption } from '../../ui/seg-toggle/seg-toggle';
 import { BentoComponent } from '../../ui/bento/bento';
@@ -563,6 +563,12 @@ export class PortfolioDashboardComponent implements OnInit {
   /** Trend sign of a TW holding's 未實現價差 as printed. */
   protected holdingPriceSign(holding: StockHolding): number {
     return displayedSign(holding.unrealized_pnl, this.money(holding.unrealized_pnl, 'TWD', 'change'));
+  }
+
+  /** Printed value and trend sign of a foreign holding's 未實現價差 (a printed zero is unsigned and uncoloured). */
+  protected foreignUnrealizedDisplay(holding: StockHolding): { text: string; sign: -1 | 0 | 1 } {
+    const text = formatNativeAmount(holding.unrealized_pnl_native, holding.native_currency);
+    return { text, sign: displayedSign(holding.unrealized_pnl_native, text) };
   }
 
   /** Market-filtered totals stay in the market's native currency and carry an ISO code: they get the lower clamp. */

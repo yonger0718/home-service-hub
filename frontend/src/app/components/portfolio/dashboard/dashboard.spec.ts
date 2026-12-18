@@ -1009,6 +1009,37 @@ describe('PortfolioDashboardComponent', () => {
       expect(detail(open({ unrealized_pnl: 1500 }), '未實現價差').classList.contains('up')).toBe(true);
     });
 
+    it('takes foreign 未實現價差 colour from the printed value and strips the sign from a rounded zero', () => {
+      const foreign = (unrealized_pnl_native: number): Partial<StockHolding> => ({
+        symbol: 'TEST',
+        name: 'Test Corp',
+        market: 'US',
+        native_currency: 'USD',
+        live_fx_rate_to_twd: 30,
+        unrealized_pnl_native,
+      });
+
+      const exactZero = detail(open(foreign(0)), '未實現價差');
+      expect(exactZero.textContent?.trim()).toBe('0.00 USD');
+      neutral(exactZero);
+
+      const tinyNegative = detail(open(foreign(-0.001)), '未實現價差');
+      expect(tinyNegative.textContent?.trim()).toBe('0.00 USD');
+      expect(tinyNegative.textContent).not.toContain('-');
+      expect(tinyNegative.textContent).not.toContain('−');
+      neutral(tinyNegative);
+
+      const gain = detail(open(foreign(200)), '未實現價差');
+      expect(gain.textContent?.trim()).toBe('200.00 USD');
+      expect(gain.classList.contains('up')).toBe(true);
+      expect(gain.classList.contains('down')).toBe(false);
+
+      const loss = detail(open(foreign(-200)), '未實現價差');
+      expect(loss.textContent?.trim()).toBe('-200.00 USD');
+      expect(loss.classList.contains('down')).toBe(true);
+      expect(loss.classList.contains('up')).toBe(false);
+    });
+
     it('leaves a holding XIRR of -0.0004 (prints 0.0%) uncoloured', () => {
       const root = open({ xirr: -0.0004, xirr_1y: -0.0004 });
       const cell = detail(root, 'XIRR');
