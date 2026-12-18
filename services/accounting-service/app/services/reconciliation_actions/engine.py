@@ -34,8 +34,8 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.models import (
-    Account, AccountStatement, PolicyBudget, ReconciliationAction, ReconciliationCase, ReconciliationProposal,
-    StatementCoverage,
+    Account, AccountStatement, LedgerEntry, PolicyBudget, ReconciliationAction, ReconciliationCase,
+    ReconciliationProposal, StatementCoverage,
 )
 from app.services import coverage_service, settings_service
 from app.services import reconciliation_service as rec
@@ -380,8 +380,8 @@ def _supersede_siblings(db: Session, case: ReconciliationCase, effect: Effect, r
     owner answered on the bank line's card, the line's `line_unmatched` when the answer came from the entry's side)
     describe a state that no longer exists. They are superseded here, as the next `reconcile` would do, so the
     inbox does not keep asking about an entry that is already matched (owner report 2026-10-23). Their pending
-    proposals go with them. Reverting the action reopens the siblings it superseded (unless an open case of the same
-    identity already exists); their superseded proposals are not restored.
+    proposals go with them. Reverting the action reopens the siblings it superseded (unless they are stale or an open
+    case of the same identity already exists); their superseded proposals are not restored.
     The statement lock held by the caller serialises case writers (no row lock, as in `_write_cases`)."""
     if not effect.coverage_ids:
         return []
@@ -403,13 +403,67 @@ def _supersede_siblings(db: Session, case: ReconciliationCase, effect: Effect, r
     return [sibling.id for sibling in siblings]
 
 
-def _reopen_siblings(db: Session, case: ReconciliationCase, original: ReconciliationAction,
-                     row: ReconciliationAction) -> list[int]:
+def _candidate_entry_ids(candidates) -> set[int]:
+    """Entry ids named by a case's `candidates` JSON list (`entry_id` or `entry_ids`)."""
+    ids: set[int] = set()
+    for cand in candidates or ():
+        if not isinstance(cand, dict):
+            continue
+        entry_id = cand.get("entry_id")
+        if entry_id is not None:
+            ids.add(int(entry_id))
+        for eid in cand.get("entry_ids") or ():
+            if eid is not None:
+                ids.add(int(eid))
+    return ids
+
+
+def _sibling_stale(db: Session, sibling: ReconciliationCase, statement: AccountStatement) -> bool:
+    """True when what a superseded sibling asks about is already answered or gone now (after the revert released its
+    own coverage): its entry is deleted or covered elsewhere, its line left the current revision or is covered on
+    this statement, or any candidate entry it names is deleted or actively covered."""
+    if sibling.kind == "entry_unmatched" and sibling.entry_id is None:
+        return True
+    line = None
+    if sibling.line_id is not None:
+        line = current_line(db, sibling, statement)
+        if line is None:
+            return True
+    line_conds = []
+    if line is not None:
+        line_conds.append(StatementCoverage.line_id == line.id)
+    event_ids = {eid for eid in (sibling.event_id, line.event_id if line is not None else None) if eid is not None}
+    if event_ids:
+        line_conds.append(StatementCoverage.event_id.in_(event_ids))
+    if line_conds and db.execute(select(exists().where(
+        StatementCoverage.statement_id == statement.id,
+        StatementCoverage.status == "active",
+        or_(*line_conds),
+    ))).scalar_one():
+        return True
+    cand_ids = _candidate_entry_ids(sibling.candidates)
+    if cand_ids:
+        existing = db.execute(select(func.count(LedgerEntry.id)).where(LedgerEntry.id.in_(cand_ids))).scalar_one()
+        if existing != len(cand_ids):
+            return True
+    entry_ids = cand_ids | ({sibling.entry_id} if sibling.entry_id is not None else set())
+    if entry_ids and db.execute(select(exists().where(
+        StatementCoverage.entry_id.in_(entry_ids),
+        StatementCoverage.status == "active",
+    ))).scalar_one():
+        return True
+    return False
+
+
+def _reopen_siblings(db: Session, case: ReconciliationCase, statement: AccountStatement,
+                     original: ReconciliationAction) -> list[int]:
     """Reopen the matcher siblings of the same statement that `original` superseded, ordered by id. A candidate is
-    skipped when another open/proposed case of the same identity already exists on the statement (e.g. a reconcile
-    ran in between and re-raised it). Superseded proposals of those siblings are not restored — the next reconcile
-    or policy pass proposes again. The statement lock held by the caller serialises case writers (no extra row
-    locks)."""
+    skipped when what it asks about is already answered or gone (`_sibling_stale`) or another open/proposed case of
+    the same identity already exists on the statement (e.g. a reconcile ran in between and re-raised it). Reopening
+    strips `superseded_by_action_id` from `context` without adding new keys so the next reconcile keeps the same
+    case id (the audit row's `reopened_case_ids` is the record). Superseded proposals of those siblings are not
+    restored — the next reconcile or policy pass proposes again. The statement lock held by the caller serialises
+    case writers (no extra row locks)."""
     db.flush()
     candidates = db.execute(
         select(ReconciliationCase)
@@ -421,6 +475,8 @@ def _reopen_siblings(db: Session, case: ReconciliationCase, original: Reconcilia
         return []
     reopened: list[int] = []
     for sibling in candidates:
+        if _sibling_stale(db, sibling, statement):
+            continue
         same_entry = (ReconciliationCase.entry_id.is_(None) if sibling.entry_id is None
                       else ReconciliationCase.entry_id == sibling.entry_id)
         if sibling.event_id is not None:
@@ -439,9 +495,7 @@ def _reopen_siblings(db: Session, case: ReconciliationCase, original: Reconcilia
             continue
         sibling.status, sibling.version, sibling.explanation = "open", sibling.version + 1, None
         sibling.resolved_by = sibling.resolved_action_id = sibling.resolved_at = None
-        context = {k: v for k, v in (sibling.context or {}).items() if k != "superseded_by_action_id"}
-        context["reopened_by_action_id"] = row.id
-        sibling.context = context
+        sibling.context = {k: v for k, v in (sibling.context or {}).items() if k != "superseded_by_action_id"}
         reopened.append(sibling.id)
         db.flush()
     return reopened
@@ -550,7 +604,7 @@ def revert_action(db: Session, *, action_id: int, actor: str, label: str,
         case.status, case.version, case.explanation = "open", case.version + 1, None
         case.resolved_by = case.resolved_action_id = case.resolved_at = None
         case.context = {**(case.context or {}), "reverted_action_id": action_id}
-        reopened = _reopen_siblings(db, case, original, row)
+        reopened = _reopen_siblings(db, case, statement, original)
         entry_ids, group_ids = snapshots.ids_of(expected)
         touched = sorted(set(original.touched_entry_ids or ()) | set(original.created_entry_ids or ())
                          | set(effect.touched_entry_ids))
