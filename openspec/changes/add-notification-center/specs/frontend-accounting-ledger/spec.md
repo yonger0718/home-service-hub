@@ -4,7 +4,7 @@
 
 **Reason**: The timeline's 🔔 count added every overdue instance and every inbox question one by one and repeated the same number in three places. Pending work now has one site-wide count on 通知.
 
-**Migration**: The timeline header links to `/notifications`. The count rules move to `frontend-notification-center` (Notification count): a schedule definition, a card bill, a statement and the e-invoice task each count once; debts and invoices without an entry are tracked, not counted. The `ask + einvoice_ask` sums on the timeline and the reminders page go with it. `countReminders` may stay for 提醒中心's internal use.
+**Migration**: The timeline's month-bar bell is removed (通知 lives in the sidebar from 760 px and in page headers below 760 px). The count rules move to `frontend-notification-center` (Notification count): a schedule definition, a card bill, a statement and the e-invoice task each count once; debts and invoices without an entry are tracked, not counted. The `ask + einvoice_ask` sums on the timeline and the reminders page go with it. `countReminders` may stay for 提醒中心's internal use.
 
 ## ADDED Requirements
 

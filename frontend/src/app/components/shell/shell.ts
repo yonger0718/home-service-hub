@@ -1,19 +1,14 @@
 import { DOCUMENT } from '@angular/common';
-import { ChangeDetectionStrategy, Component, computed, inject, signal } from '@angular/core';
-import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { NavigationEnd, Router, RouterOutlet } from '@angular/router';
-import { filter } from 'rxjs';
+import { ChangeDetectionStrategy, Component, computed, inject } from '@angular/core';
+import { Router, RouterOutlet } from '@angular/router';
 
 import { LayoutModeService } from '../../services/layout-mode.service';
 import { NavBadgeService } from '../../services/nav-badge.service';
-import { PaneStateService } from '../../services/pane-state.service';
 import { isHandledKey } from '../accounting/accounting-ui';
-import { isReviewFlowUrl } from '../notifications/review-flow-url';
 import { MobileNavComponent } from '../mobile-nav/mobile-nav';
 import { SidebarComponent } from '../sidebar/sidebar';
 import { EntryFormLauncher } from './entry-form-launcher';
 import { resolveGlobalShortcut } from './global-shortcuts';
-import { HideOnScrollDirective } from './hide-on-scroll';
 import { NavigationStateService } from './navigation-state.service';
 import { ToastOutletComponent } from './toast-outlet/toast-outlet';
 
@@ -33,11 +28,9 @@ const OPEN_MODAL = '[aria-modal="true"]:not([data-global-shortcuts]), [role="ale
 /** ARIA text widgets whose letters are input: p-select focuses a `<span role="combobox">`. */
 const TYPING_ROLES = '[role="combobox"], [role="listbox"], [role="spinbutton"]';
 
-const NO_FAB_URL = /^\/accounting\/reports(?:[/?#]|$)/;
-
 @Component({
   selector: 'app-shell',
-  imports: [RouterOutlet, SidebarComponent, MobileNavComponent, HideOnScrollDirective, ToastOutletComponent],
+  imports: [RouterOutlet, SidebarComponent, MobileNavComponent, ToastOutletComponent],
   templateUrl: './shell.html',
   styleUrl: './shell.scss',
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -50,40 +43,14 @@ export class ShellComponent {
   private readonly document = inject(DOCUMENT);
   protected readonly layout = inject(LayoutModeService);
   protected readonly nav = inject(NavigationStateService);
-  protected readonly paneState = inject(PaneStateService);
 
   protected readonly sidebarExpanded = computed(() => this.nav.sidebarMode() === 'expanded');
   protected readonly sidebarWidth = computed(() => (this.sidebarExpanded() ? EXPANDED_WIDTH : RAIL_WIDTH));
-  private readonly url = signal(this.router.url);
-  /**
-   * 記一筆 from 760 px, except over the entry form, the 760–1023 px sheet (a modal dialog), the report pages (it
-   * covered the table's last column; the N shortcut and the tab bar's + still work there) and the review flow at every
-   * width (full screen its answers sit where the button floats; in the pane it covered the flow's last row).
-   */
-  protected readonly showFab = computed(
-    () =>
-      this.layout.mode() !== 'phone' &&
-      !this.paneState.formOpen() &&
-      !this.paneState.sheetOpen() &&
-      !NO_FAB_URL.test(this.url()) &&
-      !isReviewFlowUrl(this.url()),
-  );
-
-  /** Space the toast leaves to its right: the floating 記一筆 (right offset + 56 px button + 12 px gap), else a margin. */
-  protected readonly toastFabClear = computed(() =>
-    this.showFab() ? `calc(${this.paneState.fabRight() ?? '30px'} + 68px)` : '24px',
-  );
 
   protected readonly entryForm = inject(EntryFormLauncher);
 
   constructor() {
     inject(NavBadgeService).start();
-    this.router.events
-      .pipe(
-        filter((event): event is NavigationEnd => event instanceof NavigationEnd),
-        takeUntilDestroyed(),
-      )
-      .subscribe((event) => this.url.set(event.urlAfterRedirects));
   }
 
   /** N / ⇧N on any page opens the entry form (with the calendar month / day on the calendar); a dirty form is asked first. */

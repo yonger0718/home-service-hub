@@ -960,10 +960,9 @@ describe('AccountingReportsComponent', () => {
       }
     });
 
-    it('leaves the 記一筆 clearance to the shell', () => {
+    it('leaves bottom spacing to the shell', () => {
       for (const name of ['reports.scss', 'custom-report.scss']) {
         const css = scss(name);
-        expect(css).not.toContain('--fab-clear');
         expect(css).not.toMatch(/\n\.(rp|cr) \{[^}]*margin-bottom:\s*-/);
       }
     });

@@ -339,22 +339,6 @@ app-split-folder {
   margin-left: 4px;
 }
 
-/* 🔔 通知: a plain link (the count lives on the sidebar item and the phone header bell). */
-.bell {
-  color: inherit;
-  flex: none;
-  font: inherit;
-  font-size: 1.05rem;
-  line-height: 1;
-  padding: 4px;
-  text-decoration: none;
-
-  &:focus-visible {
-    outline: 2px solid var(--app-primary);
-    outline-offset: 1px;
-  }
-}
-
 /* Compact height (13-inch laptops): tighter month bar and totals card. */
 @media (min-width: 760px) and (max-height: 820px) {
   .monthbar {

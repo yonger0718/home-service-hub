@@ -882,10 +882,6 @@ app-sidebar,
   view-transition-name: hub-sidebar;
 }
 
-.hub-fab {
-  view-transition-name: hub-fab;
-}
-
 .header-title {
   view-transition-name: hub-header-title;
 }
@@ -894,22 +890,18 @@ app-sidebar,
   view-transition-name: hub-main-content;
 }
 
-/* 2. 側邊欄、記一筆：強制不動 */
+/* 2. 側邊欄：強制不動 */
 /* The group too: a navigation that opens a pane collapses the sidebar, and its own width transition (live in the new
    image) must not be doubled by a group morph. */
 ::view-transition-group(hub-sidebar),
-::view-transition-group(hub-fab),
 ::view-transition-old(hub-sidebar),
-::view-transition-new(hub-sidebar),
-::view-transition-old(hub-fab),
-::view-transition-new(hub-fab) {
+::view-transition-new(hub-sidebar) {
   animation: none !important;
   mix-blend-mode: normal;
 }
 
 /* Only the live new image: the glass old snapshot would show through it while both sit still. */
-::view-transition-old(hub-sidebar),
-::view-transition-old(hub-fab) {
+::view-transition-old(hub-sidebar) {
   display: none;
 }
 

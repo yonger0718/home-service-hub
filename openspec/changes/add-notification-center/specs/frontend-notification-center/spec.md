@@ -2,7 +2,7 @@
 
 ### Requirement: Notification page and entry points
 
-The SPA SHALL provide `/notifications`. The sidebar SHALL show a 通知 item above the navigation groups in both the expanded sidebar and the rail; hiding groups SHALL never hide it. Below 760 px every page header SHALL show a bell icon button linking to `/notifications`. The accounting timeline SHALL link to `/notifications` instead of showing its own reminder count.
+The SPA SHALL provide `/notifications`. The sidebar SHALL show a 通知 item above the navigation groups in both the expanded sidebar and the rail; hiding groups SHALL never hide it. Below 760 px every page header SHALL show a bell icon button linking to `/notifications`. The accounting timeline SHALL NOT show a bell link in its month bar.
 
 #### Scenario: Sidebar entry
 - **WHEN** the app renders at 1440 px
@@ -11,6 +11,10 @@ The SPA SHALL provide `/notifications`. The sidebar SHALL show a 通知 item abo
 #### Scenario: Phone header entry
 - **WHEN** `/portfolio/dividends` renders at 390 px
 - **THEN** the header SHALL show a bell button labelled with the current count, before the gear
+
+#### Scenario: No timeline bell on wide layout
+- **WHEN** the accounting timeline renders at 1024 px
+- **THEN** the month bar SHALL NOT show a bell link to `/notifications`
 
 ### Requirement: Tasks grouped by urgency
 
@@ -122,10 +126,6 @@ Each counted task SHALL offer 稍後提醒 with 3 小時後, 明天 09:00 and �
 #### Scenario: Record sheet shares the switch
 - **WHEN** the owner unticks 以後…都這樣 in the record sheet and cancels it
 - **THEN** the flow's switch SHALL be off
-
-#### Scenario: No floating button over the flow
-- **WHEN** the flow is open at 390, 820 or 1440 px
-- **THEN** the floating 記一筆 SHALL be hidden
 
 #### Scenario: Stop midway
 - **WHEN** the owner closes after answering 4 of 10
