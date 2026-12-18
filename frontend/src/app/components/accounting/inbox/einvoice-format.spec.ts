@@ -1,7 +1,7 @@
 import { HttpErrorResponse } from '@angular/common/http';
 import { describe, expect, it } from 'vitest';
 
-import { einvoiceErrorText, invoiceAmount } from './einvoice-format';
+import { einvoiceErrorText, invoiceAmount, mixedCurrencyTerms } from './einvoice-format';
 import { INBOX_GENERIC_ERROR } from './inbox-view';
 
 describe('invoiceAmount', () => {
@@ -12,6 +12,20 @@ describe('invoiceAmount', () => {
   it('keeps a fractional amount as a plain 2-decimal number', () => {
     expect(invoiceAmount('20.9900')).toBe('20.99');
     expect(invoiceAmount('1234.5000')).toBe('1,234.50');
+  });
+});
+
+describe('mixedCurrencyTerms', () => {
+  it('is true when the invoice total is fractional and the recorded amount is whole', () => {
+    expect(mixedCurrencyTerms('9.99', '330')).toBe(true);
+    expect(mixedCurrencyTerms('9.99', '330.0000')).toBe(true);
+    expect(mixedCurrencyTerms('9.99', '-330')).toBe(true);
+  });
+
+  it('is false when both are whole, both are fractional, or only the recorded amount is fractional', () => {
+    expect(mixedCurrencyTerms('120', '330')).toBe(false);
+    expect(mixedCurrencyTerms('20.99', '20.49')).toBe(false);
+    expect(mixedCurrencyTerms('120', '20.49')).toBe(false);
   });
 });
 

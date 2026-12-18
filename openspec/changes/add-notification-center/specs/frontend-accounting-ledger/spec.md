@@ -30,13 +30,17 @@ For a card with `auto_pay_account_id` while card-statement auto-pay is enabled, 
 
 The entry detail SHALL show its invoice (the entry's own, else its group's) as a card after the 回饋 section and before 關聯記錄. The card header SHALL carry:
 
-- a match chip: ✓ 金額相符, or 差 $N when the invoice total differs from the entry's or group's net;
+- a match chip: ✓ 金額相符, or 差 $N when the invoice total differs from the entry's or group's net (a fractional foreign-currency invoice total against a whole main-currency recorded amount shows a neutral 外幣發票 chip instead);
 - 自動連結 or 手動連結;
 - a ⋯ menu with 換一張發票 and 解除連結, explained as 「之後不會再自動連回」. 解除連結 SHALL confirm with a toast 「已解除連結 <number>」 whose 復原 links the same invoice back to the same entry or group.
 
 #### Scenario: Group invoice off by a little
 - **GIVEN** a split group of 2,460 manually linked to a 2,463 invoice
 - **THEN** the card SHALL be titled 發票 · 整組 and show 差 $3 and 手動連結
+
+#### Scenario: Foreign-currency invoice on a main-currency entry
+- **WHEN** a linked invoice totals 9.99 and the entry records 330
+- **THEN** the card SHALL show 「外幣發票」 as a neutral chip and no 差 chip
 
 ### Requirement: Entry invoice card body
 
@@ -57,7 +61,7 @@ An entry without an invoice that may be a link target SHALL show, on the full en
 
 ### Requirement: Replace an entry's invoice
 
-換一張發票 SHALL first list the invoices that could take the linked one's place (never the linked one itself; 「等 N 項」 counts all its items), laid out as the 選帳 sheet (seller, date · items, the total without a sign, 金額差 $N / 日期差 N 天 against this entry), and change nothing until one is picked. A pick SHALL swap in one call; the old invoice SHALL return to 沒對到, not 不用記帳. A toast 「已換成 <number>」 SHALL offer 復原, which swaps back.
+換一張發票 SHALL first list the invoices that could take the linked one's place (never the linked one itself; 「等 N 項」 counts all its items), laid out as the 選帳 sheet (seller, date · items, the total without a sign, 金額差 $N / 日期差 N 天 against this entry, omitting 金額差 when a fractional foreign-currency invoice meets a whole main-currency recorded amount), and change nothing until one is picked. A pick SHALL swap in one call; the old invoice SHALL return to 沒對到, not 不用記帳. A toast 「已換成 <number>」 SHALL offer 復原, which swaps back.
 
 #### Scenario: Cancel changes nothing
 - **WHEN** the owner opens 換一張發票 and taps 取消

@@ -462,6 +462,44 @@ describe('AppEntryEinvoiceCardComponent', () => {
       expect(rows(root)).toEqual(['Plan 20.99', '合計 1 項 20.99']);
     });
 
+    it('foreign invoice against a whole recorded amount shows neutral 外幣發票 and no warn chip', () => {
+      const root = render({
+        einvoice: {
+          ...SEVEN, seller_name: '範例雲端服務', total_amount: '9.99', recorded_amount: '330',
+          items: [{ name: '月費方案', subtotal: '9.99' }],
+        },
+      });
+      const chips = [...root.querySelectorAll('.einv-chip')];
+      expect(chips.map((c) => c.textContent?.trim())).toEqual(['外幣發票', '自動連結']);
+      expect(chips[0].getAttribute('data-tone')).toBe('neutral');
+      expect(root.querySelector('.einv-chip[data-tone="warn"]')).toBeNull();
+    });
+
+    it('equal fractional amounts still show ✓ 金額相符', () => {
+      const root = render({
+        einvoice: {
+          ...SEVEN, seller_name: '範例雲端服務', total_amount: '9.99', recorded_amount: '9.99',
+          items: [{ name: '月費方案', subtotal: '9.99' }],
+        },
+      });
+      expect(text(root, '.einv-chip[data-tone="ok"]')).toBe('✓ 金額相符');
+    });
+
+    it('group card with mixed currencies shows neutral 外幣發票 and keeps the 這組記了 note', () => {
+      const root = render({
+        einvoice: {
+          ...TWELVE, seller_name: '範例海外商店', total_amount: '9.99', recorded_amount: '330',
+          items: [{ name: '測試服務', subtotal: '9.99' }],
+        },
+        group: { id: 5, kind: 'split' },
+      });
+      const chips = [...root.querySelectorAll('.einv-chip')];
+      expect(chips.map((c) => c.textContent?.trim())).toEqual(['外幣發票', '手動連結']);
+      expect(chips[0].getAttribute('data-tone')).toBe('neutral');
+      expect(root.querySelector('.einv-chip[data-tone="warn"]')).toBeNull();
+      expect(text(root, '.einv-meta')).toBe('範例海外商店 · 10/19 · 1 項 · 9.99（這組記了 $330）');
+    });
+
     it('three items or fewer: no 另外 row', () => {
       const root = render({ einvoice: { ...SEVEN, items: SEVEN.items.slice(0, 3), total_amount: '585', recorded_amount: '585' } });
       expect(rows(root)).toEqual(['測試鮮奶 $95', '測試吐司 $65', '測試雞蛋 $425', '合計 3 項 $585']);
@@ -650,6 +688,20 @@ describe('AppEntryEinvoiceCardComponent', () => {
         http.expectOne(swapUrl).flush({ entry_eligible: false, group_id: 77, group_eligible: true, invoices: [pick(320, '2460.0000', '2026-10-19', ['測試品項'])] });
         fixture.detectChanges();
         expect(swapRows()).toEqual([['測試超市 一號店', '10/19 · 測試品項', '$2,460']]);
+      });
+
+      it('omits 金額差 for a fractional-total invoice against a whole recorded amount while keeping 日期差 and whole-total 金額差', () => {
+        openSwap({
+          ...PICKS,
+          invoices: [
+            pick(321, '9.99', '2026-10-22', ['測試訂閱']),
+            pick(322, '1280.0000', '2026-10-22', ['測試商品']),
+          ],
+        });
+        expect(swapRows()).toEqual([
+          ['測試超市 一號店', '10/22 · 測試訂閱', '日期差 1 天', '9.99'],
+          ['測試超市 一號店', '10/22 · 測試商品', '日期差 1 天', '金額差 $6', '$1,280'],
+        ]);
       });
     });
 

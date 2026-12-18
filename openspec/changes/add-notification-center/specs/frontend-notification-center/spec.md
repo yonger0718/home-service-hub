@@ -220,7 +220,7 @@ The e-invoice flow SHALL show one invoice at a time with progress `n / N`:
 
 - a kind chip with its reason;
 - the invoice: seller, date, number, tax id, items and total;
-- one answer button per candidate, 「連結 <name>」, with account, date, category and unsigned amount, and a chip naming what differs from the invoice (日期差 N 天, 金額差 $N); the first is solid unless the invoice is 差一點 beyond $50 or 20 % of its total;
+- one answer button per candidate, 「連結 <name>」, with account, date, category and unsigned amount, and a chip naming what differs from the invoice (日期差 N 天, 金額差 $N, omitting 金額差 when a fractional foreign-currency invoice meets a whole main-currency candidate); the first is solid unless the invoice is 差一點 beyond $50 or 20 % of its total, or the first candidate mixes foreign and main currency (never close);
 - 都不是, 選其他帳… (rows laid out as the answers) and 記成新的一筆.
 
 #### Scenario: Two candidates

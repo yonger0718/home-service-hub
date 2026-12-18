@@ -1,7 +1,7 @@
 import { slashDate } from '../../accounting/dates';
 import { EinvoiceAnswer, amountGap, einvoiceAnswer } from '../../accounting/inbox/einvoice-answer';
 import { InboxEinvoice } from '../../accounting/inbox/einvoice.model';
-import { invoiceAmount } from '../../accounting/inbox/einvoice-format';
+import { invoiceAmount, mixedCurrencyTerms } from '../../accounting/inbox/einvoice-format';
 
 /** One answer button: 「連結 <name>」 and the shared answer parts. */
 export interface EinvoiceFlowAnswer extends EinvoiceAnswer {
@@ -39,7 +39,7 @@ const CLOSE_SHARE = 0.2;
 export function nearIsClose(invoice: InboxEinvoice): boolean {
   const first = invoice.candidates[0];
   const total = Math.abs(Number(invoice.total_amount));
-  if (!first) return false;
+  if (!first || mixedCurrencyTerms(invoice.total_amount, first.amount)) return false;
   const gap = amountGap(invoice, first);
   return gap <= CLOSE_GAP && gap <= total * CLOSE_SHARE;
 }

@@ -11,7 +11,7 @@ import { shortDate, slashDate } from '../dates';
 import { injectToasts } from '../../../services/toast.service';
 import { daysApart } from '../inbox/einvoice-answer';
 import { EinvoiceLinkTarget, EinvoicePicker, EinvoiceSummary, EntryEinvoice } from '../inbox/einvoice.model';
-import { einvoiceErrorText, invoiceAmount } from '../inbox/einvoice-format';
+import { einvoiceErrorText, invoiceAmount, mixedCurrencyTerms } from '../inbox/einvoice-format';
 import { EinvoiceService } from '../inbox/einvoice.service';
 
 /** One line in the item box: an item, the 「… 另外 N 項」 sum of the rest, or the 合計 row. */
@@ -24,7 +24,7 @@ export interface EinvoiceCardRow {
 /** The linked card's derived text (D12). */
 export interface EinvoiceCardView {
   title: string;
-  match: { tone: 'ok' | 'warn'; text: string } | null;
+  match: { tone: 'ok' | 'warn' | 'neutral'; text: string } | null;
   source: string;
   meta: string;
   /** Group only: 「看 N 項明細」, toggling the item box; null for an entry (its box always shows) or an empty invoice. */
@@ -43,7 +43,14 @@ export function einvoiceCardView(inv: EntryEinvoice): EinvoiceCardView {
   const amount = invoiceAmount;
   const recorded = inv.recorded_amount ?? null;
   const diff = recorded === null ? null : Math.abs(cents(inv.total_amount) - cents(recorded));
-  const match = diff === null ? null : diff === 0 ? { tone: 'ok' as const, text: '✓ 金額相符' } : { tone: 'warn' as const, text: `差 ${amount(fromCents(diff))}` };
+  const match =
+    recorded === null || diff === null
+      ? null
+      : diff === 0
+        ? { tone: 'ok' as const, text: '✓ 金額相符' }
+        : mixedCurrencyTerms(inv.total_amount, recorded)
+          ? { tone: 'neutral' as const, text: '外幣發票' }
+          : { tone: 'warn' as const, text: `差 ${amount(fromCents(diff))}` };
   const count = inv.items.length;
   const total: EinvoiceCardRow = { kind: 'total', name: `合計 ${count} 項`, amount: amount(inv.total_amount) };
   const item = (i: { name: string; subtotal: string }): EinvoiceCardRow => ({ kind: 'item', name: i.name, amount: amount(i.subtotal) });
@@ -88,7 +95,10 @@ export function einvoiceSwapRow(inv: EinvoiceSummary, entryDate: string, recorde
   const names = inv.items.map((i) => i.name);
   const items = names.slice(0, SHOWN_ITEMS).join('、') + (names.length > SHOWN_ITEMS ? ` 等 ${names.length} 項` : '');
   const days = daysApart(inv.issue_date, entryDate);
-  const gap = recorded === null ? 0 : Math.abs(Math.abs(cents(inv.total_amount)) - Math.abs(cents(recorded)));
+  const gap =
+    recorded === null || mixedCurrencyTerms(inv.total_amount, recorded)
+      ? 0
+      : Math.abs(Math.abs(cents(inv.total_amount)) - Math.abs(cents(recorded)));
   return {
     id: inv.id,
     number: inv.number,
