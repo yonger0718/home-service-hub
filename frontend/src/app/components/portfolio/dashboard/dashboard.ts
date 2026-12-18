@@ -56,7 +56,7 @@ import {
 } from './dashboard-math';
 import { FuturesCardComponent } from './futures-card/futures-card';
 import { hoverGuidePlugin } from './chart-guide.plugin';
-import { Amount, displayedSign, formatMoney, formatPct } from '../../ui/format';
+import { Amount, displayedSign, formatMoney, formatNumber, formatPct } from '../../ui/format';
 import { isTwdCurrency } from '../money';
 import { marketLabel } from '../market';
 
@@ -569,6 +569,12 @@ export class PortfolioDashboardComponent implements OnInit {
   protected foreignUnrealizedDisplay(holding: StockHolding): { text: string; sign: -1 | 0 | 1 } {
     const text = formatNativeAmount(holding.unrealized_pnl_native, holding.native_currency);
     return { text, sign: displayedSign(holding.unrealized_pnl_native, text) };
+  }
+
+  /** Printed value and trend sign of a holding's per-share day change (a printed 0.00 is unsigned and uncoloured). */
+  protected holdingDayChange(holding: StockHolding): { text: string; sign: -1 | 0 | 1 } {
+    const text = formatNumber(holding.day_change_amount, { sign: 'change' });
+    return { text, sign: displayedSign(holding.day_change_amount, text) };
   }
 
   /** Market-filtered totals stay in the market's native currency and carry an ISO code: they get the lower clamp. */

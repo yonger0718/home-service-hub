@@ -321,8 +321,9 @@
                   {{ stock.current_price | number:'1.2-2' }}
                 }
               </span>
-              <span class="stock-day" [class.up]="stock.day_change_amount >= 0" [class.down]="stock.day_change_amount < 0">
-                {{ stock.day_change_amount >= 0 ? '+' : '' }}{{ stock.day_change_amount | number:'1.2-2' }}
+              @let dayChange = holdingDayChange(stock);
+              <span class="stock-day" [class.up]="dayChange.sign > 0" [class.down]="dayChange.sign < 0">
+                {{ dayChange.text }}
                 <span class="day-pct">({{ pct(stock.day_change_percent, 'change') }})</span>
               </span>
             </span>
