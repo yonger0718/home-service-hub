@@ -42,7 +42,7 @@ describe('RewardRuleSheetComponent', () => {
     document.body.innerHTML = '';
   });
 
-  function render(current: RewardRule | null, siblings: RewardRule[] = [], startDelete = false) {
+  function render(current: RewardRule | null, siblings: RewardRule[] = [], startDelete = false, currency = 'TWD') {
     TestBed.configureTestingModule({
       imports: [RewardRuleSheetComponent],
       providers: [provideHttpClient(), provideHttpClientTesting()],
@@ -50,7 +50,7 @@ describe('RewardRuleSheetComponent', () => {
     http = TestBed.inject(HttpTestingController);
     const fixture = TestBed.createComponent(RewardRuleSheetComponent);
     fixture.componentRef.setInput('accountId', 11);
-    fixture.componentRef.setInput('currency', 'TWD');
+    fixture.componentRef.setInput('currency', currency);
     fixture.componentRef.setInput('rule', current);
     if (startDelete) {
       fixture.componentRef.setInput('startDelete', true);
@@ -309,6 +309,25 @@ describe('RewardRuleSheetComponent', () => {
     });
     req.flush(rule({ id: 9, method: 'per_unit', unit_spend: '1.0000', unit_reward: '3.0000', spend_rounding: 'round' }));
     fixture.detectChanges();
+  });
+
+  it('per_unit method option and spend row prefix use the card currency symbol', () => {
+    const twd = render(null, [], false, 'TWD');
+    expect(twd.q<HTMLOptionElement>('.rule-method option[value="per_unit"]')?.textContent?.trim()).toBe('每 NT$X 一單位');
+    twd.pick('.rule-method', 'per_unit');
+    expect(twd.q('.rule-unit-spend')?.parentElement?.textContent?.trim()).toBe('NT$一單位');
+    TestBed.resetTestingModule();
+    document.body.innerHTML = '';
+
+    const usdSibling = rule({
+      id: 7, name: '美卡點數', method: 'per_unit', unit_spend: '1.0000', unit_reward: '3.0000', spend_rounding: 'round',
+    });
+    const usd = render(null, [usdSibling], false, 'USD');
+    expect(usd.q<HTMLOptionElement>('.rule-method option[value="per_unit"]')?.textContent?.trim()).toBe('每 US$X 一單位');
+    usd.pick('.rule-method', 'per_unit');
+    expect(usd.q('.rule-unit-spend')?.parentElement?.textContent?.trim()).toBe('US$一單位');
+    expect(Array.from(usd.q<HTMLSelectElement>('.rule-share')!.options).map(o => o.textContent?.trim()))
+      .toContain('美卡點數 (每 US$1 給 3 單位（消費四捨五入）)');
   });
 
   it('per_unit preloads unit_reward and spend_rounding and marks the sheet dirty when edited', () => {

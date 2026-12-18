@@ -169,7 +169,7 @@ export function rulesForDate(rules: RewardRule[], date: string): RewardRule[] {
   );
 }
 
-export function ruleLabel(rule: RewardRule): string {
+export function ruleLabel(rule: RewardRule, currency: string): string {
   if (rule.method === 'percent' && rule.rate !== null) {
     return `${rule.name} (${Number(rule.rate)}%)`;
   }
@@ -177,7 +177,7 @@ export function ruleLabel(rule: RewardRule): string {
     return `${rule.name} ($${Number(rule.fixed_amount)})`;
   }
   if (rule.method === 'per_unit' && rule.unit_spend !== null) {
-    return `${rule.name} (${methodSummary(rule)})`;
+    return `${rule.name} (${methodSummary(rule, currency)})`;
   }
   return rule.name;
 }

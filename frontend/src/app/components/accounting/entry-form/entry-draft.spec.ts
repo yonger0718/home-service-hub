@@ -78,12 +78,14 @@ describe('entry draft helpers', () => {
       makeRule({ id: 5, name: '首刷禮', method: 'fixed', rate: null, fixed_amount: '200.0000' }),
     ];
     expect(rulesForDate(rules, '2026-10-02').map(rule => rule.id)).toEqual([1, 2, 5]);
-    expect(rules.slice(0, 2).map(ruleLabel)).toEqual(['一般 (1%)', 'Up選 (3.5%)']);
-    expect(ruleLabel(rules[4])).toBe('首刷禮 ($200)');
-    expect(ruleLabel(makeRule({ name: '哩程', method: 'per_unit', rate: null, unit_spend: '30.0000' })))
+    expect(rules.slice(0, 2).map(rule => ruleLabel(rule, 'TWD'))).toEqual(['一般 (1%)', 'Up選 (3.5%)']);
+    expect(ruleLabel(rules[4], 'TWD')).toBe('首刷禮 ($200)');
+    expect(ruleLabel(makeRule({ name: '哩程', method: 'per_unit', rate: null, unit_spend: '30.0000' }), 'TWD'))
       .toBe('哩程 (每 NT$30 一單位)');
-    expect(ruleLabel(makeRule({ name: '點數', method: 'per_unit', rate: null, unit_spend: '1.0000', unit_reward: '3.0000', spend_rounding: 'round' })))
+    expect(ruleLabel(makeRule({ name: '點數', method: 'per_unit', rate: null, unit_spend: '1.0000', unit_reward: '3.0000', spend_rounding: 'round' }), 'TWD'))
       .toBe('點數 (每 NT$1 給 3 單位（消費四捨五入）)');
+    expect(ruleLabel(makeRule({ name: '美卡點數', method: 'per_unit', rate: null, unit_spend: '1.0000', unit_reward: '3.0000', spend_rounding: 'round' }), 'USD'))
+      .toBe('美卡點數 (每 US$1 給 3 單位（消費四捨五入）)');
   });
 
   it('parses #tags, finds categories at both levels and maps tabs to category kinds', () => {

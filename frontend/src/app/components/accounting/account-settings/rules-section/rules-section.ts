@@ -81,6 +81,7 @@ let nextRulesId = 0;
 })
 export class AccountRulesComponent {
   readonly rules = input.required<RewardRule[]>();
+  readonly currency = input.required<string>();
   /** Rule id → the usage row shown on that rule (a shared-cap group already collapsed to its first listed active member). */
   readonly usage = input<ReadonlyMap<number, RewardUsage>>(new Map());
   /** `YYYY-MM-DD`. */
@@ -120,6 +121,7 @@ export class AccountRulesComponent {
 
   protected readonly rows = computed<RuleRowView[]>(() => {
     const today = this.today();
+    const currency = this.currency();
     const usage = this.usage();
     return this.rules().map((rule): RuleRowView => {
       const state = ruleState(rule, today);
@@ -128,8 +130,8 @@ export class AccountRulesComponent {
       return {
         rule,
         state,
-        title: ruleTitle(rule),
-        rate: rateChip(rule),
+        title: ruleTitle(rule, currency),
+        rate: rateChip(rule, currency),
         tag: active ? null : RULE_STATE_LABELS[state],
         basic: active && rule.is_basic,
         posting: postingSummary(rule),

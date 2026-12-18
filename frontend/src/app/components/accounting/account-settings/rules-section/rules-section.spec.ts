@@ -70,6 +70,7 @@ const C = rule({ id: 3, name: '玩數位 3%', rate: '3', total_cap: '200', posti
   template: `
     <app-account-rules
       [rules]="rules()"
+      [currency]="currency()"
       [usage]="usage()"
       [today]="today()"
       [busy]="busy()"
@@ -83,6 +84,7 @@ const C = rule({ id: 3, name: '玩數位 3%', rate: '3', total_cap: '200', posti
 })
 class HostComponent {
   readonly rules = signal<RewardRule[]>([A, B, C]);
+  readonly currency = signal('TWD');
   readonly usage = signal<ReadonlyMap<number, RewardUsage>>(new Map([[3, usage({})]]));
   readonly today = signal(TODAY);
   readonly busy = signal(false);
@@ -132,6 +134,19 @@ describe('AccountRulesComponent', () => {
   it('title drops the repeated rate and the chip carries it', () => {
     expect(text(rowOf(3).querySelector('.rule-label'))).toBe('玩數位');
     expect(text(rowOf(3).querySelector('.rule-rate'))).toBe('3%');
+  });
+
+  it('per_unit rule chip uses the account currency symbol', () => {
+    update(() => {
+      host.currency.set('USD');
+      host.rules.set([
+        rule({
+          id: 4, name: '點數回饋', method: 'per_unit', rate: null,
+          unit_spend: '1.0000', unit_reward: '3.0000', spend_rounding: 'round',
+        }),
+      ]);
+    });
+    expect(text(rowOf(4).querySelector('.rule-rate'))).toBe('每 US$1 給 3 單位（消費四捨五入）');
   });
 
   it('an active non-basic rule has no state tag', () => {

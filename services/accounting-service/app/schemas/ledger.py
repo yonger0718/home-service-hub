@@ -88,6 +88,7 @@ class RewardUsageOut(BaseModel):
 class RewardRuleOverviewAccountOut(BaseModel):
     account_id: int
     account_name: str
+    currency: str
     is_credit: bool
     is_archived: bool
     icon: str | None

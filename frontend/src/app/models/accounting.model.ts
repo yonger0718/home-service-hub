@@ -169,6 +169,7 @@ export interface RewardRuleOverviewRule extends RewardRule {
 export interface RewardRuleOverviewAccount {
   account_id: number;
   account_name: string;
+  currency: string;
   is_credit: boolean;
   is_archived: boolean;
   icon: string | null;

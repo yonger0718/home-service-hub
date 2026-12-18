@@ -12,7 +12,7 @@ import { AccountingService } from '../../../services/accounting.service';
 import { focusables, isHandledKey, restoreOverlayFocus, trapFocus } from '../accounting-ui';
 import { decimalText } from '../format';
 import { fieldErrors, writeErrorMessage } from '../http-errors';
-import { REWARD_ROUNDING_LABELS, REWARD_WINDOW_LABELS, basicOverlapRuleId, parseReferenced, referencedText, ruleLabel, ruleToInput } from '../reward-rule-text';
+import { REWARD_ROUNDING_LABELS, REWARD_WINDOW_LABELS, basicOverlapRuleId, parseReferenced, referencedText, ruleLabel, ruleToInput, unitSpendSymbol } from '../reward-rule-text';
 import { SheetPullDirective } from '../sheet-pull.directive';
 
 /** The sheet's editable state; numbers stay text until `toInput()`. */
@@ -111,6 +111,7 @@ export class RewardRuleSheetComponent implements OnInit {
   readonly windows: RewardWindow[] = ['statement_cycle', 'calendar_month'];
   readonly windowLabels = REWARD_WINDOW_LABELS;
   readonly ruleLabel = ruleLabel;
+  readonly unitSymbol = computed(() => unitSpendSymbol(this.currency()));
 
   readonly isDirty = computed(() => JSON.stringify(this.form()) !== this.initial);
   readonly shareOptions = computed(() => this.siblings().filter(s => s.id !== this.rule()?.id));

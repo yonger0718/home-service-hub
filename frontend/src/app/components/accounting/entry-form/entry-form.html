@@ -367,7 +367,7 @@
                 [attr.aria-pressed]="ruleIds().includes(rule.id)"
                 [disabled]="protectedChild()"
                 (click)="toggleRule(rule.id)"
-              >{{ ruleLabel(rule) }}</button>
+              >{{ ruleLabel(rule, accountCurrency()) }}</button>
             }
           }
           @for (tag of tags(); track tag) {

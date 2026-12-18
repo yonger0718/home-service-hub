@@ -372,7 +372,7 @@ def overview(db: Session, *, account_ids: list[int] | None, state: str, include_
     ).all()) if accounts else {}
     return {
         "accounts": [
-            {"account_id": a.id, "account_name": a.name, "is_credit": a.is_credit, "is_archived": a.is_archived,
+            {"account_id": a.id, "account_name": a.name, "currency": a.currency, "is_credit": a.is_credit, "is_archived": a.is_archived,
              "icon": a.icon, "logo": a.logo, "logo_hash": logo_hashes.get(a.id),
              "closing_day": reward_engine.card_closing_day(db, a), "usage": usage[a.id],
              "rules": by_account[a.id]}

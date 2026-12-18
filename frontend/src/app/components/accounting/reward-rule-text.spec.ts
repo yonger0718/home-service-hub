@@ -4,7 +4,7 @@ import { makeRule } from './testing/fixtures';
 import { RewardUsage } from '../../models/accounting.model';
 import {
   REWARD_WINDOW_LABELS, RULE_STATE_LABELS, basicOverlapRuleId, fullDate, methodSummary, monthDay, parseReferenced, periodText,
-  rateChip, referencedText, rewardFigure, postingSummary, ruleState, ruleTitle, ruleToInput, usageUnit, windowText,
+  rateChip, referencedText, rewardFigure, postingSummary, ruleState, ruleTitle, ruleToInput, unitSpendSymbol, usageUnit, windowText,
 } from './reward-rule-text';
 
 describe('ruleState', () => {
@@ -45,14 +45,23 @@ describe('text', () => {
 });
 
 describe('per_unit', () => {
+  it('unitSpendSymbol keeps NT$ for TWD and delegates other currencies to currencySymbol', () => {
+    expect(unitSpendSymbol('TWD')).toBe('NT$');
+    expect(unitSpendSymbol('USD')).toBe('US$');
+    expect(unitSpendSymbol('JPY')).toBe('¥');
+    expect(unitSpendSymbol('USDT')).toBe('USDT ');
+  });
   it('per_unit summary', () => {
-    expect(methodSummary(makeRule({ method: 'per_unit', rate: null, unit_spend: '30.0000' }))).toBe('每 NT$30 一單位');
-    expect(methodSummary(makeRule({ method: 'per_unit', rate: null, unit_spend: '30.0000', unit_reward: '1.0000' }))).toBe('每 NT$30 一單位');
-    expect(methodSummary(makeRule({ method: 'per_unit', rate: null, unit_spend: '1.0000', unit_reward: '3.0000' }))).toBe('每 NT$1 給 3 單位');
-    expect(methodSummary(makeRule({ method: 'per_unit', rate: null, unit_spend: '30.0000', spend_rounding: 'floor' }))).toBe('每 NT$30 一單位（消費無條件捨去）');
-    expect(methodSummary(makeRule({ method: 'per_unit', rate: null, unit_spend: '1.0000', unit_reward: '3.0000', spend_rounding: 'round' }))).toBe('每 NT$1 給 3 單位（消費四捨五入）');
-    expect(methodSummary(makeRule({ method: 'per_unit', rate: null, unit_spend: '10.0000', unit_reward: '2.5000', spend_rounding: 'ceil' }))).toBe('每 NT$10 給 2.5 單位（消費無條件進位）');
-    expect(methodSummary(makeRule({ rate: '1.5000' }))).toBe('1.5%');
+    expect(methodSummary(makeRule({ method: 'per_unit', rate: null, unit_spend: '30.0000' }), 'TWD')).toBe('每 NT$30 一單位');
+    expect(methodSummary(makeRule({ method: 'per_unit', rate: null, unit_spend: '30.0000', unit_reward: '1.0000' }), 'TWD')).toBe('每 NT$30 一單位');
+    expect(methodSummary(makeRule({ method: 'per_unit', rate: null, unit_spend: '1.0000', unit_reward: '3.0000' }), 'TWD')).toBe('每 NT$1 給 3 單位');
+    expect(methodSummary(makeRule({ method: 'per_unit', rate: null, unit_spend: '30.0000', spend_rounding: 'floor' }), 'TWD')).toBe('每 NT$30 一單位（消費無條件捨去）');
+    expect(methodSummary(makeRule({ method: 'per_unit', rate: null, unit_spend: '1.0000', unit_reward: '3.0000', spend_rounding: 'round' }), 'TWD')).toBe('每 NT$1 給 3 單位（消費四捨五入）');
+    expect(methodSummary(makeRule({ method: 'per_unit', rate: null, unit_spend: '10.0000', unit_reward: '2.5000', spend_rounding: 'ceil' }), 'TWD')).toBe('每 NT$10 給 2.5 單位（消費無條件進位）');
+    expect(methodSummary(makeRule({ method: 'per_unit', rate: null, unit_spend: '20.0000' }), 'USD')).toBe('每 US$20 一單位');
+    expect(methodSummary(makeRule({ method: 'per_unit', rate: null, unit_spend: '1.0000', unit_reward: '3.0000', spend_rounding: 'round' }), 'USD')).toBe('每 US$1 給 3 單位（消費四捨五入）');
+    expect(methodSummary(makeRule({ rate: '1.5000' }), 'USD')).toBe('1.5%');
+    expect(methodSummary(makeRule({ method: 'fixed', rate: null, fixed_amount: '50.0000' }), 'USD')).toBe('固定 $50');
     expect(REWARD_WINDOW_LABELS).toEqual({ statement_cycle: '帳單週期', calendar_month: '自然月' });
   });
   it('carries unit_spend, unit_reward, spend_rounding and window into the input', () => {
@@ -104,10 +113,19 @@ describe('overview text helpers', () => {
 
   it('ruleTitle strips a trailing rate; rateChip is the method summary', () => {
     const rule = makeRule({ name: '玩數位 3%', method: 'percent', rate: '3' });
-    expect([ruleTitle(rule), rateChip(rule)]).toEqual(['玩數位', '3%']);
-    expect(ruleTitle(makeRule({ ...rule, name: '全聯・家樂福加碼' }))).toBe('全聯・家樂福加碼');
-    expect(ruleTitle(makeRule({ ...rule, name: '海外 (3%)' }))).toBe('海外');
-    expect(ruleTitle(makeRule({ ...rule, name: '3%' }))).toBe('3%');
+    expect([ruleTitle(rule, 'TWD'), rateChip(rule, 'TWD')]).toEqual(['玩數位', '3%']);
+    expect(ruleTitle(makeRule({ ...rule, name: '全聯・家樂福加碼' }), 'TWD')).toBe('全聯・家樂福加碼');
+    expect(ruleTitle(makeRule({ ...rule, name: '海外 (3%)' }), 'TWD')).toBe('海外');
+    expect(ruleTitle(makeRule({ ...rule, name: '3%' }), 'TWD')).toBe('3%');
+    const usdRule = makeRule({
+      name: '美卡點數 每 US$1 給 3 單位（消費四捨五入）',
+      method: 'per_unit',
+      rate: null,
+      unit_spend: '1.0000',
+      unit_reward: '3.0000',
+      spend_rounding: 'round',
+    });
+    expect([ruleTitle(usdRule, 'USD'), rateChip(usdRule, 'USD')]).toEqual(['美卡點數', '每 US$1 給 3 單位（消費四捨五入）']);
   });
 
   it('monthDay / windowText / fullDate drop the zero padding', () => {
