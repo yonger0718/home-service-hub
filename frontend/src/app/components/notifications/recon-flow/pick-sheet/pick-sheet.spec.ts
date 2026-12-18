@@ -96,4 +96,20 @@ describe('AppFlowPickSheetComponent', () => {
     expect(el.querySelector('.sheet')!.contains(document.activeElement)).toBe(true);
     el.remove();
   });
+
+  it('Shift+Tab on a picked non-first radio wraps inside the sheet', () => {
+    const { fixture, el } = render();
+    document.body.appendChild(el);
+    fixture.detectChanges();
+    const second = radios(el)[1];
+    second.click();
+    fixture.detectChanges();
+    second.focus();
+    const shiftTab = new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true });
+    second.dispatchEvent(shiftTab);
+    expect(shiftTab.defaultPrevented).toBe(true);
+    expect(el.querySelector('.sheet')!.contains(document.activeElement)).toBe(true);
+    expect(document.activeElement).toBe(confirmBtn(el));
+    el.remove();
+  });
 });
