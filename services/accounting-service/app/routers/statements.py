@@ -211,7 +211,7 @@ def submit_revision(body: RevisionIn, request: Request, db: Session = Depends(ge
         out, recheck = _revision_out(result), result.neighbours_recheck
     db.commit()
     if recheck:  # its own transaction, after the ingest commit (SubmitResult.neighbours_recheck)
-        trade_settlement_service.flag_neighbours_safe(db, out["statement_id"])
+        recon.flag_neighbours_safe(db, out["statement_id"])
     if out["mode"] == "live" and not out["replayed"]:
         owner_rule_service.run_rules_safe(db, out["statement_id"], run_id=body.run_id)
         policy_service.run_policy_safe(db, out["statement_id"], run_id=body.run_id)
@@ -229,7 +229,7 @@ def create_manual_statement(account_id: int, body: ManualStatementIn, request: R
         run_id = result.revision.run_id
     db.commit()
     if recheck:
-        trade_settlement_service.flag_neighbours_safe(db, out["statement_id"])
+        recon.flag_neighbours_safe(db, out["statement_id"])
     if out["mode"] == "live" and not out["replayed"]:
         owner_rule_service.run_rules_safe(db, out["statement_id"], run_id=run_id)
         policy_service.run_policy_safe(db, out["statement_id"], run_id=run_id)

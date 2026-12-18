@@ -2568,3 +2568,312 @@ def test_reconcile_writes_the_group_hint_and_keeps_it_across_reconciles(seed, db
     assert registry.allowed(case) == ["group_entries", "match", "create_entry", "dismiss"]  # no backfill_entry, no split_entry
     _reconcile(db_session, stmt.id)
     assert [c.id for c in _cases(db_session, stmt.id, "open") if c.line_id == line.id] == [case.id]  # same row: the key is stable
+
+
+# --- guard neighbour re-check (issue #135) ------------------------------------------------------------------------
+
+def test_flag_guard_neighbours_selects_live_readers_in_window(seed, db_session, run):
+    from app.services import statement_retire_service
+
+    card = _card(seed, db_session, live=False)
+    child = seed.account("附卡", is_credit=True, combined_account_id=card.id, closing_day=30,
+                         statement_live_from=date(2026, 7, 1))
+    other = _card(seed, db_session, "他卡", live=False)
+    card.statement_live_from = other.statement_live_from = date(2026, 7, 1)  # July and August are live too
+    db_session.commit()
+
+    in_win, _, _ = _submit(db_session, run, card, [], period=(date(2026, 8, 1), date(2026, 8, 31)))
+    out_win, _, _ = _submit(db_session, run, card, [], period=(date(2026, 7, 1), date(2026, 7, 31)))
+    hist, _, _ = _submit(db_session, run, card, [], period=OCT)
+    hist.mode = "historical"
+    ret, _, _ = _submit(db_session, run, card, [], period=(date(2026, 8, 2), date(2026, 8, 29)))
+    statement_retire_service.retire_statement(db_session, account_id=card.id, statement_id=ret.id, note="dup",
+                                              label="owner-test", request_id=None)
+    already, _, _ = _submit(db_session, run, card, [], period=(date(2026, 8, 3), date(2026, 8, 30)))
+    already.needs_recheck = True
+    no_rev = AccountStatement(account_id=card.id, kind="card", currency="TWD", period_start=date(2026, 8, 5),
+                              period_end=date(2026, 8, 28), statement_total=Decimal(0), origin="import", mode="live",
+                              current_revision_id=None)
+    db_session.add(no_rev)
+    child_in, _, _ = _submit(db_session, run, child, [], period=(date(2026, 8, 1), date(2026, 8, 31)))
+    other_in, _, _ = _submit(db_session, run, other, [], period=(date(2026, 8, 1), date(2026, 8, 31)))
+    sep, _, _ = _submit(db_session, run, card, [], period=SEP)
+    db_session.commit()
+
+    # A new statement on the PARENT card flags its own live neighbours in the window (including already-flagged ones),
+    # and does NOT flag the child card's statement (a child's guard does not read the parent's lines).
+    flagged = rec.flag_guard_neighbours(db_session, sep)
+    db_session.commit()
+    db_session.expire_all()
+    assert flagged == 2  # in_win + already (already-flagged target stays true and is counted)
+    assert db_session.get(AccountStatement, in_win.id).needs_recheck is True
+    assert db_session.get(AccountStatement, already.id).needs_recheck is True
+    for sid in (out_win.id, hist.id, ret.id, no_rev.id, child_in.id, other_in.id, sep.id):
+        assert db_session.get(AccountStatement, sid).needs_recheck is False
+    # Already-flagged targets are locked and flagged again (stay true) and counted among the targets.
+    assert rec.flag_guard_neighbours(db_session, sep) == 2
+    db_session.commit()
+
+    # A new statement on the CHILD card flags the parent's live statements in the window AND the child's own neighbours.
+    db_session.get(AccountStatement, in_win.id).needs_recheck = False
+    db_session.commit()
+    child_sep, _, _ = _submit(db_session, run, child, [], period=SEP)
+    child_flagged = rec.flag_guard_neighbours(db_session, child_sep)
+    db_session.commit()
+    db_session.expire_all()
+    assert child_flagged == 4  # parent: in_win, already, sep; child: child_in
+    for sid in (in_win.id, already.id, sep.id, child_in.id):
+        assert db_session.get(AccountStatement, sid).needs_recheck is True
+    for sid in (out_win.id, hist.id, ret.id, no_rev.id, other_in.id, child_sep.id):
+        assert db_session.get(AccountStatement, sid).needs_recheck is False
+
+
+def test_child_statement_printing_split_sum_line_flags_and_rechecks_parent_statement(seed, db_session, run):
+    """Combined-account end to end (child -> parent): parent's statement claims a split-group member before any sum
+    line exists; child's later statement prints the sum line; `flag_neighbours_safe` flags the parent's statement and
+    the batch re-reconciles it so the printed-whole guard releases the member claim."""
+    parent = _card(seed, db_session, "主卡")
+    child = seed.account("附卡", is_credit=True, combined_account_id=parent.id, closing_day=30,
+                         statement_live_from=date(2026, 9, 1))
+    day = date(2026, 9, 30)
+    group = seed.group("split")
+    m1 = seed.entry(parent, "-300", day=day, merchant="餐廳", group_id=group.id)
+    m2 = seed.entry(parent, "-280", day=day, merchant="餐廳", group_id=group.id)
+    db_session.commit()
+
+    parent_stmt, (line_a,), res_a = _submit(db_session, run, parent, [_line(1, day, "餐廳", 300)], period=SEP)
+    assert res_a.neighbours_recheck is True
+    assert [(r.line_id, r.entry_id) for r in _active(db_session, parent_stmt.id)] == [(line_a.id, m1.id)]
+    assert db_session.get(AccountStatement, parent_stmt.id).needs_recheck is False
+
+    child_stmt, _, res_b = _submit(db_session, run, child, [_line(1, date(2026, 10, 1), "餐廳", 580)], period=OCT)
+    assert res_b.neighbours_recheck is True
+    assert rec.flag_neighbours_safe(db_session, child_stmt.id) == 1
+    db_session.expire_all()
+    assert db_session.get(AccountStatement, parent_stmt.id).needs_recheck is True
+    assert parent_stmt.id in rec.pending_statement_ids(db_session)
+
+    _batch(db_session)
+    db_session.expire_all()
+    assert db_session.get(AccountStatement, parent_stmt.id).needs_recheck is False
+    assert _active(db_session, parent_stmt.id) == []
+    named = {c.entry_id for c in _cases(db_session, parent_stmt.id, "open") if c.line_id == line_a.id} | {
+        x.get("entry_id") for c in _cases(db_session, parent_stmt.id, "open") if c.line_id == line_a.id
+        for x in c.candidates or []}
+    assert not {m1.id, m2.id} & named
+
+
+def test_flag_neighbours_safe_waits_for_locked_flagged_neighbour_and_preserves_flag(seed, db_session, run, pg_engine):
+    """Finding 2 race: session 1 locks already-flagged neighbour N (`SELECT ... FOR UPDATE`); session 2 runs
+    `flag_neighbours_safe` in a thread and must block until session 1 clears the flag and commits; the flag written
+    by session 2 afterwards survives."""
+    card = _card(seed, db_session)
+    sep, _, _ = _submit(db_session, run, card, [_line(1, date(2026, 9, 10), "全聯", 580)], period=SEP)
+    sep.needs_recheck = True
+    db_session.commit()
+    oct_stmt, _, _ = _submit(db_session, run, card, [_line(1, date(2026, 10, 5), "全聯", 580)], period=OCT)
+
+    factory = sessionmaker(bind=pg_engine, autoflush=False)
+    s1, s2 = factory(), factory()
+    started = threading.Event()
+    result: list[int] = []
+    errors: list[BaseException] = []
+
+    def run_flagger():
+        started.set()
+        try:
+            result.append(rec.flag_neighbours_safe(s2, oct_stmt.id))
+        except BaseException as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    thread = threading.Thread(target=run_flagger, daemon=True)
+    try:
+        s1_pid = s1.execute(text("SELECT pg_backend_pid()")).scalar_one()
+        s2_pid = s2.execute(text("SELECT pg_backend_pid()")).scalar_one()
+        locked = s1.execute(
+            select(AccountStatement).where(AccountStatement.id == sep.id).with_for_update()
+        ).scalar_one()
+        assert locked.needs_recheck is True
+
+        thread.start()
+        assert started.wait(timeout=5.0)
+        wait_until_blocked(pg_engine, s2_pid, blocker_pid=s1_pid)
+        assert thread.is_alive(), "flag_neighbours_safe must wait for session 1's row lock on neighbour N"
+
+        locked.needs_recheck = False
+        s1.commit()
+        thread.join(timeout=5.0)
+        assert not thread.is_alive(), "flag_neighbours_safe did not finish after session 1 committed"
+    finally:
+        try:
+            s1.rollback()
+        finally:
+            thread.join(timeout=5.0)
+            s1.close()
+            s2.close()
+
+    assert errors == []
+    assert result == [1]
+    db_session.expire_all()
+    assert db_session.get(AccountStatement, sep.id).needs_recheck is True
+
+
+def test_flag_neighbours_safe_does_not_flag_a_neighbour_retired_while_it_waited(seed, db_session, run, pg_engine):
+    """The targets are selected without locks. Session 1 retires neighbour N (row lock held, not committed); the
+    wrapper still sees N live, waits for the row, and after the retirement commits must leave N unflagged: the
+    pending sweep never visits a retired statement, so a flag written now would stay forever."""
+    from app.services import statement_retire_service
+
+    card = _card(seed, db_session)
+    sep, _, _ = _submit(db_session, run, card, [_line(1, date(2026, 9, 10), "全聯", 580)], period=SEP)
+    oct_stmt, _, _ = _submit(db_session, run, card, [_line(1, date(2026, 10, 5), "全聯", 580)], period=OCT)
+    sep_id, oct_id, card_id = sep.id, oct_stmt.id, card.id
+    db_session.commit()
+
+    factory = sessionmaker(bind=pg_engine, autoflush=False)
+    s1, s2 = factory(), factory()
+    result: list[int] = []
+    errors: list[BaseException] = []
+
+    def run_flagger():
+        try:
+            result.append(rec.flag_neighbours_safe(s2, oct_id))
+        except BaseException as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    thread = threading.Thread(target=run_flagger, daemon=True)
+    try:
+        s1_pid = s1.execute(text("SELECT pg_backend_pid()")).scalar_one()
+        s2_pid = s2.execute(text("SELECT pg_backend_pid()")).scalar_one()
+        statement_retire_service.retire_statement(s1, account_id=card_id, statement_id=sep_id, note="dup",
+                                                  label="owner-test", request_id=None)
+        s1.flush()
+        thread.start()
+        wait_until_blocked(pg_engine, s2_pid, blocker_pid=s1_pid)
+        assert thread.is_alive(), "the wrapper must wait for the retirement's row lock"
+        s1.commit()
+        thread.join(timeout=5.0)
+        assert not thread.is_alive(), "the wrapper did not finish after the retirement committed"
+    finally:
+        try:
+            s1.rollback()
+        finally:
+            thread.join(timeout=5.0)
+            s1.close()
+            s2.close()
+
+    assert errors == []
+    assert result == [0]
+    db_session.expire_all()
+    retired_stmt = db_session.get(AccountStatement, sep_id)
+    assert (retired_stmt.mode, retired_stmt.needs_recheck) == ("historical", False)
+    assert sep_id not in rec.pending_statement_ids(db_session)
+
+
+def test_flag_neighbours_safe_retries_operational_error(seed, db_session, run, monkeypatch, caplog):
+    """Finding 3 retry: transient OperationalError retries and succeeds without logging an error; three failures
+    roll back, return 0 and log one error with the exception class name only."""
+    import logging
+    from sqlalchemy.exc import OperationalError
+
+    card = _card(seed, db_session)
+    sep, _, _ = _submit(db_session, run, card, [_line(1, date(2026, 9, 10), "全聯", 580)], period=SEP)
+    oct_stmt, _, _ = _submit(db_session, run, card, [_line(1, date(2026, 10, 5), "全聯", 580)], period=OCT)
+    assert db_session.get(AccountStatement, sep.id).needs_recheck is False
+
+    real_lock_and_flag = rec._lock_and_flag_statements
+    calls = 0
+    sleeps: list[float] = []
+
+    def fail_once(db, statement_ids):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise OperationalError("SELECT 1", {}, Exception("deadlock 12305"))
+        return real_lock_and_flag(db, statement_ids)
+
+    monkeypatch.setattr(rec, "_lock_and_flag_statements", fail_once)
+    monkeypatch.setattr(rec.time, "sleep", sleeps.append)
+    monkeypatch.setattr(rec.log, "disabled", False)  # alembic's fileConfig disables loggers created before it
+    with caplog.at_level(logging.INFO, logger=rec.log.name):
+        assert rec.flag_neighbours_safe(db_session, oct_stmt.id) == 1
+    assert calls == 2 and sleeps == [0.2]
+    assert [r for r in caplog.records if r.getMessage().startswith("reconciliation.neighbour_flag_failed")] == []
+    db_session.expire_all()
+    assert db_session.get(AccountStatement, sep.id).needs_recheck is True
+
+    # Three consecutive OperationalErrors -> 0, sleeps (0.2, 0.5), one error log with class name only.
+    db_session.get(AccountStatement, sep.id).needs_recheck = False
+    db_session.commit()
+    calls = 0
+    sleeps.clear()
+    caplog.clear()
+
+    def always_fail(db, statement_ids):
+        nonlocal calls
+        calls += 1
+        raise OperationalError("SELECT 1", {}, Exception("deadlock 12305"))
+
+    monkeypatch.setattr(rec, "_lock_and_flag_statements", always_fail)
+    with caplog.at_level(logging.INFO, logger=rec.log.name):
+        assert rec.flag_neighbours_safe(db_session, oct_stmt.id) == 0
+    assert calls == 3 and sleeps == [0.2, 0.5]
+    (record,) = [r for r in caplog.records if r.getMessage().startswith("reconciliation.neighbour_flag_failed")]
+    assert record.getMessage() == "reconciliation.neighbour_flag_failed: OperationalError" and record.exc_info is None
+    assert "12305" not in caplog.text
+    db_session.expire_all()
+    assert db_session.get(AccountStatement, sep.id).needs_recheck is False
+
+
+def test_later_neighbour_printing_split_sum_line_flags_and_rechecks_earlier_statement(seed, db_session, run):
+    """Issue #135 end to end: statement A claims a split-group member because no sum line exists yet; statement B
+    (next period) is then ingested and prints the sum line; A is flagged `needs_recheck` and the pending batch
+    re-reconciles A so the printed-whole guard releases the member claim."""
+    card = _card(seed, db_session)
+    day = date(2026, 9, 30)
+    group = seed.group("split")
+    m1 = seed.entry(card, "-300", day=day, merchant="餐廳", group_id=group.id)
+    m2 = seed.entry(card, "-280", day=day, merchant="餐廳", group_id=group.id)
+    db_session.commit()
+
+    stmt_a, (line_a,), res_a = _submit(db_session, run, card, [_line(1, day, "餐廳", 300)], period=SEP)
+    assert res_a.neighbours_recheck is True
+    assert [(r.line_id, r.entry_id) for r in _active(db_session, stmt_a.id)] == [(line_a.id, m1.id)]
+    assert db_session.get(AccountStatement, stmt_a.id).needs_recheck is False
+
+    stmt_b, _, res_b = _submit(db_session, run, card, [_line(1, date(2026, 10, 1), "餐廳", 580)], period=OCT)
+    assert res_b.neighbours_recheck is True
+    assert rec.flag_neighbours_safe(db_session, stmt_b.id) == 1
+    db_session.expire_all()
+    assert db_session.get(AccountStatement, stmt_a.id).needs_recheck is True
+    assert stmt_a.id in rec.pending_statement_ids(db_session)
+
+    _batch(db_session)
+    db_session.expire_all()
+    assert db_session.get(AccountStatement, stmt_a.id).needs_recheck is False
+    assert _active(db_session, stmt_a.id) == []
+    named = {c.entry_id for c in _cases(db_session, stmt_a.id, "open") if c.line_id == line_a.id} | {
+        x.get("entry_id") for c in _cases(db_session, stmt_a.id, "open") if c.line_id == line_a.id
+        for x in c.candidates or []}
+    assert not {m1.id, m2.id} & named
+
+
+def test_non_current_or_failed_guardrail_revision_does_not_flag_neighbours(seed, db_session, run):
+    card = _card(seed, db_session)
+    _, _, sep_res = _submit(db_session, run, card, [_line(1, date(2026, 9, 10), "全聯", 580)], period=SEP)
+    assert sep_res.neighbours_recheck is True
+
+    _, _, bad = _submit(db_session, run, card, [_line(1, date(2026, 10, 5), "全聯", 580)], period=OCT, total="999")
+    assert bad.revision.guardrail_ok is False and bad.neighbours_recheck is False
+
+    _, _, ok = _submit(db_session, run, card, [_line(1, date(2026, 10, 5), "全聯", 580)], period=OCT, parser_version="2")
+    assert ok.revision.guardrail_ok is True and ok.neighbours_recheck is True
+
+    _, _, replay = _submit(db_session, run, card, [_line(1, date(2026, 10, 5), "全聯", 580)], period=OCT,
+                           parser_version="2")
+    assert replay.replayed is True and replay.neighbours_recheck is False
+
+    _, _, parked = _submit(db_session, run, card, [_line(1, date(2026, 10, 5), "全聯", 580)], period=OCT,
+                           parser_version="3", due_date=date(2026, 11, 15))
+    assert parked.revision.guardrail_ok is True and parked.statement.current_revision_id != parked.revision.id
+    assert parked.neighbours_recheck is False

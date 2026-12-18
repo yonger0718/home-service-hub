@@ -43,9 +43,14 @@ Waiting would close a cycle, so the group/entry locks are taken NOWAIT inside a 
 Apart from that auto-pay retirement (which updates the coverage rows and the `needs_recheck` flag of the other
 statements a retired leg was claimed on), no statement row other than its own is locked or written by a
 statement's reconcile (the printed-whole guard only reads the neighbouring statements' current lines,
-`guard_lines`): a deferral case gets its
-`deferred_to_statement_id` only from the LATER statement's reconcile (`_link_earlier_deferrals`, case rows only) or
-from `fill_deferral_links`.
+`guard_lines`; when a statement's revision becomes current with passing guardrails, the ingest routes call
+`flag_neighbours_safe` after their commit to lock in ascending id order and flag with `needs_recheck` the live
+statements whose guard reads its lines — the account's own statements and its combined parent's — and, for a
+settlement account, its settlement neighbours, so they are reconciled again by the next batch or at once with
+`POST /accounts/{id}/statements/{statement_id}/reconcile`; after a hand-entered statement no worker run follows,
+so its neighbours stay flagged until the next daily sweep or that call): a
+deferral case gets its `deferred_to_statement_id` only from the LATER statement's reconcile (`_link_earlier_deferrals`,
+case rows only) or from `fill_deferral_links`.
 
 Re-running is idempotent: the matcher runs twice (holders spec §3 "Two passes": pass 1 with the stable guard holders
 `guard_holders` reads, pass 2 with those plus pass 1's own claims, `merge_holders`), and both depend only on stable
@@ -62,6 +67,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from contextlib import nullcontext
 from calendar import monthrange
 from collections import defaultdict
@@ -210,6 +216,21 @@ def _guard_neighbours(statement: AccountStatement, accounts: list[int], rules: m
             ~retired.clause(AccountStatement.id))
 
 
+def _guard_readers(statement: AccountStatement, reader_accounts: list[int], rules: matching.Rules) -> tuple:
+    """The inverse of `_guard_neighbours`: the where-clauses of the live statements whose printed-whole guard reads
+    `statement`'s lines. A statement on account Y reads statements on `participating_accounts(Y)` (Y plus every
+    account combined into Y), so `statement` on account A is read by statements on accounts Y with
+    `A in participating_accounts(Y)` — A itself and A's direct combined parent (`Account.combined_account_id`, if
+    set). Other conditions match `_guard_neighbours` (not `statement` itself, current revision present, period
+    overlap within `population_window_days(rules)` on both sides, not retired) plus `mode == "live"`."""
+    window = timedelta(days=matching.population_window_days(rules))
+    return (AccountStatement.account_id.in_(reader_accounts), AccountStatement.id != statement.id,
+            AccountStatement.mode == "live", AccountStatement.current_revision_id.is_not(None),
+            AccountStatement.period_start <= statement.period_end + window,
+            AccountStatement.period_end >= statement.period_start - window,
+            ~retired.clause(AccountStatement.id))
+
+
 def guard_statement_ids(db: Session, statement: AccountStatement, accounts: list[int],
                         rules: matching.Rules) -> list[int]:
     """`statement` and its guard neighbours (`_guard_neighbours`): the statements whose lines `guard_lines` reads, so
@@ -229,6 +250,102 @@ def guard_lines(db: Session, statement: AccountStatement, accounts: list[int], r
     rows += db.execute(select(StatementLine).where(StatementLine.revision_id.in_(revisions))
                        .order_by(StatementLine.id)).scalars()
     return [_as_line(row) for row in rows]
+
+
+def _guard_reader_accounts(db: Session, account_id: int) -> list[int]:
+    """The inverse of `participating_accounts`: `account_id` and its direct `combined_account_id` (if set)."""
+    parent_id = db.scalar(select(Account.combined_account_id).where(Account.id == account_id))
+    return [account_id, parent_id] if parent_id is not None and parent_id != account_id else [account_id]
+
+
+def guard_reader_statement_ids(db: Session, statement: AccountStatement) -> list[int]:
+    """Ids of the live statements whose printed-whole guard reads `statement`'s lines (`_guard_readers`), in
+    ascending id order, regardless of their current `needs_recheck` flag. Read only."""
+    rules = rules_for(settings_service.reconciliation_rules(db), statement.period_end)
+    readers = _guard_reader_accounts(db, statement.account_id)
+    return list(db.scalars(select(AccountStatement.id)
+                           .where(*_guard_readers(statement, readers, rules))
+                           .order_by(AccountStatement.id)))
+
+
+def _lock_and_flag_statements(db: Session, statement_ids: Iterable[int]) -> int:
+    """Lock `statement_ids` in ascending id order (`FOR UPDATE`, matching `engine_locks.lock_statements`) and set
+    `needs_recheck = True` on every locked row that is still live and not retired, regardless of its current flag —
+    so a concurrent reconcile holding a neighbour's row lock finishes before the flag is written and cannot clear it
+    with stale inputs. The ids were selected without locks, so liveness is read again under the lock: a statement
+    retired while this call waited (historical, flag cleared, never swept again) must not be flagged. Flushes, never
+    commits; returns the number of rows flagged."""
+    ids = sorted(set(statement_ids))
+    if not ids:
+        return 0
+    locked = list(db.scalars(
+        select(AccountStatement.id)
+        .where(AccountStatement.id.in_(ids))
+        .order_by(AccountStatement.id)
+        .with_for_update()))
+    if not locked:
+        return 0
+    count = db.execute(
+        update(AccountStatement)
+        .where(AccountStatement.id.in_(locked), AccountStatement.mode == "live",
+               ~retired.clause(AccountStatement.id))
+        .values(needs_recheck=True)
+        .execution_options(synchronize_session=False)).rowcount
+    db.flush()
+    return count
+
+
+def flag_guard_neighbours(db: Session, statement: AccountStatement) -> int:
+    """Lock (ascending id order, FOR UPDATE) and flag `needs_recheck` on every live statement whose printed-whole
+    guard reads `statement`'s lines (`guard_reader_statement_ids` — the account's own statements and its combined
+    parent's), regardless of its current flag. Flushes, never commits; returns the number of rows flagged."""
+    return _lock_and_flag_statements(db, guard_reader_statement_ids(db, statement))
+
+
+_FLAG_RETRY_DELAYS = (0.2, 0.5)  # at most 3 attempts total: try, 0.2 s, try, 0.5 s, try
+
+
+def flag_neighbours_safe(db: Session, statement_id: int) -> int:
+    """For the ingest routes, after their commit (`SubmitResult.neighbours_recheck`, the `run_rules_safe` pattern):
+    in a short transaction of its own (while no statement row of the ingest is held), computes without locks the live
+    guard readers (`guard_reader_statement_ids`: the account's own statements and its combined parent's) and, when
+    the account has a `settlement_source`, its settlement neighbours
+    (`trade_settlement_service.neighbour_statement_ids`), locks their union in ascending id order (`FOR UPDATE`),
+    sets `needs_recheck = True` on all of them (regardless of their current flag) and commits. A flagged neighbour is
+    reconciled by the next batch or at once with `POST /accounts/{id}/statements/{statement_id}/reconcile` (after a
+    hand-entered statement no worker run follows, so the neighbours stay flagged until the next daily sweep or that
+    call). Retries on `OperationalError` (deadlock, lock timeout) up to 3 attempts in total (`_FLAG_RETRY_DELAYS`);
+    any other error or the third failure rolls back, logs class name + statement id only and returns 0. Never raises."""
+    for attempt in range(len(_FLAG_RETRY_DELAYS) + 1):
+        try:
+            statement = db.get(AccountStatement, statement_id)
+            if statement is None:
+                db.commit()
+                return 0
+            account = db.get(Account, statement.account_id)
+            target_ids = set(guard_reader_statement_ids(db, statement))
+            if account is not None and account.settlement_source:
+                target_ids.update(trade_settlement_service.neighbour_statement_ids(db, statement))
+            count = _lock_and_flag_statements(db, target_ids)
+            db.commit()
+            return count
+        except OperationalError as exc:
+            db.rollback()
+            if attempt < len(_FLAG_RETRY_DELAYS):
+                time.sleep(_FLAG_RETRY_DELAYS[attempt])
+                continue
+            # the class name only, never the message or traceback (a driver message can carry amounts)
+            log.error("reconciliation.neighbour_flag_failed: %s", type(exc).__name__,
+                      extra={"statement_id": statement_id})
+            return 0
+        except Exception as exc:  # noqa: BLE001  (the revision is stored; the ingest must not fail here)
+            # Nothing flags these neighbours later: this log line is the only trace and needs a follow-up (reconcile
+            # them by hand). The class name only, never the message or traceback (a driver message can carry amounts).
+            log.error("reconciliation.neighbour_flag_failed: %s", type(exc).__name__,
+                      extra={"statement_id": statement_id})
+            db.rollback()
+            return 0
+    return 0
 
 
 def _instances(db: Session, ids: list[int]) -> dict[int, matching.InstanceRef]:
