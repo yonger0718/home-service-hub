@@ -11,7 +11,7 @@ describe('sample report data', () => {
     expect(SAMPLE_REFUND).toBe(490);
     expect(SAMPLE_INCOME).toBe(68126);
     const expense = sampleBreakdown({ ...OCTOBER, group_by: 'category', split_by: 'subcategory', compare: 'previous' });
-    expect(expense.totals).toEqual({ expense: '41890', income: '68126', net: '26236', count: 87, refund: '490' });
+    expect(expense.totals).toEqual({ expense: '41890', income: '68126', net: '26236', count: 87, metric_count: 87, refund: '490' });
     expect(expense.rows.reduce((sum, row) => sum + gross(row), 0)).toBe(42380);
     expect(expense.rows.reduce((sum, row) => sum + num(row.amount), 0)).toBe(41890);
     for (const row of expense.rows) {

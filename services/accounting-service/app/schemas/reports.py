@@ -40,6 +40,7 @@ class BreakdownTotalsOut(BaseModel):
     income: Decimal
     net: Decimal
     count: int
+    metric_count: int
     refund: Decimal
 
 

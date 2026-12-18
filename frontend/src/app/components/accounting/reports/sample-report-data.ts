@@ -204,12 +204,13 @@ export function sampleBreakdown(query: BreakdownQuery): BreakdownResponse {
     date_from: query.date_from,
     date_to: query.date_to,
     totals: saved
-      ? { expense: text(rowTotal!), income: '0', net: text(-rowTotal!), count: sum(saved.map(row => row.count)), refund: '0' }
+      ? { expense: text(rowTotal!), income: '0', net: text(-rowTotal!), count: sum(saved.map(row => row.count)), metric_count: sum(saved.map(row => row.count)), refund: '0' }
       : {
       expense: text(SAMPLE_EXPENSE),
       income: text(SAMPLE_INCOME),
       net: text(SAMPLE_INCOME - SAMPLE_EXPENSE),
       count: sum(categories.map(c => c.count)),
+      metric_count: sum(categories.map(c => c.count)),
       refund: text(SAMPLE_REFUND),
     },
     compare: compare && saved ? { ...compare, totals: { expense: text(rowCompare!) } } : compare,
