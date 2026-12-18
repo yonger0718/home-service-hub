@@ -138,6 +138,39 @@ def check_project(db: Session, project_id: int | None) -> None:
         _require(db, Project, project_id, "project_id", "project")
 
 
+DEFAULT_BASIC_RULE_KINDS = ("expense", "receivable")
+
+
+def default_rule_ids(db: Session, account_id: int, kind: str, on: date) -> list[int]:
+    """The account's active basic reward rule on `on` (at most one: `basic_rule_overlap` prevents two enabled basic
+    rules from sharing a day), for expense and receivable entries; `[]` otherwise or when the account is unknown (so
+    the write path still answers its normal 422)."""
+    if kind not in DEFAULT_BASIC_RULE_KINDS:
+        return []
+    rule_id = db.scalar(
+        select(RewardRule.id)
+        .where(
+            RewardRule.account_id == account_id,
+            RewardRule.is_basic.is_(True),
+            RewardRule.is_enabled.is_(True),
+            or_(RewardRule.starts_on.is_(None), RewardRule.starts_on <= on),
+            or_(RewardRule.ends_on.is_(None), RewardRule.ends_on >= on),
+        )
+        .order_by(RewardRule.id)
+        .limit(1)
+    )
+    return [rule_id] if rule_id is not None else []
+
+
+def with_default_reward_rules(db: Session, payload: EntryIn) -> EntryIn:
+    """Fill `reward_rule_ids` with the account's active basic rule when the HTTP body omitted the field (#503).
+    Called at the HTTP boundary only so internal `EntryIn(...)` builders (schedules, reconciliation) stay unaffected."""
+    if "reward_rule_ids" in payload.model_fields_set:
+        return payload
+    ids = default_rule_ids(db, payload.account_id, payload.kind, payload.entry_date)
+    return payload.model_copy(update={"reward_rule_ids": ids}) if ids else payload
+
+
 def attached_rule_ids(db: Session, entry_id: int) -> set[int]:
     """The rule ids the entry is linked to right now."""
     return set(db.scalars(select(EntryRewardRule.rule_id).where(EntryRewardRule.entry_id == entry_id)))

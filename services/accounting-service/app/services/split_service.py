@@ -23,6 +23,7 @@ from .entry_write_service import (
     apply_prepared_update,
     attached_rule_ids,
     check_project,
+    default_rule_ids,
     delete_entries_cascade,
     dissolve_group,
     get_entry,
@@ -51,6 +52,22 @@ from .split_protection import protected_reason, protected_reasons
 
 SHARED_FIELDS = ("entry_date", "entry_time", "posted_date", "project_id", "tags")
 KEEP_FIELDS = ("name", "project_id", "tags", "description")  # what SplitKeepIn may change
+
+
+def with_default_split_reward_rules(db: Session, payload: SplitIn) -> SplitIn:
+    """Fill `reward_rule_ids` on every new full split member (no `id`) whose HTTP body omitted the field (#503).
+    Uses `model_copy(update=...)` so each member's `model_fields_set` for the other fields stays intact for
+    `member_payload`'s group-inheritance loop. Called at the HTTP boundary only."""
+    changed = False
+    members = []
+    for item in payload.members:
+        if isinstance(item, SplitMemberIn) and item.id is None and "reward_rule_ids" not in item.model_fields_set:
+            ids = default_rule_ids(db, item.account_id, item.kind, item.entry_date or payload.entry_date)
+            if ids:
+                item = item.model_copy(update={"reward_rule_ids": ids})
+                changed = True
+        members.append(item)
+    return payload.model_copy(update={"members": members}) if changed else payload
 
 
 def member_payload(payload: SplitIn, member: SplitMemberIn) -> EntryIn:

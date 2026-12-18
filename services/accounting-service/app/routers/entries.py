@@ -83,6 +83,7 @@ def _written(db: Session, entry_id: int) -> dict:
 @router.post("", response_model=EntryWriteOut, status_code=201)
 def post_entry(payload: EntryIn, db: Session = Depends(get_db)):
     with service_errors():
+        payload = entry_write_service.with_default_reward_rules(db, payload)
         entry_id = entry_write_service.create_entry(db, payload)
         if payload.invoice_number:
             einvoice_matcher.link_saved_entry(db, entry_id, payload.invoice_number)
@@ -152,6 +153,7 @@ def put_entry_split(entry_id: int, payload: SplitIn, request: Request, drop_chil
     PUT /entries/{entry_id} (#396)."""
     require_admin_to_confirm(request, drop_children)
     with service_errors():
+        payload = split_service.with_default_split_reward_rules(db, payload)
         result = split_service.convert_to_split(db, entry_id, payload, drop_children=drop_children)
     db.commit()
     return result.out()
