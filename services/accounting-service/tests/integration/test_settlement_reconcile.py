@@ -565,13 +565,18 @@ def test_a_failed_neighbour_flag_logs_the_class_name_only(seed, db_session, run,
     bank, _ = settlement_bank(seed, db_session)
     sid = submit_bank(db_session, run, bank, [settle_line(1, date(2026, 9, 14), "-12305")])
 
+    calls = 0
+
     def boom(db, statement):
+        nonlocal calls
+        calls += 1
         raise ValueError("amount 12305")
 
-    monkeypatch.setattr(tss, "flag_neighbours", boom)
+    monkeypatch.setattr(tss, "neighbour_statement_ids", boom)
     monkeypatch.setattr(rec.log, "disabled", False)  # alembic's fileConfig disables loggers created before it
     with caplog.at_level(logging.INFO, logger=rec.log.name):
         assert rec.flag_neighbours_safe(db_session, sid) == 0
+    assert calls == 1  # non-OperationalError is not retried
     (record,) = [r for r in caplog.records if r.getMessage().startswith("reconciliation.neighbour_flag_failed")]
     assert record.getMessage() == "reconciliation.neighbour_flag_failed: ValueError" and record.exc_info is None
     assert "12305" not in caplog.text
@@ -579,8 +584,8 @@ def test_a_failed_neighbour_flag_logs_the_class_name_only(seed, db_session, run,
 
 def test_settlement_account_still_gets_the_seven_day_same_account_flag(
         seed, db_session, run, portfolio_stub, monkeypatch):
-    """Regression: a `settlement_source` account still runs `trade_settlement_service.flag_neighbours` (±7 days) even
-    when the guard's own population window is narrower, while an ordinary bank account does not."""
+    """Regression: a `settlement_source` account still includes `trade_settlement_service.neighbour_statement_ids`
+    (±7 days) even when the guard's own population window is narrower, while an ordinary bank account does not."""
     bank, _ = settlement_bank(seed, db_session)
     plain = seed.account("一般戶", statement_live_from=date(2026, 1, 1))
     db_session.commit()

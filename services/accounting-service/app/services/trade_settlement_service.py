@@ -780,24 +780,20 @@ def outcomes(db: Session, statement: AccountStatement, account: Account, result:
     return Settled(cases=cases, drift=drift, counts=counts, unavailable=unavailable_code is not None)
 
 
-def flag_neighbours(db: Session, statement: AccountStatement) -> int:
+def neighbour_statement_ids(db: Session, statement: AccountStatement) -> list[int]:
     """Spec §4.5 item 3: once a revision of the statement became current, the account's other live, non-retired
-    statements whose period overlaps `period_start − 7 … period_end + 7` get `needs_recheck`, so no case derived
-    before the new lines existed stays actionable. Called by `reconciliation_service.flag_neighbours_safe` for
-    accounts with a `settlement_source`, alongside `flag_guard_neighbours`. One UPDATE of statement rows (the
-    `needs_recheck` flag `retire_pair` writes the same way); returns the number flagged."""
+    statements whose period overlaps `period_start − 7 … period_end + 7` (regardless of their current
+    `needs_recheck` flag), in ascending id order, so `reconciliation_service.flag_neighbours_safe` can lock and flag
+    them together with the guard readers in ascending id order. Read only."""
     span = timedelta(days=NEIGHBOUR_RECHECK_DAYS)
-    count = db.execute(
-        update(AccountStatement)
+    return list(db.scalars(
+        select(AccountStatement.id)
         .where(AccountStatement.account_id == statement.account_id, AccountStatement.id != statement.id,
                AccountStatement.mode == "live", AccountStatement.current_revision_id.is_not(None),
                AccountStatement.period_start <= statement.period_end + span,
                AccountStatement.period_end >= statement.period_start - span,
-               AccountStatement.needs_recheck.is_(False), ~retired.clause(AccountStatement.id))
-        .values(needs_recheck=True)
-        .execution_options(synchronize_session=False)).rowcount
-    db.flush()
-    return count
+               ~retired.clause(AccountStatement.id))
+        .order_by(AccountStatement.id)))
 
 
 def recheck_statement_ids(db: Session) -> list[int]:
