@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { ActivatedRoute, ParamMap, Router, RouterLink, UrlTree, convertToParamMap, provideRouter } from '@angular/router';
+import { ActivatedRoute, ParamMap, Router, UrlTree, convertToParamMap, provideRouter } from '@angular/router';
 import { By } from '@angular/platform-browser';
 import { BehaviorSubject } from 'rxjs';
 import { ToastService } from '../../../services/toast.service';
@@ -1790,12 +1790,11 @@ describe('AccountSettingsComponent', () => {
       expect(spy.mock.calls[0][1]).toEqual({ replaceUrl: true });
     }
 
-    const closeHref = (fixture: ComponentFixture<AccountSettingsComponent>) =>
-      el(fixture).querySelector('a.ib[aria-label="取消"]')!.getAttribute('href');
+    const closeAnchor = (fixture: ComponentFixture<AccountSettingsComponent>): HTMLAnchorElement =>
+      el(fixture).querySelector<HTMLAnchorElement>('a.ib[aria-label="取消"]')!;
 
-    /** The ✕ link's RouterLink instance. */
-    const closeLink = (fixture: ComponentFixture<AccountSettingsComponent>): RouterLink =>
-      fixture.debugElement.query(By.css('a.ib[aria-label="取消"]')).injector.get(RouterLink);
+    const closeHref = (fixture: ComponentFixture<AccountSettingsComponent>) =>
+      closeAnchor(fixture).getAttribute('href');
 
     it('✕ goes to the passbook without back', async () => {
       await setup('8');
@@ -1811,12 +1810,140 @@ describe('AccountSettingsComponent', () => {
 
     it('✕ replaces settings in history with back', async () => {
       await setup('8', { back: BACK });
-      expect(closeLink(render(D8)).replaceUrl).toBe(true);
+      const byUrl = spyNavigateByUrl();
+      const fixture = render(D8);
+      closeAnchor(fixture).click();
+      expect(byUrl).toHaveBeenCalledTimes(1);
+      expectOverviewReturn(byUrl);
+      expect(navigate).not.toHaveBeenCalled();
     });
 
     it('✕ pushes (no replaceUrl) without back', async () => {
       await setup('8');
-      expect(closeLink(render(D8)).replaceUrl).toBe(false);
+      const byUrl = spyNavigateByUrl();
+      const fixture = render(D8);
+      closeAnchor(fixture).click();
+      expect(navigate).toHaveBeenCalledTimes(1);
+      expect(navigate).toHaveBeenCalledWith(['/accounting/accounts', 8]);
+      expect(byUrl).not.toHaveBeenCalled();
+    });
+
+    it('✕ on a clean new-account form navigates to the accounts list', async () => {
+      await setup(null);
+      const byUrl = spyNavigateByUrl();
+      const fixture = render(null);
+      expect(closeHref(fixture)).toBe('/accounting/accounts');
+      closeAnchor(fixture).click();
+      expect(navigate).toHaveBeenCalledTimes(1);
+      expect(navigate).toHaveBeenCalledWith(['/accounting/accounts']);
+      expect(byUrl).not.toHaveBeenCalled();
+    });
+
+    it('✕ on a dirty form asks first: 留下 keeps edits and refocuses ✕, 放棄 navigates to the passbook', async () => {
+      await setup('8');
+      const byUrl = spyNavigateByUrl();
+      const fixture = render(D8);
+      typeInto(fixture, '.name-input', '測試卡片改名');
+
+      const close = closeAnchor(fixture);
+      close.focus();
+      close.click();
+      await settle(fixture);
+
+      expect(navigate).not.toHaveBeenCalled();
+      expect(byUrl).not.toHaveBeenCalled();
+      const strip = el(fixture).querySelector<HTMLElement>('.discard-strip');
+      expect(strip?.textContent).toContain('放棄未儲存的內容？');
+      expect(document.activeElement).toBe(el(fixture).querySelector('.discard-stay'));
+
+      el(fixture).querySelector<HTMLButtonElement>('.discard-stay')!.click();
+      await settle(fixture);
+      expect(el(fixture).querySelector('.discard-strip')).toBeNull();
+      expect(el(fixture).querySelector<HTMLInputElement>('.name-input')!.value).toBe('測試卡片改名');
+      expect(document.activeElement).toBe(close);
+      expect(navigate).not.toHaveBeenCalled();
+
+      close.click();
+      await settle(fixture);
+      el(fixture).querySelector<HTMLButtonElement>('.discard-leave')!.click();
+      expect(navigate).toHaveBeenCalledTimes(1);
+      expect(navigate).toHaveBeenCalledWith(['/accounting/accounts', 8]);
+      expect(byUrl).not.toHaveBeenCalled();
+    });
+
+    it('✕ on a dirty form with back asks first: 留下 refocuses ✕, 放棄 returns to the overview with replaceUrl', async () => {
+      await setup('8', { back: BACK });
+      const byUrl = spyNavigateByUrl();
+      const fixture = render(D8);
+      typeInto(fixture, '.name-input', '測試卡片改名');
+
+      const close = closeAnchor(fixture);
+      close.focus();
+      close.click();
+      await settle(fixture);
+
+      expect(byUrl).not.toHaveBeenCalled();
+      expect(navigate).not.toHaveBeenCalled();
+      expect(el(fixture).querySelector('.discard-strip')?.textContent).toContain('放棄未儲存的內容？');
+
+      el(fixture).querySelector<HTMLButtonElement>('.discard-stay')!.click();
+      await settle(fixture);
+      expect(el(fixture).querySelector('.discard-strip')).toBeNull();
+      expect(el(fixture).querySelector<HTMLInputElement>('.name-input')!.value).toBe('測試卡片改名');
+      expect(document.activeElement).toBe(close);
+      expect(byUrl).not.toHaveBeenCalled();
+
+      close.click();
+      await settle(fixture);
+      el(fixture).querySelector<HTMLButtonElement>('.discard-leave')!.click();
+      expect(byUrl).toHaveBeenCalledTimes(1);
+      expectOverviewReturn(byUrl);
+      expect(navigate).not.toHaveBeenCalled();
+    });
+
+    it('a modified ✕ click (ctrl-click or middle button) on a dirty form is not intercepted', async () => {
+      await setup('8');
+      const byUrl = spyNavigateByUrl();
+      const fixture = render(D8);
+      typeInto(fixture, '.name-input', '測試卡片改名');
+
+      for (const init of [{ button: 0, ctrlKey: true }, { button: 1 }]) {
+        let preventedByComponent: boolean | null = null;
+        // Records what the component did, then stops jsdom from following the link.
+        const swallow = (event: Event) => {
+          preventedByComponent = event.defaultPrevented;
+          event.preventDefault();
+        };
+        document.addEventListener('click', swallow, { once: true });
+
+        closeAnchor(fixture).dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, ...init }));
+        fixture.detectChanges();
+
+        expect(preventedByComponent).toBe(false);
+        expect(el(fixture).querySelector('.discard-strip')).toBeNull();
+        expect(navigate).not.toHaveBeenCalled();
+        expect(byUrl).not.toHaveBeenCalled();
+      }
+    });
+
+    it('✕ with an open dirty reward rule sheet asks once on the sheet; its 放棄 navigates to the close target', async () => {
+      await setup('8');
+      const fixture = render(D8);
+      click(fixture, '.rule-row .rule-open', 0);
+      typeInto(fixture, '.rule-name', '測試規則改名');
+
+      closeAnchor(fixture).click();
+      fixture.detectChanges();
+
+      const shown = strips(fixture);
+      expect(shown.length).toBe(1);
+      expect(shown[0].closest('app-reward-rule-sheet')).not.toBeNull();
+      expect(navigate).not.toHaveBeenCalled();
+
+      click(fixture, 'app-reward-rule-sheet .discard-leave');
+      expect(sheet(fixture)).toBeNull();
+      expect(navigate).toHaveBeenCalledTimes(1);
+      expect(navigate).toHaveBeenCalledWith(['/accounting/accounts', 8]);
     });
 
     it('an invalid back is ignored', async () => {

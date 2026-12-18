@@ -11,7 +11,7 @@ import {
   signal,
   viewChild,
 } from '@angular/core';
-import { NgTemplateOutlet } from '@angular/common';
+import { LocationStrategy, NgTemplateOutlet } from '@angular/common';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, Router, RouterLink, UrlTree } from '@angular/router';
 import { EMPTY, Observable, Subject, catchError, map, merge, of, switchMap, tap } from 'rxjs';
@@ -279,6 +279,7 @@ export class AccountSettingsComponent implements OnInit, DirtyAware {
   private readonly toasts = injectToasts();
   private route = inject(ActivatedRoute);
   private router = inject(Router);
+  private readonly locationStrategy = inject(LocationStrategy);
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly injector = inject(Injector);
   private readonly layoutMode = inject(LayoutModeService);
@@ -312,6 +313,14 @@ export class AccountSettingsComponent implements OnInit, DirtyAware {
     const tree = this.router.parseUrl(back);
     tree.fragment = `card-${id}`;
     return tree;
+  });
+  /** Real `href` for ✕ (base href included), so modified clicks open normally while plain clicks go through `close()`. */
+  readonly closeHref = computed(() => {
+    const target = this.closeTarget();
+    const tree = target instanceof UrlTree
+      ? target
+      : this.router.createUrlTree(Array.isArray(target) ? target : [target]);
+    return this.locationStrategy.prepareExternalUrl(this.router.serializeUrl(tree));
   });
   /** Id of the account whose response is applied to the form; writes target this id only. */
   readonly loadedId = signal<number | null>(null);
@@ -1087,6 +1096,31 @@ export class AccountSettingsComponent implements OnInit, DirtyAware {
     // isDirty() runs after the sheet is gone: only the page's own input keeps the owner here.
     if (fromLink && !stayed && !this.isDirty()) {
       this.returnToBack();
+    }
+  }
+
+  /** ✕: plain primary clicks ask before dropping unsaved edits; modified clicks (new tab / window) stay the browser's. */
+  close(event: MouseEvent): void {
+    if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) {
+      return;
+    }
+    event.preventDefault();
+    this.dirty.requestClose(() => this.navigateClose());
+  }
+
+  /** Navigates to `closeTarget()`, replacing history when `back` is set (as `returnToBack` does). */
+  private navigateClose(): void {
+    if (this.returnToBack()) {
+      return;
+    }
+    const target = this.closeTarget();
+    const extras = this.back() !== null ? { replaceUrl: true } : undefined;
+    if (Array.isArray(target)) {
+      void (extras ? this.router.navigate(target, extras) : this.router.navigate(target));
+    } else if (typeof target === 'string') {
+      void (extras ? this.router.navigate([target], extras) : this.router.navigate([target]));
+    } else {
+      void (extras ? this.router.navigateByUrl(target, extras) : this.router.navigateByUrl(target));
     }
   }
 
