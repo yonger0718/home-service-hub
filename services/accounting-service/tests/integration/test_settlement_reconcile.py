@@ -216,6 +216,62 @@ def test_find_twins_unclaimed_checks_the_bank_side_peer_leg_for_mirror_candidate
     assert tss.find_twins(db_session, **common, unclaimed=False) == sorted([out_leg.id, in_leg.id])
 
 
+@pytest.mark.parametrize("net, kind", [("-12000", "expense"), ("8500", "income")])
+def test_non_transfer_owner_entry_does_not_retire_settlement_pair_but_still_guards(
+        seed, db_session, run, portfolio_stub, net, kind):
+    bank, target = settlement_bank(seed, db_session)
+    booking = seed_stand_in(db_session, bank, target, settlement_date=date(2026, 9, 14), net=net,
+                            fingerprint="cathay:2026-09-10:aa", ids=("ct:5",))
+    out_id, in_id = booking.out_entry_id, booking.in_entry_id
+    owner = make_entry(db_session, bank, net, kind=kind, entry_date=date(2026, 9, 14))
+    db_session.commit()
+    common = dict(account_id=bank.id, target_account_id=target.id, amount=Decimal(net),
+                  settlement_date=date(2026, 9, 14), window_days=3, exclude=[out_id, in_id])
+    assert tss.find_twins(db_session, **common) == [owner.id]
+    assert tss.find_twins(db_session, **common, transfer_only=True) == []
+    # Statement sweep path: a September statement with a settlement line runs `retire_twins_for_statement` over the pair
+    # while leaving `owner` and `booking` unclaimed.
+    submit_bank(db_session, run, bank, [settle_line(1, date(2026, 9, 20), "-9999")])
+    db_session.refresh(booking)
+    assert (booking.status, booking.reason) == ("booked", None)
+    assert db_session.get(LedgerEntry, out_id) is not None and db_session.get(LedgerEntry, in_id) is not None
+    # Direct locked re-check path: `retire_pair(reason="twin")` also refuses and leaves the pair and its legs intact.
+    assert tss.retire_pair(db_session, booking, reason="twin") is None
+    db_session.rollback()
+    db_session.refresh(booking)
+    assert (booking.status, booking.reason) == ("booked", None)
+    assert db_session.get(LedgerEntry, out_id) is not None and db_session.get(LedgerEntry, in_id) is not None
+
+
+def test_owner_transfer_to_third_account_retires_settlement_pair(seed, db_session, run, portfolio_stub):
+    bank, target = settlement_bank(seed, db_session)
+    other = seed.account("其他帳戶")
+    db_session.commit()
+    booking = seed_stand_in(db_session, bank, target, settlement_date=date(2026, 9, 14), net="-12305",
+                            fingerprint="cathay:2026-09-10:aa", ids=("ct:5",))
+    out_leg, _ = _transfer(seed, bank, other, Decimal("12305"), date(2026, 9, 14))
+    db_session.commit()
+    sid = submit_bank(db_session, run, bank, [settle_line(1, date(2026, 9, 14), "-12305")])
+    db_session.refresh(booking)
+    assert (booking.status, booking.reason, booking.out_entry_id, booking.in_entry_id) == ("retired", "twin", None, None)
+    assert [c.entry_id for c in _active(db_session, sid)] == [out_leg.id]
+
+
+def test_mirror_transfer_leg_on_target_account_retires_settlement_pair(seed, db_session, run, portfolio_stub):
+    bank, target = settlement_bank(seed, db_session)
+    booking = seed_stand_in(db_session, bank, target, settlement_date=date(2026, 9, 14), net="-12000",
+                            fingerprint="cathay:2026-09-10:aa", ids=("ct:5",))
+    out_leg, in_leg = _transfer(seed, bank, target, Decimal("12000"), date(2026, 9, 14))
+    out_leg.entry_date = date(2026, 9, 1)  # outside the twin window so only the mirror leg on `target` matches
+    db_session.commit()
+    assert tss.find_twins(db_session, account_id=bank.id, target_account_id=target.id, amount=Decimal("-12000"),
+                          settlement_date=date(2026, 9, 14), window_days=3,
+                          exclude=[booking.out_entry_id, booking.in_entry_id], transfer_only=True) == [in_leg.id]
+    submit_bank(db_session, run, bank, [settle_line(1, date(2026, 9, 20), "-9999")])
+    db_session.refresh(booking)
+    assert (booking.status, booking.reason, booking.out_entry_id, booking.in_entry_id) == ("retired", "twin", None, None)
+
+
 
 def test_retire_pair_is_settlement_busy_when_a_refund_of_a_leg_is_held(pg_engine, seed, db_session, run,
                                                                         portfolio_stub):
