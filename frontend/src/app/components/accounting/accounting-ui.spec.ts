@@ -314,6 +314,41 @@ describe('accounting-ui', () => {
         expect(document.activeElement).toBe(beta[1]);
       } finally { box.remove(); }
     });
+
+    it('every radio of an unchecked boundary group is at the boundary (browsers differ on which one takes focus)', () => {
+      const box = document.createElement('div');
+      box.innerHTML = `
+        <input type="radio" name="head" value="1" />
+        <input type="radio" name="head" value="2" />
+        <button class="middle">middle</button>
+        <input type="radio" name="tail" value="1" />
+        <input type="radio" name="tail" value="2" />`;
+      document.body.appendChild(box);
+      try {
+        const head = Array.from(box.querySelectorAll<HTMLInputElement>('input[name="head"]'));
+        const tailGroup = Array.from(box.querySelectorAll<HTMLInputElement>('input[name="tail"]'));
+
+        // forward from the FIRST radio of the last group: the browser leaves the group, so the trap wraps
+        tailGroup[0].focus();
+        const forward = tab();
+        expect(trapFocus(box, forward)).toBe(true);
+        expect(forward.defaultPrevented).toBe(true);
+        expect(document.activeElement).toBe(head[0]);
+
+        // backward from the LAST radio of the first group: the same, the other way
+        head[1].focus();
+        const back = tab(true);
+        expect(trapFocus(box, back)).toBe(true);
+        expect(back.defaultPrevented).toBe(true);
+        expect(document.activeElement).toBe(tailGroup[1]);
+
+        // a Tab between the groups is still the browser's
+        box.querySelector<HTMLButtonElement>('.middle')!.focus();
+        const inner = tab();
+        expect(trapFocus(box, inner)).toBe(false);
+        expect(inner.defaultPrevented).toBe(false);
+      } finally { box.remove(); }
+    });
   });
 
 });
