@@ -2,7 +2,7 @@
 
 ### Requirement: Atomic e-invoice undo and recovery retry
 
-In the e-invoice confirm flow and 有發票沒有帳, 復原 of a link SHALL send one `POST /einvoices/{id}/restore` with the linked target (`expect_entry_id` or `expect_group_id`), and 復原 of 都不是 SHALL send one restore with an empty body. A failed restore SHALL toast `復原沒成功：…` and leave the invoice answered. In 有發票沒有帳, a failed undo SHALL keep its invoices hidden until the re-read succeeds, and a failed re-read SHALL keep them hidden and show a 重試 control.
+In the e-invoice confirm flow and 有發票沒有帳, 復原 of a link SHALL send one `POST /einvoices/{id}/restore` with the linked target (`expect_entry_id` or `expect_group_id`), and 復原 of 都不是 SHALL send one restore with `expect_dismissed: true`. A failed restore SHALL toast `復原沒成功：…` and leave the invoice answered. In 有發票沒有帳, a failed undo SHALL keep its invoices hidden until the re-read succeeds, and a failed re-read SHALL keep them hidden and show a 重試 control.
 
 #### Scenario: Undoing a link sends one restore call
 - **GIVEN** the owner just linked an invoice to entry X in the confirm flow or 有發票沒有帳

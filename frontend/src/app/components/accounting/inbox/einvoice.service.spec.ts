@@ -55,7 +55,7 @@ describe('EinvoiceService', () => {
     undo.flush(STATE);
   });
 
-  it('restores with expect_entry_id, expect_group_id or an empty body', () => {
+  it('restores with expect_entry_id, expect_group_id, expect_dismissed or an empty body', () => {
     service.restore(7, { entry_id: 3 }).subscribe();
     const entry = http.expectOne(`${BASE}/7/restore`);
     expect(entry.request.method).toBe('POST');
@@ -66,6 +66,10 @@ describe('EinvoiceService', () => {
     expect(group.request.method).toBe('POST');
     expect(group.request.body).toEqual({ expect_group_id: 5 });
     group.flush({ ...STATE, state: 'near', linked_by: null, entry_id: null });
+    service.restore(7, 'dismissed').subscribe();
+    const dismissed = http.expectOne(`${BASE}/7/restore`);
+    expect(dismissed.request.body).toEqual({ expect_dismissed: true });
+    dismissed.flush({ ...STATE, state: 'near', linked_by: null, entry_id: null });
     service.restore(7).subscribe();
     const none = http.expectOne(`${BASE}/7/restore`);
     expect(none.request.method).toBe('POST');

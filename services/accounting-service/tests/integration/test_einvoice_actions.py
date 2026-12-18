@@ -405,7 +405,7 @@ def test_restore_owner_dismiss_returns_ambiguous_and_near(client, db_session, se
     _post(client, "AB00000002", "dismiss", db=db_session)
 
     out_amb = _post(client, "AB00000001", "restore", db=db_session)
-    out_near = _post(client, "AB00000002", "restore", db=db_session)
+    out_near = _post(client, "AB00000002", "restore", {"expect_dismissed": True}, db=db_session)
     assert (out_amb["state"], out_amb["dismiss_reason"]) == ("ambiguous", None)
     assert (out_near["state"], out_near["dismiss_reason"]) == ("near", None)
     assert _inbox_card(client, "AB00000001")["candidates"] == before_amb
@@ -464,6 +464,18 @@ def test_restore_refusals_change_nothing(client, db_session, seed):
     assert _link(db_session, "AB00000002").entry_id == e1.id and _stamp(db_session, e1.id) == "AB00000002"
     assert client.post(f"/einvoices/{inv2_id}/restore",
                        json={"expect_entry_id": e1.id, "expect_group_id": 1}).status_code == 422
+    assert client.post(f"/einvoices/{inv2_id}/restore",
+                       json={"expect_entry_id": e1.id, "expect_dismissed": True}).status_code == 422
+
+    # the 復原 of 都不是 never removes an owner link made since
+    _conflict(client.post(f"/einvoices/{inv2_id}/restore", json={"expect_dismissed": True}), "einvoice_changed")
+    assert _link(db_session, "AB00000002").entry_id == e1.id and _stamp(db_session, e1.id) == "AB00000002"
+
+    # the 復原 of a link refuses once that link is gone and the invoice was dismissed since
+    _set_state(db_session, "AB00000004", "dismissed", "owner")
+    _conflict(client.post(f"/einvoices/{_row(db_session, 'AB00000004').id}/restore",
+                          json={"expect_entry_id": e1.id}), "einvoice_changed")
+    assert _state(db_session, "AB00000004") == ("dismissed", "owner")
 
     # already ambiguous -> einvoice_changed
     _set_state(db_session, "AB00000004", "ambiguous")

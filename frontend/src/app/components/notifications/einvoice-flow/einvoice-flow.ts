@@ -328,7 +328,8 @@ export class EinvoiceFlowComponent {
    */
   private undo(invoice: InboxEinvoice, linkedTarget?: EinvoiceLinkTarget): void {
     this.busy.set(true);
-    this.einvoices.restore(invoice.id, linkedTarget).subscribe({
+    // No linked target = the 復原 of 都不是: the invoice must still be dismissed, so a link made since is never removed.
+    this.einvoices.restore(invoice.id, linkedTarget ?? 'dismissed').subscribe({
       next: () => {
         this.busy.set(false);
         const s = this.state();

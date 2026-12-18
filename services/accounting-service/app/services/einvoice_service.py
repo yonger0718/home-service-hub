@@ -287,23 +287,27 @@ def undismiss(db: Session, invoice_id: int) -> dict:
 
 
 def restore(db: Session, invoice_id: int, *, expect_entry_id: int | None = None,
-            expect_group_id: int | None = None) -> dict:
+            expect_group_id: int | None = None, expect_dismissed: bool = False) -> dict:
     """Atomic 復原 for an owner link or an owner/runbook dismissal: clears the link and stamp (if any) and
     re-evaluates the invoice's own candidates in one transaction, returning it to `ambiguous`, `near` or `unmatched`
-    (never auto-linking, even with one rule candidate). Refuses without writing when the state moved on."""
+    (never auto-linking, even with one rule candidate). Refuses without writing when the state moved on: the
+    expectations name what the caller is undoing, so the 復原 of 都不是 (`expect_dismissed`) never removes a link made
+    since, and the 復原 of a link never removes a link to another target."""
     lock(db)
     invoice = _invoice(db, invoice_id)
     if invoice.state == "void":
         raise CodedConflictError("einvoice_void")
     current = _current_link(db, invoice.id)
     if current is not None:
-        if current.linked_by != "owner":
+        if current.linked_by != "owner" or expect_dismissed:
             raise CodedConflictError(CHANGED)
         if (expect_entry_id is not None or expect_group_id is not None) and (
             current.entry_id, current.group_id
         ) != (expect_entry_id, expect_group_id):
             raise CodedConflictError(CHANGED)
     else:
+        if expect_entry_id is not None or expect_group_id is not None:
+            raise CodedConflictError(CHANGED)  # the link the caller is undoing is already gone
         if invoice.state != "dismissed" or invoice.dismiss_reason not in UNDISMISSABLE:
             raise CodedConflictError(CHANGED)
     if invoice.seller_tax_id and db.get(EinvoiceSellerMute, invoice.seller_tax_id) is not None:

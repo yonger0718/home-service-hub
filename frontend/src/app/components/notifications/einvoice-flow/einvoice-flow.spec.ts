@@ -507,7 +507,7 @@ describe('EinvoiceFlowComponent', () => {
       expect(shownNumber()).toContain('AB00000002');
     });
 
-    it('a 都不是 says so; 復原 is one restore with an empty body', () => {
+    it('a 都不是 says so; 復原 is one restore that expects the invoice still dismissed', () => {
       open();
       key('3');
       post('1/dismiss').flush({ id: 1, state: 'dismissed' });
@@ -516,7 +516,7 @@ describe('EinvoiceFlowComponent', () => {
       toast()!.action!.run();
       detect();
       const req = post('1/restore');
-      expect(req.request.body).toEqual({});
+      expect(req.request.body).toEqual({ expect_dismissed: true });
       req.flush({ id: 1, state: 'ambiguous' });
       http.expectNone((r) => r.url.endsWith('/unlink') || r.url.endsWith('/undismiss'));
       flushRead([coffee(1), coffee(2), coffee(3)]);

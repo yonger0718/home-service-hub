@@ -166,6 +166,7 @@ def restore(invoice_id: int, body: EinvoiceRestoreIn | None = None, db: Session 
             db, invoice_id,
             expect_entry_id=body.expect_entry_id if body else None,
             expect_group_id=body.expect_group_id if body else None,
+            expect_dismissed=body.expect_dismissed if body else False,
         )
         db.commit()
     return out
