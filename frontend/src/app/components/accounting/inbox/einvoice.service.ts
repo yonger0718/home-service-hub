@@ -50,6 +50,14 @@ export class EinvoiceService {
     return this.http.post<EinvoiceStateOut>(`${this.apiUrl}/${id}/undismiss`, {}).pipe(this.changed());
   }
 
+  /** 復原 an owner link or 都不是 / 不用記帳 in one transaction, returning the invoice to its match state. */
+  restore(id: number, expect?: { entry_id?: number; group_id?: number }): Observable<EinvoiceStateOut> {
+    const body: { expect_entry_id?: number; expect_group_id?: number } = {};
+    if (expect?.entry_id !== undefined) body.expect_entry_id = expect.entry_id;
+    else if (expect?.group_id !== undefined) body.expect_group_id = expect.group_id;
+    return this.http.post<EinvoiceStateOut>(`${this.apiUrl}/${id}/restore`, body).pipe(this.changed());
+  }
+
   targets(id: number, days = 14): Observable<EinvoiceTarget[]> {
     return this.http.get<EinvoiceTarget[]>(`${this.apiUrl}/${id}/targets`, { params: new HttpParams().set('days', days) });
   }

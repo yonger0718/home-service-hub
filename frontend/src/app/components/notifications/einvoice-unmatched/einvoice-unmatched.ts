@@ -70,6 +70,10 @@ export class EinvoiceUnmatchedComponent {
   private readonly document = inject(DOCUMENT);
   /** The newest read: an older read's answer (an earlier write's refresh landing late) is dropped. */
   private readSeq = 0;
+  /** The `entriesChanged` value already covered by the newest read, so a direct `read()` does not double-fetch. */
+  private lastReadVersion = -1;
+  /** Invoice ids from a failed undo: stay hidden until a follow-up read succeeds, then the server list decides. */
+  private pendingUnhide = new Set<number>();
 
   readonly closed = output<void>();
 
@@ -79,6 +83,8 @@ export class EinvoiceUnmatchedComponent {
   readonly settingsFragment = EINVOICE_SETTINGS_FRAGMENT;
   readonly panes = computed(() => this.layout.mode() === 'panes');
   readonly load = signal<'loading' | 'failed' | 'ready'>('loading');
+  /** A refresh of an already-ready list failed: shows an inline error banner with 重試 while keeping the list. */
+  readonly refreshFailed = signal(false);
   /** From a press until its write (or 復原) answers: every action waits. */
   readonly busy = signal(false);
   /** The failed write's text, shown under the group it was for. */
@@ -126,8 +132,10 @@ export class EinvoiceUnmatchedComponent {
       .subscribe({ next: (p) => this.remindOn.set(p.remind_unmatched), error: () => undefined });
     // Every entries write (this page's, the entry form's, another page's) re-reads: the list follows the server.
     effect(() => {
-      this.accounting.entriesChanged();
-      untracked(() => this.read());
+      const version = this.accounting.entriesChanged();
+      untracked(() => {
+        if (version !== this.lastReadVersion) this.read();
+      });
     });
   }
 
@@ -136,6 +144,7 @@ export class EinvoiceUnmatchedComponent {
   }
 
   private read(): void {
+    this.lastReadVersion = this.accounting.entriesChanged();
     if (this.load() !== 'ready') this.load.set('loading');
     const seq = ++this.readSeq;
     this.inbox
@@ -146,17 +155,22 @@ export class EinvoiceUnmatchedComponent {
           if (seq !== this.readSeq) return;
           const listed = (out.einvoices ?? []).filter((invoice) => invoice.state === 'unmatched');
           const ids = new Set(listed.map((invoice) => invoice.id));
+          const release = this.pendingUnhide;
+          this.pendingUnhide = new Set();
           this.invoices.set(listed);
-          // An answer stays hidden while the server still lists it (a refresh that left before the write landed).
-          this.hidden.update((set) => new Set([...set].filter((id) => ids.has(id))));
+          // An answer stays hidden while the server still lists it (a refresh that left before the write landed),
+          // except ids from a failed undo which are released now so the server's list decides what is shown.
+          this.hidden.update((set) => new Set([...set].filter((id) => ids.has(id) && !release.has(id))));
           this.count.set(out.counts.einvoice_unmatched ?? 0);
           this.asking.set(out.counts.einvoice_ask ?? 0);
+          this.refreshFailed.set(false);
           this.load.set('ready');
         },
         error: () => {
           if (seq !== this.readSeq) return;
-          // A failed refresh keeps a usable list; with nothing left to show it offers 重試 instead.
+          // A failed refresh keeps a usable list with a visible retry; with nothing left to show it switches to failed.
           if (this.load() !== 'ready' || this.view() === 'pending') this.load.set('failed');
+          else this.refreshFailed.set(true);
         },
       });
   }
@@ -175,7 +189,7 @@ export class EinvoiceUnmatchedComponent {
     this.picking.set(null);
     this.write(key, [invoice], this.einvoices.link(invoice.id, target), {
       text: `已連結：${invoice.seller_name} ${invoiceAmount(invoice.total_amount)}`,
-      undo: () => this.undoLink(invoice),
+      undo: () => this.undoLink(invoice, target),
     });
   }
 
@@ -277,21 +291,28 @@ export class EinvoiceUnmatchedComponent {
     this.invoices.update((current) => [...current.filter((invoice) => !ids.has(invoice.id)), ...list]);
   }
 
-  private runUndo(call: Observable<unknown>, list: readonly InboxEinvoice[], failText: (err: unknown) => string): void {
+  private runUndo<T>(
+    call: Observable<T>,
+    list: readonly InboxEinvoice[],
+    failText: (err: unknown) => string,
+    shouldRestore: (result: T) => boolean = () => true,
+  ): void {
     this.busy.set(true);
     call.subscribe({
-      next: () => {
+      next: (result) => {
         this.busy.set(false);
-        this.restore(list);
+        if (shouldRestore(result)) {
+          this.restore(list);
+        } else {
+          this.read();
+        }
         const one = list.length === 1 ? `${list[0].seller_name} ${invoiceAmount(list[0].total_amount)}` : null;
         this.toasts.done(one ? `已復原：${one}` : `已復原：${list[0].seller_name} ${list.length} 張`);
       },
       error: (err: unknown) => {
         this.busy.set(false);
-        // Part of it may have gone through (the mute deleted, some undismissed): stop hiding them and let a fresh read
-        // show what the server lists. Ones still 不用記帳 are not listed, so they stay out.
-        const ids = new Set(list.map((invoice) => invoice.id));
-        this.hidden.update((set) => new Set([...set].filter((id) => !ids.has(id))));
+        // Keep the ids hidden until the follow-up read succeeds so a failed re-read never resurrects them without 重試.
+        for (const invoice of list) this.pendingUnhide.add(invoice.id);
         this.read();
         this.toasts.error(failText(err));
       },
@@ -309,17 +330,13 @@ export class EinvoiceUnmatchedComponent {
     );
   }
 
-  /** A link's 復原: unlink, then undismiss (back to unmatched); halfway leaves it 不用記帳 and says so. */
-  private undoLink(invoice: InboxEinvoice): void {
-    let unlinked = false;
-    const call = this.einvoices.unlink(invoice.id).pipe(
-      switchMap(() => {
-        unlinked = true;
-        return this.einvoices.undismiss(invoice.id);
-      }),
-    );
-    this.runUndo(call, [invoice], (err) =>
-      unlinked ? `已取消連結，但這張留在「不用記帳」：${why(err)}` : `復原沒成功：${why(err)}`,
+  /** A link's 復原: one atomic restore; if the invoice now has candidates, re-read instead of putting it back here. */
+  private undoLink(invoice: InboxEinvoice, target: EinvoiceLinkTarget): void {
+    this.runUndo(
+      this.einvoices.restore(invoice.id, target),
+      [invoice],
+      (err) => `復原沒成功：${why(err)}`,
+      (out) => out.state === 'unmatched',
     );
   }
 

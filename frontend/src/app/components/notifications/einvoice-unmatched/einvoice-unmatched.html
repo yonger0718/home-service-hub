@@ -29,6 +29,9 @@
     <app-banner tone="error" heading="發票資料讀取失敗" actionLabel="重試" (action)="retryLoad()" />
   }
   @default {
+    @if (refreshFailed()) {
+      <app-banner tone="error" heading="發票資料讀取失敗" actionLabel="重試" (action)="retryLoad()" />
+    }
     @switch (view()) {
       @case ('list') {
         <p class="unm-intro">這些發票找不到對應的帳。記一筆、選一筆連上，或標成不用記帳；同一家常常不用記的話，可以以後都不提醒。</p>

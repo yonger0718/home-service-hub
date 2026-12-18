@@ -55,6 +55,24 @@ describe('EinvoiceService', () => {
     undo.flush(STATE);
   });
 
+  it('restores with expect_entry_id, expect_group_id or an empty body', () => {
+    service.restore(7, { entry_id: 3 }).subscribe();
+    const entry = http.expectOne(`${BASE}/7/restore`);
+    expect(entry.request.method).toBe('POST');
+    expect(entry.request.body).toEqual({ expect_entry_id: 3 });
+    entry.flush({ ...STATE, state: 'ambiguous', linked_by: null, entry_id: null });
+    service.restore(7, { group_id: 5 }).subscribe();
+    const group = http.expectOne(`${BASE}/7/restore`);
+    expect(group.request.method).toBe('POST');
+    expect(group.request.body).toEqual({ expect_group_id: 5 });
+    group.flush({ ...STATE, state: 'near', linked_by: null, entry_id: null });
+    service.restore(7).subscribe();
+    const none = http.expectOne(`${BASE}/7/restore`);
+    expect(none.request.method).toBe('POST');
+    expect(none.request.body).toEqual({});
+    none.flush({ ...STATE, state: 'unmatched', linked_by: null, entry_id: null });
+  });
+
   it('replaces a linked invoice, reads the replace picker and re-creates a mute', () => {
     service.replace(7, 9).subscribe();
     const swap = http.expectOne(`${BASE}/7/replace`);
@@ -124,6 +142,7 @@ describe('EinvoiceService', () => {
       [() => service.unlink(7), `${BASE}/7/unlink`, STATE],
       [() => service.dismiss(7), `${BASE}/7/dismiss`, STATE],
       [() => service.undismiss(7), `${BASE}/7/undismiss`, STATE],
+      [() => service.restore(7), `${BASE}/7/restore`, STATE],
     ];
     for (const [call, url, body] of writes) {
       call().subscribe();

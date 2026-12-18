@@ -8,5 +8,5 @@
 
 ## 2. Frontend (#461)
 
-- [ ] 2.1 Switch the confirm flow's 復原 to `POST /einvoices/{id}/restore`
-- [ ] 2.2 Remove the two-step `unlink` + `undismiss` call and its partial-failure message
+- [x] 2.1 Switch the confirm flow's 復原 to `POST /einvoices/{id}/restore`
+- [x] 2.2 Remove the two-step `unlink` + `undismiss` call and its partial-failure message
