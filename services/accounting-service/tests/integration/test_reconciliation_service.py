@@ -2575,10 +2575,11 @@ def test_reconcile_writes_the_group_hint_and_keeps_it_across_reconciles(seed, db
 def test_flag_guard_neighbours_selects_only_unflagged_live_neighbours_in_window(seed, db_session, run):
     from app.services import statement_retire_service
 
-    card = _card(seed, db_session, statement_live_from=date(2026, 7, 1))
+    card = _card(seed, db_session, live=False)
     child = seed.account("附卡", is_credit=True, combined_account_id=card.id, closing_day=30,
                          statement_live_from=date(2026, 7, 1))
-    other = _card(seed, db_session, "他卡", statement_live_from=date(2026, 7, 1))
+    other = _card(seed, db_session, "他卡", live=False)
+    card.statement_live_from = other.statement_live_from = date(2026, 7, 1)  # July and August are live too
     db_session.commit()
 
     in_win, _, _ = _submit(db_session, run, card, [], period=(date(2026, 8, 1), date(2026, 8, 31)))
