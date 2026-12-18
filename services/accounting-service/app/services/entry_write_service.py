@@ -139,36 +139,72 @@ def check_project(db: Session, project_id: int | None) -> None:
 
 
 DEFAULT_BASIC_RULE_KINDS = ("expense", "receivable")
+BASIC_RULE_AMBIGUOUS = "basic_rule_ambiguous"
+DefaultKey = tuple[int, date]  # (account id, entry date) of a new entry that sent no `reward_rule_ids`
+DefaultRules = dict[DefaultKey, int | None]  # the basic rule inferred for each key; None = the card has none that day
 
 
-def default_rule_ids(db: Session, account_id: int, kind: str, on: date) -> list[int]:
-    """The account's active basic reward rule on `on` (at most one: `basic_rule_overlap` prevents two enabled basic
-    rules from sharing a day), for expense and receivable entries; `[]` otherwise or when the account is unknown (so
-    the write path still answers its normal 422)."""
-    if kind not in DEFAULT_BASIC_RULE_KINDS:
-        return []
-    rule_id = db.scalar(
-        select(RewardRule.id)
+def resolve_default_rules(db: Session, keys: Iterable[DefaultKey]) -> DefaultRules:
+    """The basic rule active on each (account, date): `is_basic`, `is_enabled`, the date inside starts_on..ends_on.
+    ONE statement for every key, so all the new entries of one request are answered from the same view of the rules
+    (two members of a split never get different defaults). An unknown account resolves to None; the write path then
+    answers its usual 422. Two basic rules active on one day (only a race between two rule writes can leave that,
+    `basic_rule_overlap` refuses it otherwise) is the 409 `basic_rule_ambiguous`: the caller names the rule itself."""
+    wanted = sorted(set(keys))
+    if not wanted:
+        return {}
+    rows = db.execute(
+        select(RewardRule.id, RewardRule.account_id, RewardRule.starts_on, RewardRule.ends_on)
         .where(
-            RewardRule.account_id == account_id,
+            RewardRule.account_id.in_(sorted({account_id for account_id, _ in wanted})),
             RewardRule.is_basic.is_(True),
             RewardRule.is_enabled.is_(True),
-            or_(RewardRule.starts_on.is_(None), RewardRule.starts_on <= on),
-            or_(RewardRule.ends_on.is_(None), RewardRule.ends_on >= on),
         )
         .order_by(RewardRule.id)
-        .limit(1)
-    )
-    return [rule_id] if rule_id is not None else []
+    ).all()
+    chosen: DefaultRules = {}
+    for account_id, on in wanted:
+        active = [
+            row.id
+            for row in rows
+            if row.account_id == account_id
+            and (row.starts_on is None or row.starts_on <= on)
+            and (row.ends_on is None or on <= row.ends_on)
+        ]
+        if len(active) > 1:
+            raise CodedConflictError(
+                BASIC_RULE_AMBIGUOUS,
+                f"rules {', '.join(map(str, active))} are all basic on {on.isoformat()}; send reward_rule_ids",
+            )
+        chosen[(account_id, on)] = active[0] if active else None
+    return chosen
 
 
-def with_default_reward_rules(db: Session, payload: EntryIn) -> EntryIn:
-    """Fill `reward_rule_ids` with the account's active basic rule when the HTTP body omitted the field (#503).
-    Called at the HTTP boundary only so internal `EntryIn(...)` builders (schedules, reconciliation) stay unaffected."""
-    if "reward_rule_ids" in payload.model_fields_set:
-        return payload
-    ids = default_rule_ids(db, payload.account_id, payload.kind, payload.entry_date)
-    return payload.model_copy(update={"reward_rule_ids": ids}) if ids else payload
+def with_default_reward_rules(db: Session, payload: EntryIn) -> tuple[EntryIn, DefaultRules]:
+    """Fill `reward_rule_ids` with the account's active basic rule when the HTTP body omitted the field (#503), and
+    return what was inferred for `confirm_default_rules`. Called at the HTTP boundary only, so the `EntryIn(...)` built
+    in code (schedules, reconciliation) keeps "no field = no rule"."""
+    if "reward_rule_ids" in payload.model_fields_set or payload.kind not in DEFAULT_BASIC_RULE_KINDS:
+        return payload, {}
+    key = (payload.account_id, payload.entry_date)
+    chosen = resolve_default_rules(db, [key])
+    rule_id = chosen[key]
+    return (payload if rule_id is None else payload.model_copy(update={"reward_rule_ids": [rule_id]})), chosen
+
+
+def confirm_default_rules(db: Session, chosen: DefaultRules) -> None:
+    """After the write and before the commit: the inferred rules are read before the write path takes any lock, so a
+    rule write could have slipped in between (a basic rule demoted, ended, or a new one added). Take the inferred
+    rules FOR SHARE (`reward_engine.share_rules`; the accrual path usually holds them already, and from here to the
+    commit no rule write can change them), resolve the same keys again and refuse the write with the retryable 409
+    `retry` when the answer moved. Nothing inferred (every caller sent the field) is a no-op."""
+    if not chosen:
+        return
+    inferred = sorted({rule_id for rule_id in chosen.values() if rule_id is not None})
+    if inferred:
+        reward_engine.share_rules(db, inferred)
+    if resolve_default_rules(db, chosen) != chosen:
+        raise CodedConflictError(RETRY, "a reward rule of the card changed during the write; try again")
 
 
 def attached_rule_ids(db: Session, entry_id: int) -> set[int]:

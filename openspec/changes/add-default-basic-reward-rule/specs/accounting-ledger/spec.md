@@ -38,3 +38,20 @@ When a new `expense` or `receivable` entry is created over HTTP (`POST /entries`
 - **GIVEN** an account with an active basic reward rule
 - **WHEN** an entry is created internally by schedule posting, schedule loan creation, or a reconciliation action without specifying `reward_rule_ids`
 - **THEN** no basic reward rule SHALL be attached automatically
+
+#### Scenario: All new entries of one request see the same rules
+
+- **WHEN** one request creates several new entries that omit `reward_rule_ids` (several new split members)
+- **THEN** the basic rule of every such entry SHALL be resolved from one read of the reward rules, so two members on the same account and day never get different defaults
+
+#### Scenario: A reward rule changes while the entry is being written
+
+- **WHEN** a default was inferred for a request and, before that request commits, the basic rule of one of its (account, day) pairs is no longer the inferred one (the rule lost `is_basic`, was disabled, its dates moved, or another basic rule became active)
+- **THEN** the request SHALL be refused with HTTP 409 `retry`, nothing of it SHALL be kept, and a request that sent `reward_rule_ids` itself SHALL NOT be subject to this check
+- **AND** from that check until the commit the inferred rules SHALL be held under the reward engine's rule share lock, so a rule write is refused for retry instead of changing them
+
+#### Scenario: Two basic rules are active on the same day
+
+- **WHEN** an account has more than one enabled basic rule active on the entry's day (a state rule writes refuse with `basic_rule_overlap`, left only by two racing rule writes) and a new eligible entry omits `reward_rule_ids`
+- **THEN** the request SHALL be refused with HTTP 409 `basic_rule_ambiguous` naming the rules, and the same request with an explicit `reward_rule_ids` (a list or `[]`) SHALL be accepted
+

@@ -4,7 +4,7 @@ from sqlalchemy.orm import Session
 from ..auth import method_scope, require_admin_to_confirm
 from ..database import get_db
 from ..schemas.writes import SplitIn, SplitOut
-from ..services import split_service
+from ..services import entry_write_service, split_service
 from .errors import service_errors
 
 router = APIRouter(prefix="/splits", tags=["Splits"], dependencies=[Depends(method_scope())])
@@ -13,8 +13,9 @@ router = APIRouter(prefix="/splits", tags=["Splits"], dependencies=[Depends(meth
 @router.post("", response_model=SplitOut, status_code=201)
 def post_split(payload: SplitIn, db: Session = Depends(get_db)):
     with service_errors():
-        payload = split_service.with_default_split_reward_rules(db, payload)
+        payload, inferred = split_service.with_default_split_reward_rules(db, payload)
         result = split_service.create_split_result(db, payload)
+        entry_write_service.confirm_default_rules(db, inferred)
     db.commit()
     return result.out()
 
@@ -27,8 +28,9 @@ def put_split(group_id: int, payload: SplitIn, request: Request, drop_children: 
     out of the payload goes with its children as before."""
     require_admin_to_confirm(request, drop_children)
     with service_errors():
-        payload = split_service.with_default_split_reward_rules(db, payload)
+        payload, inferred = split_service.with_default_split_reward_rules(db, payload)
         result = split_service.update_split(db, group_id, payload, drop_children=drop_children)
+        entry_write_service.confirm_default_rules(db, inferred)
     db.commit()
     return result.out()
 

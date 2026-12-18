@@ -6,8 +6,12 @@ from decimal import Decimal
 import pytest
 from sqlalchemy import select
 
-from app.models import EntryRewardRule, LedgerEntry, RewardAccrual
-from app.services import schedule_posting
+from sqlalchemy import event
+from sqlalchemy.orm import sessionmaker
+
+from app.models import EntryRewardRule, LedgerEntry, RewardAccrual, RewardRule
+from app.services import entry_write_service, reward_engine, schedule_posting, split_service
+from app.services.errors import RETRY, CodedConflictError
 
 DAY = date(2026, 9, 15)
 
@@ -444,3 +448,313 @@ def test_schedule_post_does_not_attach_basic_rule(db_session, seed, today):
     (entry_id,) = result.entry_ids
     assert _links(db_session, entry_id) == set()
     assert _accruals(db_session, entry_id) == []
+
+
+# --- one view per request, and the confirmation under the rule locks (review AGENT-748) -----------------
+
+
+def _entries_of(db, account_id: int) -> list[int]:
+    db.expire_all()
+    return list(db.scalars(select(LedgerEntry.id).where(LedgerEntry.account_id == account_id)))
+
+
+def test_split_members_are_resolved_by_one_statement(client, seed, db_session):
+    """Two new members on the same card and day read the basic rule once: they can never get different defaults."""
+    card = seed.account("測試卡", is_credit=True, closing_day=15)
+    other = seed.account("測試卡二", is_credit=True, closing_day=15)
+    basic = seed.rule(card, "基本回饋", is_basic=True)
+    other_basic = seed.rule(other, "基本回饋", is_basic=True)
+    db_session.commit()
+
+    statements: list[str] = []
+    real = split_service.with_default_split_reward_rules
+
+    def counted(db, payload):
+        def record(_conn, _cursor, statement, *_rest):
+            if "reward_rule" in statement and "entry_reward_rule" not in statement:
+                statements.append(statement)
+
+        engine = db.get_bind()
+        event.listen(engine, "before_cursor_execute", record)
+        try:
+            return real(db, payload)
+        finally:
+            event.remove(engine, "before_cursor_execute", record)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(split_service, "with_default_split_reward_rules", counted)
+        response = client.post(
+            "/splits",
+            json={
+                "entry_date": DAY.isoformat(),
+                "members": [
+                    {"account_id": card.id, "kind": "expense", "amount": "600"},
+                    {"account_id": card.id, "kind": "expense", "amount": "400"},
+                    {"account_id": other.id, "kind": "expense", "amount": "100"},
+                ],
+            },
+        )
+
+    assert response.status_code == 201, response.text
+    assert len(statements) == 1, statements
+    m0, m1, m2 = response.json()["member_ids"]
+    assert _links(db_session, m0) == _links(db_session, m1) == {basic.id}
+    assert _links(db_session, m2) == {other_basic.id}
+
+
+def test_post_entry_basic_rule_demoted_during_the_write_is_refused_for_retry(client, seed, db_session, monkeypatch):
+    """The rule was basic when the default was read and is a plain bonus rule by the time the entry is written:
+    the write is refused (409 retry) and nothing is kept, instead of linking a rule nobody chose."""
+    card = seed.account("測試卡", is_credit=True, closing_day=15)
+    basic = seed.rule(card, "基本回饋", is_basic=True)
+    db_session.commit()
+    real = entry_write_service.create_entry
+    reached = []
+
+    def create_then_demote(db, payload):
+        entry_id = real(db, payload)
+        db.get(RewardRule, basic.id).is_basic = False
+        db.flush()
+        reached.append(list(payload.reward_rule_ids))
+        return entry_id
+
+    monkeypatch.setattr(entry_write_service, "create_entry", create_then_demote)
+    response = client.post(
+        "/entries",
+        json={"account_id": card.id, "kind": "expense", "amount": "1000", "entry_date": DAY.isoformat()},
+    )
+
+    assert reached == [[basic.id]]  # the default had been inferred and the entry written before the refusal
+    assert response.status_code == 409, response.text
+    assert response.json()["message"].startswith("retry")
+    assert _entries_of(db_session, card.id) == []
+    assert db_session.get(RewardRule, basic.id).is_basic is True  # the stand-in rule write rolled back with it
+
+
+def test_post_entry_basic_rule_added_during_the_write_is_refused_for_retry(client, seed, db_session, monkeypatch):
+    card = seed.account("測試卡", is_credit=True, closing_day=15)
+    bonus = seed.rule(card, "加碼回饋", is_basic=False)
+    db_session.commit()
+    real = entry_write_service.create_entry
+
+    def create_then_promote(db, payload):
+        entry_id = real(db, payload)
+        db.get(RewardRule, bonus.id).is_basic = True
+        db.flush()
+        return entry_id
+
+    monkeypatch.setattr(entry_write_service, "create_entry", create_then_promote)
+    response = client.post(
+        "/entries",
+        json={"account_id": card.id, "kind": "expense", "amount": "1000", "entry_date": DAY.isoformat()},
+    )
+
+    assert response.status_code == 409, response.text
+    assert response.json()["message"].startswith("retry")
+    assert _entries_of(db_session, card.id) == []
+
+
+def test_post_split_basic_rule_demoted_during_the_write_is_refused_for_retry(client, seed, db_session, monkeypatch):
+    card = seed.account("測試卡", is_credit=True, closing_day=15)
+    basic = seed.rule(card, "基本回饋", is_basic=True)
+    db_session.commit()
+    real = split_service.create_split_result
+
+    def create_then_demote(db, payload):
+        result = real(db, payload)
+        db.get(RewardRule, basic.id).is_basic = False
+        db.flush()
+        return result
+
+    monkeypatch.setattr(split_service, "create_split_result", create_then_demote)
+    response = client.post(
+        "/splits",
+        json={
+            "entry_date": DAY.isoformat(),
+            "members": [
+                {"account_id": card.id, "kind": "expense", "amount": "600"},
+                {"account_id": card.id, "kind": "expense", "amount": "400"},
+            ],
+        },
+    )
+
+    assert response.status_code == 409, response.text
+    assert response.json()["message"].startswith("retry")
+    assert _entries_of(db_session, card.id) == []
+
+
+def test_explicit_rule_ids_skip_the_confirmation(client, seed, db_session, monkeypatch):
+    """A caller that named its rules is not second-guessed: a concurrent demotion does not refuse the write."""
+    card = seed.account("測試卡", is_credit=True, closing_day=15)
+    basic = seed.rule(card, "基本回饋", is_basic=True)
+    db_session.commit()
+    real = entry_write_service.create_entry
+
+    def create_then_demote(db, payload):
+        entry_id = real(db, payload)
+        db.get(RewardRule, basic.id).is_basic = False
+        db.flush()
+        return entry_id
+
+    monkeypatch.setattr(entry_write_service, "create_entry", create_then_demote)
+    response = client.post(
+        "/entries",
+        json={
+            "account_id": card.id,
+            "kind": "expense",
+            "amount": "1000",
+            "entry_date": DAY.isoformat(),
+            "reward_rule_ids": [basic.id],
+        },
+    )
+
+    assert response.status_code == 201, response.text
+    assert _links(db_session, response.json()["id"]) == {basic.id}
+
+
+def test_two_basic_rules_on_one_day_refuse_the_default_but_not_an_explicit_choice(client, seed, db_session):
+    """`basic_rule_overlap` refuses this state on every rule write; only two racing rule writes can leave it. The
+    default then names no winner: 409 `basic_rule_ambiguous`, and the caller sends the rule it means."""
+    card = seed.account("測試卡", is_credit=True, closing_day=15)
+    first = seed.rule(card, "基本回饋甲", is_basic=True)
+    second = seed.rule(card, "基本回饋乙", is_basic=True)  # the seed writes rows directly, past the overlap check
+    db_session.commit()
+    body = {"account_id": card.id, "kind": "expense", "amount": "1000", "entry_date": DAY.isoformat()}
+
+    refused = client.post("/entries", json=body)
+    assert refused.status_code == 409, refused.text
+    assert refused.json()["message"].startswith("basic_rule_ambiguous")
+    assert str(first.id) in refused.json()["message"] and str(second.id) in refused.json()["message"]
+    assert _entries_of(db_session, card.id) == []
+
+    chosen = client.post("/entries", json={**body, "reward_rule_ids": [second.id]})
+    assert chosen.status_code == 201, chosen.text
+    assert _links(db_session, chosen.json()["id"]) == {second.id}
+
+    none = client.post("/entries", json={**body, "reward_rule_ids": []})
+    assert none.status_code == 201, none.text
+    assert _links(db_session, none.json()["id"]) == set()
+
+    income = client.post("/entries", json={**body, "kind": "income"})  # not eligible: never resolved, never refused
+    assert income.status_code == 201, income.text
+
+
+def test_basic_rule_edges_start_and_end_days_are_inclusive(client, seed, db_session):
+    card = seed.account("測試卡", is_credit=True, closing_day=15)
+    basic = seed.rule(card, "基本回饋", is_basic=True, starts_on=date(2026, 9, 10), ends_on=date(2026, 9, 20))
+    db_session.commit()
+
+    def links_on(day: str) -> set[int]:
+        response = client.post("/entries", json={"account_id": card.id, "kind": "expense", "amount": "100", "entry_date": day})
+        assert response.status_code == 201, response.text
+        return _links(db_session, response.json()["id"])
+
+    assert links_on("2026-09-09") == set()
+    assert links_on("2026-09-10") == {basic.id}
+    assert links_on("2026-09-20") == {basic.id}
+    assert links_on("2026-09-21") == set()
+
+
+def test_confirmation_holds_the_inferred_rule_against_rule_writes_until_the_commit(pg_engine, seed, db_session):
+    """After the confirmation a rule write (its first step: the rule FOR UPDATE NOWAIT) is refused for retry until
+    the entry's transaction ends, so the rule cannot be demoted between the confirmation and the commit."""
+    card = seed.account("測試卡", is_credit=True, closing_day=15)
+    basic = seed.rule(card, "基本回饋", is_basic=True)
+    db_session.commit()
+    factory = sessionmaker(bind=pg_engine, autoflush=False)
+
+    with factory() as writer, factory() as rule_writer:
+        chosen = entry_write_service.resolve_default_rules(writer, [(card.id, DAY)])
+        assert chosen == {(card.id, DAY): basic.id}
+        entry_write_service.confirm_default_rules(writer, chosen)
+
+        with pytest.raises(CodedConflictError) as refused:
+            reward_engine.lock_rules_for_write(rule_writer, {basic.id})
+        assert refused.value.code == RETRY
+        rule_writer.rollback()
+
+        writer.rollback()
+        reward_engine.lock_rules_for_write(rule_writer, {basic.id})  # free again once the entry's transaction ended
+        rule_writer.rollback()
+
+
+def test_put_split_basic_rule_demoted_during_the_write_is_refused_and_the_group_is_unchanged(
+    client, seed, db_session, monkeypatch
+):
+    card = seed.account("測試卡", is_credit=True, closing_day=15)
+    basic = seed.rule(card, "基本回饋", is_basic=True)
+    db_session.commit()
+    created = client.post(
+        "/splits",
+        json={
+            "entry_date": DAY.isoformat(),
+            "members": [
+                {"account_id": card.id, "kind": "expense", "amount": "600", "reward_rule_ids": []},
+                {"account_id": card.id, "kind": "expense", "amount": "400", "reward_rule_ids": []},
+            ],
+        },
+    )
+    assert created.status_code == 201, created.text
+    group_id = created.json()["group_id"]
+    m0, m1 = created.json()["member_ids"]
+    real = split_service.update_split
+
+    def update_then_demote(db, *args, **kwargs):
+        result = real(db, *args, **kwargs)
+        db.get(RewardRule, basic.id).is_basic = False
+        db.flush()
+        return result
+
+    monkeypatch.setattr(split_service, "update_split", update_then_demote)
+    response = client.put(
+        f"/splits/{group_id}",
+        json={
+            "entry_date": DAY.isoformat(),
+            "members": [{"id": m0, "keep": True}, {"id": m1, "keep": True}, {"account_id": card.id, "kind": "expense", "amount": "300"}],
+        },
+    )
+
+    assert response.status_code == 409, response.text
+    assert response.json()["message"].startswith("retry")
+    assert sorted(_entries_of(db_session, card.id)) == sorted([m0, m1])
+
+
+def test_put_entry_split_basic_rule_demoted_during_the_write_is_refused_and_the_entry_is_unchanged(
+    client, seed, db_session, monkeypatch
+):
+    card = seed.account("測試卡", is_credit=True, closing_day=15)
+    basic = seed.rule(card, "基本回饋", is_basic=True)
+    db_session.commit()
+    created = client.post(
+        "/entries",
+        json={"account_id": card.id, "kind": "expense", "amount": "1000", "entry_date": DAY.isoformat(), "reward_rule_ids": []},
+    )
+    assert created.status_code == 201, created.text
+    anchor_id = created.json()["id"]
+    real = split_service.convert_to_split
+
+    def convert_then_demote(db, *args, **kwargs):
+        result = real(db, *args, **kwargs)
+        db.get(RewardRule, basic.id).is_basic = False
+        db.flush()
+        return result
+
+    monkeypatch.setattr(split_service, "convert_to_split", convert_then_demote)
+    response = client.put(
+        f"/entries/{anchor_id}/split",
+        json={
+            "entry_date": DAY.isoformat(),
+            "members": [
+                {"id": anchor_id, "account_id": card.id, "kind": "expense", "amount": "600"},
+                {"account_id": card.id, "kind": "expense", "amount": "400"},
+            ],
+        },
+    )
+
+    assert response.status_code == 409, response.text
+    assert response.json()["message"].startswith("retry")
+    assert _entries_of(db_session, card.id) == [anchor_id]
+    db_session.expire_all()
+    anchor = db_session.get(LedgerEntry, anchor_id)
+    assert anchor.group_id is None and abs(anchor.amount) == 1000
+

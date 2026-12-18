@@ -4,7 +4,7 @@
 
 ## What Changes
 
-- Backend: add `entry_write_service.default_rule_ids` / `with_default_reward_rules` and `split_service.with_default_split_reward_rules`, invoked at the HTTP boundary (`POST /entries`, `POST /splits`, `PUT /splits/{id}`, `PUT /entries/{id}/split`).
+- Backend: add `entry_write_service.resolve_default_rules` / `with_default_reward_rules` / `confirm_default_rules` and `split_service.with_default_split_reward_rules`, invoked at the HTTP boundary (`POST /entries`, `POST /splits`, `PUT /splits/{id}`, `PUT /entries/{id}/split`).
 - When a new `expense` or `receivable` entry omits `reward_rule_ids` (checked via Pydantic `model_fields_set`), attach the account's active basic reward rule (`is_basic`, `is_enabled`, `starts_on <= entry_date <= ends_on` with null bounds open) if one exists; explicit `[]`, edits of existing entries, other kinds, and internal writers (schedules, reconciliation actions, imports) stay unchanged.
 
 ## Impact
