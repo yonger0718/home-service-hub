@@ -2250,6 +2250,38 @@ describe('PortfolioDashboardComponent', () => {
       expect(root.querySelectorAll('.stock-row').length).toBe(1);
     });
 
+    it('an older answer that arrives after a newer one is ignored', () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      const ledger = new Subject<void>();
+      portfolioService.cashLedgerChanged$ = ledger;
+      const fixture = createFixture();
+      const component = fixture.componentInstance;
+
+      const older = new Subject<PortfolioSummary>();
+      const newer = new Subject<PortfolioSummary>();
+      portfolioService.getSummary.mockReturnValueOnce(older).mockReturnValueOnce(newer);
+      ledger.next();
+      ledger.next();
+
+      newer.next(buildSummary({ total_cost: 777 }));
+      older.next(buildSummary({ total_cost: 111 }));
+      fixture.detectChanges();
+      expect(component.summary()?.total_cost).toBe(777);
+
+      // the same for a late failure: it must not put the failure notice over the newer answer
+      const failing = new Subject<PortfolioSummary>();
+      const fine = new Subject<PortfolioSummary>();
+      portfolioService.getSummary.mockReturnValueOnce(failing).mockReturnValueOnce(fine);
+      ledger.next();
+      ledger.next();
+      fine.next(buildSummary({ total_cost: 888 }));
+      failing.error({ status: 500 });
+      fixture.detectChanges();
+      expect(component.summary()?.total_cost).toBe(888);
+      expect(component.summaryFailed()).toBe(false);
+      expect((fixture.nativeElement as HTMLElement).querySelector('.summary-reload-error')).toBeNull();
+    });
+
     it('orders the summary error banner before the stale-quote notice when both apply, and omits stale-quote when no summary exists', () => {
       vi.spyOn(console, 'error').mockImplementation(() => {});
       portfolioService.refreshQuotes.mockReturnValue(throwError(() => ({ status: 500 })));
