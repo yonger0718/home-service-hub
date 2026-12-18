@@ -547,7 +547,7 @@ export class EntryDetailComponent implements OnInit {
       this.load(id);
     });
     this.service
-      .getAccounts()
+      .getAccounts(true)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({ next: accounts => this.accounts.set(accounts), error: () => undefined });
   }
