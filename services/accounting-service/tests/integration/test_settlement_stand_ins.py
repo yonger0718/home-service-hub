@@ -14,6 +14,7 @@ from app.services import policy_service, settings_service
 from app.services import trade_settlement_service as tss
 from app.services.moze_import_service import IMPORT_LOCK_KEY
 from app.services.schedule_locks import AUTO_PAY_JOB_LOCK_KEY, SETTLEMENT_JOB_LOCK_KEY
+from tests.helpers import make_entry
 from tests.integration.settlement_fixtures import (  # noqa: F401  (portfolio_stub, policy_on, stand_ins_on: fixtures)
     feed, ingest_fixture, policy_on, portfolio_stub, seed_stand_in, settle_line, settlement_bank, stand_ins_on, submit_bank,
 )
@@ -426,3 +427,44 @@ def test_a_currency_change_racing_the_stand_in_is_skipped_and_writes_nothing(pg_
     db_session.commit()
     assert (row.status, row.reason) == ("skipped", "currency_mismatch")
     assert _entries(db_session) == 0 and db_session.scalar(select(func.count(SettlementBooking.id))) == 0
+
+
+def test_check_row_plain_owner_entry_does_not_block_gone_retirement(
+        pg_engine, seed, db_session, portfolio_stub, stand_ins_on):
+    bank, target, row = _booked(pg_engine, seed, db_session, portfolio_stub, stand_ins_on)
+    make_entry(db_session, bank, "-12305", kind="expense", entry_date=date(2026, 9, 14))
+    db_session.commit()
+    assert tss.check_row(db_session, row, {}, _settings(db_session), date(2026, 9, 15)) == "retired"
+    db_session.commit()
+    db_session.refresh(row)
+    assert (row.status, row.reason, row.out_entry_id, _entries(db_session)) == ("retired", "gone", None, 1)
+
+
+def test_check_row_plain_owner_entry_does_not_block_replace(
+        pg_engine, seed, db_session, portfolio_stub, stand_ins_on):
+    bank, target, old = _booked(pg_engine, seed, db_session, portfolio_stub, stand_ins_on)
+    old_id = old.id
+    make_entry(db_session, bank, "-12305", kind="expense", entry_date=date(2026, 9, 14))
+    db_session.commit()
+    portfolio_stub.rows = feed(("2026-09-10", "2026-09-14", "-12310", ("ct:5", "ct:9")))
+    feed_map = {r.trade_date: r for r in tss.fetch_by_settlement_window(
+        db_session, bank, date(2026, 9, 1), date(2026, 9, 16)).rows}
+    assert tss.check_row(db_session, old, feed_map, _settings(db_session), date(2026, 9, 15)) == "replaced"
+    db_session.commit()
+    db_session.expire_all()
+    rows = {r.status: r for r in db_session.scalars(select(SettlementBooking))}
+    assert rows["replaced"].id == old_id and rows["booked"].net_amount == Decimal("-12310")
+    assert _entries(db_session) == 3  # the plain owner entry plus the replacement pair
+
+
+def test_check_row_owner_transfer_twin_retires_stand_in(
+        pg_engine, seed, db_session, portfolio_stub, stand_ins_on):
+    bank, target, row = _booked(pg_engine, seed, db_session, portfolio_stub, stand_ins_on)
+    _transfer(seed, bank, target, Decimal("12305"), date(2026, 9, 14))
+    db_session.commit()
+    feed_map = {r.trade_date: r for r in tss.fetch_by_settlement_window(
+        db_session, bank, date(2026, 9, 1), date(2026, 9, 16)).rows}
+    assert tss.check_row(db_session, row, feed_map, _settings(db_session), date(2026, 9, 15)) == "retired"
+    db_session.commit()
+    db_session.refresh(row)
+    assert (row.status, row.reason, row.out_entry_id, _entries(db_session)) == ("retired", "twin", None, 2)

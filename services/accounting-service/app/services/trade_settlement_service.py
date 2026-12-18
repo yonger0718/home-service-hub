@@ -28,7 +28,7 @@ housekeeping of both origins and the twin retirement; and the daily stand-in job
 - Stand-in job (`run_stand_ins`, §4.7): on each settlement day a `bookable`, statement-dated feed row on or after
   go-live is booked as the same transfer under a `stand_in` row (`stand_in_candidates` → `gate` → `book_stand_in`,
   else `record_skip`); the bank line later claims it on the exact date (reconcile). The job's own UNCLAIMED rows are
-  retired (owner twin, feed row gone or no longer bookable) or replaced (the trade day's facts changed: `replace`,
+  retired (owner transfer twin, feed row gone or no longer bookable) or replaced (the trade day's facts changed: `replace`,
   one transaction) by `check_row`; a claimed stand-in's later change is reconcile's `source_drift`. Departures from
   auto-pay (C4: the lifecycles differ, only pure helpers and the lock step are shared): no statement header; a pair
   is replaceable while unclaimed; retirement for a source reason refuses a claimed pair (the claim is released for
@@ -1131,7 +1131,8 @@ def check_row(db: Session, row: SettlementBooking, feed: dict[date, Settlement],
               today: date, *, notes: _Notes | None = None) -> str | None:
     """One job pass over a `booked` stand-in (spec §4.7 Housekeeping, for an UNCLAIMED stand-in only — claimed rows
     and bank-origin rows are `housekeep`'s and reconcile's): the row must be in `unclaimed_stand_ins` (a module
-    global, read unlocked); then, in order, an owner twin → `retire_pair(reason="twin")` → `retired`; no feed row for
+    global, read unlocked); then, in order, an owner transfer twin (`find_twins(..., transfer_only=True)`) →
+    `retire_pair(reason="twin")` → `retired`; no feed row for
     the row's trade date (`feed` is keyed by trade date: the account's one `settlement_source` and the booking's trade
     day, never the stored fingerprint), or the row no longer `bookable` → `retire_pair(reason=<feed reason or
     "gone">)` → `retired`; the trade day's row present with other facts (`same_facts`) → `replace` → `replaced` /
@@ -1146,7 +1147,8 @@ def check_row(db: Session, row: SettlementBooking, feed: dict[date, Settlement],
         if find_twins(db, account_id=row.account_id, target_account_id=row.target_account_id,
                       amount=Decimal(row.net_amount), settlement_date=row.settlement_date,
                       window_days=int(settings.get("twin_window_days", TWIN_WINDOW_DAYS)),
-                      exclude=[i for i in (row.out_entry_id, row.in_entry_id) if i is not None]):
+                      exclude=[i for i in (row.out_entry_id, row.in_entry_id) if i is not None],
+                      transfer_only=True):
             return _retire(db, row, "twin", notes)
         trade_date = row.trade_date or date.fromisoformat(row.facts["trade_date"])
         new = feed.get(trade_date)

@@ -818,8 +818,8 @@ is available, with `balance_kind` `"valuation"` and a `valuation` object; a ledg
   `deploy/statements/README.md`.
 - Twin retirement (`retired`, reason `twin`): a booked settlement pair is retired only by an owner transfer of the net on
   the bank account (any peer account) or the mirror transfer leg on the target account within `settlement.twin_window_days`
-  (an entry another statement line has already claimed does not retire a bank-claimed pair); any same-amount owner entry
-  still stops a new booking.
+  (an entry another statement line has already claimed does not retire a bank-claimed pair); the stand-in job and the
+  orphan report follow the same transfer-only rule, while any same-amount owner entry still stops a new booking.
 
 Dividends (portfolio integration §4.6) follow the same path. A deposit line of a settlement-source bank statement whose
 merchant names a label in the `rules.dividend_labels` rules key (default `股利`, `股息`, `現金股利`; a settlement label wins) is
