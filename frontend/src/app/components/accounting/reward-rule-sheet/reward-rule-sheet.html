@@ -30,6 +30,20 @@
           <span class="v ed">NT$<input class="rule-unit-spend" type="text" inputmode="decimal" placeholder="0" aria-label="每滿金額" [value]="form().unit_spend" (input)="set('unit_spend', $any($event.target).value)" />一單位</span>
         </div>
         @if (errors()['unit_spend']; as e) { <small class="err" data-field="unit_spend">{{ e }}</small> }
+        <div>
+          <span class="k">每單位回饋</span>
+          <input class="rule-unit-reward" type="text" inputmode="decimal" placeholder="1" aria-label="每單位回饋" [value]="form().unit_reward" (input)="set('unit_reward', $any($event.target).value)" />
+        </div>
+        @if (errors()['unit_reward']; as e) { <small class="err" data-field="unit_reward">{{ e }}</small> }
+        <div>
+          <span class="k">消費取整</span>
+          <select class="rule-spend-rounding" aria-label="消費取整" (change)="set('spend_rounding', $any($event.target).value)">
+            @for (mode of roundingModes; track mode) {
+              <option [value]="mode" [selected]="mode === form().spend_rounding">{{ roundingLabels[mode] }}</option>
+            }
+          </select>
+        </div>
+        @if (errors()['spend_rounding']; as e) { <small class="err" data-field="spend_rounding">{{ e }}</small> }
       } @else {
         <div>
           <span class="k">固定金額</span>

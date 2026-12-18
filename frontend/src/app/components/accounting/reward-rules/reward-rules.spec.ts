@@ -27,9 +27,9 @@ const NO_STATS: RewardRuleStats = {
 
 function rule(id: number, account_id: number, name: string, over: Partial<RewardRuleOverviewRule> = {}): RewardRuleOverviewRule {
   return {
-    id, account_id, name, method: 'percent', rate: '1.0000', fixed_amount: null, unit_spend: null,
+    id, account_id, name, method: 'percent', rate: '1.0000', fixed_amount: null, unit_spend: null, unit_reward: null,
     window: 'statement_cycle', posting: 'after_window', delay_days: 0, post_month_offset: 1, post_day: 15,
-    txn_rounding: 'keep', total_rounding: 'round', total_cap: null, shared_cap_id: null, is_basic: false,
+    spend_rounding: 'keep', txn_rounding: 'keep', total_rounding: 'round', total_cap: null, shared_cap_id: null, is_basic: false,
     reward_account_id: null, reward_project_id: null, starts_on: null, ends_on: null, is_enabled: true,
     description: null, sort_order: 0, moze_id: null, state: 'active', stats: NO_STATS, ...over,
   };

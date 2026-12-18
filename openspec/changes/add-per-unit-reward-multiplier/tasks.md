@@ -8,5 +8,5 @@
 
 ## 2. Frontend
 
-- [ ] 2.1 Add `unit_reward` and `spend_rounding` fields to the reward rule sheet for `per_unit` rules
-- [ ] 2.2 Update the `per_unit` rule summary text to display `unit_reward` and `spend_rounding`
+- [x] 2.1 Add `unit_reward` and `spend_rounding` fields to the reward rule sheet for `per_unit` rules
+- [x] 2.2 Update the `per_unit` rule summary text to display `unit_reward` and `spend_rounding`

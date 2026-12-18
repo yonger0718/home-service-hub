@@ -11,8 +11,8 @@ const BASE = '/api/accounting/accounts/11/reward-rules';
 
 function rule(fields: Partial<RewardRule>): RewardRule {
   return {
-    id: 0, account_id: 11, name: '', method: 'percent', rate: null, fixed_amount: null, unit_spend: null, window: 'statement_cycle',
-    posting: 'after_window', delay_days: 0, post_month_offset: 0, post_day: 1, txn_rounding: 'keep',
+    id: 0, account_id: 11, name: '', method: 'percent', rate: null, fixed_amount: null, unit_spend: null, unit_reward: null, window: 'statement_cycle',
+    posting: 'after_window', delay_days: 0, post_month_offset: 0, post_day: 1, spend_rounding: 'keep', txn_rounding: 'keep',
     total_rounding: 'keep', total_cap: null, shared_cap_id: null, is_basic: false, reward_account_id: null,
     reward_project_id: null, starts_on: null, ends_on: null, is_enabled: true, description: null, sort_order: 0,
     moze_id: null, ...fields,
@@ -108,8 +108,8 @@ describe('RewardRuleSheetComponent', () => {
     const req = http.expectOne(BASE);
     expect(req.request.method).toBe('POST');
     expect(req.request.body).toEqual({
-      name: '一般', method: 'percent', rate: '1.5', fixed_amount: null, unit_spend: null, window: 'statement_cycle', posting: 'after_window', delay_days: 0,
-      post_month_offset: 0, post_day: 1, txn_rounding: 'keep', total_rounding: 'keep', total_cap: null,
+      name: '一般', method: 'percent', rate: '1.5', fixed_amount: null, unit_spend: null, unit_reward: null, window: 'statement_cycle', posting: 'after_window', delay_days: 0,
+      post_month_offset: 0, post_day: 1, spend_rounding: 'keep', txn_rounding: 'keep', total_rounding: 'keep', total_cap: null,
       is_basic: false, reward_account_id: 11, reward_project_id: null, starts_on: null, ends_on: null,
       is_enabled: true, description: null,
     });
@@ -277,8 +277,8 @@ describe('RewardRuleSheetComponent', () => {
     const put = http.expectOne(`${BASE}/1`);
     expect(put.request.method).toBe('PUT');
     expect(put.request.body).toEqual({
-      name: '一般', method: 'percent', rate: '1', fixed_amount: null, unit_spend: null, window: 'statement_cycle', posting: 'after_window', delay_days: 0,
-      post_month_offset: 1, post_day: 15, txn_rounding: 'floor', total_rounding: 'keep', total_cap: '300',
+      name: '一般', method: 'percent', rate: '1', fixed_amount: null, unit_spend: null, unit_reward: null, window: 'statement_cycle', posting: 'after_window', delay_days: 0,
+      post_month_offset: 1, post_day: 15, spend_rounding: 'keep', txn_rounding: 'floor', total_rounding: 'keep', total_cap: '300',
       is_basic: true, reward_account_id: null, reward_project_id: null, starts_on: '2026-01-01', ends_on: null,
       is_enabled: false, description: null,
     });
@@ -287,32 +287,86 @@ describe('RewardRuleSheetComponent', () => {
     expect(saved).toHaveBeenCalledWith(disabled);
   });
 
-  it('per_unit shows unit_spend and submits it', () => {
+  it('per_unit shows unit_spend, unit_reward and spend_rounding only for per_unit and submits them', () => {
     const { q, pick, type, click, fixture } = render(null);
     expect(q('.rule-unit-spend')).toBeNull();
+    expect(q('.rule-unit-reward')).toBeNull();
+    expect(q('.rule-spend-rounding')).toBeNull();
     pick('.rule-method', 'per_unit');
     expect(q('.rule-unit-spend')).not.toBeNull();
+    expect(q('.rule-unit-reward')).not.toBeNull();
+    expect(q('.rule-spend-rounding')).not.toBeNull();
     expect(q('.rule-rate')).toBeNull();
     expect(q('.rule-fixed')).toBeNull();
     type('.rule-name', '測試卡點數');
-    type('.rule-unit-spend', '30');
+    type('.rule-unit-spend', '1');
+    type('.rule-unit-reward', '3');
+    pick('.rule-spend-rounding', 'round');
     click('.sheet-confirm');
     const req = http.expectOne(BASE);
-    expect(req.request.body).toMatchObject({ method: 'per_unit', unit_spend: '30', rate: null, fixed_amount: null });
-    req.flush(rule({ id: 9, method: 'per_unit', unit_spend: '30.0000' }));
+    expect(req.request.body).toMatchObject({
+      method: 'per_unit', unit_spend: '1', unit_reward: '3', spend_rounding: 'round', rate: null, fixed_amount: null,
+    });
+    req.flush(rule({ id: 9, method: 'per_unit', unit_spend: '1.0000', unit_reward: '3.0000', spend_rounding: 'round' }));
     fixture.detectChanges();
   });
 
-  it('per_unit requires a positive unit_spend and other methods send none', () => {
-    const { q, pick, type, click } = render(null);
+  it('per_unit preloads unit_reward and spend_rounding and marks the sheet dirty when edited', () => {
+    const existing = rule({
+      id: 8, name: '點數加倍', method: 'per_unit', unit_spend: '1.0000', unit_reward: '3.0000', spend_rounding: 'round',
+    });
+    const first = render(existing);
+    expect(first.q<HTMLInputElement>('.rule-unit-reward')!.value).toBe('3');
+    expect(first.q<HTMLSelectElement>('.rule-spend-rounding')!.value).toBe('round');
+    expect(first.fixture.componentInstance.isDirty()).toBe(false);
+    first.type('.rule-unit-reward', '5');
+    expect(first.fixture.componentInstance.isDirty()).toBe(true);
+    TestBed.resetTestingModule();
+    document.body.innerHTML = '';
+
+    const second = render(existing);
+    expect(second.fixture.componentInstance.isDirty()).toBe(false);
+    second.pick('.rule-spend-rounding', 'floor');
+    expect(second.fixture.componentInstance.isDirty()).toBe(true);
+  });
+
+  it('per_unit validates unit_reward locally, renders 422 on its row, and other methods send null / keep', () => {
+    const { fixture, q, pick, type, click } = render(null);
     pick('.rule-method', 'per_unit');
     type('.rule-name', '測試卡點數');
     click('.sheet-confirm');
     expect(q('[data-field="unit_spend"]')).not.toBeNull();
+
+    type('.rule-unit-spend', '1');
+    type('.rule-unit-reward', '0');
+    click('.sheet-confirm');
+    expect(q('small.err[data-field="unit_reward"]')?.textContent?.trim()).toBe('請輸入大於 0 的數字');
+    http.expectNone(BASE);
+
+    type('.rule-unit-reward', 'abc');
+    click('.sheet-confirm');
+    expect(q('small.err[data-field="unit_reward"]')?.textContent?.trim()).toBe('請輸入大於 0 的數字');
+    http.expectNone(BASE);
+
+    type('.rule-unit-reward', '3');
+    pick('.rule-spend-rounding', 'round');
+    click('.sheet-confirm');
+    http.expectOne(BASE).flush(
+      { detail: [{ loc: ['body', 'unit_reward'], msg: '最多 4 位小數', type: 'value_error' }] },
+      { status: 422, statusText: 'Unprocessable Entity' },
+    );
+    fixture.detectChanges();
+    expect(q('small.err[data-field="unit_reward"]')?.textContent?.trim()).toBe('最多 4 位小數');
+
     pick('.rule-method', 'percent');
+    expect(q('.rule-unit-reward')).toBeNull();
+    expect(q('.rule-spend-rounding')).toBeNull();
     type('.rule-rate', '2');
     click('.sheet-confirm');
-    expect(http.expectOne(BASE).request.body.unit_spend).toBeNull();
+    const body = http.expectOne(BASE).request.body;
+    expect(body.unit_spend).toBeNull();
+    expect(body.unit_reward).toBeNull();
+    expect(body.spend_rounding).toBe('keep');
   });
 
   it('calendar_month window round-trips', () => {

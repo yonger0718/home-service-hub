@@ -33,8 +33,8 @@ function account(fields: Record<string, unknown>): LedgerAccount {
 
 function rewardRule(fields: Partial<RewardRule>): RewardRule {
   return {
-    id: 0, account_id: 11, name: '', method: 'percent', rate: null, fixed_amount: null, unit_spend: null, window: 'statement_cycle',
-    posting: 'after_window', delay_days: 0, post_month_offset: 1, post_day: 15, txn_rounding: 'round',
+    id: 0, account_id: 11, name: '', method: 'percent', rate: null, fixed_amount: null, unit_spend: null, unit_reward: null, window: 'statement_cycle',
+    posting: 'after_window', delay_days: 0, post_month_offset: 1, post_day: 15, spend_rounding: 'keep', txn_rounding: 'round',
     total_rounding: 'keep', total_cap: null, shared_cap_id: null, is_basic: false, reward_account_id: null,
     reward_project_id: null, starts_on: null, ends_on: null, is_enabled: true, description: null, sort_order: 0,
     moze_id: null,
@@ -1113,8 +1113,8 @@ describe('AccountSettingsComponent', () => {
     const put = http.expectOne('/api/accounting/accounts/11/reward-rules/1');
     expect(put.request.method).toBe('PUT');
     expect(put.request.body).toEqual({
-      name: '一般', method: 'percent', rate: '1', fixed_amount: null, unit_spend: null, window: 'statement_cycle', posting: 'after_window', delay_days: 0,
-      post_month_offset: 1, post_day: 15, txn_rounding: 'round', total_rounding: 'keep', total_cap: null,
+      name: '一般', method: 'percent', rate: '1', fixed_amount: null, unit_spend: null, unit_reward: null, window: 'statement_cycle', posting: 'after_window', delay_days: 0,
+      post_month_offset: 1, post_day: 15, spend_rounding: 'keep', txn_rounding: 'round', total_rounding: 'keep', total_cap: null,
       is_basic: true, reward_account_id: null, reward_project_id: null, starts_on: null, ends_on: null,
       is_enabled: false, description: null,
     });
