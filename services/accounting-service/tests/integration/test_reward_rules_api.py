@@ -267,7 +267,9 @@ def test_per_unit_multiplier_and_spend_rounding_round_trip(client, db_session, s
     assert cleared.json()["unit_reward"] is None and cleared.json()["spend_rounding"] == "keep"
 
 
-def test_put_without_unit_reward_and_spend_rounding_resets_them(client, db_session, seed):
+def test_put_without_unit_reward_and_spend_rounding_keeps_them_while_per_unit(client, db_session, seed):
+    """A client that predates the two fields sends neither key: the stored values survive (an estimate must not
+    change silently). An explicit null / keep resets, and so does leaving per_unit."""
     card = seed.account("測試卡", is_credit=True)
     db_session.commit()
     url = f"/accounts/{card.id}/reward-rules"
@@ -276,12 +278,31 @@ def test_put_without_unit_reward_and_spend_rounding_resets_them(client, db_sessi
     assert created.status_code == 201, created.text
     rule_id = created.json()["id"]
 
-    # Full PUT omitting unit_reward and spend_rounding resets them to null / keep.
-    updated = client.put(f"{url}/{rule_id}", json=_body(**base))
+    def stored():
+        row = client.get(url).json()[0]
+        return row["unit_reward"], row["spend_rounding"]
+
+    # neither key: both kept (another field still changes)
+    updated = client.put(f"{url}/{rule_id}", json=_body(**base, name="改名"))
     assert updated.status_code == 200, updated.text
-    assert updated.json()["unit_reward"] is None and updated.json()["spend_rounding"] == "keep"
-    listed = client.get(url).json()
-    assert listed[0]["unit_reward"] is None and listed[0]["spend_rounding"] == "keep"
+    assert (updated.json()["name"], Decimal(updated.json()["unit_reward"]), updated.json()["spend_rounding"]) == (
+        "改名", Decimal("3"), "round")
+    # one key only: the other is kept
+    assert client.put(f"{url}/{rule_id}", json=_body(**base, spend_rounding="floor")).status_code == 200
+    assert (Decimal(stored()[0]), stored()[1]) == (Decimal("3"), "floor")
+    assert client.put(f"{url}/{rule_id}", json=_body(**base, unit_reward="2")).status_code == 200
+    assert (Decimal(stored()[0]), stored()[1]) == (Decimal("2"), "floor")
+    # explicit null / keep resets
+    assert client.put(f"{url}/{rule_id}", json=_body(**base, unit_reward=None, spend_rounding="keep")).status_code == 200
+    assert stored() == (None, "keep")
+    # leaving per_unit without the keys drops both instead of failing the method check
+    assert client.put(f"{url}/{rule_id}", json=_body(**base, unit_reward="3", spend_rounding="round")).status_code == 200
+    percent = client.put(f"{url}/{rule_id}", json=_body(method="percent", rate="1"))
+    assert percent.status_code == 200, percent.text
+    assert stored() == (None, "keep")
+    # and coming back to per_unit without the keys starts from the defaults
+    assert client.put(f"{url}/{rule_id}", json=_body(**base)).status_code == 200
+    assert stored() == (None, "keep")
 
 
 def test_put_rule_change_producing_out_of_range_estimate_is_422_and_rolls_back(client, db_session, seed):

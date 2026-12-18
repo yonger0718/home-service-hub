@@ -104,6 +104,20 @@ def _check_refs(db: Session, payload: RewardRuleIn, account_id: int, current: Re
                                   else "must be an existing, non-archived project")
 
 
+_CARRIED_PER_UNIT_FIELDS = ("unit_reward", "spend_rounding")
+
+
+def _carry_per_unit_fields(payload: RewardRuleIn, rule: RewardRule) -> RewardRuleIn:
+    """A PUT replaces the whole row, but a client written before `unit_reward` / `spend_rounding` existed (an old
+    tab, a script, an agent following older notes) sends neither key. Resetting them would silently change every
+    later estimate of a per_unit rule, so a key the body does not carry keeps its stored value while the rule
+    stays per_unit. An explicit `null` / `keep` still resets; any other method drops both (the defaults)."""
+    if payload.method != "per_unit" or rule.method != "per_unit":
+        return payload
+    kept = {f: getattr(rule, f) for f in _CARRIED_PER_UNIT_FIELDS if f not in payload.model_fields_set}
+    return payload.model_copy(update=kept) if kept else payload
+
+
 def _write_fields(rule: RewardRule, payload: RewardRuleIn) -> None:
     for field in _WRITE_FIELDS:
         setattr(rule, field, getattr(payload, field))
@@ -222,6 +236,7 @@ def update(db: Session, account_id: int, rule_id: int, payload: RewardRuleIn) ->
     reward_engine.lock_rules_for_write(db, {rule_id, *group_rule_ids(db, rule), *_cap_target_ids(
         db, payload.share_cap_with)})
     touched = set(group_rule_ids(db, rule))
+    payload = _carry_per_unit_fields(payload, rule)
     _check_payload(payload, rule)
     if payload.sort_order is not None:
         rule.sort_order = payload.sort_order
