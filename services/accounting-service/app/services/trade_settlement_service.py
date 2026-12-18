@@ -783,8 +783,9 @@ def outcomes(db: Session, statement: AccountStatement, account: Account, result:
 def flag_neighbours(db: Session, statement: AccountStatement) -> int:
     """Spec §4.5 item 3: once a revision of the statement became current, the account's other live, non-retired
     statements whose period overlaps `period_start − 7 … period_end + 7` get `needs_recheck`, so no case derived
-    before the new lines existed stays actionable. One UPDATE of statement rows (the `needs_recheck` flag `retire_pair`
-    writes the same way); returns the number flagged."""
+    before the new lines existed stays actionable. Called by `reconciliation_service.flag_neighbours_safe` for
+    accounts with a `settlement_source`, alongside `flag_guard_neighbours`. One UPDATE of statement rows (the
+    `needs_recheck` flag `retire_pair` writes the same way); returns the number flagged."""
     span = timedelta(days=NEIGHBOUR_RECHECK_DAYS)
     count = db.execute(
         update(AccountStatement)
@@ -849,23 +850,6 @@ def flag_statements(db: Session, statement_ids: Iterable[int]) -> int:
         .values(needs_recheck=True).execution_options(synchronize_session=False)).rowcount
     db.flush()
     return count
-
-
-def flag_neighbours_safe(db: Session, statement_id: int) -> int:
-    """For the ingest routes, after their commit (`SubmitResult.neighbours_recheck`, the `run_rules_safe` pattern):
-    `flag_neighbours` in a short transaction of its own, so neither a yielded hook pass (`reconcile_busy`,
-    `sweep_barrier_busy`, the import key) nor a lost deadlock drops the flag, and the UPDATE runs while no statement
-    row of the ingest is held. Any error rolls back and is only logged (ids only); returns the number flagged."""
-    try:
-        statement = db.get(AccountStatement, statement_id)
-        count = 0 if statement is None else flag_neighbours(db, statement)
-        db.commit()
-        return count
-    except Exception as exc:  # noqa: BLE001  (the revision is stored; the daily re-check is the backstop)
-        # the class name only, never the message or traceback (a driver message can carry amounts; final review M5)
-        logger.error("settlement.neighbour_flag_failed: %s", type(exc).__name__, extra={"statement_id": statement_id})
-        db.rollback()
-        return 0
 
 
 # --- the daily stand-in job (spec §4.7, owner decision Q7) -----------------------------------------------------------

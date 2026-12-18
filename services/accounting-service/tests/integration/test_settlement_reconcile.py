@@ -569,12 +569,31 @@ def test_a_failed_neighbour_flag_logs_the_class_name_only(seed, db_session, run,
         raise ValueError("amount 12305")
 
     monkeypatch.setattr(tss, "flag_neighbours", boom)
-    monkeypatch.setattr(tss.logger, "disabled", False)  # alembic's fileConfig disables loggers created before it
-    with caplog.at_level(logging.INFO, logger=tss.logger.name):
-        assert tss.flag_neighbours_safe(db_session, sid) == 0
-    (record,) = [r for r in caplog.records if r.getMessage().startswith("settlement.neighbour_flag_failed")]
-    assert record.getMessage() == "settlement.neighbour_flag_failed: ValueError" and record.exc_info is None
+    monkeypatch.setattr(rec.log, "disabled", False)  # alembic's fileConfig disables loggers created before it
+    with caplog.at_level(logging.INFO, logger=rec.log.name):
+        assert rec.flag_neighbours_safe(db_session, sid) == 0
+    (record,) = [r for r in caplog.records if r.getMessage().startswith("reconciliation.neighbour_flag_failed")]
+    assert record.getMessage() == "reconciliation.neighbour_flag_failed: ValueError" and record.exc_info is None
     assert "12305" not in caplog.text
+
+
+def test_settlement_account_still_gets_the_seven_day_same_account_flag(
+        seed, db_session, run, portfolio_stub, monkeypatch):
+    """Regression: a `settlement_source` account still runs `trade_settlement_service.flag_neighbours` (±7 days) even
+    when the guard's own population window is narrower, while an ordinary bank account does not."""
+    bank, _ = settlement_bank(seed, db_session)
+    plain = seed.account("一般戶", statement_live_from=date(2026, 1, 1))
+    db_session.commit()
+    prev_period = (date(2026, 8, 1), date(2026, 8, 26))  # 6 days before Sep 1: outside ±2 guard, inside ±7 settlement
+    prev_settle = submit_bank(db_session, run, bank, [settle_line(1, date(2026, 8, 25), "-5000")], period=prev_period)
+    prev_plain = submit_bank(db_session, run, plain, [bank_line(1, date(2026, 8, 25), "ATM", "-5000")],
+                             period=prev_period)
+    monkeypatch.setattr(rec.matching, "population_window_days", lambda rules: 2)
+    submit_bank(db_session, run, bank, [settle_line(1, date(2026, 9, 1), "-5000")], period=SEP)
+    submit_bank(db_session, run, plain, [bank_line(1, date(2026, 9, 1), "ATM", "-5000")], period=SEP)
+    db_session.expire_all()
+    assert db_session.get(AccountStatement, prev_settle).needs_recheck is True
+    assert db_session.get(AccountStatement, prev_plain).needs_recheck is False
 
 
 def test_a_feed_in_another_currency_leaves_every_line_pending_and_books_nothing(seed, db_session, run, portfolio_stub,

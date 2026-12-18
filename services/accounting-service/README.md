@@ -173,7 +173,7 @@ new defaults.
 Daily sweep. The statement worker is expected to call `POST /reconciliation/sweep` (`ingest` scope, body `{run_id, lease_token}`) once a
 day (a worker convention, not enforced) under its run lease: it reconciles every statement with a relevant ledger change past its watermark or with
 `needs_recheck`, one transaction per statement, then fills deferral links (a deferral to a later period shows its link only
-after the later statement is reconciled or this batch runs). It answers 409 `lease` if the lease lapses between items;
+after the later statement is reconciled or this batch runs). A statement whose revision becomes current with passing guardrails flags the live statements whose printed-whole guard reads its lines with `needs_recheck`, so they are reconciled again by the next batch. It answers 409 `lease` if the lease lapses between items;
 the finished items stay committed. One statement is reconciled with
 `POST /accounts/{id}/statements/{statement_id}/reconcile` (`write`); `GET /reconciliation/cases` lists cases (`read`;
 `status`, `account_id`, `kind`, `limit` 1..1000, default 200).

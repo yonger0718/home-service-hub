@@ -43,9 +43,11 @@ Waiting would close a cycle, so the group/entry locks are taken NOWAIT inside a 
 Apart from that auto-pay retirement (which updates the coverage rows and the `needs_recheck` flag of the other
 statements a retired leg was claimed on), no statement row other than its own is locked or written by a
 statement's reconcile (the printed-whole guard only reads the neighbouring statements' current lines,
-`guard_lines`): a deferral case gets its
-`deferred_to_statement_id` only from the LATER statement's reconcile (`_link_earlier_deferrals`, case rows only) or
-from `fill_deferral_links`.
+`guard_lines`; when a statement's revision becomes current with passing guardrails, the ingest routes call
+`flag_neighbours_safe` after their commit to flag the live statements whose guard reads its lines — and, for a
+settlement account, its settlement neighbours — with `needs_recheck` so the next batch reconciles them again): a
+deferral case gets its `deferred_to_statement_id` only from the LATER statement's reconcile (`_link_earlier_deferrals`,
+case rows only) or from `fill_deferral_links`.
 
 Re-running is idempotent: the matcher runs twice (holders spec §3 "Two passes": pass 1 with the stable guard holders
 `guard_holders` reads, pass 2 with those plus pass 1's own claims, `merge_holders`), and both depend only on stable
@@ -229,6 +231,48 @@ def guard_lines(db: Session, statement: AccountStatement, accounts: list[int], r
     rows += db.execute(select(StatementLine).where(StatementLine.revision_id.in_(revisions))
                        .order_by(StatementLine.id)).scalars()
     return [_as_line(row) for row in rows]
+
+
+def flag_guard_neighbours(db: Session, statement: AccountStatement) -> int:
+    """Flag every live guard neighbour (`_guard_neighbours`) of `statement` not already marked `needs_recheck`, so
+    the next batch re-reconciles any statement whose printed-whole guard reads `statement`'s lines. One UPDATE;
+    returns the number flagged. Flushes, does not commit."""
+    rules = rules_for(settings_service.reconciliation_rules(db), statement.period_end)
+    accounts = participating_accounts(db, statement.account_id)
+    count = db.execute(
+        update(AccountStatement)
+        .where(*_guard_neighbours(statement, accounts, rules),
+               AccountStatement.mode == "live", AccountStatement.needs_recheck.is_(False))
+        .values(needs_recheck=True)
+        .execution_options(synchronize_session=False)).rowcount
+    db.flush()
+    return count
+
+
+def flag_neighbours_safe(db: Session, statement_id: int) -> int:
+    """For the ingest routes, after their commit (`SubmitResult.neighbours_recheck`, the `run_rules_safe` pattern):
+    in a short transaction of its own, flags the statement's live guard neighbours (`flag_guard_neighbours`) and,
+    when the account has a `settlement_source`, its settlement neighbours (`trade_settlement_service.flag_neighbours`),
+    so neither a yielded hook pass (`reconcile_busy`, `sweep_barrier_busy`, the import key) nor a lost deadlock drops
+    the flag, and the UPDATEs run while no statement row of the ingest is held. Any error rolls back and is only
+    logged (class name + statement id); returns the number flagged."""
+    try:
+        statement = db.get(AccountStatement, statement_id)
+        if statement is None:
+            db.commit()
+            return 0
+        account = db.get(Account, statement.account_id)
+        count = 0
+        if account is not None and account.settlement_source:
+            count += trade_settlement_service.flag_neighbours(db, statement)
+        count += flag_guard_neighbours(db, statement)
+        db.commit()
+        return count
+    except Exception as exc:  # noqa: BLE001  (the revision is stored; the daily re-check is the backstop)
+        # the class name only, never the message or traceback (a driver message can carry amounts)
+        log.error("reconciliation.neighbour_flag_failed: %s", type(exc).__name__, extra={"statement_id": statement_id})
+        db.rollback()
+        return 0
 
 
 def _instances(db: Session, ids: list[int]) -> dict[int, matching.InstanceRef]:

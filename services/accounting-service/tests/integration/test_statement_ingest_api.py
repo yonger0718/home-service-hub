@@ -716,3 +716,24 @@ def test_composite_submission_clears_a_stale_file_account_id(client, seed, db_se
     db_session.commit()
     assert client.post("/statements/revisions", headers=W, json=_bank_revision(lease, a, "91/TWD") | {"file_id": file["id"]}).status_code == 201
     assert db_session.execute(text("select account_id from statement_file where id = :id"), {"id": file["id"]}).scalar_one() is None
+
+
+def test_ingest_route_flags_guard_neighbour_for_non_settlement_account(client, card, db_session):
+    assert card.settlement_source is None
+    lease = _claim(client)
+    sep_line = {"seq": 1, "posted_date": "2026-09-10", "merchant_raw": "全聯", "printed_amount": "580", "line_kind": "purchase"}
+    sep = client.post("/statements/revisions", headers=W, json=_revision(lease, card, [sep_line], "580"))
+    assert sep.status_code == 201, sep.text
+    sep_id = sep.json()["statement_id"]
+    assert db_session.execute(text("SELECT needs_recheck FROM account_statement WHERE id = :id"), {"id": sep_id}).scalar_one() is False
+
+    oct_line = {"seq": 1, "posted_date": "2026-10-05", "merchant_raw": "全聯", "printed_amount": "580", "line_kind": "purchase"}
+    oct_bad = _revision(lease, card, [oct_line], "999") | {"period_start": "2026-10-01", "period_end": "2026-10-31"}
+    r_bad = client.post("/statements/revisions", headers=W, json=oct_bad)
+    assert r_bad.status_code == 201 and r_bad.json()["guardrail_ok"] is False
+    assert db_session.execute(text("SELECT needs_recheck FROM account_statement WHERE id = :id"), {"id": sep_id}).scalar_one() is False
+
+    oct_ok = _revision(lease, card, [oct_line], "580") | {"period_start": "2026-10-01", "period_end": "2026-10-31", "parser_version": "2"}
+    r_ok = client.post("/statements/revisions", headers=W, json=oct_ok)
+    assert r_ok.status_code == 201 and r_ok.json()["guardrail_ok"] is True
+    assert db_session.execute(text("SELECT needs_recheck FROM account_statement WHERE id = :id"), {"id": sep_id}).scalar_one() is True

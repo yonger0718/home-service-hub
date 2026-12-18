@@ -144,3 +144,18 @@ def test_submit_revision_origin_overrides_the_file_rule(seed, db_session, run):
     result = revs.submit_revision(db_session, r, payload, account_map={})
     assert result.statement.origin == "manual"  # R1a: no file → manual
     db_session.rollback()
+
+
+def test_manual_statement_route_flags_guard_neighbour_for_non_settlement_account(
+        client, seed, db_session, policy_calls):
+    card = _card(seed, db_session)
+    assert card.settlement_source is None
+    first = client.post(f"/accounts/{card.id}/statements", headers=S, json=_body([LINE], "580"))
+    assert first.status_code == 201, first.text
+    sep_id = first.json()["statement_id"]
+    oct_line = {**LINE, "posted_date": "2026-10-03"}
+    second = client.post(f"/accounts/{card.id}/statements", headers=S,
+                         json=_body([oct_line], "580", period_start="2026-10-01", period_end="2026-10-31"))
+    assert second.status_code == 201, second.text
+    db_session.expire_all()
+    assert db_session.get(AccountStatement, sep_id).needs_recheck is True

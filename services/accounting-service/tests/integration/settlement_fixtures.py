@@ -14,6 +14,7 @@ from app.models import ReconciliationSettings, SettlementBooking, SettlementBook
 from app.schemas.statements import ReconciliationSettingsIn
 from app.schemas.writes import TransferIn
 from app.services import portfolio_client, settings_service, transfer_service
+from app.services import reconciliation_service as rec
 from app.services import statement_ingest_service as ing
 from app.services import trade_settlement_service as tss
 from app.services.entry_write_service import STATEMENT_SOURCE
@@ -96,7 +97,7 @@ def submit_bank(db, run, bank, lines, **kw) -> int:
     flag runs as they run it); its id."""
     statement, _, res = _submit(db, run, bank, lines, kind="bank", **kw)
     if res.neighbours_recheck:
-        tss.flag_neighbours_safe(db, statement.id)
+        rec.flag_neighbours_safe(db, statement.id)
     return statement.id
 
 

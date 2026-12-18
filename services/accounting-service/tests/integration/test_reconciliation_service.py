@@ -2568,3 +2568,98 @@ def test_reconcile_writes_the_group_hint_and_keeps_it_across_reconciles(seed, db
     assert registry.allowed(case) == ["group_entries", "match", "create_entry", "dismiss"]  # no backfill_entry, no split_entry
     _reconcile(db_session, stmt.id)
     assert [c.id for c in _cases(db_session, stmt.id, "open") if c.line_id == line.id] == [case.id]  # same row: the key is stable
+
+
+# --- guard neighbour re-check (issue #135) ------------------------------------------------------------------------
+
+def test_flag_guard_neighbours_selects_only_unflagged_live_neighbours_in_window(seed, db_session, run):
+    from app.services import statement_retire_service
+
+    card = _card(seed, db_session, statement_live_from=date(2026, 7, 1))
+    child = seed.account("附卡", is_credit=True, combined_account_id=card.id, closing_day=30,
+                         statement_live_from=date(2026, 7, 1))
+    other = _card(seed, db_session, "他卡", statement_live_from=date(2026, 7, 1))
+    db_session.commit()
+
+    in_win, _, _ = _submit(db_session, run, card, [], period=(date(2026, 8, 1), date(2026, 8, 31)))
+    out_win, _, _ = _submit(db_session, run, card, [], period=(date(2026, 7, 1), date(2026, 7, 31)))
+    hist, _, _ = _submit(db_session, run, card, [], period=OCT)
+    hist.mode = "historical"
+    ret, _, _ = _submit(db_session, run, card, [], period=(date(2026, 8, 2), date(2026, 8, 29)))
+    statement_retire_service.retire_statement(db_session, account_id=card.id, statement_id=ret.id, note="dup",
+                                              label="owner-test", request_id=None)
+    already, _, _ = _submit(db_session, run, card, [], period=(date(2026, 8, 3), date(2026, 8, 30)))
+    already.needs_recheck = True
+    no_rev = AccountStatement(account_id=card.id, kind="card", currency="TWD", period_start=date(2026, 8, 5),
+                              period_end=date(2026, 8, 28), statement_total=Decimal(0), origin="import", mode="live",
+                              current_revision_id=None)
+    db_session.add(no_rev)
+    child_in, _, _ = _submit(db_session, run, child, [], period=(date(2026, 8, 1), date(2026, 8, 31)))
+    other_in, _, _ = _submit(db_session, run, other, [], period=(date(2026, 8, 1), date(2026, 8, 31)))
+    sep, _, _ = _submit(db_session, run, card, [], period=SEP)
+    db_session.commit()
+
+    flagged = rec.flag_guard_neighbours(db_session, sep)
+    db_session.commit()
+    db_session.expire_all()
+    assert flagged == 2  # in_win + child_in; already is not counted
+    assert db_session.get(AccountStatement, in_win.id).needs_recheck is True
+    assert db_session.get(AccountStatement, child_in.id).needs_recheck is True
+    assert db_session.get(AccountStatement, already.id).needs_recheck is True
+    for sid in (out_win.id, hist.id, ret.id, no_rev.id, other_in.id, sep.id):
+        assert db_session.get(AccountStatement, sid).needs_recheck is False
+    assert rec.flag_guard_neighbours(db_session, sep) == 0  # idempotent: already flagged ones are not counted
+
+
+def test_later_neighbour_printing_split_sum_line_flags_and_rechecks_earlier_statement(seed, db_session, run):
+    """Issue #135 end to end: statement A claims a split-group member because no sum line exists yet; statement B
+    (next period) is then ingested and prints the sum line; A is flagged `needs_recheck` and the pending batch
+    re-reconciles A so the printed-whole guard releases the member claim."""
+    card = _card(seed, db_session)
+    day = date(2026, 9, 30)
+    group = seed.group("split")
+    m1 = seed.entry(card, "-300", day=day, merchant="餐廳", group_id=group.id)
+    m2 = seed.entry(card, "-280", day=day, merchant="餐廳", group_id=group.id)
+    db_session.commit()
+
+    stmt_a, (line_a,), res_a = _submit(db_session, run, card, [_line(1, day, "餐廳", 300)], period=SEP)
+    assert res_a.neighbours_recheck is True
+    assert [(r.line_id, r.entry_id) for r in _active(db_session, stmt_a.id)] == [(line_a.id, m1.id)]
+    assert db_session.get(AccountStatement, stmt_a.id).needs_recheck is False
+
+    stmt_b, _, res_b = _submit(db_session, run, card, [_line(1, date(2026, 10, 1), "餐廳", 580)], period=OCT)
+    assert res_b.neighbours_recheck is True
+    assert rec.flag_neighbours_safe(db_session, stmt_b.id) == 1
+    db_session.expire_all()
+    assert db_session.get(AccountStatement, stmt_a.id).needs_recheck is True
+    assert stmt_a.id in rec.pending_statement_ids(db_session)
+
+    _batch(db_session)
+    db_session.expire_all()
+    assert db_session.get(AccountStatement, stmt_a.id).needs_recheck is False
+    assert _active(db_session, stmt_a.id) == []
+    named = {c.entry_id for c in _cases(db_session, stmt_a.id, "open") if c.line_id == line_a.id} | {
+        x.get("entry_id") for c in _cases(db_session, stmt_a.id, "open") if c.line_id == line_a.id
+        for x in c.candidates or []}
+    assert not {m1.id, m2.id} & named
+
+
+def test_non_current_or_failed_guardrail_revision_does_not_flag_neighbours(seed, db_session, run):
+    card = _card(seed, db_session)
+    _, _, sep_res = _submit(db_session, run, card, [_line(1, date(2026, 9, 10), "全聯", 580)], period=SEP)
+    assert sep_res.neighbours_recheck is True
+
+    _, _, bad = _submit(db_session, run, card, [_line(1, date(2026, 10, 5), "全聯", 580)], period=OCT, total="999")
+    assert bad.revision.guardrail_ok is False and bad.neighbours_recheck is False
+
+    _, _, ok = _submit(db_session, run, card, [_line(1, date(2026, 10, 5), "全聯", 580)], period=OCT, parser_version="2")
+    assert ok.revision.guardrail_ok is True and ok.neighbours_recheck is True
+
+    _, _, replay = _submit(db_session, run, card, [_line(1, date(2026, 10, 5), "全聯", 580)], period=OCT,
+                           parser_version="2")
+    assert replay.replayed is True and replay.neighbours_recheck is False
+
+    _, _, parked = _submit(db_session, run, card, [_line(1, date(2026, 10, 5), "全聯", 580)], period=OCT,
+                           parser_version="3", due_date=date(2026, 11, 15))
+    assert parked.revision.guardrail_ok is True and parked.statement.current_revision_id != parked.revision.id
+    assert parked.neighbours_recheck is False
