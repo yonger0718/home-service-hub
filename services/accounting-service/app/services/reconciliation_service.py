@@ -270,9 +270,11 @@ def guard_reader_statement_ids(db: Session, statement: AccountStatement) -> list
 
 def _lock_and_flag_statements(db: Session, statement_ids: Iterable[int]) -> int:
     """Lock `statement_ids` in ascending id order (`FOR UPDATE`, matching `engine_locks.lock_statements`) and set
-    `needs_recheck = True` on every row found, regardless of its current flag — so a concurrent reconcile holding a
-    neighbour's row lock finishes before the flag is written and cannot clear it with stale inputs. Flushes, never
-    commits; returns the number of target rows."""
+    `needs_recheck = True` on every locked row that is still live and not retired, regardless of its current flag —
+    so a concurrent reconcile holding a neighbour's row lock finishes before the flag is written and cannot clear it
+    with stale inputs. The ids were selected without locks, so liveness is read again under the lock: a statement
+    retired while this call waited (historical, flag cleared, never swept again) must not be flagged. Flushes, never
+    commits; returns the number of rows flagged."""
     ids = sorted(set(statement_ids))
     if not ids:
         return 0
@@ -285,7 +287,8 @@ def _lock_and_flag_statements(db: Session, statement_ids: Iterable[int]) -> int:
         return 0
     count = db.execute(
         update(AccountStatement)
-        .where(AccountStatement.id.in_(locked))
+        .where(AccountStatement.id.in_(locked), AccountStatement.mode == "live",
+               ~retired.clause(AccountStatement.id))
         .values(needs_recheck=True)
         .execution_options(synchronize_session=False)).rowcount
     db.flush()
@@ -295,7 +298,7 @@ def _lock_and_flag_statements(db: Session, statement_ids: Iterable[int]) -> int:
 def flag_guard_neighbours(db: Session, statement: AccountStatement) -> int:
     """Lock (ascending id order, FOR UPDATE) and flag `needs_recheck` on every live statement whose printed-whole
     guard reads `statement`'s lines (`guard_reader_statement_ids` — the account's own statements and its combined
-    parent's), regardless of its current flag. Flushes, never commits; returns the number of target rows."""
+    parent's), regardless of its current flag. Flushes, never commits; returns the number of rows flagged."""
     return _lock_and_flag_statements(db, guard_reader_statement_ids(db, statement))
 
 
@@ -335,8 +338,9 @@ def flag_neighbours_safe(db: Session, statement_id: int) -> int:
             log.error("reconciliation.neighbour_flag_failed: %s", type(exc).__name__,
                       extra={"statement_id": statement_id})
             return 0
-        except Exception as exc:  # noqa: BLE001  (the revision is stored; the daily re-check is the backstop)
-            # the class name only, never the message or traceback (a driver message can carry amounts)
+        except Exception as exc:  # noqa: BLE001  (the revision is stored; the ingest must not fail here)
+            # Nothing flags these neighbours later: this log line is the only trace and needs a follow-up (reconcile
+            # them by hand). The class name only, never the message or traceback (a driver message can carry amounts).
             log.error("reconciliation.neighbour_flag_failed: %s", type(exc).__name__,
                       extra={"statement_id": statement_id})
             db.rollback()

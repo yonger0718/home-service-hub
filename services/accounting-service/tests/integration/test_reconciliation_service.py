@@ -2718,6 +2718,58 @@ def test_flag_neighbours_safe_waits_for_locked_flagged_neighbour_and_preserves_f
     assert db_session.get(AccountStatement, sep.id).needs_recheck is True
 
 
+def test_flag_neighbours_safe_does_not_flag_a_neighbour_retired_while_it_waited(seed, db_session, run, pg_engine):
+    """The targets are selected without locks. Session 1 retires neighbour N (row lock held, not committed); the
+    wrapper still sees N live, waits for the row, and after the retirement commits must leave N unflagged: the
+    pending sweep never visits a retired statement, so a flag written now would stay forever."""
+    from app.services import statement_retire_service
+
+    card = _card(seed, db_session)
+    sep, _, _ = _submit(db_session, run, card, [_line(1, date(2026, 9, 10), "全聯", 580)], period=SEP)
+    oct_stmt, _, _ = _submit(db_session, run, card, [_line(1, date(2026, 10, 5), "全聯", 580)], period=OCT)
+    sep_id, oct_id, card_id = sep.id, oct_stmt.id, card.id
+    db_session.commit()
+
+    factory = sessionmaker(bind=pg_engine, autoflush=False)
+    s1, s2 = factory(), factory()
+    result: list[int] = []
+    errors: list[BaseException] = []
+
+    def run_flagger():
+        try:
+            result.append(rec.flag_neighbours_safe(s2, oct_id))
+        except BaseException as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    thread = threading.Thread(target=run_flagger, daemon=True)
+    try:
+        s1_pid = s1.execute(text("SELECT pg_backend_pid()")).scalar_one()
+        s2_pid = s2.execute(text("SELECT pg_backend_pid()")).scalar_one()
+        statement_retire_service.retire_statement(s1, account_id=card_id, statement_id=sep_id, note="dup",
+                                                  label="owner-test", request_id=None)
+        s1.flush()
+        thread.start()
+        wait_until_blocked(pg_engine, s2_pid, blocker_pid=s1_pid)
+        assert thread.is_alive(), "the wrapper must wait for the retirement's row lock"
+        s1.commit()
+        thread.join(timeout=5.0)
+        assert not thread.is_alive(), "the wrapper did not finish after the retirement committed"
+    finally:
+        try:
+            s1.rollback()
+        finally:
+            thread.join(timeout=5.0)
+            s1.close()
+            s2.close()
+
+    assert errors == []
+    assert result == [0]
+    db_session.expire_all()
+    retired_stmt = db_session.get(AccountStatement, sep_id)
+    assert (retired_stmt.mode, retired_stmt.needs_recheck) == ("historical", False)
+    assert sep_id not in rec.pending_statement_ids(db_session)
+
+
 def test_flag_neighbours_safe_retries_operational_error(seed, db_session, run, monkeypatch, caplog):
     """Finding 3 retry: transient OperationalError retries and succeeds without logging an error; three failures
     roll back, return 0 and log one error with the exception class name only."""
