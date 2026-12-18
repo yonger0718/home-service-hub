@@ -136,6 +136,41 @@ def test_post_entry_open_ended_basic_rule_attaches(client, seed, db_session):
     assert [r["id"] for r in response.json()["rules"]] == [basic.id]
 
 
+def test_post_entry_default_takes_the_basic_rule_not_an_older_bonus_rule(client, seed, db_session):
+    """The bonus rule is older (lower id) than the basic one: the default is the basic rule, never "the first rule"."""
+    card = seed.account("測試卡", is_credit=True, closing_day=15)
+    seed.rule(card, "加碼回饋", is_basic=False)
+    basic = seed.rule(card, "基本回饋", is_basic=True)
+    db_session.commit()
+
+    response = client.post(
+        "/entries",
+        json={"account_id": card.id, "kind": "expense", "amount": "1000", "entry_date": DAY.isoformat()},
+    )
+
+    assert response.status_code == 201, response.text
+    body = response.json()
+    assert [r["id"] for r in body["rules"]] == [basic.id]
+    assert _links(db_session, body["id"]) == {basic.id}
+
+
+def test_post_entry_account_with_only_a_bonus_rule_attaches_none(client, seed, db_session):
+    card = seed.account("測試卡", is_credit=True, closing_day=15)
+    seed.rule(card, "加碼回饋", is_basic=False)
+    db_session.commit()
+
+    response = client.post(
+        "/entries",
+        json={"account_id": card.id, "kind": "expense", "amount": "1000", "entry_date": DAY.isoformat()},
+    )
+
+    assert response.status_code == 201, response.text
+    body = response.json()
+    assert body["rules"] == []
+    assert _links(db_session, body["id"]) == set()
+    assert _accruals(db_session, body["id"]) == []
+
+
 def test_post_entry_account_without_rules_attaches_none(client, seed, db_session):
     wallet = seed.account("測試錢包")
     db_session.commit()
