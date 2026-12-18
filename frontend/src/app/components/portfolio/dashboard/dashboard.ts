@@ -32,6 +32,7 @@ import {
   holdingKey,
 } from '../../../models/portfolio.model';
 import { NativeAmountPipe } from '../../../pipes/native-amount.pipe';
+import { BannerComponent } from '../../ui/banner/banner';
 import { BtnComponent } from '../../ui/btn/btn';
 import { SegToggleComponent, SegToggleOption } from '../../ui/seg-toggle/seg-toggle';
 import { BentoComponent } from '../../ui/bento/bento';
@@ -86,6 +87,7 @@ interface ChartSeriesValues {
     ChartModule,
     SkeletonModule,
     TooltipModule,
+    BannerComponent,
     BtnComponent,
     SegToggleComponent,
     BentoComponent,
@@ -113,6 +115,9 @@ export class PortfolioDashboardComponent implements OnInit {
   @ViewChild('netWorthChart') netWorthChart?: UIChart;
 
   readonly summary = signal<PortfolioSummary | null>(null);
+  readonly summaryFailed = signal(false);
+  readonly summaryRetrying = signal(false);
+  private summaryGeneration = 0;
   readonly upcomingExDividends = signal<ExDividendRecord[]>([]);
   readonly loading = signal(false);
   readonly quoteRefreshFailed = signal(false);
@@ -648,18 +653,26 @@ export class PortfolioDashboardComponent implements OnInit {
       });
   }
 
-  private reloadSummary(): void {
+  reloadSummary(): void {
+    const generation = ++this.summaryGeneration;
+    this.summaryRetrying.set(true);
     this.portfolioService.getSummary().subscribe({
       next: (data) => {
+        if (this.summaryGeneration !== generation) return;
         this.summary.set(data);
+        this.summaryFailed.set(false);
         // A filter on a market the new summary no longer holds would leave the toggle without a selection.
         const filter = this.marketFilter();
         if (filter !== 'ALL' && !this.availableMarkets().includes(filter)) this.selectMarketFilter('ALL');
+        this.summaryRetrying.set(false);
         this.loading.set(false);
         this.loadQuoteLine();
       },
       error: (err) => {
         console.error('Failed to load portfolio summary', err);
+        if (this.summaryGeneration !== generation) return;
+        this.summaryFailed.set(true);
+        this.summaryRetrying.set(false);
         this.loading.set(false);
       },
     });

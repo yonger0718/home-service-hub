@@ -17,7 +17,18 @@
       <app-btn variant="secondary" icon="pi-refresh" [loading]="loading()" (click)="loadSummary()">刷新行情</app-btn>
     }
   </app-page-header>
-  @if (quoteRefreshFailed()) {
+  @if (summaryFailed() && summary()) {
+    <app-banner
+      class="summary-reload-error"
+      tone="error"
+      heading="投資組合讀取失敗"
+      detail="目前顯示的是先前的資料。"
+      actionLabel="重試"
+      [actionDisabled]="loading() || summaryRetrying()"
+      (action)="reloadSummary()"
+    />
+  }
+  @if (quoteRefreshFailed() && summary()) {
     <div class="quote-stale" role="status">
       <i class="quote-stale-icon pi pi-exclamation-triangle" aria-hidden="true"></i>
       <span class="quote-stale-text">行情更新失敗，目前顯示的是先前的報價。</span>
@@ -46,6 +57,18 @@
         </app-bento>
       }
     </div>
+  } @else if (summaryFailed() && !summary()) {
+    <app-banner
+      class="page-load-error"
+      tone="error"
+      heading="投資組合讀取失敗"
+      detail="請稍後再試。"
+      actionLabel="重試"
+      [actionDisabled]="loading() || summaryRetrying()"
+      (action)="reloadSummary()"
+    />
+    <!-- Outside the stock gate (D6): the card shows its own empty / data / error states. -->
+    <app-futures-card class="empty-futures" [refresh]="futuresRefresh()" (staleSince)="futuresStaleSince.set($event)"></app-futures-card>
   } @else if (hasPortfolio()) {
     <div class="bento-grid">
       @let heroData = hero();
@@ -385,7 +408,7 @@
         </ng-template>
       </app-bento>
     </div>
-  } @else {
+  } @else if (summary()) {
     <div class="empty">
       <i class="pi pi-chart-line" aria-hidden="true"></i>
       <h4>尚未建立投資組合</h4>
