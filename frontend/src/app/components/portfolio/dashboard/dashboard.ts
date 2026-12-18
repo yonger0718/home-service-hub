@@ -115,6 +115,8 @@ export class PortfolioDashboardComponent implements OnInit {
   readonly summary = signal<PortfolioSummary | null>(null);
   readonly upcomingExDividends = signal<ExDividendRecord[]>([]);
   readonly loading = signal(false);
+  readonly quoteRefreshFailed = signal(false);
+  private quoteRefreshGeneration = 0;
   readonly range = signal<PortfolioRange>('1Y');
   readonly chartPoints = signal<NetworthPoint[]>([]);
   /** The history rows as the API sent them (before carryHoldings); 區間損益 reads its end points from these. */
@@ -394,22 +396,7 @@ export class PortfolioDashboardComponent implements OnInit {
   ngOnInit(): void {
     this.loading.set(true);
     this.reloadSummary();
-    this.portfolioService.refreshQuotes().subscribe({
-      next: (response) => {
-        if (response?.refresh_scheduled) {
-          this.pollRecalcStatus();
-          return;
-        }
-        this.reloadSummary();
-      },
-      error: (err) => {
-        if (err.status === 409) {
-          console.warn('另一筆重算進行中，稍候再試');
-        } else if (err.status !== 204) {
-          console.error('refreshQuotes failed', err);
-        }
-      },
-    });
+    this.startQuoteRefresh(false);
     this.loadExDividends();
     this.loadPendingDividends();
     this.loadNetworthHistory();
@@ -519,21 +506,39 @@ export class PortfolioDashboardComponent implements OnInit {
   loadSummary(): void {
     this.loading.set(true);
     this.futuresRefresh.update(n => n + 1);
+    this.startQuoteRefresh(true);
+  }
+
+  private startQuoteRefresh(interactive: boolean): void {
+    const generation = ++this.quoteRefreshGeneration;
+    this.quoteRefreshFailed.set(false);
     this.portfolioService.refreshQuotes().subscribe({
       next: (response) => {
+        if (this.quoteRefreshGeneration === generation) {
+          this.quoteRefreshFailed.set(false);
+        }
         if (response?.refresh_scheduled) {
-          this.pollRecalcStatus();
+          this.pollRecalcStatus(generation);
           return;
         }
         this.reloadSummary();
       },
       error: (err) => {
-        if (err.status === 409) {
-          this.toasts.error('另一筆重算進行中，稍候再試');
-        } else if (err.status !== 204) {
+        if (err?.status === 409) {
+          if (interactive) {
+            this.toasts.error('另一筆重算進行中，稍候再試');
+          } else {
+            console.warn('另一筆重算進行中，稍候再試');
+          }
+        } else if (err?.status !== 204) {
           console.error('refreshQuotes failed', err);
+          if (this.quoteRefreshGeneration === generation) {
+            this.quoteRefreshFailed.set(true);
+          }
         }
-        this.reloadSummary();
+        if (interactive) {
+          this.reloadSummary();
+        }
       },
     });
   }
@@ -618,7 +623,7 @@ export class PortfolioDashboardComponent implements OnInit {
     }
   }
 
-  private pollRecalcStatus(): void {
+  private pollRecalcStatus(generation: number): void {
     interval(1000)
       .pipe(
         switchMap(() => this.portfolioService.getRecalcStatus()),
@@ -628,7 +633,18 @@ export class PortfolioDashboardComponent implements OnInit {
         finalize(() => this.reloadSummary()),
       )
       .subscribe({
-        error: (err) => console.error('getRecalcStatus failed', err),
+        next: (status) => {
+          const state = status.quote_refresh?.state ?? status.state;
+          if (state === 'failed' && this.quoteRefreshGeneration === generation) {
+            this.quoteRefreshFailed.set(true);
+          }
+        },
+        error: (err) => {
+          console.error('getRecalcStatus failed', err);
+          if (this.quoteRefreshGeneration === generation) {
+            this.quoteRefreshFailed.set(true);
+          }
+        },
       });
   }
 

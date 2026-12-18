@@ -1977,4 +1977,171 @@ describe('PortfolioDashboardComponent', () => {
     });
   });
 
+  describe('quote refresh failure notice', () => {
+    it('omits the stale-quote notice on a clean load', () => {
+      const fixture = createFixture();
+      const root = fixture.nativeElement as HTMLElement;
+
+      expect(root.querySelector('.quote-stale')).toBeNull();
+    });
+
+    it('shows the notice when the background refresh on open fails with 500', () => {
+      const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      portfolioService.refreshQuotes.mockReturnValue(throwError(() => ({ status: 500 })));
+      const fixture = createFixture();
+      const root = fixture.nativeElement as HTMLElement;
+      const notice = root.querySelector('.quote-stale');
+
+      expect(errSpy).toHaveBeenCalled();
+      expect(notice).not.toBeNull();
+      expect(notice!.getAttribute('role')).toBe('status');
+      expect(notice!.textContent).toContain('行情更新失敗，目前顯示的是先前的報價。');
+      expect(notice!.querySelector('button.quote-stale-retry')?.textContent?.trim()).toBe('重試');
+    });
+
+    it('does not show the notice when the background refresh answers 409', () => {
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+      portfolioService.refreshQuotes.mockReturnValue(throwError(() => ({ status: 409 })));
+      const fixture = createFixture();
+      const root = fixture.nativeElement as HTMLElement;
+
+      expect(root.querySelector('.quote-stale')).toBeNull();
+    });
+
+    it('clicking 重試 calls refreshQuotes again and removes the notice on success', () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      portfolioService.refreshQuotes.mockReturnValue(throwError(() => ({ status: 500 })));
+      const fixture = createFixture();
+      const root = fixture.nativeElement as HTMLElement;
+      const retry = root.querySelector<HTMLButtonElement>('.quote-stale-retry')!;
+
+      portfolioService.refreshQuotes.mockReturnValue(of(null));
+      retry.click();
+      fixture.detectChanges();
+
+      expect(portfolioService.refreshQuotes).toHaveBeenCalledTimes(1);
+      expect(root.querySelector('.quote-stale')).toBeNull();
+    });
+
+    it('shows the notice when the 刷新行情 button refresh fails with 500', () => {
+      const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const fixture = createFixture();
+      const root = fixture.nativeElement as HTMLElement;
+      expect(root.querySelector('.quote-stale')).toBeNull();
+
+      portfolioService.refreshQuotes.mockReturnValue(throwError(() => ({ status: 500 })));
+      root.querySelector<HTMLButtonElement>('app-page-header app-btn button')!.click();
+      fixture.detectChanges();
+
+      expect(errSpy).toHaveBeenCalled();
+      expect(root.querySelector('.quote-stale')).not.toBeNull();
+      expect(root.querySelector('.quote-stale')?.textContent).toContain('行情更新失敗，目前顯示的是先前的報價。');
+    });
+
+    it('keeps the notice hidden when an earlier in-flight refresh errors after a newer one succeeds', () => {
+      const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const first$ = new Subject<unknown>();
+      const second$ = new Subject<unknown>();
+      portfolioService.refreshQuotes.mockReturnValueOnce(first$).mockReturnValueOnce(second$);
+      const fixture = createFixture();
+      const root = fixture.nativeElement as HTMLElement;
+
+      root.querySelector<HTMLButtonElement>('app-page-header app-btn button')!.click();
+      second$.next(null);
+      second$.complete();
+      fixture.detectChanges();
+      expect(root.querySelector('.quote-stale')).toBeNull();
+
+      first$.error({ status: 500 });
+      fixture.detectChanges();
+
+      expect(errSpy).toHaveBeenCalled();
+      expect(root.querySelector('.quote-stale')).toBeNull();
+    });
+
+    it('keeps the notice when an earlier in-flight refresh succeeds after a newer one errors', () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      const first$ = new Subject<unknown>();
+      const second$ = new Subject<unknown>();
+      portfolioService.refreshQuotes.mockReturnValueOnce(first$).mockReturnValueOnce(second$);
+      const fixture = createFixture();
+      const root = fixture.nativeElement as HTMLElement;
+
+      root.querySelector<HTMLButtonElement>('app-page-header app-btn button')!.click();
+      second$.error({ status: 500 });
+      fixture.detectChanges();
+      expect(root.querySelector('.quote-stale')).not.toBeNull();
+
+      first$.next(null);
+      first$.complete();
+      fixture.detectChanges();
+
+      expect(root.querySelector('.quote-stale')).not.toBeNull();
+    });
+
+    it('keeps the notice when clicking 重試 fails again', () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      portfolioService.refreshQuotes.mockReturnValue(throwError(() => ({ status: 500 })));
+      const fixture = createFixture();
+      const root = fixture.nativeElement as HTMLElement;
+
+      expect(root.querySelector('.quote-stale')).not.toBeNull();
+
+      root.querySelector<HTMLButtonElement>('.quote-stale-retry')!.click();
+      fixture.detectChanges();
+
+      expect(portfolioService.refreshQuotes).toHaveBeenCalledTimes(1);
+      expect(root.querySelector('.quote-stale')).not.toBeNull();
+    });
+
+    it('shows the notice when a scheduled refresh poll ends failed', () => {
+      const fixture = createFixture();
+      const root = fixture.nativeElement as HTMLElement;
+      portfolioService.refreshQuotes.mockReturnValue(of({ refresh_scheduled: true }));
+      portfolioService.getRecalcStatus
+        .mockReturnValueOnce(of({ state: 'idle', quote_refresh: { state: 'running' } }))
+        .mockReturnValue(of({ state: 'idle', quote_refresh: { state: 'failed' } }));
+
+      root.querySelector<HTMLButtonElement>('app-page-header app-btn button')!.click();
+      vi.advanceTimersByTime(1000);
+      fixture.detectChanges();
+      expect(root.querySelector('.quote-stale')).toBeNull();
+
+      vi.advanceTimersByTime(1000);
+      fixture.detectChanges();
+      expect(root.querySelector('.quote-stale')).not.toBeNull();
+    });
+
+    it.each(['completed', 'partial'] as const)(
+      'does not show the notice when a scheduled refresh poll ends %s',
+      (finalState) => {
+        const fixture = createFixture();
+        const root = fixture.nativeElement as HTMLElement;
+        portfolioService.refreshQuotes.mockReturnValue(of({ refresh_scheduled: true }));
+        portfolioService.getRecalcStatus.mockReturnValue(of({ state: 'idle', quote_refresh: { state: finalState } }));
+
+        root.querySelector<HTMLButtonElement>('app-page-header app-btn button')!.click();
+        vi.advanceTimersByTime(1000);
+        fixture.detectChanges();
+
+        expect(root.querySelector('.quote-stale')).toBeNull();
+      },
+    );
+
+    it('shows the notice when getRecalcStatus errors during a scheduled refresh poll', () => {
+      const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const fixture = createFixture();
+      const root = fixture.nativeElement as HTMLElement;
+      portfolioService.refreshQuotes.mockReturnValue(of({ refresh_scheduled: true }));
+      portfolioService.getRecalcStatus.mockReturnValue(throwError(() => ({ status: 500 })));
+
+      root.querySelector<HTMLButtonElement>('app-page-header app-btn button')!.click();
+      vi.advanceTimersByTime(1000);
+      fixture.detectChanges();
+
+      expect(errSpy).toHaveBeenCalled();
+      expect(root.querySelector('.quote-stale')).not.toBeNull();
+    });
+  });
+
 });

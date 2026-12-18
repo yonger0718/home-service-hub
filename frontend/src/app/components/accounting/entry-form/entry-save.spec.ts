@@ -10,6 +10,7 @@ import {
   NO_RELATED,
   RelatedLoad,
   buildEntryInput,
+  discardCreatedCounterparties,
   emptyEntryInput,
   entryInputFromDetail,
   fxFromDetail,
@@ -121,6 +122,111 @@ describe('entry save helpers', () => {
     req.flush({ id: 9, name: 'Bob', open_amounts: [] });
     expect(ids).toEqual([5, 9]);
     expect(created.map(party => party.id)).toEqual([9]);
+  });
+
+  describe('discardCreatedCounterparties', () => {
+    const party = (id: number, name: string): Counterparty => ({ id, name, open_amounts: [] } as Counterparty);
+
+    it('forgets and deletes on success without restoring or reading the list', () => {
+      const created = [party(31, 'Kira')];
+      const forgotten: number[] = [];
+      const restored: Counterparty[] = [];
+
+      discardCreatedCounterparties(service, created, id => forgotten.push(id), p => restored.push(p));
+
+      expect(created).toEqual([]);
+      expect(forgotten).toEqual([31]);
+      const del = http.expectOne({ method: 'DELETE', url: '/api/accounting/counterparties/31' });
+      del.flush(null, { status: 204, statusText: 'No Content' });
+      expect(restored).toEqual([]);
+    });
+
+    it('does not restore or read the list when DELETE answers 404', () => {
+      const created = [party(32, 'Nora')];
+      const forgotten: number[] = [];
+      const restored: Counterparty[] = [];
+
+      discardCreatedCounterparties(service, created, id => forgotten.push(id), p => restored.push(p));
+
+      expect(forgotten).toEqual([32]);
+      const del = http.expectOne({ method: 'DELETE', url: '/api/accounting/counterparties/32' });
+      del.flush(null, { status: 404, statusText: 'Not Found' });
+      expect(restored).toEqual([]);
+    });
+
+    it('restores immediately without reading the list when DELETE answers 409', () => {
+      const target = party(33, 'Milo');
+      const created = [target];
+      const restored: Counterparty[] = [];
+
+      discardCreatedCounterparties(service, created, () => {}, p => restored.push(p));
+
+      const del = http.expectOne({ method: 'DELETE', url: '/api/accounting/counterparties/33' });
+      del.flush(null, { status: 409, statusText: 'Conflict' });
+      expect(restored).toEqual([target]);
+    });
+
+    it('restores when DELETE fails with 500 and the counterparty list still contains the id', () => {
+      const target = party(34, 'Tessa');
+      const created = [target];
+      const restored: Counterparty[] = [];
+
+      discardCreatedCounterparties(service, created, () => {}, p => restored.push(p));
+
+      http.expectOne({ method: 'DELETE', url: '/api/accounting/counterparties/34' })
+        .flush(null, { status: 500, statusText: 'Server Error' });
+      http.expectOne({ method: 'GET', url: '/api/accounting/counterparties' })
+        .flush([party(10, 'Other'), target]);
+      expect(restored).toEqual([target]);
+    });
+
+    it('does not restore when DELETE fails with 500 and the counterparty list lacks the id', () => {
+      const created = [party(35, 'Owen')];
+      const restored: Counterparty[] = [];
+
+      discardCreatedCounterparties(service, created, () => {}, p => restored.push(p));
+
+      http.expectOne({ method: 'DELETE', url: '/api/accounting/counterparties/35' })
+        .flush(null, { status: 500, statusText: 'Server Error' });
+      http.expectOne({ method: 'GET', url: '/api/accounting/counterparties' })
+        .flush([party(10, 'Other')]);
+      expect(restored).toEqual([]);
+    });
+
+    it('restores conservatively when DELETE fails with 500 and reading the list fails too', () => {
+      const target = party(36, 'Lina');
+      const created = [target];
+      const restored: Counterparty[] = [];
+
+      discardCreatedCounterparties(service, created, () => {}, p => restored.push(p));
+
+      http.expectOne({ method: 'DELETE', url: '/api/accounting/counterparties/36' })
+        .flush(null, { status: 500, statusText: 'Server Error' });
+      http.expectOne({ method: 'GET', url: '/api/accounting/counterparties' })
+        .flush(null, { status: 503, statusText: 'Service Unavailable' });
+      expect(restored).toEqual([target]);
+    });
+
+    it('handles two counterparties independently', () => {
+      const first = party(41, 'Vera');
+      const second = party(42, 'Hugo');
+      const created = [first, second];
+      const forgotten: number[] = [];
+      const restored: Counterparty[] = [];
+
+      discardCreatedCounterparties(service, created, id => forgotten.push(id), p => restored.push(p));
+
+      expect(created).toEqual([]);
+      expect(forgotten).toEqual([41, 42]);
+
+      http.expectOne({ method: 'DELETE', url: '/api/accounting/counterparties/41' })
+        .flush(null, { status: 404, statusText: 'Not Found' });
+      http.expectOne({ method: 'DELETE', url: '/api/accounting/counterparties/42' })
+        .flush(null, { status: 500, statusText: 'Server Error' });
+      http.expectOne({ method: 'GET', url: '/api/accounting/counterparties' })
+        .flush([second]);
+      expect(restored).toEqual([second]);
+    });
   });
 });
 
