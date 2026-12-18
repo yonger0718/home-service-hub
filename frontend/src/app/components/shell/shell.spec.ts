@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
 import { provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting } from '@angular/common/http/testing';
 import { Component, signal } from '@angular/core';
@@ -176,6 +179,14 @@ describe('ShellComponent', () => {
       const { el, newEntry } = await render(viewportOf(width), { url: '/portfolio' });
       expect(el.querySelector('.hub-fab'), `${width}`).toBeNull();
       expect(newEntry(), `${width}`).not.toBeNull();
+    }
+  });
+
+  it('scss: the page keeps no bottom clearance for a floating button', () => {
+    for (const file of ['src/app/components/shell/shell.scss', 'src/styles.scss']) {
+      const css = readFileSync(join(process.cwd(), file), 'utf8');
+      expect(css, file).not.toContain('--fab-clear');
+      expect(css, file).not.toContain('hub-fab');
     }
   });
 
