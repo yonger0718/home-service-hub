@@ -2484,7 +2484,12 @@ describe('NotificationsComponent', () => {
       expect(block).toMatch(/top:\s*clamp\(0px, calc\(56px - 100%\), 12px\)/);
     });
 
-    it('a sheet open in the pane lifts the pane above the sidebar and the 記一筆 (z-index 1000) to the sheet\'s layer', () => {
+    it('the list keeps no bottom clearance for a floating button', () => {
+      expect(css).not.toMatch(/\.notif-page\s*\{[^}]*padding-bottom/);
+      expect(css).not.toContain('記一筆');
+    });
+
+    it('a sheet open in the pane lifts the pane above the sidebar (z-index 1000) to the sheet\'s layer', () => {
       expect(css).toMatch(/\.notif-pane--card:has\(\.overlay\)\s*\{[^}]*z-index:\s*1100/);
     });
 
