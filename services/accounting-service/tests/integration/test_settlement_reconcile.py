@@ -16,6 +16,7 @@ from app.schemas.statements import RevisionIn
 from app.services import entry_write_service as ews
 from app.services import pair_locks
 from app.services import reconciliation_service as rec
+from app.services import stand_ins
 from app.services import statement_retire_service
 from app.services import trade_settlement_service as tss
 from app.services.errors import CodedConflictError
@@ -214,6 +215,93 @@ def test_find_twins_unclaimed_checks_the_bank_side_peer_leg_for_mirror_candidate
     assert tss.find_twins(db_session, **common, exclude=[out_leg.id], unclaimed=True) == []
     assert tss.find_twins(db_session, **common, unclaimed=True) == []
     assert tss.find_twins(db_session, **common, unclaimed=False) == sorted([out_leg.id, in_leg.id])
+
+
+@pytest.mark.parametrize("net, kind", [("-12000", "expense"), ("8500", "income")])
+def test_non_transfer_owner_entry_does_not_retire_settlement_pair_but_still_guards(
+        seed, db_session, run, portfolio_stub, monkeypatch, net, kind):
+    bank, target = settlement_bank(seed, db_session)
+    booking = seed_stand_in(db_session, bank, target, settlement_date=date(2026, 9, 14), net=net,
+                            fingerprint="cathay:2026-09-10:aa", ids=("ct:5",))
+    out_id, in_id = booking.out_entry_id, booking.in_entry_id
+    owner = make_entry(db_session, bank, net, kind=kind, entry_date=date(2026, 9, 14))
+    db_session.commit()
+    common = dict(account_id=bank.id, target_account_id=target.id, amount=Decimal(net),
+                  settlement_date=date(2026, 9, 14), window_days=3, exclude=[out_id, in_id])
+    assert tss.find_twins(db_session, **common) == [owner.id]
+    assert tss.find_twins(db_session, **common, transfer_only=True) == []
+    # Statement sweep path: a September statement with a settlement line runs `retire_twins_for_statement` over the pair
+    # while leaving `owner` and `booking` unclaimed. Spy on `retire_pair` so the sweep's own filter is pinned too.
+    retire_calls: list[tuple[int, str]] = []
+    real_retire = tss.retire_pair
+
+    def spy_retire(db, row, *, reason):
+        retire_calls.append((row.id, reason))
+        return real_retire(db, row, reason=reason)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(tss, "retire_pair", spy_retire)
+        submit_bank(db_session, run, bank, [settle_line(1, date(2026, 9, 20), "-9999")])
+    assert (booking.id, "twin") not in retire_calls
+    db_session.refresh(booking)
+    assert (booking.status, booking.reason) == ("booked", None)
+    assert db_session.get(LedgerEntry, out_id) is not None and db_session.get(LedgerEntry, in_id) is not None
+    # Direct locked re-check path: `retire_pair(reason="twin")` also refuses and leaves the pair and its legs intact.
+    assert tss.retire_pair(db_session, booking, reason="twin") is None
+    db_session.rollback()
+    db_session.refresh(booking)
+    assert (booking.status, booking.reason) == ("booked", None)
+    assert db_session.get(LedgerEntry, out_id) is not None and db_session.get(LedgerEntry, in_id) is not None
+
+
+def test_owner_transfer_to_third_account_retires_settlement_pair(seed, db_session, run, portfolio_stub):
+    bank, target = settlement_bank(seed, db_session)
+    other = seed.account("其他帳戶")
+    db_session.commit()
+    booking = seed_stand_in(db_session, bank, target, settlement_date=date(2026, 9, 14), net="-12305",
+                            fingerprint="cathay:2026-09-10:aa", ids=("ct:5",))
+    out_leg, _ = _transfer(seed, bank, other, Decimal("12305"), date(2026, 9, 14))
+    db_session.commit()
+    sid = submit_bank(db_session, run, bank, [settle_line(1, date(2026, 9, 14), "-12305")])
+    db_session.refresh(booking)
+    assert (booking.status, booking.reason, booking.out_entry_id, booking.in_entry_id) == ("retired", "twin", None, None)
+    assert [c.entry_id for c in _active(db_session, sid)] == [out_leg.id]
+
+
+def test_mirror_transfer_leg_on_target_account_retires_settlement_pair(seed, db_session, run, portfolio_stub):
+    bank, target = settlement_bank(seed, db_session)
+    booking = seed_stand_in(db_session, bank, target, settlement_date=date(2026, 9, 14), net="-12000",
+                            fingerprint="cathay:2026-09-10:aa", ids=("ct:5",))
+    out_leg, in_leg = _transfer(seed, bank, target, Decimal("12000"), date(2026, 9, 14))
+    out_leg.entry_date = date(2026, 9, 1)  # outside the twin window so only the mirror leg on `target` matches
+    db_session.commit()
+    assert tss.find_twins(db_session, account_id=bank.id, target_account_id=target.id, amount=Decimal("-12000"),
+                          settlement_date=date(2026, 9, 14), window_days=3,
+                          exclude=[booking.out_entry_id, booking.in_entry_id], transfer_only=True) == [in_leg.id]
+    submit_bank(db_session, run, bank, [settle_line(1, date(2026, 9, 20), "-9999")])
+    db_session.refresh(booking)
+    assert (booking.status, booking.reason, booking.out_entry_id, booking.in_entry_id) == ("retired", "twin", None, None)
+
+
+def test_settlement_orphan_is_reported_beside_plain_owner_entry_and_skipped_beside_transfer(
+        seed, db_session, run, portfolio_stub):
+    bank, target = settlement_bank(seed, db_session)
+    booking = seed_stand_in(db_session, bank, target, settlement_date=date(2026, 9, 14), net="-12305",
+                            fingerprint="cathay:2026-09-10:aa", ids=("ct:5",))
+    make_entry(db_session, bank, "-12305", kind="expense", entry_date=date(2026, 9, 14))
+    db_session.commit()
+    sid = submit_bank(db_session, run, bank, [bank_line(1, date(2026, 9, 25), "ATM", "-1000")])
+    hints = {(c.context or {}).get("hint"): c for c in _cases(db_session, sid, "open")}
+    assert "orphaned_stand_in" in hints
+    assert hints["orphaned_stand_in"].context["settlement_booking_id"] == booking.id
+    assert hints["orphaned_stand_in"].entry_id == booking.out_entry_id
+    stmt = db_session.get(AccountStatement, sid)
+    assert [o["settlement_booking_id"] for o in stand_ins.orphans(db_session, stmt, [bank.id])] == [booking.id]
+    # With an owner transfer twin in the window instead (while the stand-in is still booked and unclaimed),
+    # `_settlement_orphans` skips the stand-in as before because the transfer twin will retire it.
+    _transfer(seed, bank, target, Decimal("12305"), date(2026, 9, 14))
+    db_session.commit()
+    assert stand_ins.orphans(db_session, stmt, [bank.id]) == []
 
 
 

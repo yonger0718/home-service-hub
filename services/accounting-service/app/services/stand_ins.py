@@ -474,8 +474,9 @@ def _auto_pay_orphans(db: Session, statement: AccountStatement, accounts: list[i
 def _settlement_orphans(db: Session, statement: AccountStatement, accounts: list[int], claimed: set[int]) -> list[dict]:
     """Spec §4.7 "Bank line": the bank legs of the statement account's unclaimed settlement stand-ins
     (`unclaimed_settlement_legs`, neither leg covered anywhere) whose `entry_date` lies in the period and whose row has
-    no settlement twin (`trade_settlement_service.find_twins`, the settlement settings' `twin_window_days`): no
-    event, line or claimant; `settlement_booking_id` names the row (the auto-pay orphan surfacing)."""
+    no owner transfer twin (`trade_settlement_service.find_twins(..., transfer_only=True)`, the settlement settings'
+    `twin_window_days`; a non-transfer entry does not retire the pair, so the orphan is still reported): no event, line
+    or claimant; `settlement_booking_id` names the row (the auto-pay orphan surfacing)."""
     from app.services import trade_settlement_service as tss  # local: trade_settlement_service imports this module
 
     legs = {entry_id: row_id for entry_id, row_id in unclaimed_settlement_legs(db, statement.account_id).items()
@@ -491,7 +492,8 @@ def _settlement_orphans(db: Session, statement: AccountStatement, accounts: list
         row = db.get(SettlementBooking, legs[entry_id])
         if tss.find_twins(db, account_id=row.account_id, target_account_id=row.target_account_id,
                           amount=row.net_amount, settlement_date=row.settlement_date, window_days=window,
-                          exclude=[i for i in (row.out_entry_id, row.in_entry_id) if i is not None]):
+                          exclude=[i for i in (row.out_entry_id, row.in_entry_id) if i is not None],
+                          transfer_only=True):
             continue
         out.append({"entry_id": entry_id, "event_id": None, "line_id": None, "backfill_action_id": None,
                     "settlement_booking_id": row.id, "claimant_entry_id": None})

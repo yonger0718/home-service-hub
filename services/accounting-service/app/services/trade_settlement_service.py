@@ -22,11 +22,13 @@ housekeeping of both origins and the twin retirement; and the daily stand-in job
 - Housekeeping (§4.7, both origins; the job runs it too, reconcile before it reads reservations): `housekeep` moves
   a `booked` row whose legs are gone to `owner_deleted` (items released in the same transaction) and one whose leg is
   gone or no longer `source='statement'` to `owner_edited` (items kept). `retire_twins_for_statement` retires a pair
-  whose owner twin appeared (`retire_pair(reason="twin")`, the auto-pay semantics: coverage released).
+  whose owner transfer twin appeared (`retire_pair(reason="twin")`, the auto-pay semantics: coverage released; only an
+  owner transfer of the net on the bank account — or the mirror leg on the target account — retires a booked pair,
+  while any same-amount owner entry still stops a new booking).
 - Stand-in job (`run_stand_ins`, §4.7): on each settlement day a `bookable`, statement-dated feed row on or after
   go-live is booked as the same transfer under a `stand_in` row (`stand_in_candidates` → `gate` → `book_stand_in`,
   else `record_skip`); the bank line later claims it on the exact date (reconcile). The job's own UNCLAIMED rows are
-  retired (owner twin, feed row gone or no longer bookable) or replaced (the trade day's facts changed: `replace`,
+  retired (owner transfer twin, feed row gone or no longer bookable) or replaced (the trade day's facts changed: `replace`,
   one transaction) by `check_row`; a claimed stand-in's later change is reconcile's `source_drift`. Departures from
   auto-pay (C4: the lifecycles differ, only pure helpers and the lock step are shared): no statement header; a pair
   is replaceable while unclaimed; retirement for a source reason refuses a claimed pair (the claim is released for
@@ -237,7 +239,8 @@ def reservations(db: Session, kind: str = KIND) -> tuple[set[str], set[str]]:
 
 def find_twins(db: Session, *, account_id: int, target_account_id: int | None, amount: Decimal,
                settlement_date: date, window_days: int, exclude: Iterable[int] = (),
-               kinds: Collection[str] | None = None, unclaimed: bool = False) -> list[int]:
+               kinds: Collection[str] | None = None, unclaimed: bool = False,
+               transfer_only: bool = False) -> list[int]:
     """Owner records of this settlement (spec §4.7 Gates, owner ruling Q5), the `auto_pay_service.find_twins` shape:
     top-level entries NOT of statement source with `entry_date` within `window_days` of `settlement_date` — on
     `account_id` an entry of `amount` (the net: negative = money out of the bank), or on `target_account_id` a
@@ -248,7 +251,10 @@ def find_twins(db: Session, *, account_id: int, target_account_id: int | None, a
     unaffected. `unclaimed`: when true, excludes any candidate whose bank-side entry (the entry itself on
     `account_id`, or the peer leg on `account_id` for the mirror branch; coverage on the mirror leg alone does not
     count) already holds an active `StatementCoverage` row, so retirement of a claimed booking does not treat an entry
-    claimed by another statement line as this booking's twin."""
+    claimed by another statement line as this booking's twin. `transfer_only`: when true, restricts the `account_id`
+    branch to transfer legs (`transfer_group_id` non-null, whatever account the peer leg is on), so an unrelated
+    non-transfer entry of the same amount cannot retire a booked settlement pair; the mirror branch already requires a
+    transfer leg and is unaffected."""
     window = timedelta(days=window_days)
     peer = aliased(LedgerEntry)
     peer_clauses = [peer.transfer_group_id == LedgerEntry.transfer_group_id, peer.id != LedgerEntry.id,
@@ -261,6 +267,8 @@ def find_twins(db: Session, *, account_id: int, target_account_id: int | None, a
     own_clauses = [LedgerEntry.account_id == account_id, LedgerEntry.amount == amount]
     if kinds is not None:
         own_clauses.append(LedgerEntry.kind.in_(kinds))
+    if transfer_only:
+        own_clauses.append(LedgerEntry.transfer_group_id.is_not(None))
     if unclaimed:
         own_clauses.append(~exists().where(
             StatementCoverage.entry_id == LedgerEntry.id, StatementCoverage.status == "active"))
@@ -352,7 +360,9 @@ def housekeep(db: Session, account_id: int) -> dict[str, int]:
 def retire_pair(db: Session, row: SettlementBooking, *, reason: str) -> set[int] | None:
     """Delete the row's pair and mark it `retired` (`replaced` for `reason="replaced"`): lock the row, then both
     legs (`lock_pair`), and re-validate under the locks — the row still `booked`, both legs present and
-    `source='statement'`; for `reason="twin"` the owner twin must still exist (`find_twins`, the legs excluded) and
+    `source='statement'`; for `reason="twin"` an owner transfer twin must still exist (`find_twins(...,
+    transfer_only=True)`: an owner transfer of the net on the bank account — any peer account — or the mirror leg on
+    the target account, the legs excluded; any same-amount owner entry still stops a new booking) and
     the pair's coverage is released (the auto-pay sequence: the line re-meets the twin); for EVERY other reason
     (`gone`, a feed `reason`, `replaced`) the legs' active coverage is re-read under the locks and any active row →
     None: a claimed pair is never retired by the job (AGENT-360 major 2; its later change is reconcile's
@@ -373,7 +383,7 @@ def retire_pair(db: Session, row: SettlementBooking, *, reason: str) -> set[int]
             if not find_twins(db, account_id=row.account_id, target_account_id=row.target_account_id,
                               amount=row.net_amount, settlement_date=row.settlement_date,
                               window_days=twin_window_days(db), exclude=legs,
-                              unclaimed=_bank_claimed(db, row, (out_leg, in_leg))):
+                              unclaimed=_bank_claimed(db, row, (out_leg, in_leg)), transfer_only=True):
                 locks.rollback()
                 return None
         elif active_on(db, legs):  # claimed: never retired for a source reason (coverage re-read under the locks)
@@ -406,7 +416,9 @@ def retire_twins_for_statement(db: Session, statement: AccountStatement, account
     """The reconcile's half of owner-wins (spec §4.7 "Bank line", the `auto_pay_service.retire_twins_for_statement`
     sequence), run before the population is read: every `booked` settlement row of either origin on `accounts` whose
     settlement date lies in the period ± `matching.population_window_days`, both legs still the system's, and an
-    owner twin within `twin_window_days` → `retire_pair(reason="twin")`. A pair another transaction holds
+    owner transfer twin within `twin_window_days` (`find_twins(..., transfer_only=True)`: an owner transfer of the net
+    on the bank account, or the mirror leg on the target account; any same-amount owner entry still stops a new
+    booking) → `retire_pair(reason="twin")`. A pair another transaction holds
     (`settlement_busy`) is logged and left for the next run; a failed locked re-check is skipped. Returns the retired
     row ids. Flushes, never commits."""
     from app.services.reconciliation_service import rules_for  # local: the reconciler calls this function
@@ -429,7 +441,7 @@ def retire_twins_for_statement(db: Session, statement: AccountStatement, account
         leg_ids = [leg.id for leg in legs]
         if not find_twins(db, account_id=row.account_id, target_account_id=row.target_account_id,
                           amount=row.net_amount, settlement_date=row.settlement_date, window_days=window,
-                          exclude=leg_ids, unclaimed=_bank_claimed(db, row, legs)):
+                          exclude=leg_ids, unclaimed=_bank_claimed(db, row, legs), transfer_only=True):
             continue
         try:
             released = retire_pair(db, row, reason="twin")
@@ -1119,7 +1131,8 @@ def check_row(db: Session, row: SettlementBooking, feed: dict[date, Settlement],
               today: date, *, notes: _Notes | None = None) -> str | None:
     """One job pass over a `booked` stand-in (spec §4.7 Housekeeping, for an UNCLAIMED stand-in only — claimed rows
     and bank-origin rows are `housekeep`'s and reconcile's): the row must be in `unclaimed_stand_ins` (a module
-    global, read unlocked); then, in order, an owner twin → `retire_pair(reason="twin")` → `retired`; no feed row for
+    global, read unlocked); then, in order, an owner transfer twin (`find_twins(..., transfer_only=True)`) →
+    `retire_pair(reason="twin")` → `retired`; no feed row for
     the row's trade date (`feed` is keyed by trade date: the account's one `settlement_source` and the booking's trade
     day, never the stored fingerprint), or the row no longer `bookable` → `retire_pair(reason=<feed reason or
     "gone">)` → `retired`; the trade day's row present with other facts (`same_facts`) → `replace` → `replaced` /
@@ -1134,7 +1147,8 @@ def check_row(db: Session, row: SettlementBooking, feed: dict[date, Settlement],
         if find_twins(db, account_id=row.account_id, target_account_id=row.target_account_id,
                       amount=Decimal(row.net_amount), settlement_date=row.settlement_date,
                       window_days=int(settings.get("twin_window_days", TWIN_WINDOW_DAYS)),
-                      exclude=[i for i in (row.out_entry_id, row.in_entry_id) if i is not None]):
+                      exclude=[i for i in (row.out_entry_id, row.in_entry_id) if i is not None],
+                      transfer_only=True):
             return _retire(db, row, "twin", notes)
         trade_date = row.trade_date or date.fromisoformat(row.facts["trade_date"])
         new = feed.get(trade_date)
