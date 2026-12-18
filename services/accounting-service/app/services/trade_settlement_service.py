@@ -49,7 +49,7 @@ shape as the auto-pay job. Nothing here commits — callers own the transaction 
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 import dataclasses
 from dataclasses import dataclass, field
 from datetime import date, timedelta
@@ -236,18 +236,35 @@ def reservations(db: Session, kind: str = KIND) -> tuple[set[str], set[str]]:
 
 
 def find_twins(db: Session, *, account_id: int, target_account_id: int | None, amount: Decimal,
-               settlement_date: date, window_days: int, exclude: Iterable[int] = ()) -> list[int]:
+               settlement_date: date, window_days: int, exclude: Iterable[int] = (),
+               kinds: Collection[str] | None = None, unclaimed: bool = False) -> list[int]:
     """Owner records of this settlement (spec §4.7 Gates, owner ruling Q5), the `auto_pay_service.find_twins` shape:
     top-level entries NOT of statement source with `entry_date` within `window_days` of `settlement_date` — on
     `account_id` an entry of `amount` (the net: negative = money out of the bank), or on `target_account_id` a
-    transfer leg of `−amount` whose peer leg is on `account_id`."""
+    transfer leg of `−amount` whose peer leg is on `account_id`.
+
+    `kinds`: when given, restricts the `account_id` branch to entries whose `kind` is in `kinds` (e.g. `("income",)`
+    for dividend retirement, so a same-amount transfer does not retire a dividend booking); the mirror branch is
+    unaffected. `unclaimed`: when true, excludes any candidate whose bank-side entry (the entry itself on
+    `account_id`, or the peer leg on `account_id` for the mirror branch; coverage on the mirror leg alone does not
+    count) already holds an active `StatementCoverage` row, so retirement of a claimed booking does not treat an entry
+    claimed by another statement line as this booking's twin."""
     window = timedelta(days=window_days)
     peer = aliased(LedgerEntry)
+    peer_clauses = [peer.transfer_group_id == LedgerEntry.transfer_group_id, peer.id != LedgerEntry.id,
+                    peer.account_id == account_id]
+    if unclaimed:
+        peer_clauses.append(~exists().where(
+            StatementCoverage.entry_id == peer.id, StatementCoverage.status == "active"))
     mirror = and_(LedgerEntry.account_id == target_account_id, LedgerEntry.amount == -amount,
-                  LedgerEntry.transfer_group_id.is_not(None),
-                  exists().where(peer.transfer_group_id == LedgerEntry.transfer_group_id, peer.id != LedgerEntry.id,
-                                 peer.account_id == account_id))
-    own = and_(LedgerEntry.account_id == account_id, LedgerEntry.amount == amount)
+                  LedgerEntry.transfer_group_id.is_not(None), exists().where(*peer_clauses))
+    own_clauses = [LedgerEntry.account_id == account_id, LedgerEntry.amount == amount]
+    if kinds is not None:
+        own_clauses.append(LedgerEntry.kind.in_(kinds))
+    if unclaimed:
+        own_clauses.append(~exists().where(
+            StatementCoverage.entry_id == LedgerEntry.id, StatementCoverage.status == "active"))
+    own = and_(*own_clauses)
     query = select(LedgerEntry.id).where(
         LedgerEntry.parent_entry_id.is_(None), LedgerEntry.source != STATEMENT_SOURCE,
         LedgerEntry.entry_date.between(settlement_date - window, settlement_date + window),
@@ -282,9 +299,17 @@ def _figures(row: SettlementBooking) -> dict:
             "settlement_date": row.settlement_date.isoformat(), "net_amount": str(row.net_amount)}
 
 
-def _active_on(db: Session, entry_ids: list[int]) -> bool:
-    return bool(entry_ids) and db.scalar(select(exists().where(
-        StatementCoverage.entry_id.in_(entry_ids), StatementCoverage.status == "active")))
+def active_on(db: Session, entry_ids: Collection[int]) -> bool:
+    return bool(entry_ids) and bool(db.scalar(select(exists().where(
+        StatementCoverage.entry_id.in_(entry_ids), StatementCoverage.status == "active"))))
+
+
+def _bank_claimed(db: Session, row: SettlementBooking, legs: Iterable[LedgerEntry]) -> bool:
+    """Whether the pair's leg on the bank account (`row.account_id`) holds active coverage: the bank line has claimed
+    this pair. The switch for `find_twins(unclaimed=…)` at retirement. The target leg does not count: the target
+    account's own statement may claim it while the bank line claimed the owner's record instead, and then the owner's
+    covered entry IS this pair's twin (AGENT-729)."""
+    return active_on(db, [leg.id for leg in legs if leg.account_id == row.account_id])
 
 
 def housekeep(db: Session, account_id: int) -> dict[str, int]:
@@ -343,12 +368,15 @@ def retire_pair(db: Session, row: SettlementBooking, *, reason: str) -> set[int]
             return None
         legs = [out_leg.id, in_leg.id]
         if reason == "twin":
+            # The bank line claimed this pair: its coverage sits on the pair's bank leg, so a covered candidate belongs
+            # to another line. Otherwise the owner entry the bank line already claimed may rightly retire the pair.
             if not find_twins(db, account_id=row.account_id, target_account_id=row.target_account_id,
                               amount=row.net_amount, settlement_date=row.settlement_date,
-                              window_days=twin_window_days(db), exclude=legs):
+                              window_days=twin_window_days(db), exclude=legs,
+                              unclaimed=_bank_claimed(db, row, (out_leg, in_leg))):
                 locks.rollback()
                 return None
-        elif _active_on(db, legs):  # claimed: never retired for a source reason (coverage re-read under the locks)
+        elif active_on(db, legs):  # claimed: never retired for a source reason (coverage re-read under the locks)
             locks.rollback()
             return None
         # the delete's engine locks, NOWAIT, before anything is written (#296 M10: reconcile never waits)
@@ -398,9 +426,10 @@ def retire_twins_for_statement(db: Session, statement: AccountStatement, account
         legs = [_leg(db, i) for i in (row.out_entry_id, row.in_entry_id)]
         if not _system_pair(*legs):
             continue  # housekeeping's owner_edited / owner_deleted
+        leg_ids = [leg.id for leg in legs]
         if not find_twins(db, account_id=row.account_id, target_account_id=row.target_account_id,
                           amount=row.net_amount, settlement_date=row.settlement_date, window_days=window,
-                          exclude=[leg.id for leg in legs]):
+                          exclude=leg_ids, unclaimed=_bank_claimed(db, row, legs)):
             continue
         try:
             released = retire_pair(db, row, reason="twin")

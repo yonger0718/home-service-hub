@@ -673,3 +673,38 @@ def test_an_owner_income_entry_arriving_later_retires_the_booking(seed, db_sessi
     assert [c.entry_id for c in _active(db_session, sid)] == [owner.id] and _cases(db_session, sid, "open") == []
     assert db_session.scalars(select(ReconciliationAudit.detail).where(
         ReconciliationAudit.event == "dividend_retired")).one()["reason"] == "twin"
+
+
+def test_a_non_income_owner_entry_does_not_retire_the_dividend_booking(seed, db_session, run, portfolio_stub):
+    bank, sid, (case,) = _dividend_case(seed, db_session, run, portfolio_stub)
+    _apply(db_session, case.id, "book_dividend", {"fingerprint": "dividend:7"})
+    booking = db_session.scalar(select(SettlementBooking))
+    system_id = booking.in_entry_id
+    seed.entry(bank, "990", kind="transfer_in", day=date(2026, 9, 13)); db_session.commit()
+    _reconcile(db_session, sid)
+    row = _fresh(db_session, SettlementBooking, booking.id)
+    assert (row.status, row.reason, row.in_entry_id) == ("booked", None, system_id)
+    assert db_session.get(LedgerEntry, system_id) is not None
+    assert [c.entry_id for c in _active(db_session, sid)] == [system_id]
+
+
+def test_an_owner_income_entry_claimed_by_another_line_does_not_retire_the_dividend_booking(
+        seed, db_session, run, portfolio_stub):
+    bank, sid, (case,) = _dividend_case(seed, db_session, run, portfolio_stub,
+                                        rows=[dividend_row(7, "2026-09-29", "990")], day=date(2026, 9, 29))
+    _apply(db_session, case.id, "book_dividend", {"fingerprint": "dividend:7"})
+    booking = db_session.scalar(select(SettlementBooking))
+    system_id = booking.in_entry_id
+    owner = seed.entry(bank, "990", kind="income", day=date(2026, 10, 1)); db_session.commit()
+    other_sid = submit_bank(db_session, run, bank, [bank_line(1, date(2026, 10, 1), "其他收入", "990")], period=OCT)
+    assert [c.entry_id for c in _active(db_session, other_sid)] == [owner.id]
+    _reconcile(db_session, sid)
+    row = _fresh(db_session, SettlementBooking, booking.id)
+    assert (row.status, row.reason, row.in_entry_id) == ("booked", None, system_id)
+    assert db_session.get(LedgerEntry, system_id) is not None
+    assert [c.entry_id for c in _active(db_session, sid)] == [system_id]
+    assert [c.entry_id for c in _active(db_session, other_sid)] == [owner.id]
+    # the locked re-check applies the same rule as the sweep: called directly, it refuses and leaves the entry alone
+    assert ds.retire_twin(db_session, row) is None
+    db_session.rollback()
+    assert db_session.get(LedgerEntry, system_id) is not None

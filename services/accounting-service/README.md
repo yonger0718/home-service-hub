@@ -852,4 +852,4 @@ account's bookings first, under the same row → entry NOWAIT locks as settlemen
 - a cosmetic edit (category, name, merchant, tags and the like) keeps the booking `booked`;
 - an owner `income` entry of the same amount on the account within `settlement.twin_window_days` of the booked entry
   retires the booking (`retired`, reason `twin`): the system entry and its coverage go, and the line meets the owner's
-  entry.
+  entry; an entry another statement line has already claimed does not retire the booking.
