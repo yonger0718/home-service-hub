@@ -304,6 +304,14 @@ def active_on(db: Session, entry_ids: Collection[int]) -> bool:
         StatementCoverage.entry_id.in_(entry_ids), StatementCoverage.status == "active"))))
 
 
+def _bank_claimed(db: Session, row: SettlementBooking, legs: Iterable[LedgerEntry]) -> bool:
+    """Whether the pair's leg on the bank account (`row.account_id`) holds active coverage: the bank line has claimed
+    this pair. The switch for `find_twins(unclaimed=…)` at retirement. The target leg does not count: the target
+    account's own statement may claim it while the bank line claimed the owner's record instead, and then the owner's
+    covered entry IS this pair's twin (AGENT-729)."""
+    return active_on(db, [leg.id for leg in legs if leg.account_id == row.account_id])
+
+
 def housekeep(db: Session, account_id: int) -> dict[str, int]:
     """Spec §4.7 Housekeeping over every `booked` row of the account, both origins (AGENT-360 major 1, M8): both legs
     gone → `owner_deleted` and its items deleted (the reservation is released in the same transaction), audit
@@ -360,11 +368,12 @@ def retire_pair(db: Session, row: SettlementBooking, *, reason: str) -> set[int]
             return None
         legs = [out_leg.id, in_leg.id]
         if reason == "twin":
-            # A claimed pair's line holds coverage on the pair, so a covered candidate belongs to another line;
-            # an unclaimed stand-in may rightly be retired by the owner entry the bank line already claimed.
+            # The bank line claimed this pair: its coverage sits on the pair's bank leg, so a covered candidate belongs
+            # to another line. Otherwise the owner entry the bank line already claimed may rightly retire the pair.
             if not find_twins(db, account_id=row.account_id, target_account_id=row.target_account_id,
                               amount=row.net_amount, settlement_date=row.settlement_date,
-                              window_days=twin_window_days(db), exclude=legs, unclaimed=active_on(db, legs)):
+                              window_days=twin_window_days(db), exclude=legs,
+                              unclaimed=_bank_claimed(db, row, (out_leg, in_leg))):
                 locks.rollback()
                 return None
         elif active_on(db, legs):  # claimed: never retired for a source reason (coverage re-read under the locks)
@@ -420,7 +429,7 @@ def retire_twins_for_statement(db: Session, statement: AccountStatement, account
         leg_ids = [leg.id for leg in legs]
         if not find_twins(db, account_id=row.account_id, target_account_id=row.target_account_id,
                           amount=row.net_amount, settlement_date=row.settlement_date, window_days=window,
-                          exclude=leg_ids, unclaimed=active_on(db, leg_ids)):
+                          exclude=leg_ids, unclaimed=_bank_claimed(db, row, legs)):
             continue
         try:
             released = retire_pair(db, row, reason="twin")

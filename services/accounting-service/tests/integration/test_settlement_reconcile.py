@@ -158,6 +158,45 @@ def test_claimed_stand_in_is_retired_only_by_an_unclaimed_owner_transfer(seed, d
     assert [c.entry_id for c in _active(db_session, sid)] == [out_leg.id]
 
 
+@pytest.mark.parametrize("path", ["sweep", "direct"])
+def test_a_pair_claimed_only_on_its_target_leg_is_retired_by_the_owner_transfer_the_bank_line_claimed(
+        seed, db_session, run, portfolio_stub, monkeypatch, path):
+    """AGENT-729: only the pair's BANK leg tells whether the bank line claimed the pair. Here the target account's own
+    statement claims the pair's incoming leg, the owner then records the transfer, and the bank statement's reconcile
+    finds the pair busy, so its line takes the owner's leg. On the next pass the owner's covered transfer is this
+    pair's twin: the pair goes, in the sweep and in the locked re-check alike. Keyed on either leg, the target's claim
+    would hide the twin and both transfers would stay."""
+    bank, target = settlement_bank(seed, db_session)
+    booking = seed_stand_in(db_session, bank, target, settlement_date=date(2026, 9, 14), net="-12000",
+                            fingerprint="cathay:2026-09-10:aa", ids=("ct:5",))
+    # a stand-in leg is claimable only on a settlement account's statement: make the target one as well
+    target.settlement_source, target.statement_live_from = bank.settlement_source, date(2026, 1, 1)
+    db_session.commit()
+    target_sid = submit_bank(db_session, run, target, [settle_line(1, date(2026, 9, 14), "12000")])
+    db_session.refresh(booking)
+    assert [c.entry_id for c in _active(db_session, target_sid)] == [booking.in_entry_id]
+    out_leg, _ = _transfer(seed, bank, target, Decimal("12000"), date(2026, 9, 14))
+    db_session.commit()
+
+    def busy(*args, **kwargs):
+        raise CodedConflictError(tss.SETTLEMENT_BUSY, "held by another transaction")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(tss, "retire_pair", busy)
+        sid = submit_bank(db_session, run, bank, [settle_line(1, date(2026, 9, 14), "-12000")])
+    db_session.refresh(booking)
+    assert booking.status == "booked" and [c.entry_id for c in _active(db_session, sid)] == [out_leg.id]
+    assert [c.entry_id for c in _active(db_session, target_sid)] == [booking.in_entry_id]
+    if path == "sweep":
+        _reconcile(db_session, sid)
+    else:
+        assert tss.retire_pair(db_session, booking, reason="twin") == {target_sid}
+        db_session.commit()
+    db_session.refresh(booking)
+    assert (booking.status, booking.reason, booking.out_entry_id, booking.in_entry_id) == ("retired", "twin", None, None)
+    assert [c.entry_id for c in _active(db_session, sid)] == [out_leg.id] and _active(db_session, target_sid) == []
+
+
 def test_find_twins_unclaimed_checks_the_bank_side_peer_leg_for_mirror_candidates(seed, db_session, run):
     bank, target = settlement_bank(seed, db_session)
     out_leg, in_leg = _transfer(seed, bank, target, Decimal("12000"), date(2026, 9, 14))
