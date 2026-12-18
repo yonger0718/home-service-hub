@@ -1,0 +1,31 @@
+:host {
+  display: contents;
+}
+
+.header-bell {
+  align-items: center;
+  background: var(--app-surface);
+  border: 1px solid var(--app-border);
+  border-radius: 50%;
+  color: var(--app-text);
+  display: flex;
+  flex: 0 0 44px;
+  height: 44px;
+  justify-content: center;
+  position: relative;
+  text-decoration: none;
+  width: 44px;
+
+  &:focus-visible {
+    box-shadow: 0 0 0 4px var(--app-focus-ring);
+    outline: none;
+  }
+}
+
+/* The pill overlays the bell's top-right; the 44 px circle is the tap target, the pill adds none. */
+.header-bell-count {
+  box-shadow: 0 0 0 2px var(--app-bg);
+  position: absolute;
+  right: -4px;
+  top: -4px;
+}

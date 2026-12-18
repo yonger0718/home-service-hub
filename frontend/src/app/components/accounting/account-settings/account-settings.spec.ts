@@ -3333,4 +3333,15 @@ describe('AccountSettingsComponent', () => {
       expect(fixture.componentInstance.invalidSections().size).toBe(0);
     });
   });
+
+  it('shows the notification bell in the header on phone only', async () => {
+    await setup('11');
+    const layoutMode = TestBed.inject(LayoutModeService);
+    layoutMode.set('phone');
+    const fixture = render(DETAIL);
+    expect(el(fixture).querySelector('header a.header-bell')).not.toBeNull();
+    layoutMode.set('panes');
+    fixture.detectChanges();
+    expect(el(fixture).querySelector('header a.header-bell')).toBeNull();
+  });
 });

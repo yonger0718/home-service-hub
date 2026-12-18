@@ -30,6 +30,15 @@
 /* ✕: in the coloured head, and alone above the load error (a dead page stays closable). */
 .dhead,
 .error-head {
+  .dhead-actions {
+    align-items: center;
+    display: flex;
+    gap: 6px;
+    position: absolute;
+    right: 10px;
+    top: 10px;
+  }
+
   .close {
     align-items: center;
     background: rgba(255, 255, 255, 0.45);
@@ -41,10 +50,7 @@
     display: flex;
     height: 30px;
     justify-content: center;
-    position: absolute;
-    right: 10px;
     text-decoration: none;
-    top: 10px;
     width: 30px;
   }
 }
@@ -207,7 +213,7 @@
   .danger { color: var(--c-red-ink, var(--app-danger)); }
 }
 
-.error-head { min-height: 44px; position: relative; }
+.error-head { min-height: 54px; position: relative; }
 
 .load-error { color: var(--app-danger); }
 

@@ -602,4 +602,15 @@ describe('StatementDetailComponent', () => {
     fixture.detectChanges();
     expect(text(el.querySelector('.load-error'))).toBe('對帳進行中，請稍後再試');
   });
+
+  it('shows the notification bell in the header on phone only', () => {
+    const layoutMode = TestBed.inject(LayoutModeService);
+    layoutMode.set('phone');
+    const fixture = loaded(statement());
+    const el = fixture.nativeElement as HTMLElement;
+    expect(el.querySelector('header a.header-bell')).not.toBeNull();
+    layoutMode.set('panes');
+    fixture.detectChanges();
+    expect(el.querySelector('header a.header-bell')).toBeNull();
+  });
 });

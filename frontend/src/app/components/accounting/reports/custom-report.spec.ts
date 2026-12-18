@@ -877,4 +877,21 @@ describe('CustomReportComponent', () => {
     expect(figures[0]).toBe('合計 $1,200 5 筆');
     expect(figures[2]).toBe('每筆平均 $240 5 筆');
   });
+
+  it('shows the notification bell in the phone header only', async () => {
+    const { harness, el } = await open('/accounting/reports/custom/1', 'phone');
+    http.expectOne(r => r.url === BREAKDOWN).flush({
+      currency: 'TWD', date_from: '2026-05-01', date_to: '2026-10-31',
+      totals: { expense: '1200', income: '0', net: '-1200', count: 2, refund: '0' },
+      compare: null,
+      rows: [],
+      overlapping: false,
+      missing_rates: [],
+    });
+    harness.detectChanges();
+    expect(el.querySelector('.cr-phone-head a.header-bell')).not.toBeNull();
+    TestBed.inject(LayoutModeService).set('panes');
+    harness.detectChanges();
+    expect(el.querySelector('a.header-bell')).toBeNull();
+  });
 });

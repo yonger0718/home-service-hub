@@ -694,8 +694,10 @@
   border: 0;
   border-radius: 12px;
   color: var(--app-primary);
+  flex: 0 0 auto;
   min-height: 40px;
   padding: 0 14px;
+  white-space: nowrap;
 }
 
 .cr-sheet {

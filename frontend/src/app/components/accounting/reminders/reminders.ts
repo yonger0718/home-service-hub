@@ -40,6 +40,7 @@ import { debtActorLabel } from '../debt-events';
 import { TimelineRow, buildDays } from '../timeline/timeline';
 import { DefinitionRow, QueueRow, definitionRows, queueRows } from './schedule-queue';
 import { ScheduleSheetComponent } from './schedule-sheet/schedule-sheet';
+import { HeaderBellComponent } from '../../shell/header-bell/header-bell';
 import { BannerComponent } from '../../ui/banner/banner';
 import { focusPageIfLost, focusRetryIfLost } from '../retry-focus';
 
@@ -262,7 +263,7 @@ export function debtReminders(counterparties: Counterparty[], openEntries: Ledge
 @Component({
   selector: 'app-accounting-reminders',
   standalone: true,
-  imports: [BannerComponent, AccountIconComponent, RouterLink, NgTemplateOutlet, ScheduleSheetComponent, AppInboxPanelComponent, AppInboxHandledListComponent],
+  imports: [BannerComponent, AccountIconComponent, RouterLink, NgTemplateOutlet, ScheduleSheetComponent, AppInboxPanelComponent, AppInboxHandledListComponent, HeaderBellComponent],
   templateUrl: './reminders.html',
   styleUrls: ['../filters.scss', '../entry-row.scss', './reminders.scss'],
   changeDetection: ChangeDetectionStrategy.OnPush,

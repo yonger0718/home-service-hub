@@ -21,6 +21,7 @@ import {
 import { AccountingService } from '../../../services/accounting.service';
 import { LayoutModeService } from '../../../services/layout-mode.service';
 import { ReportsService } from '../../../services/reports.service';
+import { HeaderBellComponent } from '../../shell/header-bell/header-bell';
 import { SwitchComponent } from '../../ui/switch/switch';
 import { pad } from '../accounting-ui';
 import { addDays, todayIso } from '../dates';
@@ -199,7 +200,7 @@ interface TableRow {
  */
 @Component({
   selector: 'app-custom-report',
-  imports: [NgTemplateOutlet, RouterLink, SwitchComponent, SheetPullDirective],
+  imports: [NgTemplateOutlet, RouterLink, SwitchComponent, SheetPullDirective, HeaderBellComponent],
   templateUrl: './custom-report.html',
   styleUrls: ['../sheet.scss', './custom-report.scss'],
   changeDetection: ChangeDetectionStrategy.OnPush,
