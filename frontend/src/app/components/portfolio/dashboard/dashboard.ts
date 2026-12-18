@@ -115,6 +115,7 @@ export class PortfolioDashboardComponent implements OnInit {
   readonly summary = signal<PortfolioSummary | null>(null);
   readonly upcomingExDividends = signal<ExDividendRecord[]>([]);
   readonly loading = signal(false);
+  readonly quoteRefreshFailed = signal(false);
   readonly range = signal<PortfolioRange>('1Y');
   readonly chartPoints = signal<NetworthPoint[]>([]);
   /** The history rows as the API sent them (before carryHoldings); 區間損益 reads its end points from these. */
@@ -394,8 +395,10 @@ export class PortfolioDashboardComponent implements OnInit {
   ngOnInit(): void {
     this.loading.set(true);
     this.reloadSummary();
+    this.quoteRefreshFailed.set(false);
     this.portfolioService.refreshQuotes().subscribe({
       next: (response) => {
+        this.quoteRefreshFailed.set(false);
         if (response?.refresh_scheduled) {
           this.pollRecalcStatus();
           return;
@@ -403,10 +406,11 @@ export class PortfolioDashboardComponent implements OnInit {
         this.reloadSummary();
       },
       error: (err) => {
-        if (err.status === 409) {
+        if (err?.status === 409) {
           console.warn('另一筆重算進行中，稍候再試');
-        } else if (err.status !== 204) {
+        } else if (err?.status !== 204) {
           console.error('refreshQuotes failed', err);
+          this.quoteRefreshFailed.set(true);
         }
       },
     });
@@ -518,9 +522,11 @@ export class PortfolioDashboardComponent implements OnInit {
 
   loadSummary(): void {
     this.loading.set(true);
+    this.quoteRefreshFailed.set(false);
     this.futuresRefresh.update(n => n + 1);
     this.portfolioService.refreshQuotes().subscribe({
       next: (response) => {
+        this.quoteRefreshFailed.set(false);
         if (response?.refresh_scheduled) {
           this.pollRecalcStatus();
           return;
@@ -528,10 +534,11 @@ export class PortfolioDashboardComponent implements OnInit {
         this.reloadSummary();
       },
       error: (err) => {
-        if (err.status === 409) {
+        if (err?.status === 409) {
           this.toasts.error('另一筆重算進行中，稍候再試');
-        } else if (err.status !== 204) {
+        } else if (err?.status !== 204) {
           console.error('refreshQuotes failed', err);
+          this.quoteRefreshFailed.set(true);
         }
         this.reloadSummary();
       },

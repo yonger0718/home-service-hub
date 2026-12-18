@@ -2,6 +2,61 @@
   padding-bottom: 2rem;
 }
 
+.quote-stale {
+  align-items: center;
+  background: var(--app-banner-warn-soft);
+  border-radius: var(--radius-md);
+  color: var(--app-banner-warn);
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-3);
+  margin: 0 0 var(--space-4);
+  padding: var(--space-3) 14px;
+}
+
+.quote-stale-icon {
+  flex: none;
+  font-size: 16px;
+  line-height: 1.4;
+}
+
+.quote-stale-text {
+  flex: 1 1 180px;
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-semibold);
+  line-height: 1.5;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.quote-stale-retry {
+  background: var(--app-surface);
+  border: 1px solid var(--app-border);
+  border-radius: var(--radius-sm);
+  color: var(--app-text);
+  cursor: pointer;
+  flex: none;
+  font: inherit;
+  font-size: 13px;
+  font-weight: var(--fw-bold);
+  min-height: 34px;
+  padding: 0 var(--space-3);
+
+  &:hover:not(:disabled) {
+    background: var(--app-surface-soft);
+  }
+
+  &:focus-visible {
+    box-shadow: 0 0 0 3px var(--app-focus-ring);
+    outline: none;
+  }
+
+  &:disabled {
+    cursor: not-allowed;
+    opacity: 0.5;
+  }
+}
+
 .bento-grid {
   display: grid;
   gap: 1.25rem;
@@ -740,6 +795,11 @@ $holdings-cols: minmax(0, 2.2fr) minmax(0, 1fr) minmax(0, 1.2fr) minmax(0, 1.2fr
 }
 
 @media (max-width: 759.98px) {
+  .quote-stale-retry {
+    min-height: 44px;
+    min-width: 44px;
+  }
+
   .legend.legend-four {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }

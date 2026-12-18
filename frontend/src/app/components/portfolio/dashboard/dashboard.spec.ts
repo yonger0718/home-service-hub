@@ -1977,4 +1977,66 @@ describe('PortfolioDashboardComponent', () => {
     });
   });
 
+  describe('quote refresh failure notice', () => {
+    it('omits the stale-quote notice on a clean load', () => {
+      const fixture = createFixture();
+      const root = fixture.nativeElement as HTMLElement;
+
+      expect(root.querySelector('.quote-stale')).toBeNull();
+    });
+
+    it('shows the notice when the background refresh on open fails with 500', () => {
+      const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      portfolioService.refreshQuotes.mockReturnValue(throwError(() => ({ status: 500 })));
+      const fixture = createFixture();
+      const root = fixture.nativeElement as HTMLElement;
+      const notice = root.querySelector('.quote-stale');
+
+      expect(errSpy).toHaveBeenCalled();
+      expect(notice).not.toBeNull();
+      expect(notice!.getAttribute('role')).toBe('status');
+      expect(notice!.textContent).toContain('行情更新失敗，目前顯示的是先前的報價。');
+      expect(notice!.querySelector('button.quote-stale-retry')?.textContent?.trim()).toBe('重試');
+    });
+
+    it('does not show the notice when the background refresh answers 409', () => {
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+      portfolioService.refreshQuotes.mockReturnValue(throwError(() => ({ status: 409 })));
+      const fixture = createFixture();
+      const root = fixture.nativeElement as HTMLElement;
+
+      expect(root.querySelector('.quote-stale')).toBeNull();
+    });
+
+    it('clicking 重試 calls refreshQuotes again and removes the notice on success', () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      portfolioService.refreshQuotes.mockReturnValue(throwError(() => ({ status: 500 })));
+      const fixture = createFixture();
+      const root = fixture.nativeElement as HTMLElement;
+      const retry = root.querySelector<HTMLButtonElement>('.quote-stale-retry')!;
+
+      portfolioService.refreshQuotes.mockReturnValue(of(null));
+      retry.click();
+      fixture.detectChanges();
+
+      expect(portfolioService.refreshQuotes).toHaveBeenCalledTimes(1);
+      expect(root.querySelector('.quote-stale')).toBeNull();
+    });
+
+    it('shows the notice when the 刷新行情 button refresh fails with 500', () => {
+      const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const fixture = createFixture();
+      const root = fixture.nativeElement as HTMLElement;
+      expect(root.querySelector('.quote-stale')).toBeNull();
+
+      portfolioService.refreshQuotes.mockReturnValue(throwError(() => ({ status: 500 })));
+      root.querySelector<HTMLButtonElement>('app-page-header app-btn button')!.click();
+      fixture.detectChanges();
+
+      expect(errSpy).toHaveBeenCalled();
+      expect(root.querySelector('.quote-stale')).not.toBeNull();
+      expect(root.querySelector('.quote-stale')?.textContent).toContain('行情更新失敗，目前顯示的是先前的報價。');
+    });
+  });
+
 });

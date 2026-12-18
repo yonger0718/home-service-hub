@@ -17,6 +17,13 @@
       <app-btn variant="secondary" icon="pi-refresh" [loading]="loading()" (click)="loadSummary()">刷新行情</app-btn>
     }
   </app-page-header>
+  @if (quoteRefreshFailed()) {
+    <div class="quote-stale" role="status">
+      <i class="quote-stale-icon pi pi-exclamation-triangle" aria-hidden="true"></i>
+      <span class="quote-stale-text">行情更新失敗，目前顯示的是先前的報價。</span>
+      <button type="button" class="quote-stale-retry" [disabled]="loading()" (click)="loadSummary()">重試</button>
+    </div>
+  }
   @if (isPhone() && availableMarkets().length > 1) {
     <div class="market-toggle-row">
       <app-seg-toggle

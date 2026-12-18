@@ -193,9 +193,9 @@ export function resolveCounterpartyId(
 /**
  * Best-effort removal of counterparties created inline for a write that then failed or never answered, so no orphan
  * 對象 is left behind. Each is dropped from the typeahead (`forget`) before its DELETE, so an instant retry cannot
- * resolve to an id being deleted. The server refuses (409) to delete one an entry references, so a write that
- * committed despite the error keeps its party; any failed DELETE puts the party back (`restore`). Empties `created`,
- * so a second call is a no-op.
+ * resolve to an id being deleted. On a DELETE error: 404 means it is already gone (do nothing); 409 means an entry
+ * references it so the write committed (`restore` immediately); any other error checks `getCounterparties()` once and
+ * restores only if the id is still present or the check itself fails. Empties `created`, so a second call is a no-op.
  */
 export function discardCreatedCounterparties(
   service: AccountingService,
@@ -205,7 +205,26 @@ export function discardCreatedCounterparties(
 ): void {
   for (const party of created.splice(0)) {
     forget(party.id);
-    service.deleteCounterparty(party.id).subscribe({ error: () => restore(party) });
+    service.deleteCounterparty(party.id).subscribe({
+      error: (err: unknown) => {
+        const status = (err as { status?: number } | null | undefined)?.status;
+        if (status === 404) {
+          return;
+        }
+        if (status === 409) {
+          restore(party);
+          return;
+        }
+        service.getCounterparties().subscribe({
+          next: list => {
+            if (list.some(item => item.id === party.id)) {
+              restore(party);
+            }
+          },
+          error: () => restore(party),
+        });
+      },
+    });
   }
 }
 
