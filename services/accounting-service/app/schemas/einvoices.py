@@ -104,6 +104,20 @@ class EinvoiceDismissIn(BaseModel):
     if_unmatched: StrictBool = False
 
 
+class EinvoiceRestoreIn(BaseModel):
+    """Optional target precondition for 復原: when linked, the link must still sit on that target, else
+    `einvoice_changed` and nothing changes."""
+    model_config = Strict
+    expect_entry_id: Int32 | None = None
+    expect_group_id: Int32 | None = None
+
+    @model_validator(mode="after")
+    def _at_most_one_target(self) -> "EinvoiceRestoreIn":
+        if self.expect_entry_id is not None and self.expect_group_id is not None:
+            raise ValueError("target: give at most one of expect_entry_id or expect_group_id")
+        return self
+
+
 class EinvoiceStateOut(BaseModel):
     model_config = Strict
     id: int

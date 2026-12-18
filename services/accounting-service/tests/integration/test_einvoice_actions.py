@@ -5,13 +5,14 @@ import threading
 from datetime import date, datetime
 
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy import func, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
 
 from app import auth
 from app.models import Einvoice, EinvoiceLink, EinvoiceSellerMute, LedgerEntry
-from app.services import einvoice_service
+from app.services import einvoice_matcher, einvoice_service
 from app.services.entry_write_service import delete_entries_cascade, dissolve_group
 from app.services.errors import CodedConflictError
 from tests.helpers import _import, wait_until_blocked
@@ -340,6 +341,189 @@ def test_undismiss_rejected_while_seller_muted(client, db_session):
     _conflict(client.post(f"/einvoices/{_row(db_session).id}/undismiss"), "not_dismissed")
 
 
+# --- restore (atomic 復原, #454) ------------------------------------------------------------------------------
+
+def _inbox_card(client, number="AB00000001") -> dict:
+    res = client.get("/reconciliation/inbox")
+    assert res.status_code == 200, res.text
+    return next(c for c in res.json()["einvoices"] if c["number"] == number)
+
+
+def test_restore_owner_link_returns_ambiguous_with_same_candidates(client, db_session, seed):
+    enable(client)
+    a = seed.account("A")
+    e1 = seed.entry(a, "-120", day=D, name="測試一")
+    seed.entry(a, "-120", day=date(2026, 10, 6), name="測試二")
+    db_session.commit()
+    import_(client, invoice())
+    before = _inbox_card(client)
+    assert before["state"] == "ambiguous" and len(before["candidates"]) == 2
+
+    _post(client, "AB00000001", "link", {"entry_id": e1.id}, db=db_session)
+    assert _link(db_session).entry_id == e1.id and _stamp(db_session, e1.id) == "AB00000001"
+
+    out = _post(client, "AB00000001", "restore", {"expect_entry_id": e1.id}, db=db_session)
+    assert out == {"id": _row(db_session).id, "state": "ambiguous", "dismiss_reason": None, "linked_by": None,
+                   "entry_id": None, "group_id": None}
+    assert _link(db_session) is None and _stamp(db_session, e1.id) is None
+    after = _inbox_card(client)
+    assert after["state"] == "ambiguous" and after["candidates"] == before["candidates"]
+
+
+def test_restore_owner_link_returns_near_with_same_candidates(client, db_session, seed):
+    enable(client)
+    e1 = seed.entry(seed.account("A"), "-100", day=D, name="近似測試")
+    db_session.commit()
+    import_(client, invoice(total="104", items=(("測試品項", "104"),)))
+    before = _inbox_card(client)
+    assert before["state"] == "near" and len(before["candidates"]) == 1
+
+    _post(client, "AB00000001", "link", {"entry_id": e1.id}, db=db_session)
+    assert _stamp(db_session, e1.id) == "AB00000001"
+
+    out = _post(client, "AB00000001", "restore", {"expect_entry_id": e1.id}, db=db_session)
+    assert (out["state"], out["dismiss_reason"], out["linked_by"], out["entry_id"]) == ("near", None, None, None)
+    assert _link(db_session) is None and _stamp(db_session, e1.id) is None
+    after = _inbox_card(client)
+    assert after["state"] == "near" and after["candidates"] == before["candidates"]
+
+
+def test_restore_owner_dismiss_returns_ambiguous_and_near(client, db_session, seed):
+    enable(client)
+    a = seed.account("A")
+    seed.entry(a, "-120", day=D)
+    seed.entry(a, "-120", day=date(2026, 10, 6))
+    seed.entry(a, "-100", day=date(2026, 10, 20))
+    db_session.commit()
+    import_(client, invoice(number="AB00000001", issue_date="2026-10-05"),
+            invoice(number="AB00000002", issue_date="2026-10-21", total="104", seller_tax_id="00000002",
+                    items=(("測試品項二", "104"),)))
+    before_amb = _inbox_card(client, "AB00000001")["candidates"]
+    before_near = _inbox_card(client, "AB00000002")["candidates"]
+
+    _post(client, "AB00000001", "dismiss", db=db_session)
+    _post(client, "AB00000002", "dismiss", db=db_session)
+
+    out_amb = _post(client, "AB00000001", "restore", db=db_session)
+    out_near = _post(client, "AB00000002", "restore", db=db_session)
+    assert (out_amb["state"], out_amb["dismiss_reason"]) == ("ambiguous", None)
+    assert (out_near["state"], out_near["dismiss_reason"]) == ("near", None)
+    assert _inbox_card(client, "AB00000001")["candidates"] == before_amb
+    assert _inbox_card(client, "AB00000002")["candidates"] == before_near
+
+
+def test_restore_with_no_candidate_returns_unmatched(client, db_session, seed):
+    enable(client)
+    e1 = seed.entry(seed.account("A"), "-100", day=D)
+    db_session.commit()
+    import_(client, invoice(total="104", items=(("測試品項", "104"),)))
+    assert _state(db_session) == ("near", None)
+
+    _post(client, "AB00000001", "dismiss", db=db_session)
+    _move_out_of_window(db_session, e1.id)
+
+    out = _post(client, "AB00000001", "restore", db=db_session)
+    assert (out["state"], out["dismiss_reason"]) == ("unmatched", None)
+    assert _state(db_session) == ("unmatched", None)
+
+
+def test_restore_with_single_rule_candidate_stays_ambiguous_not_linked(client, db_session, seed):
+    enable(client)
+    a = seed.account("A")
+    e1 = seed.entry(a, "-120", day=D)
+    e2 = seed.entry(a, "-120", day=date(2026, 10, 6))
+    db_session.commit()
+    import_(client, invoice())
+    _post(client, "AB00000001", "link", {"entry_id": e1.id}, db=db_session)
+    delete_entries_cascade(db_session, [e2.id])
+    db_session.commit()
+
+    out = _post(client, "AB00000001", "restore", db=db_session)
+    assert (out["state"], out["dismiss_reason"], out["linked_by"], out["entry_id"]) == ("ambiguous", None, None, None)
+    assert _link(db_session) is None and _stamp(db_session, e1.id) is None
+
+
+def test_restore_refusals_change_nothing(client, db_session, seed):
+    # auto link -> einvoice_changed
+    auto_entry = _auto_linked(client, db_session, seed)
+    _conflict(client.post(f"/einvoices/{_row(db_session).id}/restore"), "einvoice_changed")
+    assert _state(db_session) == ("linked", None) and _link(db_session).entry_id == auto_entry.id
+    assert _stamp(db_session, auto_entry.id) == "AB00000001"
+
+    # expect_entry_id mismatch -> einvoice_changed, link untouched; both targets -> 422
+    a = seed.account("B")
+    e1 = seed.entry(a, "-200", day=D)
+    e2 = seed.entry(a, "-200", day=date(2026, 10, 6))
+    db_session.commit()
+    import_(client, invoice(number="AB00000002", seller_tax_id="00000002", total="200", items=(("品項二", "200"),)),
+            invoice(number="AB00000003", seller_tax_id="00000003", status="作廢"),
+            invoice(number="AB00000004", seller_tax_id="00000004", total="300", items=(("品項四", "300"),)))
+    _post(client, "AB00000002", "link", {"entry_id": e1.id}, db=db_session)
+    inv2_id = _row(db_session, "AB00000002").id
+    _conflict(client.post(f"/einvoices/{inv2_id}/restore", json={"expect_entry_id": e2.id}), "einvoice_changed")
+    assert _link(db_session, "AB00000002").entry_id == e1.id and _stamp(db_session, e1.id) == "AB00000002"
+    assert client.post(f"/einvoices/{inv2_id}/restore",
+                       json={"expect_entry_id": e1.id, "expect_group_id": 1}).status_code == 422
+
+    # already ambiguous -> einvoice_changed
+    _set_state(db_session, "AB00000004", "ambiguous")
+    _conflict(client.post(f"/einvoices/{_row(db_session, 'AB00000004').id}/restore"), "einvoice_changed")
+    assert _state(db_session, "AB00000004") == ("ambiguous", None)
+
+    # void -> einvoice_void
+    _conflict(client.post(f"/einvoices/{_row(db_session, 'AB00000003').id}/restore"), "einvoice_void")
+    assert _state(db_session, "AB00000003") == ("void", None)
+
+    # seller_muted: linked and dismissed both refused with nothing changed
+    db_session.add(EinvoiceSellerMute(seller_tax_id="00000002"))
+    db_session.add(EinvoiceSellerMute(seller_tax_id="00000004"))
+    db_session.commit()
+    _conflict(client.post(f"/einvoices/{inv2_id}/restore"), "seller_muted")
+    assert _state(db_session, "AB00000002") == ("linked", None) and _link(db_session, "AB00000002").entry_id == e1.id
+    assert _stamp(db_session, e1.id) == "AB00000002"
+
+    _set_state(db_session, "AB00000004", "dismissed", "owner")
+    _conflict(client.post(f"/einvoices/{_row(db_session, 'AB00000004').id}/restore"), "seller_muted")
+    assert _state(db_session, "AB00000004") == ("dismissed", "owner")
+
+
+def test_restore_failure_halfway_rolls_back_link_and_stamp(client, db_session, seed, monkeypatch):
+    enable(client)
+    a = seed.account("A")
+    e1 = seed.entry(a, "-120", day=D)
+    seed.entry(a, "-120", day=date(2026, 10, 6))
+    db_session.commit()
+    import_(client, invoice())
+    _post(client, "AB00000001", "link", {"entry_id": e1.id}, db=db_session)
+    inv_id = _row(db_session).id
+
+    def boom(_db, _invoice):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(einvoice_matcher, "candidates_for", boom)
+    with TestClient(client.app, raise_server_exceptions=False) as raw:
+        res = raw.post(f"/einvoices/{inv_id}/restore", json={"expect_entry_id": e1.id})
+    assert res.status_code == 500
+    assert _state(db_session) == ("linked", None)
+    link = _link(db_session)
+    assert link is not None and link.entry_id == e1.id and link.linked_by == "owner"
+    assert _stamp(db_session, e1.id) == "AB00000001"
+
+
+def test_restore_when_settings_disabled_leaves_unmatched(client, db_session, seed):
+    a = seed.account("A")
+    e1 = seed.entry(a, "-120", day=D)
+    seed.entry(a, "-120", day=date(2026, 10, 6))
+    db_session.commit()
+    enable(client, enabled=False)
+    import_(client, invoice())
+    _post(client, "AB00000001", "link", {"entry_id": e1.id}, db=db_session)
+
+    out = _post(client, "AB00000001", "restore", db=db_session)
+    assert (out["state"], out["dismiss_reason"], out["linked_by"], out["entry_id"]) == ("unmatched", None, None, None)
+    assert _link(db_session) is None and _stamp(db_session, e1.id) is None
+
+
 # --- replace (D12 換一張發票) ---------------------------------------------------------------------------------
 
 def _replace(client, db, old, new, *, status=200):
@@ -652,6 +836,7 @@ def test_owner_routes_need_write(client, monkeypatch, db_session):
     hermes = {"Authorization": "Bearer hermes-token"}
     for method, path, body in (("POST", "/einvoices/1/link", {"entry_id": 1}),
                                ("POST", "/einvoices/1/replace", {"with_invoice_id": 2}),
+                               ("POST", "/einvoices/1/restore", None),
                                ("POST", "/einvoices/mutes/00000001", None),
                                ("PATCH", "/einvoices/preferences", {"remind_unmatched": False}),
                                ("GET", "/einvoices/mutes", None), ("GET", "/einvoices/preferences", None)):
