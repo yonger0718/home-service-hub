@@ -48,6 +48,15 @@ def test_estimate_per_unit_defaults_match_legacy(amount, unit_spend, txn_roundin
     ) == legacy
 
 
+def test_estimate_per_unit_default_units_keep_full_precision():
+    """The unit count is not cut to four places before the per-transaction rounding: 49.999 / 20 = 2.49995 rounds
+    to 2 (four places first would give 2.5 → 3), and 60.0002 / 20 = 3.00001 rounds up to 4 (not 3)."""
+    base = dict(method="per_unit", unit_spend=D("20"))
+    assert est(**base, amount=D("-49.999"), txn_rounding="round") == D("2.0000")
+    assert est(**base, amount=D("-60.0002"), txn_rounding="ceil") == D("4.0000")
+    assert est(**base, amount=D("-60.0002"), txn_rounding="ceil", unit_reward=D("1"), spend_rounding="keep") == D("4.0000")
+
+
 def test_estimate_per_unit_refund_sign():
     base = dict(method="per_unit", unit_spend=D("1"), unit_reward=D("3"), txn_rounding="keep")
     assert est(**base, amount=D("209.72"), spend_rounding="round", refund_of=D("-209.72")) == D("-630.0000")
