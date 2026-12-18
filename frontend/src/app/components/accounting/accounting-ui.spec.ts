@@ -288,6 +288,32 @@ describe('accounting-ui', () => {
         expect(document.activeElement).toBe(alpha[1]);
       } finally { box.remove(); }
     });
+
+    it('an unchecked group after a checked one is its own stop: its last radio is the forward boundary', () => {
+      const box = document.createElement('div');
+      box.innerHTML = `
+        <button class="first">cancel</button>
+        <input type="radio" name="alpha" value="1" checked />
+        <input type="radio" name="alpha" value="2" />
+        <input type="radio" name="beta" value="1" />
+        <input type="radio" name="beta" value="2" />`;
+      document.body.appendChild(box);
+      try {
+        const first = box.querySelector<HTMLButtonElement>('.first')!;
+        const beta = Array.from(box.querySelectorAll<HTMLInputElement>('input[name="beta"]'));
+        beta[1].focus();
+        const forward = tab();
+        expect(trapFocus(box, forward)).toBe(true);
+        expect(forward.defaultPrevented).toBe(true);
+        expect(document.activeElement).toBe(first);
+
+        // and backward from the first stop the wrap lands on that same radio, not on the checked one of the other group
+        first.focus();
+        const back = tab(true);
+        expect(trapFocus(box, back)).toBe(true);
+        expect(document.activeElement).toBe(beta[1]);
+      } finally { box.remove(); }
+    });
   });
 
 });
