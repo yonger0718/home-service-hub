@@ -24,6 +24,11 @@
 - **WHEN** `POST /einvoices/{id}/restore` is called with `expect_entry_id: X`
 - **THEN** the call SHALL be refused with 409 `einvoice_changed` and the link and stamp on entry Y SHALL remain untouched
 
+#### Scenario: An expectation compares the current state only
+- **GIVEN** an invoice the owner linked to entry X, then linked to entry Y, then linked to entry X again
+- **WHEN** `POST /einvoices/{id}/restore` is called with `expect_entry_id: X` by the first link's 復原
+- **THEN** the restore SHALL proceed, because the current link sits on X (answers are not versioned)
+
 #### Scenario: Seller muted
 - **GIVEN** an owner-linked or owner-dismissed invoice whose seller tax id is muted
 - **WHEN** `POST /einvoices/{id}/restore` is called

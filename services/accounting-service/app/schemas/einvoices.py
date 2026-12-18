@@ -107,7 +107,8 @@ class EinvoiceDismissIn(BaseModel):
 class EinvoiceRestoreIn(BaseModel):
     """Optional precondition for 復原, naming what the caller is undoing; when the invoice is in another state the
     answer is `einvoice_changed` and nothing changes. A target: the owner link must still sit on that entry or group.
-    `expect_dismissed`: the invoice must still be dismissed, so the 復原 of 都不是 never removes a link made since."""
+    `expect_dismissed`: the invoice must still be dismissed, so the 復原 of 都不是 never removes a link made since.
+    Current state only: the same answer made again in between is not told apart (see `einvoice_service.restore`)."""
     model_config = Strict
     expect_entry_id: Int32 | None = None
     expect_group_id: Int32 | None = None

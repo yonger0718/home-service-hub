@@ -509,17 +509,57 @@ def test_restore_failure_halfway_rolls_back_link_and_stamp(client, db_session, s
     _post(client, "AB00000001", "link", {"entry_id": e1.id}, db=db_session)
     inv_id = _row(db_session).id
 
+    reached = []
+
     def boom(_db, _invoice):
+        reached.append(True)
         raise RuntimeError("boom")
 
     monkeypatch.setattr(einvoice_matcher, "candidates_for", boom)
     with TestClient(client.app, raise_server_exceptions=False) as raw:
         res = raw.post(f"/einvoices/{inv_id}/restore", json={"expect_entry_id": e1.id})
-    assert res.status_code == 500
+    assert res.status_code == 500 and reached == [True]  # the failure came after the link delete, not before it
     assert _state(db_session) == ("linked", None)
     link = _link(db_session)
     assert link is not None and link.entry_id == e1.id and link.linked_by == "owner"
     assert _stamp(db_session, e1.id) == "AB00000001"
+
+
+def test_restore_expectation_compares_the_current_state_only(client, db_session, seed):
+    """Accepted limit (AGENT-744): a link undone and made again on the same target is not told apart."""
+    enable(client)
+    a = seed.account("A")
+    e1 = seed.entry(a, "-120", day=D)
+    e2 = seed.entry(a, "-120", day=date(2026, 10, 6))
+    db_session.commit()
+    import_(client, invoice())
+    for target in (e1, e2, e1):
+        _post(client, "AB00000001", "link", {"entry_id": target.id}, db=db_session)
+    out = _post(client, "AB00000001", "restore", {"expect_entry_id": e1.id}, db=db_session)
+    assert (out["state"], out["linked_by"], out["entry_id"]) == ("ambiguous", None, None)
+    assert _link(db_session) is None
+    assert _stamp(db_session, e1.id) is None and _stamp(db_session, e2.id) is None
+
+
+def test_restore_owner_group_link_with_expect_group_id(client, db_session, seed):
+    a_entry = _auto_linked(client, db_session, seed)
+    _move_out_of_window(db_session, a_entry.id)
+    b = seed.account("B")
+    g = seed.group()
+    seed.entry(b, "-300", day=date(2026, 9, 2), group_id=g.id)
+    seed.entry(b, "-200", day=date(2026, 9, 2), group_id=g.id)
+    other = seed.group()
+    db_session.commit()
+    _post(client, "AB00000001", "link", {"group_id": g.id}, db=db_session)
+    inv_id = _row(db_session).id
+
+    _conflict(client.post(f"/einvoices/{inv_id}/restore", json={"expect_group_id": other.id}), "einvoice_changed")
+    _conflict(client.post(f"/einvoices/{inv_id}/restore", json={"expect_entry_id": a_entry.id}), "einvoice_changed")
+    assert _link(db_session).group_id == g.id and _state(db_session) == ("linked", None)
+
+    out = _post(client, "AB00000001", "restore", {"expect_group_id": g.id}, db=db_session)
+    assert (out["state"], out["linked_by"], out["entry_id"], out["group_id"]) == ("unmatched", None, None, None)
+    assert _link(db_session) is None
 
 
 def test_restore_when_settings_disabled_leaves_unmatched(client, db_session, seed):

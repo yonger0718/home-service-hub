@@ -292,7 +292,10 @@ def restore(db: Session, invoice_id: int, *, expect_entry_id: int | None = None,
     re-evaluates the invoice's own candidates in one transaction, returning it to `ambiguous`, `near` or `unmatched`
     (never auto-linking, even with one rule candidate). Refuses without writing when the state moved on: the
     expectations name what the caller is undoing, so the 復原 of 都不是 (`expect_dismissed`) never removes a link made
-    since, and the 復原 of a link never removes a link to another target."""
+    since, and the 復原 of a link never removes a link to another target. An expectation compares the CURRENT state only
+    (same target / still dismissed): an answer that was undone and made again in between looks the same and is
+    undone. Accepted (AGENT-744): the SPA offers 復原 for five seconds, and the invoice returns to the confirm list,
+    visible, with nothing lost; telling the two apart needs a per-answer revision on link and dismiss."""
     lock(db)
     invoice = _invoice(db, invoice_id)
     if invoice.state == "void":
