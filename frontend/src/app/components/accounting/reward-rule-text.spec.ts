@@ -50,6 +50,8 @@ describe('per_unit', () => {
     expect(unitSpendSymbol('USD')).toBe('US$');
     expect(unitSpendSymbol('JPY')).toBe('¥');
     expect(unitSpendSymbol('USDT')).toBe('USDT ');
+    expect(unitSpendSymbol(undefined)).toBe('');
+    expect(unitSpendSymbol(null)).toBe('');
   });
   it('per_unit summary', () => {
     expect(methodSummary(makeRule({ method: 'per_unit', rate: null, unit_spend: '30.0000' }), 'TWD')).toBe('每 NT$30 一單位');

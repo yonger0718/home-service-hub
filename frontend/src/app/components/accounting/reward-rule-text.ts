@@ -39,8 +39,15 @@ export const REWARD_WINDOW_LABELS: Record<RewardWindow, string> = {
   calendar_month: '自然月',
 };
 
-/** Spend-currency prefix for `per_unit` rule text: `NT$` for TWD, otherwise the currency symbol (`US$`, `¥`, `USDT `). */
-export function unitSpendSymbol(currency: string): string {
+/**
+ * Spend-currency prefix for `per_unit` rule text: `NT$` for TWD, otherwise the currency symbol (`US$`, `¥`, `USDT `).
+ * No prefix when the currency is missing (an overview answer from an API that predates the field): a bare amount is
+ * better than a guessed currency or the text `undefined`.
+ */
+export function unitSpendSymbol(currency: string | null | undefined): string {
+  if (!currency) {
+    return '';
+  }
   return currency === 'TWD' ? 'NT$' : currencySymbol(currency);
 }
 
