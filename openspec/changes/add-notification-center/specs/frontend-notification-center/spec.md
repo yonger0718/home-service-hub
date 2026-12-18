@@ -223,6 +223,10 @@ The e-invoice flow SHALL show one invoice at a time with progress `n / N`:
 - one answer button per candidate, 「連結 <name>」, with account, date, category and unsigned amount, and a chip naming what differs from the invoice (日期差 N 天, 金額差 $N); the first is solid unless the invoice is 差一點 beyond $50 or 20 % of its total;
 - 都不是, 選其他帳… (rows laid out as the answers) and 記成新的一筆.
 
+#### Scenario: Foreign-currency invoice against a main-currency candidate
+- **WHEN** a 差一點 invoice totals 100.50 (fractional, a foreign-currency amount) and its first candidate records a whole 101
+- **THEN** the answer SHALL show no 金額差 chip, the reason SHALL read 「商家名稱對得上，金額不同」 and no answer SHALL be solid
+
 #### Scenario: Two candidates
 - **GIVEN** an `ambiguous` invoice 路易莎咖啡 $85 on 10/22 with candidates 咖啡 −$85 on 玉山 Pi 卡 on 10/22 and 咖啡 −$85 in 現金 on 10/21
 - **WHEN** the flow shows it

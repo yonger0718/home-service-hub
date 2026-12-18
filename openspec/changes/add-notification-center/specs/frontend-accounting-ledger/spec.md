@@ -38,6 +38,11 @@ The entry detail SHALL show its invoice (the entry's own, else its group's) as a
 - **GIVEN** a split group of 2,460 manually linked to a 2,463 invoice
 - **THEN** the card SHALL be titled 發票 · 整組 and show 差 $3 and 手動連結
 
+#### Scenario: Foreign-currency invoice on a main-currency entry
+- **GIVEN** an invoice whose total is fractional (a foreign-currency amount) linked to an entry or group whose recorded amount is whole (main currency)
+- **WHEN** the invoice totals 9.99 and the entry records 330
+- **THEN** the card SHALL show 「外幣發票」 as a neutral chip and no 差 chip
+
 ### Requirement: Entry invoice card body
 
 The body of the entry invoice card SHALL show the seller, date, number, and the items: the first three, then 「… 另外 N 項」, and a total row. A group invoice SHALL be titled 發票 · 整組.
@@ -58,6 +63,10 @@ An entry without an invoice that may be a link target SHALL show, on the full en
 ### Requirement: Replace an entry's invoice
 
 換一張發票 SHALL first list the invoices that could take the linked one's place (never the linked one itself; 「等 N 項」 counts all its items), laid out as the 選帳 sheet (seller, date · items, the total without a sign, 金額差 $N / 日期差 N 天 against this entry), and change nothing until one is picked. A pick SHALL swap in one call; the old invoice SHALL return to 沒對到, not 不用記帳. A toast 「已換成 <number>」 SHALL offer 復原, which swaps back.
+
+#### Scenario: Foreign-currency invoice in the list
+- **WHEN** the list offers an invoice totalling 9.99 while the entry records 330
+- **THEN** its row SHALL show no 金額差 mark, and 日期差 as usual
 
 #### Scenario: Cancel changes nothing
 - **WHEN** the owner opens 換一張發票 and taps 取消

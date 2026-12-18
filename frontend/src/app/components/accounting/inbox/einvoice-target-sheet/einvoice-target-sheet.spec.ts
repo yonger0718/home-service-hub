@@ -41,9 +41,9 @@ describe('AppEinvoiceTargetSheetComponent', () => {
 
   afterEach(() => http.verify());
 
-  function render() {
+  function render(invoice: InboxEinvoice = INVOICE) {
     const fixture = TestBed.createComponent(AppEinvoiceTargetSheetComponent);
-    fixture.componentRef.setInput('invoice', INVOICE);
+    fixture.componentRef.setInput('invoice', invoice);
     const picked = vi.fn();
     fixture.componentInstance.picked.subscribe(picked);
     fixture.detectChanges();
@@ -85,6 +85,14 @@ describe('AppEinvoiceTargetSheetComponent', () => {
       '$130',
       ['日期差 2 天', '金額差 $10'],
     ]);
+  });
+
+  it('omits 金額差 for a fractional invoice against a whole target while keeping 日期差', () => {
+    const { fixture, el, req } = render({ ...INVOICE, total_amount: '9.99' });
+    req.flush([{ ...row(5), amount: '-330.0000', date: '2026-09-05', name: '雲端月費' }]);
+    fixture.detectChanges();
+    const r = el.querySelector<HTMLElement>('.target-row')!;
+    expect(Array.from(r.querySelectorAll('.target-diff')).map((c) => c.textContent?.trim())).toEqual(['日期差 2 天']);
   });
 
   it('says so when there is nothing to link', () => {

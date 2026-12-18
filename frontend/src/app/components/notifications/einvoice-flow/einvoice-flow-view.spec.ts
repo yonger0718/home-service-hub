@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { makeEinvoice, makeEinvoiceTarget } from '../../accounting/inbox/testing';
-import { answerKeys, einvoiceStep } from './einvoice-flow-view';
+import { answerKeys, einvoiceStep, nearIsClose } from './einvoice-flow-view';
 
 const coffee = (over = {}) =>
   makeEinvoice({ seller_name: '測試咖啡', total_amount: '85', issue_date: '2026-10-22', ...over });
@@ -50,6 +50,18 @@ describe('einvoiceStep', () => {
     // $1000: 20% = $200 → $50 is close, $51 is not.
     expect(at('1000', '-1050').reason).toBe('沒有金額完全相同的帳，這筆最接近');
     expect(at('1000', '-1051').reason).toBe('商家名稱對得上，金額不同');
+  });
+
+  it('nearIsClose is false for a fractional invoice against a whole candidate even within $50 and 20%, and omits 金額差', () => {
+    const inv = coffee({
+      state: 'near', seller_name: '範例雲端服務', total_amount: '100.50',
+      candidates: [entry({ amount: '-101', date: '2026-10-23', name: '雲端訂閱' })],
+    });
+    expect(nearIsClose(inv)).toBe(false);
+    const step = einvoiceStep(inv);
+    expect(step.reason).toBe('商家名稱對得上，金額不同');
+    expect(step.solidFirst).toBe(false);
+    expect(step.answers[0].chips).toEqual(['日期差 1 天']);
   });
 
   it('ambiguous always offers the first answer as the solid default', () => {

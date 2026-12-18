@@ -1,5 +1,5 @@
 import { shortDate } from '../dates';
-import { invoiceAmount } from './einvoice-format';
+import { invoiceAmount, mixedCurrencyTerms } from './einvoice-format';
 import { EinvoiceSummary, EinvoiceTarget } from './einvoice.model';
 
 /**
@@ -34,7 +34,7 @@ export function einvoiceAnswer(
   target: EinvoiceTarget,
 ): EinvoiceAnswer {
   const days = daysApart(target.date, invoice.issue_date);
-  const gap = amountGap(invoice, target);
+  const gap = mixedCurrencyTerms(invoice.total_amount, target.amount) ? 0 : amountGap(invoice, target);
   return {
     target,
     name: target.name ?? target.category ?? '這筆帳',

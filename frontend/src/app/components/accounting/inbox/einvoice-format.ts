@@ -13,6 +13,16 @@ export function invoiceAmount(value: string): string {
   return Number.isInteger(amount) ? formatMoney(value, 'TWD') : TWO_DECIMALS.format(amount);
 }
 
+/**
+ * Whether an invoice total (fractional, taken as foreign currency) and a recorded amount (whole, taken as main
+ * currency) are in different currencies and cannot be subtracted. A foreign invoice with a whole total, or a whole
+ * foreign recorded amount, cannot be told apart without a currency column (known limit).
+ */
+export function mixedCurrencyTerms(invoiceTotal: string, recorded: string): boolean {
+  const total = Number(invoiceTotal);
+  return Number.isFinite(total) && !Number.isInteger(total) && Number.isInteger(Number(recorded));
+}
+
 /** The anchor of 記帳設定 › 發票, for links that land on that section. */
 export const EINVOICE_SETTINGS_FRAGMENT = 'einvoice-settings';
 
