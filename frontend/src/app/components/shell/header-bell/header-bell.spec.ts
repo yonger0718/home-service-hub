@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { LayoutMode, LayoutModeService, MATCH_MEDIA } from '../../../services/layout-mode.service';
 import { NavBadgeService } from '../../../services/nav-badge.service';
+import { DirtyAware, DirtyFormRegistry } from '../../accounting/dirty-form.service';
 import { NO_TASKS, NotifSummary, notifLabel } from '../../notifications/notif-task';
 import { HeaderBellComponent } from './header-bell';
 
@@ -92,5 +93,76 @@ describe('HeaderBellComponent', () => {
     expect(rule).toContain('flex: 0 0 44px');
     expect(rule).toContain('height: 44px');
     expect(rule).toContain('width: 44px');
+  });
+
+  describe('tap', () => {
+    function form(dirty: boolean): DirtyAware & { prompts: number } {
+      return { prompts: 0, isDirty: () => dirty, showDiscardPrompt() { this.prompts += 1; } };
+    }
+
+    function tap(el: HTMLElement, init: MouseEventInit = {}): MouseEvent {
+      const event = new MouseEvent('click', { bubbles: true, cancelable: true, button: 0, ...init });
+      el.querySelector<HTMLAnchorElement>('a.header-bell')!.dispatchEvent(event);
+      return event;
+    }
+
+    it('no form: goes to /notifications at once', async () => {
+      const el = await render('phone', '/accounting', RED_5);
+      const router = TestBed.inject(Router);
+
+      const event = tap(el);
+      await Promise.resolve();
+      await new Promise(resolve => setTimeout(resolve));
+
+      expect(event.defaultPrevented).toBe(true);
+      expect(router.url).toBe('/notifications');
+    });
+
+    it('dirty form: asks 放棄 first, stays on 留下, leaves on 放棄', async () => {
+      const el = await render('phone', '/accounting/new', RED_5);
+      const router = TestBed.inject(Router);
+      const registry = TestBed.inject(DirtyFormRegistry);
+      const dirty = form(true);
+      registry.register(dirty);
+
+      tap(el);
+      await new Promise(resolve => setTimeout(resolve));
+      expect(dirty.prompts).toBe(1);
+      expect(registry.promptOpen()).toBe(true);
+      expect(router.url).toBe('/accounting/new');
+
+      registry.cancelDiscard();
+      await new Promise(resolve => setTimeout(resolve));
+      expect(router.url).toBe('/accounting/new');
+
+      tap(el);
+      registry.confirmDiscard();
+      await new Promise(resolve => setTimeout(resolve));
+      expect(router.url).toBe('/notifications');
+    });
+
+    it('clean form: goes at once without a prompt', async () => {
+      const el = await render('phone', '/accounting/new', RED_5);
+      const clean = form(false);
+      TestBed.inject(DirtyFormRegistry).register(clean);
+
+      tap(el);
+      await new Promise(resolve => setTimeout(resolve));
+
+      expect(clean.prompts).toBe(0);
+      expect(TestBed.inject(Router).url).toBe('/notifications');
+    });
+
+    it.each<MouseEventInit>([{ ctrlKey: true }, { metaKey: true }, { shiftKey: true }, { button: 1 }])(
+      'a modified click (%o) is left to the browser',
+      async init => {
+        const el = await render('phone', '/accounting', RED_5);
+        const event = tap(el, init);
+        await new Promise(resolve => setTimeout(resolve));
+
+        expect(event.defaultPrevented).toBe(false);
+        expect(TestBed.inject(Router).url).toBe('/accounting');
+      },
+    );
   });
 });
