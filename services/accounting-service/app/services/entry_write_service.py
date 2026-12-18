@@ -4,6 +4,7 @@ Services never commit; routers commit after a successful call. `prepare_entry` r
 lookup before anything is written, so a multi-entry write (split) inserts all of its rows or none.
 """
 
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date
 from decimal import ROUND_CEILING, ROUND_FLOOR, ROUND_HALF_UP, Decimal
@@ -205,6 +206,24 @@ def confirm_default_rules(db: Session, chosen: DefaultRules) -> None:
         reward_engine.share_rules(db, inferred)
     if resolve_default_rules(db, chosen) != chosen:
         raise CodedConflictError(RETRY, "a reward rule of the card changed during the write; try again")
+
+
+@contextmanager
+def default_rules_confirmed(db: Session, chosen: DefaultRules):
+    """Wrap the write of a request whose defaults were inferred (`chosen`; empty = every caller sent the field, and
+    this does nothing). The rules are read before the write path takes any lock, so a rule write can land in between:
+
+    - before the write validates its links: `check_rules` then refuses the inferred id with a 422 on
+      `reward_rule_ids`, a field the caller never sent. When the same keys no longer resolve to `chosen`, that 422
+      becomes the retryable 409 `retry`; when they still do, the 422 is about ids the caller did send and stays.
+    - after it: `confirm_default_rules` on the way out."""
+    try:
+        yield
+    except ValidationError as exc:
+        if chosen and exc.field.rsplit(".", 1)[-1] == "reward_rule_ids" and resolve_default_rules(db, chosen) != chosen:
+            raise CodedConflictError(RETRY, "a reward rule of the card changed during the write; try again") from exc
+        raise
+    confirm_default_rules(db, chosen)
 
 
 def attached_rule_ids(db: Session, entry_id: int) -> set[int]:

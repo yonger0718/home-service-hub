@@ -758,3 +758,171 @@ def test_put_entry_split_basic_rule_demoted_during_the_write_is_refused_and_the_
     anchor = db_session.get(LedgerEntry, anchor_id)
     assert anchor.group_id is None and abs(anchor.amount) == 1000
 
+
+# --- a rule change BEFORE the write validates its links (re-check AGENT-750) ---------------------------------
+
+
+def _disable_first(monkeypatch, module, name: str, rule_id: int) -> None:
+    """Stand-in for a rule write that commits after the default was inferred and before the write reads the rule."""
+    real = getattr(module, name)
+
+    def disable_then_write(db, *args, **kwargs):
+        db.get(RewardRule, rule_id).is_enabled = False
+        db.flush()
+        return real(db, *args, **kwargs)
+
+    monkeypatch.setattr(module, name, disable_then_write)
+
+
+def test_post_entry_basic_rule_disabled_before_the_write_is_a_retry_not_a_422(client, seed, db_session, monkeypatch):
+    """The caller sent no `reward_rule_ids`: a 422 naming that field would tell it nothing it can act on."""
+    card = seed.account("測試卡", is_credit=True, closing_day=15)
+    basic = seed.rule(card, "基本回饋", is_basic=True)
+    db_session.commit()
+    _disable_first(monkeypatch, entry_write_service, "create_entry", basic.id)
+
+    response = client.post(
+        "/entries",
+        json={"account_id": card.id, "kind": "expense", "amount": "1000", "entry_date": DAY.isoformat()},
+    )
+
+    assert response.status_code == 409, response.text
+    assert response.json()["message"].startswith("retry")
+    assert _entries_of(db_session, card.id) == []
+
+
+def test_post_split_basic_rule_disabled_before_the_write_is_a_retry_not_a_422(client, seed, db_session, monkeypatch):
+    card = seed.account("測試卡", is_credit=True, closing_day=15)
+    basic = seed.rule(card, "基本回饋", is_basic=True)
+    db_session.commit()
+    _disable_first(monkeypatch, split_service, "create_split_result", basic.id)
+
+    response = client.post(
+        "/splits",
+        json={
+            "entry_date": DAY.isoformat(),
+            "members": [
+                {"account_id": card.id, "kind": "expense", "amount": "600"},
+                {"account_id": card.id, "kind": "expense", "amount": "400"},
+            ],
+        },
+    )
+
+    assert response.status_code == 409, response.text
+    assert response.json()["message"].startswith("retry")
+    assert _entries_of(db_session, card.id) == []
+
+
+def test_put_split_basic_rule_disabled_before_the_write_is_a_retry_not_a_422(client, seed, db_session, monkeypatch):
+    card = seed.account("測試卡", is_credit=True, closing_day=15)
+    basic = seed.rule(card, "基本回饋", is_basic=True)
+    db_session.commit()
+    created = client.post(
+        "/splits",
+        json={
+            "entry_date": DAY.isoformat(),
+            "members": [
+                {"account_id": card.id, "kind": "expense", "amount": "600", "reward_rule_ids": []},
+                {"account_id": card.id, "kind": "expense", "amount": "400", "reward_rule_ids": []},
+            ],
+        },
+    )
+    assert created.status_code == 201, created.text
+    m0, m1 = created.json()["member_ids"]
+    _disable_first(monkeypatch, split_service, "update_split", basic.id)
+
+    response = client.put(
+        f"/splits/{created.json()['group_id']}",
+        json={
+            "entry_date": DAY.isoformat(),
+            "members": [
+                {"id": m0, "keep": True},
+                {"id": m1, "keep": True},
+                {"account_id": card.id, "kind": "expense", "amount": "300"},
+            ],
+        },
+    )
+
+    assert response.status_code == 409, response.text
+    assert response.json()["message"].startswith("retry")
+    assert sorted(_entries_of(db_session, card.id)) == sorted([m0, m1])
+
+
+def test_put_entry_split_basic_rule_disabled_before_the_write_is_a_retry_not_a_422(
+    client, seed, db_session, monkeypatch
+):
+    card = seed.account("測試卡", is_credit=True, closing_day=15)
+    basic = seed.rule(card, "基本回饋", is_basic=True)
+    db_session.commit()
+    created = client.post(
+        "/entries",
+        json={
+            "account_id": card.id,
+            "kind": "expense",
+            "amount": "1000",
+            "entry_date": DAY.isoformat(),
+            "reward_rule_ids": [],
+        },
+    )
+    assert created.status_code == 201, created.text
+    anchor_id = created.json()["id"]
+    _disable_first(monkeypatch, split_service, "convert_to_split", basic.id)
+
+    response = client.put(
+        f"/entries/{anchor_id}/split",
+        json={
+            "entry_date": DAY.isoformat(),
+            "members": [
+                {"id": anchor_id, "account_id": card.id, "kind": "expense", "amount": "600"},
+                {"account_id": card.id, "kind": "expense", "amount": "400"},
+            ],
+        },
+    )
+
+    assert response.status_code == 409, response.text
+    assert response.json()["message"].startswith("retry")
+    assert _entries_of(db_session, card.id) == [anchor_id]
+
+
+def test_an_invalid_explicit_rule_id_stays_a_422_next_to_an_inferred_default(client, seed, db_session):
+    """Nothing changed during the write: the 422 is about the id the caller sent, and it keeps naming that member."""
+    card = seed.account("測試卡", is_credit=True, closing_day=15)
+    seed.rule(card, "基本回饋", is_basic=True)
+    off = seed.rule(card, "停用加碼", is_basic=False, enabled=False)
+    db_session.commit()
+
+    response = client.post(
+        "/splits",
+        json={
+            "entry_date": DAY.isoformat(),
+            "members": [
+                {"account_id": card.id, "kind": "expense", "amount": "600"},
+                {"account_id": card.id, "kind": "expense", "amount": "400", "reward_rule_ids": [off.id]},
+            ],
+        },
+    )
+
+    assert response.status_code == 422, response.text
+    assert "members.1.reward_rule_ids" in response.text
+    assert _entries_of(db_session, card.id) == []
+
+
+def test_an_invalid_explicit_rule_id_on_a_single_entry_stays_a_422(client, seed, db_session):
+    card = seed.account("測試卡", is_credit=True, closing_day=15)
+    seed.rule(card, "基本回饋", is_basic=True)
+    off = seed.rule(card, "停用加碼", is_basic=False, enabled=False)
+    db_session.commit()
+
+    response = client.post(
+        "/entries",
+        json={
+            "account_id": card.id,
+            "kind": "expense",
+            "amount": "1000",
+            "entry_date": DAY.isoformat(),
+            "reward_rule_ids": [off.id],
+        },
+    )
+
+    assert response.status_code == 422, response.text
+    assert "reward_rule_ids" in response.text

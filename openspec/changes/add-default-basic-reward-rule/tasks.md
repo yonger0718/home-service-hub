@@ -7,4 +7,4 @@
 - [x] 1.5 Document the default in `services/accounting-service/README.md`
 - [x] 1.6 Review fix (one view per request): resolve every new member of a request with one statement; `confirm_default_rules` after the write takes the inferred rules under the engine's share lock and answers 409 `retry` when the answer moved; two active basic rules answer 409 `basic_rule_ambiguous`
 - [x] 1.7 Tests for 1.6: one statement per split, drift on each of the four routes, explicit ids skip the check, ambiguity, inclusive date edges, the rule lock held until the commit
-
+- [x] 1.8 Re-check fix: `default_rules_confirmed` wraps the four writes, so a rule change before `check_rules` answers 409 `retry` instead of a 422 on the omitted field; explicit invalid ids stay 422 (tests on each route)
