@@ -17,8 +17,8 @@ written.
 
 `revert_action` takes the same locks for the action's recorded rows, refuses when a later action touched them or
 was applied on the same case, when they differ from the action's `after` (409) or when its coverage is gone (422),
-then inverts, releases the action's coverage, marks it `reverted` and reopens its case at a new version (so a
-re-apply computes a new key)."""
+then inverts, releases the action's coverage, marks it `reverted` and reopens its case (and any matcher siblings it
+superseded) at a new version (so a re-apply computes a new key)."""
 from __future__ import annotations
 
 import hashlib
@@ -28,7 +28,7 @@ from decimal import Decimal
 from typing import Callable
 
 from pydantic import ValidationError as PydanticValidationError
-from sqlalchemy import exists, func, or_, select, text
+from sqlalchemy import and_, exists, func, or_, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -380,7 +380,8 @@ def _supersede_siblings(db: Session, case: ReconciliationCase, effect: Effect, r
     owner answered on the bank line's card, the line's `line_unmatched` when the answer came from the entry's side)
     describe a state that no longer exists. They are superseded here, as the next `reconcile` would do, so the
     inbox does not keep asking about an entry that is already matched (owner report 2026-10-23). Their pending
-    proposals go with them. A revert releases the coverage only; the next reconcile re-derives whatever is open.
+    proposals go with them. Reverting the action reopens the siblings it superseded (unless an open case of the same
+    identity already exists); their superseded proposals are not restored.
     The statement lock held by the caller serialises case writers (no row lock, as in `_write_cases`)."""
     if not effect.coverage_ids:
         return []
@@ -400,6 +401,50 @@ def _supersede_siblings(db: Session, case: ReconciliationCase, effect: Effect, r
         _supersede_proposals(db, sibling, None, row, label=label, run_id=run_id, request_id=request_id)
     db.flush()
     return [sibling.id for sibling in siblings]
+
+
+def _reopen_siblings(db: Session, case: ReconciliationCase, original: ReconciliationAction,
+                     row: ReconciliationAction) -> list[int]:
+    """Reopen the matcher siblings of the same statement that `original` superseded, ordered by id. A candidate is
+    skipped when another open/proposed case of the same identity already exists on the statement (e.g. a reconcile
+    ran in between and re-raised it). Superseded proposals of those siblings are not restored — the next reconcile
+    or policy pass proposes again. The statement lock held by the caller serialises case writers (no extra row
+    locks)."""
+    db.flush()
+    candidates = db.execute(
+        select(ReconciliationCase)
+        .where(ReconciliationCase.statement_id == case.statement_id, ReconciliationCase.id != case.id,
+               ReconciliationCase.status == "superseded",
+               ReconciliationCase.context["superseded_by_action_id"].astext == str(original.id))
+        .order_by(ReconciliationCase.id)).scalars().all()
+    if not candidates:
+        return []
+    reopened: list[int] = []
+    for sibling in candidates:
+        same_entry = (ReconciliationCase.entry_id.is_(None) if sibling.entry_id is None
+                      else ReconciliationCase.entry_id == sibling.entry_id)
+        if sibling.event_id is not None:
+            same_line = ReconciliationCase.event_id == sibling.event_id
+        else:
+            same_line = and_(
+                ReconciliationCase.event_id.is_(None),
+                ReconciliationCase.line_id.is_(None) if sibling.line_id is None
+                else ReconciliationCase.line_id == sibling.line_id,
+            )
+        duplicate = db.execute(select(exists().where(
+            ReconciliationCase.statement_id == sibling.statement_id, ReconciliationCase.id != sibling.id,
+            ReconciliationCase.kind == sibling.kind, same_entry, same_line,
+            ReconciliationCase.status.in_(OPEN_STATUSES)))).scalar_one()
+        if duplicate:
+            continue
+        sibling.status, sibling.version, sibling.explanation = "open", sibling.version + 1, None
+        sibling.resolved_by = sibling.resolved_action_id = sibling.resolved_at = None
+        context = {k: v for k, v in (sibling.context or {}).items() if k != "superseded_by_action_id"}
+        context["reopened_by_action_id"] = row.id
+        sibling.context = context
+        reopened.append(sibling.id)
+        db.flush()
+    return reopened
 
 
 def _supersede_proposals(db: Session, case: ReconciliationCase, proposal_id: int | None, row: ReconciliationAction,
@@ -505,6 +550,7 @@ def revert_action(db: Session, *, action_id: int, actor: str, label: str,
         case.status, case.version, case.explanation = "open", case.version + 1, None
         case.resolved_by = case.resolved_action_id = case.resolved_at = None
         case.context = {**(case.context or {}), "reverted_action_id": action_id}
+        reopened = _reopen_siblings(db, case, original, row)
         entry_ids, group_ids = snapshots.ids_of(expected)
         touched = sorted(set(original.touched_entry_ids or ()) | set(original.created_entry_ids or ())
                          | set(effect.touched_entry_ids))
@@ -518,7 +564,7 @@ def revert_action(db: Session, *, action_id: int, actor: str, label: str,
         audit.record(db, event="action_reverted", actor=label, statement_id=case.statement_id, case_id=case.id,
                      action_id=row.id, request_id=request_id,
                      detail={"reverted_action_id": action_id, "action": original.action, "actor": actor,
-                             "coverage_ids": row.after["coverage_ids"]})
+                             "coverage_ids": row.after["coverage_ids"], "reopened_case_ids": reopened})
         _recount(db, statements)
         db.flush()
         return row

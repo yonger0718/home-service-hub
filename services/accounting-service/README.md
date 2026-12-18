@@ -190,7 +190,7 @@ otherwise). Amounts are strings; a 422 message starts with a stable code (`code`
 | `POST /reconciliation/cases/{id}/actions` | `write` | `{action, params}` → `ActionOut` (201; 200 with `replayed: true` for an identical earlier request) |
 | `POST /reconciliation/cases/{id}/dismiss` | `write` | `{note}` (1..1000) → `ActionOut`; the `dismiss` action |
 | `GET /reconciliation/actions` | `read` | query `statement_id`, `case_id`, `limit` 1..1000 (200) → `ActionOut[]`, newest first |
-| `POST /reconciliation/actions/{id}/revert` | `write` | → the new `revert` `ActionOut` (201); the original becomes `reverted`, its case reopens at `version + 1` |
+| `POST /reconciliation/actions/{id}/revert` | `write` | → the new `revert` `ActionOut` (201); the original becomes `reverted`, its case reopens at `version + 1`, and any matcher sibling cases it superseded reopen too (unless an open case of the same identity already exists; their superseded proposals are not restored) |
 | `GET /reconciliation/audit` | `read` | query `statement_id`, `limit` 1..1000 (200), `since` (ISO datetime, naive = UTC), `event`, `offset` ≥ 0 (#201) → `AuditOut[]` (`event`, `actor`, `detail`, `request_id`, ...), newest first |
 | `POST /reconciliation/cases/{id}/proposals` | `propose` | `{action, params, rationale, confidence}` → `ProposalOut` (201); the case becomes `proposed` |
 | `GET /reconciliation/proposals` | `read` | query `status` (`pending`, `applied`, `rejected`, `superseded`), `case_id`, `limit` → `ProposalOut[]`; stale pending rows are superseded first; one that could not be (its statement or case is locked by another transaction) is hidden from the listing until it is |

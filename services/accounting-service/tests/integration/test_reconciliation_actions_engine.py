@@ -242,14 +242,13 @@ def test_match_claims_resolves_recounts_and_audits(unmatched, db_session):
 def test_match_supersedes_the_siblings_naming_the_entry_or_the_line(unmatched, seed, db_session):
     """Owner report 2026-10-23: answering 對到 on the bank line's card left the entry's own 漏記 card open until the
     next reconcile. A coverage write supersedes the statement's other open matcher cases that name a touched entry or
-    a claimed line; a case on an unrelated entry stays, and a revert leaves the superseded ones alone (the next
-    reconcile re-derives whatever is open)."""
+    a claimed line; a case on an unrelated entry stays, and reverting the action reopens the superseded siblings."""
     s = unmatched()
     sibling = _case(db_session, s.stmt, None, "entry_unmatched", entry_id=s.entry.id)
     other = seed.entry(s.card, "-120", day=DAY, merchant="路邊攤")
     db_session.commit()
     unrelated = _case(db_session, s.stmt, None, "entry_unmatched", entry_id=other.id)
-    sibling_version = sibling.version
+    sibling_version, unrelated_version = sibling.version, unrelated.version
 
     row, _ = _apply(db_session, s.case, params=_match(s))
 
@@ -262,10 +261,91 @@ def test_match_supersedes_the_siblings_naming_the_entry_or_the_line(unmatched, s
     (audit,) = _audit(db_session)
     assert audit.detail["superseded_case_ids"] == [sibling.id]
 
+    revert = _revert(db_session, row.id)
+    db_session.expire_all()
+    sib = db_session.get(ReconciliationCase, sibling.id)
+    assert (sib.status, sib.version, sib.resolved_by, sib.resolved_action_id, sib.resolved_at, sib.explanation) == (
+        "open", sibling_version + 2, None, None, None, None)
+    assert "superseded_by_action_id" not in sib.context and sib.context["reopened_by_action_id"] == revert.id
+    untouched = db_session.get(ReconciliationCase, unrelated.id)
+    assert (untouched.status, untouched.version) == ("open", unrelated_version)
+    stmt = db_session.get(AccountStatement, s.stmt.id)
+    assert stmt.open_case_count == len(_cases(db_session, s.stmt.id, "open"))
+    reverted_audit = _audit(db_session)[-1]
+    assert reverted_audit.event == "action_reverted" and reverted_audit.detail["reopened_case_ids"] == [sibling.id]
+    assert _active(db_session, s.stmt.id) == []
+
+
+def test_revert_leaves_siblings_superseded_by_another_action_or_without_owner_alone(unmatched, seed, db_session):
+    """Only siblings carrying `superseded_by_action_id == reverted action.id` reopen; a case superseded by another
+    action or without that key stays superseded."""
+    s = unmatched()
+    own_sibling = _case(db_session, s.stmt, None, "entry_unmatched", entry_id=s.entry.id)
+    second_entry = seed.entry(s.card, "-120", day=DAY, merchant="路邊攤")
+    third_entry = seed.entry(s.card, "-90", day=DAY, merchant="麵包店")
+    db_session.commit()
+
+    row, _ = _apply(db_session, s.case, params=_match(s))
+    by_other = _case(db_session, s.stmt, None, "entry_unmatched", entry_id=second_entry.id, status="superseded",
+                     context={"superseded_by_action_id": row.id + 1000})
+    without_key = _case(db_session, s.stmt, None, "entry_unmatched", entry_id=third_entry.id, status="superseded",
+                        context={})
+    by_other_version, without_key_version = by_other.version, without_key.version
+
     _revert(db_session, row.id)
     db_session.expire_all()
-    assert db_session.get(ReconciliationCase, sibling.id).status == "superseded"
-    assert _active(db_session, s.stmt.id) == []
+    assert db_session.get(ReconciliationCase, own_sibling.id).status == "open"
+    other_case = db_session.get(ReconciliationCase, by_other.id)
+    assert (other_case.status, other_case.version, other_case.context) == (
+        "superseded", by_other_version, {"superseded_by_action_id": row.id + 1000})
+    no_key_case = db_session.get(ReconciliationCase, without_key.id)
+    assert (no_key_case.status, no_key_case.version, no_key_case.context) == (
+        "superseded", without_key_version, {})
+    assert _audit(db_session)[-1].detail["reopened_case_ids"] == [own_sibling.id]
+
+
+def test_revert_skips_superseded_sibling_when_an_open_case_already_exists(unmatched, db_session):
+    """If an open case of the same identity already exists at revert time (e.g. a reconcile ran in between), the
+    superseded sibling is not reopened and `reopened_case_ids` is empty."""
+    s = unmatched()
+    sibling = _case(db_session, s.stmt, None, "entry_unmatched", entry_id=s.entry.id)
+
+    row, _ = _apply(db_session, s.case, params=_match(s))
+    db_session.expire_all()
+    superseded_version = db_session.get(ReconciliationCase, sibling.id).version
+    replacement = _case(db_session, s.stmt, None, "entry_unmatched", entry_id=s.entry.id)
+
+    _revert(db_session, row.id)
+    db_session.expire_all()
+    sib = db_session.get(ReconciliationCase, sibling.id)
+    assert (sib.status, sib.version, sib.context["superseded_by_action_id"]) == (
+        "superseded", superseded_version, row.id)
+    assert "reopened_by_action_id" not in sib.context
+    assert db_session.get(ReconciliationCase, replacement.id).status == "open"
+    assert _audit(db_session)[-1].detail["reopened_case_ids"] == []
+    assert db_session.get(AccountStatement, s.stmt.id).open_case_count == len(_cases(db_session, s.stmt.id, "open"))
+
+
+def test_revert_then_reapply_supersedes_reopened_sibling_again(unmatched, db_session):
+    """Reverting reopens both the acted case and its superseded sibling; re-applying the same answer supersedes the
+    reopened sibling again under the new action id."""
+    s = unmatched()
+    sibling = _case(db_session, s.stmt, None, "entry_unmatched", entry_id=s.entry.id)
+    sibling_version = sibling.version
+
+    first, _ = _apply(db_session, s.case, params=_match(s))
+    revert = _revert(db_session, first.id)
+    db_session.expire_all()
+    assert db_session.get(ReconciliationCase, sibling.id).context["reopened_by_action_id"] == revert.id
+
+    second, replayed = _apply(db_session, s.case, params=_match(s))
+    db_session.expire_all()
+    assert replayed is False and second.id != first.id
+    sib = db_session.get(ReconciliationCase, sibling.id)
+    assert (sib.status, sib.version, sib.context["superseded_by_action_id"]) == (
+        "superseded", sibling_version + 3, second.id)
+    applied_audit = _audit(db_session)[-1]
+    assert applied_audit.event == "action_applied" and applied_audit.detail["superseded_case_ids"] == [sibling.id]
 
 
 def test_match_with_children_and_a_group(unmatched, seed, db_session):
