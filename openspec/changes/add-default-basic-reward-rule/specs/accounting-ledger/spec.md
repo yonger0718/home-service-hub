@@ -48,7 +48,7 @@ When a new `expense` or `receivable` entry is created over HTTP (`POST /entries`
 
 - **WHEN** a default was inferred for a request and, before that request commits, the basic rule of one of its (account, day) pairs is no longer the inferred one (the rule lost `is_basic`, was disabled, its dates moved, or another basic rule became active)
 - **THEN** the request SHALL be refused with HTTP 409 `retry`, nothing of it SHALL be kept, and a request that sent `reward_rule_ids` itself SHALL NOT be subject to this check
-- **AND** this SHALL hold whenever the rule write lands after the default was inferred, including before the write validates its links: the request SHALL NOT answer 422 on `reward_rule_ids`, a field it did not send, while a `reward_rule_ids` value the caller did send and that is invalid SHALL still answer 422 naming it
+- **AND** this SHALL hold whenever the rule write lands after the default was inferred, including before the write validates its links: a validation failure on a `reward_rule_ids` field the server filled in SHALL answer 409 `retry` whatever the rules look like afterwards (never 422 on a field the caller did not send), while a failure on a `reward_rule_ids` value the caller did send SHALL still answer 422 naming that field, also when another member's default moved in the same request
 - **AND** from that check until the commit the inferred rules SHALL be held under the reward engine's rule share lock, so a rule write is refused for retry instead of changing them
 
 #### Scenario: Two basic rules are active on the same day

@@ -21,7 +21,7 @@ from .edit_lock import assert_editable
 from .entry_write_service import (
     DEFAULT_BASIC_RULE_KINDS,
     EDITABLE_KINDS,
-    DefaultRules,
+    InferredRules,
     PreparedEntry,
     apply_prepared_update,
     attached_rule_ids,
@@ -57,9 +57,9 @@ SHARED_FIELDS = ("entry_date", "entry_time", "posted_date", "project_id", "tags"
 KEEP_FIELDS = ("name", "project_id", "tags", "description")  # what SplitKeepIn may change
 
 
-def with_default_split_reward_rules(db: Session, payload: SplitIn) -> tuple[SplitIn, DefaultRules]:
+def with_default_split_reward_rules(db: Session, payload: SplitIn) -> tuple[SplitIn, InferredRules]:
     """Fill `reward_rule_ids` on every new full split member (no `id`) whose HTTP body omitted the field (#503), and
-    return what was inferred for `confirm_default_rules`. All members are resolved by one `resolve_default_rules`
+    return what was inferred for `default_rules_confirmed`. All members are resolved by one `resolve_default_rules`
     call, so two members on the same card and day always get the same rule. `model_copy(update=...)` leaves each
     member's `model_fields_set` for the other fields intact for `member_payload`'s group-inheritance loop.
     Called at the HTTP boundary only."""
@@ -73,13 +73,15 @@ def with_default_split_reward_rules(db: Session, payload: SplitIn) -> tuple[Spli
         ):
             keys[index] = (item.account_id, item.entry_date or payload.entry_date)
     if not keys:
-        return payload, {}
+        return payload, InferredRules()
     chosen = resolve_default_rules(db, keys.values())
     members = list(payload.members)
+    filled = set()
     for index, key in keys.items():
         if chosen[key] is not None:
             members[index] = members[index].model_copy(update={"reward_rule_ids": [chosen[key]]})
-    return payload.model_copy(update={"members": members}), chosen
+            filled.add(f"members.{index}.reward_rule_ids")  # the name `_prepare` gives this member's errors
+    return payload.model_copy(update={"members": members}), InferredRules(chosen, frozenset(filled))
 
 
 def member_payload(payload: SplitIn, member: SplitMemberIn) -> EntryIn:

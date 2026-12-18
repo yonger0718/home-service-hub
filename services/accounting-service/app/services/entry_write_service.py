@@ -5,7 +5,7 @@ lookup before anything is written, so a multi-entry write (split) inserts all of
 """
 
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from decimal import ROUND_CEILING, ROUND_FLOOR, ROUND_HALF_UP, Decimal
 from typing import Collection, Iterable
@@ -145,6 +145,16 @@ DefaultKey = tuple[int, date]  # (account id, entry date) of a new entry that se
 DefaultRules = dict[DefaultKey, int | None]  # the basic rule inferred for each key; None = the card has none that day
 
 
+@dataclass(frozen=True)
+class InferredRules:
+    """What one request had filled in for it: the rule resolved for each (account, day), and the error-field paths
+    of the `reward_rule_ids` this server wrote (`reward_rule_ids`, or `members.{i}.reward_rule_ids` in a split).
+    A validation error on one of those paths is never about something the caller sent."""
+
+    chosen: DefaultRules = field(default_factory=dict)
+    fields: frozenset[str] = frozenset()
+
+
 def resolve_default_rules(db: Session, keys: Iterable[DefaultKey]) -> DefaultRules:
     """The basic rule active on each (account, date): `is_basic`, `is_enabled`, the date inside starts_on..ends_on.
     ONE statement for every key, so all the new entries of one request are answered from the same view of the rules
@@ -181,16 +191,18 @@ def resolve_default_rules(db: Session, keys: Iterable[DefaultKey]) -> DefaultRul
     return chosen
 
 
-def with_default_reward_rules(db: Session, payload: EntryIn) -> tuple[EntryIn, DefaultRules]:
+def with_default_reward_rules(db: Session, payload: EntryIn) -> tuple[EntryIn, InferredRules]:
     """Fill `reward_rule_ids` with the account's active basic rule when the HTTP body omitted the field (#503), and
-    return what was inferred for `confirm_default_rules`. Called at the HTTP boundary only, so the `EntryIn(...)` built
-    in code (schedules, reconciliation) keeps "no field = no rule"."""
+    return what was inferred for `default_rules_confirmed`. Called at the HTTP boundary only, so the `EntryIn(...)`
+    built in code (schedules, reconciliation) keeps "no field = no rule"."""
     if "reward_rule_ids" in payload.model_fields_set or payload.kind not in DEFAULT_BASIC_RULE_KINDS:
-        return payload, {}
+        return payload, InferredRules()
     key = (payload.account_id, payload.entry_date)
     chosen = resolve_default_rules(db, [key])
     rule_id = chosen[key]
-    return (payload if rule_id is None else payload.model_copy(update={"reward_rule_ids": [rule_id]})), chosen
+    if rule_id is None:
+        return payload, InferredRules(chosen)
+    return payload.model_copy(update={"reward_rule_ids": [rule_id]}), InferredRules(chosen, frozenset({"reward_rule_ids"}))
 
 
 def confirm_default_rules(db: Session, chosen: DefaultRules) -> None:
@@ -209,21 +221,23 @@ def confirm_default_rules(db: Session, chosen: DefaultRules) -> None:
 
 
 @contextmanager
-def default_rules_confirmed(db: Session, chosen: DefaultRules):
-    """Wrap the write of a request whose defaults were inferred (`chosen`; empty = every caller sent the field, and
-    this does nothing). The rules are read before the write path takes any lock, so a rule write can land in between:
+def default_rules_confirmed(db: Session, inferred: InferredRules):
+    """Wrap the write of a request whose defaults were inferred (nothing inferred: this does nothing). The rules are
+    read before the write path takes any lock, so a rule write can land in between:
 
-    - before the write validates its links: `check_rules` then refuses the inferred id with a 422 on
-      `reward_rule_ids`, a field the caller never sent. When the same keys no longer resolve to `chosen`, that 422
-      becomes the retryable 409 `retry`; when they still do, the 422 is about ids the caller did send and stays.
+    - before the write validates its links: `check_rules` then refuses the inferred id with a 422 on a
+      `reward_rule_ids` field the caller never sent. A validation error on a field this server filled in
+      (`inferred.fields`) can only come from such a change, whatever the rules look like by now, and becomes the
+      retryable 409 `retry`; an error on any other field, a `reward_rule_ids` the caller did send included, is the
+      caller's and passes unchanged.
     - after it: `confirm_default_rules` on the way out."""
     try:
         yield
     except ValidationError as exc:
-        if chosen and exc.field.rsplit(".", 1)[-1] == "reward_rule_ids" and resolve_default_rules(db, chosen) != chosen:
+        if exc.field in inferred.fields:
             raise CodedConflictError(RETRY, "a reward rule of the card changed during the write; try again") from exc
         raise
-    confirm_default_rules(db, chosen)
+    confirm_default_rules(db, inferred.chosen)
 
 
 def attached_rule_ids(db: Session, entry_id: int) -> set[int]:
