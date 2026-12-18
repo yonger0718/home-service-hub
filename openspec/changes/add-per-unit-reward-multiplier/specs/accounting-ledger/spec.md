@@ -23,3 +23,8 @@ A `per_unit` reward rule SHALL accept `unit_reward` (> 0; `null` = 1) and `spend
 - **GIVEN** a `per_unit` rule with `unit_spend = 1`, `unit_reward = 3`, `spend_rounding = round`, and `txn_rounding = keep`
 - **WHEN** a full refund of `209.72` linked to the purchase accrues under the rule
 - **THEN** the refund accrual SHALL be `-630.0000`
+
+#### Scenario: Full PUT without the two fields resets them
+- **GIVEN** a `per_unit` rule with `unit_spend = 1`, `unit_reward = 3`, and `spend_rounding = round`
+- **WHEN** `PUT /accounts/{id}/reward-rules/{rule_id}` is sent with the `per_unit` payload omitting `unit_reward` and `spend_rounding`
+- **THEN** the rule SHALL be saved with `unit_reward = null` and `spend_rounding = keep`

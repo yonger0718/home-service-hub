@@ -267,6 +267,44 @@ def test_per_unit_multiplier_and_spend_rounding_round_trip(client, db_session, s
     assert cleared.json()["unit_reward"] is None and cleared.json()["spend_rounding"] == "keep"
 
 
+def test_put_without_unit_reward_and_spend_rounding_resets_them(client, db_session, seed):
+    card = seed.account("測試卡", is_credit=True)
+    db_session.commit()
+    url = f"/accounts/{card.id}/reward-rules"
+    base = dict(method="per_unit", rate=None, unit_spend="1")
+    created = client.post(url, json=_body(**base, unit_reward="3", spend_rounding="round"))
+    assert created.status_code == 201, created.text
+    rule_id = created.json()["id"]
+
+    # Full PUT omitting unit_reward and spend_rounding resets them to null / keep.
+    updated = client.put(f"{url}/{rule_id}", json=_body(**base))
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["unit_reward"] is None and updated.json()["spend_rounding"] == "keep"
+    listed = client.get(url).json()
+    assert listed[0]["unit_reward"] is None and listed[0]["spend_rounding"] == "keep"
+
+
+def test_put_rule_change_producing_out_of_range_estimate_is_422_and_rolls_back(client, db_session, seed):
+    card = seed.account("測試卡", is_credit=True)
+    db_session.commit()
+    url = f"/accounts/{card.id}/reward-rules"
+    base = dict(method="per_unit", rate=None, unit_spend="1")
+    rule_id = client.post(url, json=_body(**base, unit_reward="1")).json()["id"]
+    entry_resp = client.post("/entries", json={
+        "account_id": card.id, "kind": "expense", "amount": "100000000",
+        "entry_date": "2026-11-20", "reward_rule_ids": [rule_id],
+    })
+    assert entry_resp.status_code == 201, entry_resp.text
+    entry_id = entry_resp.json()["id"]
+
+    refused = client.put(f"{url}/{rule_id}", json=_body(**base, unit_reward="100000000"))
+    assert refused.status_code == 422 and "amount" in _fields(refused), refused.text
+    db_session.expire_all()
+    assert db_session.get(RewardRule, rule_id).unit_reward == Decimal("1.0000")
+    accrual = db_session.scalar(select(RewardAccrual).where(RewardAccrual.source_entry_id == entry_id))
+    assert accrual.estimate == Decimal("100000000.0000") and accrual.amount == Decimal("100000000.0000")
+
+
 def test_per_unit_multiplier_and_spend_rounding_validation(client, db_session, seed):
     card = seed.account("測試卡", is_credit=True)
     db_session.commit()

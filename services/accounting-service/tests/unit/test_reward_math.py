@@ -2,7 +2,7 @@ from decimal import Decimal as D
 
 import pytest
 
-from app.services.reward_math import Slot, allot, apply_rounding, estimate
+from app.services.reward_math import ESTIMATE_LIMIT, EstimateOutOfRange, Slot, allot, apply_rounding, estimate
 
 
 def est(**kw):
@@ -66,6 +66,29 @@ def test_estimate_per_unit_refund_sign():
 def test_estimate_unknown_spend_rounding_raises():
     with pytest.raises(ValueError, match="unknown rounding mode"):
         est(method="per_unit", unit_spend=D("1"), unit_reward=D("3"), spend_rounding="bogus", amount=D("100"))
+
+
+def test_estimate_out_of_range_raises_for_all_methods_and_refunds():
+    with pytest.raises(EstimateOutOfRange):
+        est(method="per_unit", unit_spend=D("1"), unit_reward=D("100000000"), amount=D("-100000000"))
+    # Operands near 1e16 would trigger decimal.InvalidOperation in quantize if not guarded first.
+    with pytest.raises(EstimateOutOfRange):
+        est(method="per_unit", unit_spend=D("1"), unit_reward=D("9999999999999999"), amount=D("-9999999999999999"))
+    with pytest.raises(EstimateOutOfRange):
+        est(method="per_unit", unit_spend=D("0.0001"), spend_rounding="round", amount=D("-1e25"))
+    with pytest.raises(EstimateOutOfRange):
+        est(method="percent", rate=D("100000000"), amount=D("-10000000000"))
+    # Rounding up into ESTIMATE_LIMIT is also rejected.
+    with pytest.raises(EstimateOutOfRange):
+        est(method="per_unit", unit_spend=D("1"), amount=D("-9999999999999999.6"), txn_rounding="round")
+    # Refund path raises the same way.
+    with pytest.raises(EstimateOutOfRange):
+        est(method="per_unit", unit_spend=D("1"), unit_reward=D("100000000"),
+            amount=D("100000000"), refund_of=D("-100000000"))
+    # Just under ESTIMATE_LIMIT still returns.
+    just_under = D("9999999999999999.9999")
+    assert just_under < ESTIMATE_LIMIT
+    assert est(method="per_unit", unit_spend=D("1"), unit_reward=D("1"), amount=-just_under) == just_under
 
 
 def test_estimate_fixed():

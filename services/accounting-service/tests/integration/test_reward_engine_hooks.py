@@ -106,6 +106,20 @@ def test_create_entry_with_rules_accrues(client, db_session):
     assert response.json()["review_reason"] is None
 
 
+def test_create_entry_with_out_of_range_estimate_is_422_and_rolls_back(client, db_session):
+    card = _card(db_session)
+    rule = _rule(db_session, card, method="per_unit", rate=None,
+                 unit_spend=Decimal("1"), unit_reward=Decimal("100000000"))
+    db_session.commit()
+    response = client.post("/entries", json=_payload(card, amount="100000000", reward_rule_ids=[rule.id]))
+    assert response.status_code == 422, response.text
+    assert response.json()["detail"][0]["loc"][-1] == "amount"
+    assert f"rule {rule.id}" in response.json()["detail"][0]["msg"]
+    db_session.expire_all()
+    assert list(db_session.scalars(select(LedgerEntry))) == []
+    assert _accruals(db_session) == []
+
+
 def test_transfer_leg_rules_accrue(client, db_session):
     card = _card(db_session)
     wallet = make_account(db_session, "測試錢包")

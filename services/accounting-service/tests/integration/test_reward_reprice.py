@@ -198,3 +198,23 @@ def test_an_unflagged_purchase_previews_as_same(client, db_session):
 def test_an_unknown_entry_is_404(client):
     assert client.get("/entries/999999/reward-reprice").status_code == 404
     assert client.post("/entries/999999/reward-reprice", json={}).status_code == 404
+
+
+def test_out_of_range_estimate_is_422_and_leaves_accrual_untouched(client, db_session):
+    card = _card(db_session)
+    rule = _rule(db_session, card, method="per_unit", rate=None,
+                 unit_spend=Decimal("1"), unit_reward=Decimal("1"))
+    db_session.commit()
+    purchase_id = client.post("/entries", json=_payload(card, amount="100000000", reward_rule_ids=[rule.id])).json()["id"]
+    _post(db_session, _one(db_session, source_entry_id=purchase_id))
+    rule.unit_reward = Decimal("100000000")  # posted accrual was frozen; repricing would compute 1e16
+    db_session.commit()
+
+    preview = client.get(f"/entries/{purchase_id}/reward-reprice")
+    assert preview.status_code == 422 and preview.json()["detail"][0]["loc"][-1] == "amount", preview.text
+    applied = client.post(f"/entries/{purchase_id}/reward-reprice", json={})
+    assert applied.status_code == 422 and applied.json()["detail"][0]["loc"][-1] == "amount", applied.text
+
+    accrual = _one(db_session, source_entry_id=purchase_id)
+    assert (accrual.state, accrual.estimate, accrual.amount) == ("posted", Decimal("100000000.0000"), Decimal("100000000.0000"))
+    assert _reward_row(db_session, accrual).amount == Decimal("100000000.0000")
