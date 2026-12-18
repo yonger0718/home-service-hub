@@ -327,7 +327,7 @@ export class CustomReportComponent {
   private readonly compareRowTotal = computed(() => (this.compareOn() ? this.rows().reduce((sum, row) => sum + (this.baseOf(row) ?? 0), 0) : null));
   /** The period's own figures from `totals` / `compare.totals` (each entry once, whatever the grouping). */
   private readonly periodTotal = computed(() => totalOf(this.view()?.totals, this.config().metric));
-  private readonly count = computed(() => this.view()?.totals.count ?? 0);
+  private readonly count = computed(() => this.view()?.totals.metric_count ?? this.view()?.totals.count ?? 0);
   private readonly compareTotal = computed(() => {
     const compare = this.view()?.compare;
     return this.compareOn() && compare ? totalOf(compare.totals, this.config().metric) : null;

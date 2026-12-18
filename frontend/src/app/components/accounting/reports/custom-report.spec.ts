@@ -843,4 +843,38 @@ describe('CustomReportComponent', () => {
       expect(texts(el, '.cr-table thead th')).toEqual(['月份', '合計', '筆數']);
     });
   });
+
+  it('uses totals.metric_count for 每筆平均 and the 合計 foot when totals.count is larger', async () => {
+    const { harness, el } = await open('/accounting/reports/custom/1', 'panes', reportWith({ compare: undefined }));
+    http.expectOne(r => r.url === BREAKDOWN).flush({
+      currency: 'TWD', date_from: '2026-05-01', date_to: '2026-10-31',
+      totals: { expense: '1200', income: '50000', net: '48800', count: 5, metric_count: 4, refund: '0' },
+      compare: null,
+      rows: [row('2026-09-01', 400, 1), row('2026-10-01', 800, 3)],
+      overlapping: false,
+      missing_rates: [],
+    });
+    harness.detectChanges();
+
+    const figures = texts(el, '.cr-figure');
+    expect(figures[0]).toBe('合計 $1,200 4 筆');
+    expect(figures[2]).toBe('每筆平均 $300 4 筆');
+  });
+
+  it('falls back to totals.count when totals.metric_count is absent', async () => {
+    const { harness, el } = await open('/accounting/reports/custom/1', 'panes', reportWith({ compare: undefined }));
+    http.expectOne(r => r.url === BREAKDOWN).flush({
+      currency: 'TWD', date_from: '2026-05-01', date_to: '2026-10-31',
+      totals: { expense: '1200', income: '0', net: '-1200', count: 5, refund: '0' },
+      compare: null,
+      rows: [row('2026-09-01', 400, 2), row('2026-10-01', 800, 3)],
+      overlapping: false,
+      missing_rates: [],
+    });
+    harness.detectChanges();
+
+    const figures = texts(el, '.cr-figure');
+    expect(figures[0]).toBe('合計 $1,200 5 筆');
+    expect(figures[2]).toBe('每筆平均 $240 5 筆');
+  });
 });

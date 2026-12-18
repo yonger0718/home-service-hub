@@ -87,6 +87,8 @@ export interface BreakdownTotals {
   income: string;
   net: string;
   count: number;
+  /** Entries the requested metric's rows are built from, each counted once whatever the grouping. */
+  metric_count?: number;
   refund: string;
 }
 

@@ -324,3 +324,47 @@ def test_inverted_amount_range_422(client, ledger):
     equal = client.get("/reports/breakdown", params={**OCTOBER, "group_by": "category",
                                                      "amount_min": "-100", "amount_max": "-100"})
     assert equal.status_code == 200
+
+
+def test_metric_count_follows_requested_metric(client, ledger):
+    expense = _breakdown(client, **OCTOBER, group_by="category", metric="expense")
+    income = _breakdown(client, **OCTOBER, group_by="category", metric="income")
+    net = _breakdown(client, **OCTOBER, group_by="category", metric="net")
+    count = _breakdown(client, **OCTOBER, group_by="category", metric="count")
+
+    assert expense["totals"]["count"] == 13
+    assert expense["totals"]["metric_count"] == 12
+    assert expense["totals"]["metric_count"] == sum(row["count"] for row in expense["rows"])
+
+    assert income["totals"]["count"] == 13
+    assert income["totals"]["metric_count"] == 1
+    assert income["totals"]["metric_count"] == sum(row["count"] for row in income["rows"])
+
+    assert net["totals"]["count"] == 13
+    assert net["totals"]["metric_count"] == net["totals"]["count"]
+
+    assert count["totals"]["count"] == 13
+    assert count["totals"]["metric_count"] == count["totals"]["count"]
+
+
+def test_metric_count_counts_multi_tag_entry_once(client, ledger):
+    body = _breakdown(client, **OCTOBER, group_by="tag", metric="expense")
+    row_count = sum(row["count"] for row in body["rows"])
+
+    assert body["overlapping"] is True
+    assert body["totals"]["metric_count"] == 12
+    assert row_count == 13
+    assert row_count > body["totals"]["metric_count"]
+
+
+def test_compare_totals_carry_own_metric_count(client, ledger):
+    expense = _breakdown(client, **OCTOBER, group_by="category", metric="expense", compare="last_year")
+    income = _breakdown(client, **OCTOBER, group_by="category", metric="income", compare="last_year")
+
+    assert expense["totals"]["metric_count"] == 12
+    assert expense["compare"]["totals"]["count"] == 3
+    assert expense["compare"]["totals"]["metric_count"] == 2
+
+    assert income["totals"]["metric_count"] == 1
+    assert income["compare"]["totals"]["count"] == 3
+    assert income["compare"]["totals"]["metric_count"] == 1
