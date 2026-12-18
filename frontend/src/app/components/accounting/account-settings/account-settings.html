@@ -1,6 +1,6 @@
 <section class="account-settings">
   <header class="topbar">
-    <a class="ib" [routerLink]="closeTarget()" [replaceUrl]="back() !== null" aria-label="取消">✕</a>
+    <a class="ib" [attr.href]="closeHref()" (click)="close($event)" aria-label="取消">✕</a>
     <h1>{{ accountId() === null ? '新增帳戶' : '帳戶資訊' }}</h1>
     <span class="topbar-end">
       @if (dirtyCount() > 0 && !phone()) {
