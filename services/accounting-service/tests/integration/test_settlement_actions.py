@@ -397,6 +397,20 @@ def test_source_drift_and_orphaned_stand_in_stay_outside_the_settlement_family()
     assert _dismissed([book, pending], orphan) is False
 
 
+@pytest.mark.parametrize("hint, want", [
+    ("settlement_ambiguous", ["match", "book_settlement", "dismiss"]),
+    ("dividend_ambiguous", ["match", "book_dividend", "dismiss"]),
+    (None, ["match", "adjust_amount", "dismiss"]),
+])
+def test_an_ambiguity_of_broker_rows_or_receipts_offers_no_adjust_amount(hint, want):
+    """#266: `adjust_amount` rewrites a listed entry candidate. A settlement or dividend ambiguity lists broker rows or
+    receipts (no `entry_id`), so the action had nothing to act on there; an ordinary ambiguity keeps it."""
+    candidates = [{"entry_id": 11}, {"entry_id": 12}] if hint is None else [{"fingerprint": "a"}, {"fingerprint": "b"}]
+    case = ReconciliationCase(kind="ambiguous", status="open", context={"hint": hint} if hint else {},
+                              candidates=candidates)  # transient: `allowed` reads the case only
+    assert reconciliation_actions.allowed(case) == want
+
+
 def test_book_settlement_is_refused_once_the_feed_answers_in_another_currency(seed, db_session, run, portfolio_stub):
     """PR #234 review finding 1: the booking's re-read refuses a feed row in a currency other than the account's."""
     bank, target, sid, case = _case_and_booking(seed, db_session, run, portfolio_stub)
