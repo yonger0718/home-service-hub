@@ -128,8 +128,8 @@ export function buildCard(account: RewardRuleOverviewAccount): OverviewCard {
     const active = rule.state === 'active';
     return {
       rule,
-      title: ruleTitle(rule),
-      rate: rateChip(rule),
+      title: ruleTitle(rule, account.currency),
+      rate: rateChip(rule, account.currency),
       posting: postingSummary(rule),
       tag: !active
         ? { label: RULE_STATE_LABELS[rule.state], state: rule.state }

@@ -4,11 +4,16 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from decimal import ROUND_CEILING, ROUND_FLOOR, ROUND_HALF_UP, Decimal
+from decimal import ROUND_CEILING, ROUND_FLOOR, ROUND_HALF_UP, Decimal, InvalidOperation
 
 _Q = Decimal("0.0001")
 _ZERO = Decimal("0")
+ESTIMATE_LIMIT = Decimal("1e16")  # reward_accrual.estimate is NUMERIC(20, 4): |value| < 1e16
 _MODES = {"round": ROUND_HALF_UP, "floor": ROUND_FLOOR, "ceil": ROUND_CEILING}
+
+
+class EstimateOutOfRange(ValueError):
+    """A reward estimate exceeds what `reward_accrual.estimate` (NUMERIC(20, 4)) can store."""
 
 
 def _q(value: Decimal) -> Decimal:
@@ -33,22 +38,39 @@ def estimate(
     txn_rounding: str,
     amount: Decimal,
     refund_of: Decimal | None = None,
+    unit_reward: Decimal | None = None,
+    spend_rounding: str = "keep",
 ) -> Decimal:
     """Reward estimate for one entry; negative (claw-back) when `refund_of` is given."""
-    base = abs(amount)
-    if method == "percent":
-        raw = base * (rate or _ZERO) / Decimal("100")
-    elif method == "per_unit":
-        raw = base / unit_spend if unit_spend else _ZERO
-    elif method == "fixed":
-        raw = fixed_amount or _ZERO
-        if refund_of:
-            raw = raw * base / abs(refund_of)
-    else:
+    if spend_rounding != "keep" and spend_rounding not in _MODES:
+        raise ValueError(f"unknown rounding mode: {spend_rounding}")
+    if method not in ("percent", "per_unit", "fixed"):
         raise ValueError(f"unknown method: {method}")
-    # Round the magnitude so a refund gives back exactly what the purchase earned.
-    rounded = apply_rounding(raw, txn_rounding)
-    return _q(-rounded) if refund_of is not None else rounded
+    base = abs(amount)
+    try:
+        if method == "percent":
+            raw = base * (rate or _ZERO) / Decimal("100")
+        elif method == "per_unit":
+            if unit_spend:
+                units = base / unit_spend
+                if spend_rounding != "keep":
+                    units = units.quantize(Decimal("1"), rounding=_MODES[spend_rounding])
+                raw = units * unit_reward if unit_reward is not None else units
+            else:
+                raw = _ZERO
+        else:
+            raw = fixed_amount or _ZERO
+            if refund_of:
+                raw = raw * base / abs(refund_of)
+        if not raw.is_finite() or abs(raw) >= ESTIMATE_LIMIT:
+            raise EstimateOutOfRange("reward estimate out of range")
+        # Round the magnitude so a refund gives back exactly what the purchase earned.
+        rounded = apply_rounding(raw, txn_rounding)
+        if not rounded.is_finite() or abs(rounded) >= ESTIMATE_LIMIT:
+            raise EstimateOutOfRange("reward estimate out of range")
+        return _q(-rounded) if refund_of is not None else rounded
+    except InvalidOperation as exc:
+        raise EstimateOutOfRange("reward estimate out of range") from exc
 
 
 @dataclass(frozen=True)

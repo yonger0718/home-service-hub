@@ -38,11 +38,13 @@ export interface RewardRule {
   rate: string | null;
   fixed_amount: string | null;
   unit_spend: string | null;
+  unit_reward: string | null;
   window: RewardWindow;
   posting: RewardPosting;
   delay_days: number;
   post_month_offset: number;
   post_day: number;
+  spend_rounding: RoundingMode;
   txn_rounding: RoundingMode;
   total_rounding: RoundingMode;
   total_cap: string | null;
@@ -123,11 +125,13 @@ export interface RewardRuleInput {
   rate: string | null;
   fixed_amount: string | null;
   unit_spend: string | null;
+  unit_reward: string | null;
   window: RewardWindow;
   posting: RewardPosting;
   delay_days: number;
   post_month_offset: number;
   post_day: number;
+  spend_rounding: RoundingMode;
   txn_rounding: RoundingMode;
   total_rounding: RoundingMode;
   total_cap: string | null;
@@ -165,6 +169,7 @@ export interface RewardRuleOverviewRule extends RewardRule {
 export interface RewardRuleOverviewAccount {
   account_id: number;
   account_name: string;
+  currency: string;
   is_credit: boolean;
   is_archived: boolean;
   icon: string | null;

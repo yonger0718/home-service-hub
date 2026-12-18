@@ -12,7 +12,7 @@ import { AccountingService } from '../../../services/accounting.service';
 import { focusables, isHandledKey, restoreOverlayFocus, trapFocus } from '../accounting-ui';
 import { decimalText } from '../format';
 import { fieldErrors, writeErrorMessage } from '../http-errors';
-import { REWARD_ROUNDING_LABELS, REWARD_WINDOW_LABELS, basicOverlapRuleId, parseReferenced, referencedText, ruleLabel, ruleToInput } from '../reward-rule-text';
+import { REWARD_ROUNDING_LABELS, REWARD_WINDOW_LABELS, basicOverlapRuleId, parseReferenced, referencedText, ruleLabel, ruleToInput, unitSpendSymbol } from '../reward-rule-text';
 import { SheetPullDirective } from '../sheet-pull.directive';
 
 /** The sheet's editable state; numbers stay text until `toInput()`. */
@@ -22,11 +22,13 @@ export interface RuleForm {
   rate: string;
   fixed_amount: string;
   unit_spend: string;
+  unit_reward: string;
   window: RewardWindow;
   posting: RewardPosting;
   delay_days: string;
   post_month_offset: string;
   post_day: string;
+  spend_rounding: RoundingMode;
   txn_rounding: RoundingMode;
   total_rounding: RoundingMode;
   total_cap: string;
@@ -41,8 +43,9 @@ export interface RuleForm {
 }
 
 /** Fields that render their own `small.err[data-field]`; any other 422 key goes to the message line. */
-const FIELD_KEYS = new Set(['name', 'rate', 'fixed_amount', 'unit_spend', 'delay_days', 'post_month_offset', 'post_day', 'total_cap',
-  'share_cap_with', 'reward_account_id', 'reward_project_id', 'starts_on', 'ends_on', 'description']);
+const FIELD_KEYS = new Set(['name', 'rate', 'fixed_amount', 'unit_spend', 'unit_reward', 'spend_rounding', 'delay_days',
+  'post_month_offset', 'post_day', 'total_cap', 'share_cap_with', 'reward_account_id', 'reward_project_id', 'starts_on',
+  'ends_on', 'description']);
 
 const ROUNDING_ORDER: RoundingMode[] = ['round', 'floor', 'ceil', 'keep'];
 
@@ -108,6 +111,7 @@ export class RewardRuleSheetComponent implements OnInit {
   readonly windows: RewardWindow[] = ['statement_cycle', 'calendar_month'];
   readonly windowLabels = REWARD_WINDOW_LABELS;
   readonly ruleLabel = ruleLabel;
+  readonly unitSymbol = computed(() => unitSpendSymbol(this.currency()));
 
   readonly isDirty = computed(() => JSON.stringify(this.form()) !== this.initial);
   readonly shareOptions = computed(() => this.siblings().filter(s => s.id !== this.rule()?.id));
@@ -139,11 +143,13 @@ export class RewardRuleSheetComponent implements OnInit {
         rate: decimalText(rule.rate),
         fixed_amount: decimalText(rule.fixed_amount),
         unit_spend: decimalText(rule.unit_spend),
+        unit_reward: decimalText(rule.unit_reward),
         window: rule.window,
         posting: rule.posting,
         delay_days: String(rule.delay_days),
         post_month_offset: String(rule.post_month_offset),
         post_day: String(rule.post_day),
+        spend_rounding: rule.spend_rounding,
         txn_rounding: rule.txn_rounding,
         total_rounding: rule.total_rounding,
         total_cap: decimalText(rule.total_cap),
@@ -346,6 +352,10 @@ export class RewardRuleSheetComponent implements OnInit {
       if (!(Number(decimalOrNull(form.unit_spend) ?? NaN) > 0)) {
         errors['unit_spend'] = '請輸入大於 0 的金額';
       }
+      const reward = decimalOrNull(form.unit_reward);
+      if (reward !== null && !(Number.isFinite(Number(reward)) && Number(reward) > 0)) {
+        errors['unit_reward'] = '請輸入大於 0 的數字';
+      }
     } else if (!(Number(decimalOrNull(form.fixed_amount) ?? NaN) > 0)) {
       errors['fixed_amount'] = '請輸入大於 0 的金額';
     }
@@ -371,11 +381,13 @@ export class RewardRuleSheetComponent implements OnInit {
       rate: form.method === 'percent' ? decimalOrNull(form.rate) : null,
       fixed_amount: form.method === 'fixed' ? decimalOrNull(form.fixed_amount) : null,
       unit_spend: form.method === 'per_unit' ? decimalOrNull(form.unit_spend) : null,
+      unit_reward: form.method === 'per_unit' ? decimalOrNull(form.unit_reward) : null,
       window: form.window,
       posting: form.posting,
       delay_days: form.posting === 'after_transaction' ? Number(form.delay_days.trim()) : 0,
       post_month_offset: form.posting === 'after_window' ? Number(form.post_month_offset.trim()) : 0,
       post_day: form.posting === 'after_window' ? Number(form.post_day.trim()) : 1,
+      spend_rounding: form.method === 'per_unit' ? form.spend_rounding : 'keep',
       txn_rounding: form.txn_rounding,
       total_rounding: form.total_rounding,
       total_cap: decimalOrNull(form.total_cap),
@@ -395,8 +407,9 @@ export class RewardRuleSheetComponent implements OnInit {
 
   private blankForm(): RuleForm {
     return {
-      name: '', method: 'percent', rate: '', fixed_amount: '', unit_spend: '', window: 'statement_cycle', posting: 'after_window', delay_days: '0',
-      post_month_offset: '0', post_day: '1', txn_rounding: 'keep', total_rounding: 'keep', total_cap: '',
+      name: '', method: 'percent', rate: '', fixed_amount: '', unit_spend: '', unit_reward: '', window: 'statement_cycle',
+      posting: 'after_window', delay_days: '0', post_month_offset: '0', post_day: '1', spend_rounding: 'keep',
+      txn_rounding: 'keep', total_rounding: 'keep', total_cap: '',
       share_cap_with: null, is_basic: false, reward_account_id: null, reward_project_id: null, starts_on: '',
       ends_on: '', is_enabled: true, description: '',
     };

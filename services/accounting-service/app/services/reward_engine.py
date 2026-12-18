@@ -20,8 +20,8 @@ from sqlalchemy.orm import Session
 from ..models import Account, EntryRewardRule, LedgerEntry, RewardAccrual, RewardRule
 from ..models.statements import AccountStatement, ReconciliationCase
 from . import reward_rule_service
-from .errors import RETRY, CodedConflictError
-from .reward_math import Slot, allot, estimate
+from .errors import RETRY, CodedConflictError, ValidationError
+from .reward_math import EstimateOutOfRange, Slot, allot, estimate
 from .reward_windows import post_on_for, window_for
 
 FROZEN = ("posted", "bank_confirmed", "forfeited")
@@ -83,8 +83,12 @@ def _target(db: Session, rule: RewardRule, entry: LedgerEntry, purchase: LedgerE
     post_on = post_on_for(rule.posting, rule.delay_days, rule.post_month_offset, rule.post_day, window,
                           entry.entry_date)
     refund_of = Decimal(purchase.amount) if entry is not purchase else None
-    value = estimate(method=rule.method, rate=rule.rate, fixed_amount=rule.fixed_amount, unit_spend=rule.unit_spend,
-                     txn_rounding=rule.txn_rounding, amount=Decimal(entry.amount), refund_of=refund_of)
+    try:
+        value = estimate(method=rule.method, rate=rule.rate, fixed_amount=rule.fixed_amount, unit_spend=rule.unit_spend,
+                         unit_reward=rule.unit_reward, spend_rounding=rule.spend_rounding,
+                         txn_rounding=rule.txn_rounding, amount=Decimal(entry.amount), refund_of=refund_of)
+    except EstimateOutOfRange as exc:
+        raise ValidationError("amount", f"reward estimate out of range for rule {rule.id}") from exc
     return window, post_on, value
 
 

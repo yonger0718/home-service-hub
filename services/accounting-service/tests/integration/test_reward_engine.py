@@ -137,6 +137,37 @@ def test_shared_cap_group_min_cap(db_session):
     assert a.amount + b.amount == Decimal("20")
 
 
+def test_shared_cap_per_unit_multiplier_and_refund_release(db_session):
+    card = _card(db_session)
+    group = uuid.uuid4()
+    rule_a = _rule(
+        db_session, card, name="測試規則A", method="per_unit", rate=None,
+        unit_spend=Decimal("1"), unit_reward=Decimal("3"), spend_rounding="round", txn_rounding="keep",
+        total_cap=Decimal("700"), shared_cap_id=group,
+    )
+    rule_b = _rule(
+        db_session, card, name="測試規則B", method="percent", rate=Decimal("1"),
+        total_cap=Decimal("700"), shared_cap_id=group,
+    )
+    spend_a = _spend(db_session, card, Decimal("209.72"), date(2026, 11, 18), [rule_a])
+    spend_b = _spend(db_session, card, Decimal("10000"), date(2026, 11, 20), [rule_b])
+    reward_engine.sync_entry(db_session, spend_a.id)
+    reward_engine.sync_entry(db_session, spend_b.id)
+    a = _one(db_session, source_entry_id=spend_a.id)
+    b = _one(db_session, source_entry_id=spend_b.id)
+    assert (a.estimate, a.amount) == (Decimal("630.0000"), Decimal("630.0000"))
+    assert (b.estimate, b.amount) == (Decimal("100.0000"), Decimal("70.0000"))
+
+    # Refund dated before spend_b releases the cap in allotment order so spend_b receives its full 100.
+    refund = make_entry(
+        db_session, card, "209.72", kind="refund", entry_date=date(2026, 11, 19), refunds_entry_id=spend_a.id
+    )
+    reward_engine.sync_entry(db_session, refund.id)
+    refund_row = _one(db_session, source_entry_id=refund.id)
+    assert (refund_row.estimate, refund_row.amount) == (Decimal("-630.0000"), Decimal("-630.0000"))
+    assert _one(db_session, source_entry_id=spend_b.id).amount == Decimal("100.0000")
+
+
 def test_relink_removes_estimated(db_session):
     card = _card(db_session)
     rule = _rule(db_session, card, total_cap=Decimal("15"))
@@ -534,3 +565,28 @@ def test_locked_recompute_requires_held_window_locks(db_session):
     reward_engine.lock_windows(db_session, [(rule_a.id, NOV_WINDOW[0])])
     with pytest.raises(RuntimeError):
         reward_engine.recompute_window(db_session, rule_a.id, date(2026, 12, 16), locked=True)
+
+
+def test_per_unit_multiplier_and_spend_rounding_accrual_and_refund(db_session):
+    card = _card(db_session)
+    rule = _rule(
+        db_session,
+        card,
+        method="per_unit",
+        rate=None,
+        unit_spend=Decimal("1"),
+        unit_reward=Decimal("3"),
+        spend_rounding="round",
+        txn_rounding="keep",
+    )
+    spend = _spend(db_session, card, Decimal("209.72"), date(2026, 11, 20), [rule])
+    reward_engine.sync_entry(db_session, spend.id)
+    purchase_row = _one(db_session, source_entry_id=spend.id)
+    assert purchase_row.estimate == Decimal("630.0000") and purchase_row.amount == Decimal("630.0000")
+
+    refund = make_entry(
+        db_session, card, "209.72", kind="refund", entry_date=date(2026, 11, 22), refunds_entry_id=spend.id
+    )
+    reward_engine.sync_entry(db_session, refund.id)
+    refund_row = _one(db_session, source_entry_id=refund.id)
+    assert refund_row.estimate == Decimal("-630.0000") and refund_row.amount == Decimal("-630.0000")

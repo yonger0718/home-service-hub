@@ -14,7 +14,7 @@ def _freeze(monkeypatch):
 def test_overview_groups_by_account_with_states_and_counts(client, db_session, seed, monkeypatch):
     _freeze(monkeypatch)
     card = seed.account("華航卡", is_credit=True, sort_order=1)
-    bare = seed.account("玉山卡", is_credit=True, sort_order=2)
+    bare = seed.account("玉山卡", currency="USD", is_credit=True, sort_order=2)
     gone = seed.account("舊卡", is_archived=True, sort_order=0)
     seed.rule(card, name="active", starts_on=date(2026, 1, 1), ends_on=None)
     seed.rule(card, name="expired", starts_on=date(2025, 1, 1), ends_on=date(2026, 10, 31))
@@ -25,6 +25,7 @@ def test_overview_groups_by_account_with_states_and_counts(client, db_session, s
     db_session.commit()
     body = client.get("/reward-rules").json()
     assert [a["account_name"] for a in body["accounts"]] == ["華航卡", "玉山卡"]
+    assert [a["currency"] for a in body["accounts"]] == ["TWD", "USD"]
     assert [(r["name"], r["state"]) for r in body["accounts"][0]["rules"]] == [
         ("active", "active"), ("expired", "expired"), ("upcoming", "upcoming"), ("disabled", "disabled"),
         ("open", "active")]
@@ -152,7 +153,7 @@ def test_overview_header_fields_match_accounts(client, db_session, seed):
     listed = {a["id"]: a for a in client.get("/accounts").json()}
     for account in client.get("/reward-rules").json()["accounts"]:
         mine = listed[account["account_id"]]
-        fields = ("icon", "logo", "logo_hash")
+        fields = ("currency", "icon", "logo", "logo_hash")
         assert [account[f] for f in fields] == [mine[f] for f in fields]
     assert listed[card.id]["logo_hash"] == "ab" * 8 and listed[plain.id]["logo_hash"] is None
 

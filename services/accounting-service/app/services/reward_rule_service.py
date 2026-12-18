@@ -18,7 +18,8 @@ RULE_REFERENCED = "rule_referenced"
 
 # Columns copied from the payload verbatim; sort_order and share_cap_with have their own handling.
 _WRITE_FIELDS = (
-    "name", "method", "rate", "fixed_amount", "unit_spend", "window", "posting", "delay_days", "post_month_offset", "post_day",
+    "name", "method", "rate", "fixed_amount", "unit_spend", "unit_reward", "spend_rounding", "window", "posting",
+    "delay_days", "post_month_offset", "post_day",
     "txn_rounding", "total_rounding", "total_cap", "is_basic", "reward_account_id", "reward_project_id",
     "starts_on", "ends_on", "is_enabled", "description",
 )
@@ -61,6 +62,15 @@ def _check_payload(payload: RewardRuleIn, current: RewardRule | None) -> None:
             raise ValidationError("rate", "only percent rules have a rate")
         if payload.fixed_amount is not None:
             raise ValidationError("fixed_amount", "only fixed rules have an amount")
+    if method != "per_unit":
+        if payload.unit_reward is not None:
+            raise ValidationError("unit_reward", "only per_unit rules have a unit reward")
+        if payload.spend_rounding != "keep":
+            raise ValidationError("spend_rounding", "only per_unit rules round the spend")
+    if payload.unit_spend is not None and payload.unit_spend <= 0:
+        raise ValidationError("unit_spend", "must be greater than 0")
+    if payload.unit_reward is not None and payload.unit_reward <= 0:
+        raise ValidationError("unit_reward", "must be greater than 0")
     if payload.fixed_amount is not None and payload.fixed_amount <= 0:
         # #289: a stored MOZE placeholder (fixed, 0) may be re-saved as such; nothing else may be 0.
         keeps_placeholder = (
@@ -92,6 +102,20 @@ def _check_refs(db: Session, payload: RewardRuleIn, account_id: int, current: Re
         if ref.is_archived and not (unchanged or is_card):
             raise ValidationError(field, "must be an existing, non-archived account" if model is Account
                                   else "must be an existing, non-archived project")
+
+
+_CARRIED_PER_UNIT_FIELDS = ("unit_reward", "spend_rounding")
+
+
+def _carry_per_unit_fields(payload: RewardRuleIn, rule: RewardRule) -> RewardRuleIn:
+    """A PUT replaces the whole row, but a client written before `unit_reward` / `spend_rounding` existed (an old
+    tab, a script, an agent following older notes) sends neither key. Resetting them would silently change every
+    later estimate of a per_unit rule, so a key the body does not carry keeps its stored value while the rule
+    stays per_unit. An explicit `null` / `keep` still resets; any other method drops both (the defaults)."""
+    if payload.method != "per_unit" or rule.method != "per_unit":
+        return payload
+    kept = {f: getattr(rule, f) for f in _CARRIED_PER_UNIT_FIELDS if f not in payload.model_fields_set}
+    return payload.model_copy(update=kept) if kept else payload
 
 
 def _write_fields(rule: RewardRule, payload: RewardRuleIn) -> None:
@@ -212,6 +236,7 @@ def update(db: Session, account_id: int, rule_id: int, payload: RewardRuleIn) ->
     reward_engine.lock_rules_for_write(db, {rule_id, *group_rule_ids(db, rule), *_cap_target_ids(
         db, payload.share_cap_with)})
     touched = set(group_rule_ids(db, rule))
+    payload = _carry_per_unit_fields(payload, rule)
     _check_payload(payload, rule)
     if payload.sort_order is not None:
         rule.sort_order = payload.sort_order
@@ -347,7 +372,7 @@ def overview(db: Session, *, account_ids: list[int] | None, state: str, include_
     ).all()) if accounts else {}
     return {
         "accounts": [
-            {"account_id": a.id, "account_name": a.name, "is_credit": a.is_credit, "is_archived": a.is_archived,
+            {"account_id": a.id, "account_name": a.name, "currency": a.currency, "is_credit": a.is_credit, "is_archived": a.is_archived,
              "icon": a.icon, "logo": a.logo, "logo_hash": logo_hashes.get(a.id),
              "closing_day": reward_engine.card_closing_day(db, a), "usage": usage[a.id],
              "rules": by_account[a.id]}

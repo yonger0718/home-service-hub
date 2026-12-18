@@ -203,6 +203,7 @@
         </div>
         <app-account-rules
           [rules]="rules()"
+          [currency]="detail()?.currency ?? 'TWD'"
           [usage]="usageByRule()"
           [today]="today()"
           [busy]="ruleBusy()"

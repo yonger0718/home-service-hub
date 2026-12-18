@@ -1,6 +1,7 @@
 import { CategoryNode, RewardRule, WritableEntryKind } from '../../../models/accounting.model';
 import { pad } from '../accounting-ui';
 import { evaluateAmount } from '../amount-math';
+import { methodSummary } from '../reward-rule-text';
 
 /** Tabs of the entry page; `transfer` is wired by Task 24, `system` is 餘額調整. */
 export type FormKind = WritableEntryKind | 'transfer' | 'system';
@@ -168,7 +169,7 @@ export function rulesForDate(rules: RewardRule[], date: string): RewardRule[] {
   );
 }
 
-export function ruleLabel(rule: RewardRule): string {
+export function ruleLabel(rule: RewardRule, currency: string): string {
   if (rule.method === 'percent' && rule.rate !== null) {
     return `${rule.name} (${Number(rule.rate)}%)`;
   }
@@ -176,7 +177,7 @@ export function ruleLabel(rule: RewardRule): string {
     return `${rule.name} ($${Number(rule.fixed_amount)})`;
   }
   if (rule.method === 'per_unit' && rule.unit_spend !== null) {
-    return `${rule.name} (每 NT$${Number(rule.unit_spend)} 一單位)`;
+    return `${rule.name} (${methodSummary(rule, currency)})`;
   }
   return rule.name;
 }

@@ -27,9 +27,9 @@ const NO_STATS: RewardRuleStats = {
 
 function rule(id: number, account_id: number, name: string, over: Partial<RewardRuleOverviewRule> = {}): RewardRuleOverviewRule {
   return {
-    id, account_id, name, method: 'percent', rate: '1.0000', fixed_amount: null, unit_spend: null,
+    id, account_id, name, method: 'percent', rate: '1.0000', fixed_amount: null, unit_spend: null, unit_reward: null,
     window: 'statement_cycle', posting: 'after_window', delay_days: 0, post_month_offset: 1, post_day: 15,
-    txn_rounding: 'keep', total_rounding: 'round', total_cap: null, shared_cap_id: null, is_basic: false,
+    spend_rounding: 'keep', txn_rounding: 'keep', total_rounding: 'round', total_cap: null, shared_cap_id: null, is_basic: false,
     reward_account_id: null, reward_project_id: null, starts_on: null, ends_on: null, is_enabled: true,
     description: null, sort_order: 0, moze_id: null, state: 'active', stats: NO_STATS, ...over,
   };
@@ -45,7 +45,7 @@ function usage(over: Partial<RewardUsage> = {}): RewardUsage {
 
 function account(account_id: number, account_name: string, over: Partial<RewardRuleOverviewAccount> = {}): RewardRuleOverviewAccount {
   return {
-    account_id, account_name, is_credit: true, is_archived: false, icon: null, logo: null, logo_hash: null,
+    account_id, account_name, currency: 'TWD', is_credit: true, is_archived: false, icon: null, logo: null, logo_hash: null,
     closing_day: null, usage: [], rules: [], ...over,
   };
 }
@@ -351,6 +351,30 @@ describe('RewardRulesOverviewComponent', () => {
     const b = card(el, '測試卡 B').querySelectorAll('.rr-rule');
     expect([text(b[0].querySelector('.rr-title')), text(b[0].querySelector('.rr-rate'))]).toEqual(['玩數位', '3%']);
     expect(text(b[0].querySelector('.cap-text'))).toBe('無上限 · 本期 $0 已入帳 + $28 預估');
+  });
+
+  it('per_unit rule row uses the card currency symbol', async () => {
+    const usdCard = account(30, '美金測試卡', {
+      currency: 'USD',
+      rules: [
+        rule(97, 30, '點數回饋', {
+          method: 'per_unit', rate: null, unit_spend: '1.0000', unit_reward: '3.0000', spend_rounding: 'round',
+        }),
+      ],
+    });
+    const { el } = await open('/accounting/reward-rules', { ...OVERVIEW, accounts: [usdCard] });
+    const row = card(el, '美金測試卡').querySelector('.rr-rule')!;
+    expect(text(row.querySelector('.rr-rate'))).toBe('每 US$1 給 3 單位（消費四捨五入）');
+  });
+
+  it('per_unit rule row shows a bare amount when the overview answer carries no currency (older API)', async () => {
+    const legacy = account(31, '舊版測試卡', {
+      rules: [rule(98, 31, '點數回饋', { method: 'per_unit', rate: null, unit_spend: '20.0000' })],
+    });
+    delete (legacy as { currency?: string }).currency;
+    const { el } = await open('/accounting/reward-rules', { ...OVERVIEW, accounts: [legacy] });
+    const row = card(el, '舊版測試卡').querySelector('.rr-rule')!;
+    expect(text(row.querySelector('.rr-rate'))).toBe('每 20 一單位');
   });
 
   it('state tags: the state on a non-active rule, none on a plain active one', async () => {

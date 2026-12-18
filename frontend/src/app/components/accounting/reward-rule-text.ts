@@ -2,7 +2,7 @@ import {
   RewardRule, RewardRuleInput, RewardRuleState, RewardUsage, RewardWindow, RoundingMode,
 } from '../../models/accounting.model';
 import { slashDate } from './dates';
-import { decimalText, formatMoney, formatNumber } from './format';
+import { currencySymbol, decimalText, formatMoney, formatNumber } from './format';
 
 export { ruleLabel } from './entry-form/entry-draft';
 
@@ -39,11 +39,34 @@ export const REWARD_WINDOW_LABELS: Record<RewardWindow, string> = {
   calendar_month: '自然月',
 };
 
-/** How the reward is earned: 「每 NT$X 一單位」 for per_unit, otherwise the rule's rate / fixed amount. */
-export function methodSummary(rule: Pick<RewardRule, 'method' | 'rate' | 'fixed_amount' | 'unit_spend'>): string {
+/**
+ * Spend-currency prefix for `per_unit` rule text: `NT$` for TWD, otherwise the currency symbol (`US$`, `¥`, `USDT `).
+ * No prefix when the currency is missing (an overview answer from an API that predates the field): a bare amount is
+ * better than a guessed currency or the text `undefined`.
+ */
+export function unitSpendSymbol(currency: string | null | undefined): string {
+  if (!currency) {
+    return '';
+  }
+  return currency === 'TWD' ? 'NT$' : currencySymbol(currency);
+}
+
+/** How the reward is earned: 「每 <symbol>X 一單位」 for per_unit (with optional reward multiplier and spend rounding), otherwise the rule's rate / fixed amount. */
+export function methodSummary(
+  rule: Pick<RewardRule, 'method' | 'rate' | 'fixed_amount' | 'unit_spend' | 'unit_reward' | 'spend_rounding'>,
+  currency: string,
+): string {
   switch (rule.method) {
-    case 'per_unit':
-      return rule.unit_spend === null ? '每單位' : `每 NT$${decimalText(rule.unit_spend)} 一單位`;
+    case 'per_unit': {
+      if (rule.unit_spend === null) {
+        return '每單位';
+      }
+      const spend = decimalText(rule.unit_spend);
+      const rewardText = decimalText(rule.unit_reward);
+      const reward = rewardText !== '' && Number(rule.unit_reward) !== 1 ? `給 ${rewardText} 單位` : '一單位';
+      const rounding = rule.spend_rounding !== 'keep' ? `（消費${REWARD_ROUNDING_LABELS[rule.spend_rounding]}）` : '';
+      return `每 ${unitSpendSymbol(currency)}${spend} ${reward}${rounding}`;
+    }
     case 'fixed':
       return rule.fixed_amount === null ? '固定金額' : `固定 $${decimalText(rule.fixed_amount)}`;
     default:
@@ -93,13 +116,19 @@ export function rewardFigure(value: string | number, unit: RewardUnit): string {
 }
 
 /** The rate chip beside a rule's label: `3%`, `固定 $50`, `每 NT$100 一單位`. */
-export function rateChip(rule: Pick<RewardRule, 'method' | 'rate' | 'fixed_amount' | 'unit_spend'>): string {
-  return methodSummary(rule);
+export function rateChip(
+  rule: Pick<RewardRule, 'method' | 'rate' | 'fixed_amount' | 'unit_spend' | 'unit_reward' | 'spend_rounding'>,
+  currency: string,
+): string {
+  return methodSummary(rule, currency);
 }
 
 /** The rule's name without a trailing copy of its rate (`玩數位 3%` → `玩數位`), so the chip never repeats it. */
-export function ruleTitle(rule: Pick<RewardRule, 'name' | 'method' | 'rate' | 'fixed_amount' | 'unit_spend'>): string {
-  const chip = rateChip(rule);
+export function ruleTitle(
+  rule: Pick<RewardRule, 'name' | 'method' | 'rate' | 'fixed_amount' | 'unit_spend' | 'unit_reward' | 'spend_rounding'>,
+  currency: string,
+): string {
+  const chip = rateChip(rule, currency);
   const name = rule.name.trim();
   for (const suffix of [` ${chip}`, ` (${chip})`, `(${chip})`, `（${chip}）`]) {
     if (name.endsWith(suffix) && name.length > suffix.length) {
@@ -155,11 +184,13 @@ export function ruleToInput(rule: RewardRule): RewardRuleInput {
     rate: decimal(rule.rate),
     fixed_amount: decimal(rule.fixed_amount),
     unit_spend: decimal(rule.unit_spend),
+    unit_reward: decimal(rule.unit_reward),
     window: rule.window,
     posting: rule.posting,
     delay_days: rule.delay_days,
     post_month_offset: rule.post_month_offset,
     post_day: rule.post_day,
+    spend_rounding: rule.spend_rounding,
     txn_rounding: rule.txn_rounding,
     total_rounding: rule.total_rounding,
     total_cap: decimal(rule.total_cap),
