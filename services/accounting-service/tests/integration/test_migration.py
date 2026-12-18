@@ -1063,4 +1063,3 @@ def test_per_unit_reward_multiplier_round_trip(database_factory, alembic_config)
 
     command.upgrade(cfg, "head")
     assert _version(url) == UNIT_REWARD_HEAD
-
