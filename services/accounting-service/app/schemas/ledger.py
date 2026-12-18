@@ -27,6 +27,8 @@ class RewardRuleOut(BaseModel):
     rate: Decimal | None
     fixed_amount: Decimal | None
     unit_spend: Decimal | None
+    unit_reward: Decimal | None
+    spend_rounding: RoundingMode
     window: Literal["statement_cycle", "calendar_month"]
     posting: Literal["after_window", "after_transaction", "manual"]
     delay_days: int

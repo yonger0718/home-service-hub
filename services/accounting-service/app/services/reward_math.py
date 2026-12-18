@@ -33,13 +33,23 @@ def estimate(
     txn_rounding: str,
     amount: Decimal,
     refund_of: Decimal | None = None,
+    unit_reward: Decimal | None = None,
+    spend_rounding: str = "keep",
 ) -> Decimal:
     """Reward estimate for one entry; negative (claw-back) when `refund_of` is given."""
+    if spend_rounding != "keep" and spend_rounding not in _MODES:
+        raise ValueError(f"unknown rounding mode: {spend_rounding}")
     base = abs(amount)
     if method == "percent":
         raw = base * (rate or _ZERO) / Decimal("100")
     elif method == "per_unit":
-        raw = base / unit_spend if unit_spend else _ZERO
+        if unit_spend:
+            units = base / unit_spend
+            if spend_rounding != "keep":
+                units = units.quantize(Decimal("1"), rounding=_MODES[spend_rounding])
+            raw = units * unit_reward if unit_reward is not None else units
+        else:
+            raw = _ZERO
     elif method == "fixed":
         raw = fixed_amount or _ZERO
         if refund_of:

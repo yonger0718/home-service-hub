@@ -1,6 +1,8 @@
 from decimal import Decimal as D
 
-from app.services.reward_math import Slot, allot, estimate
+import pytest
+
+from app.services.reward_math import Slot, allot, apply_rounding, estimate
 
 
 def est(**kw):
@@ -17,6 +19,44 @@ def test_estimate_percent():
 
 def test_estimate_per_unit_floor():
     assert est(method="per_unit", unit_spend=D("20"), amount=D("1999"), txn_rounding="floor") == D("99")
+
+
+def test_estimate_per_unit_multiplier_and_spend_rounding():
+    base = dict(method="per_unit", unit_spend=D("1"), unit_reward=D("3"), txn_rounding="keep")
+    assert est(**base, amount=D("209.72"), spend_rounding="round") == D("630.0000")
+    assert est(**base, amount=D("209.72"), spend_rounding="floor") == D("627.0000")
+    assert est(**base, amount=D("209.72"), spend_rounding="ceil") == D("630.0000")
+    assert est(**base, amount=D("209.49"), spend_rounding="round") == D("627.0000")
+    assert est(**base, amount=D("209.72"), spend_rounding="keep") == D("629.1600")
+
+
+@pytest.mark.parametrize("amount,unit_spend,txn_rounding", [
+    (D("100"), D("30"), "keep"),
+    (D("100"), D("30"), "floor"),
+    (D("100"), D("30"), "ceil"),
+    (D("100"), D("30"), "round"),
+    (D("1999"), D("20"), "floor"),
+    (D("209.72"), D("1"), "keep"),
+    (D("10"), D("3"), "keep"),
+])
+def test_estimate_per_unit_defaults_match_legacy(amount, unit_spend, txn_rounding):
+    legacy = apply_rounding(abs(amount) / unit_spend, txn_rounding)
+    assert est(method="per_unit", unit_spend=unit_spend, amount=amount, txn_rounding=txn_rounding) == legacy
+    assert est(
+        method="per_unit", unit_spend=unit_spend, unit_reward=None, spend_rounding="keep",
+        amount=amount, txn_rounding=txn_rounding,
+    ) == legacy
+
+
+def test_estimate_per_unit_refund_sign():
+    base = dict(method="per_unit", unit_spend=D("1"), unit_reward=D("3"), txn_rounding="keep")
+    assert est(**base, amount=D("209.72"), spend_rounding="round", refund_of=D("-209.72")) == D("-630.0000")
+    assert est(**base, amount=D("209.72"), spend_rounding="floor", refund_of=D("-209.72")) == D("-627.0000")
+
+
+def test_estimate_unknown_spend_rounding_raises():
+    with pytest.raises(ValueError, match="unknown rounding mode"):
+        est(method="per_unit", unit_spend=D("1"), unit_reward=D("3"), spend_rounding="bogus", amount=D("100"))
 
 
 def test_estimate_fixed():

@@ -243,6 +243,8 @@ class RewardRule(Base):
     total_rounding = Column(rounding_mode_enum, nullable=False, server_default=text("'keep'"))
     total_cap = Column(Numeric(20, 4), nullable=True)
     unit_spend = Column(Numeric(20, 4), nullable=True)
+    unit_reward = Column(Numeric(20, 4), nullable=True)
+    spend_rounding = Column(rounding_mode_enum, nullable=False, server_default=text("'keep'"))
     shared_cap_id = Column(Uuid, nullable=True)
     is_basic = Column(Boolean, nullable=False, server_default=text("false"))
     reward_account_id = Column(Integer, ForeignKey("account.id"), nullable=True)

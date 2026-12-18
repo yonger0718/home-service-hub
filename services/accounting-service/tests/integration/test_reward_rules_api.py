@@ -244,6 +244,55 @@ def test_percent_forbids_unit_spend(client, db_session, seed):
     assert r.status_code == 422 and "unit_spend" in _fields(r)
 
 
+def test_per_unit_multiplier_and_spend_rounding_round_trip(client, db_session, seed):
+    card = seed.account("測試卡", is_credit=True)
+    db_session.commit()
+    url = f"/accounts/{card.id}/reward-rules"
+    base = dict(method="per_unit", rate=None, unit_spend="1")
+    created = client.post(url, json=_body(**base, unit_reward="3", spend_rounding="round"))
+    assert created.status_code == 201, created.text
+    body = created.json()
+    assert body["unit_reward"] == "3.0000" and body["spend_rounding"] == "round"
+    listed = client.get(url).json()
+    assert listed[0]["unit_reward"] == "3.0000" and listed[0]["spend_rounding"] == "round"
+
+    updated = client.put(f"{url}/{body['id']}", json=_body(**base, unit_reward="2.5", spend_rounding="floor"))
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["unit_reward"] == "2.5000" and updated.json()["spend_rounding"] == "floor"
+    listed = client.get(url).json()
+    assert listed[0]["unit_reward"] == "2.5000" and listed[0]["spend_rounding"] == "floor"
+
+    cleared = client.put(f"{url}/{body['id']}", json=_body(**base, unit_reward=None, spend_rounding="keep"))
+    assert cleared.status_code == 200, cleared.text
+    assert cleared.json()["unit_reward"] is None and cleared.json()["spend_rounding"] == "keep"
+
+
+def test_per_unit_multiplier_and_spend_rounding_validation(client, db_session, seed):
+    card = seed.account("測試卡", is_credit=True)
+    db_session.commit()
+    url = f"/accounts/{card.id}/reward-rules"
+
+    r = client.post(url, json=_body(unit_reward="3"))
+    assert r.status_code == 422 and "unit_reward" in _fields(r)
+    r = client.post(url, json=_body(method="fixed", rate=None, fixed_amount="10", unit_reward="3"))
+    assert r.status_code == 422 and "unit_reward" in _fields(r)
+
+    r = client.post(url, json=_body(method="per_unit", rate=None, unit_spend="1", unit_reward="0"))
+    assert r.status_code == 422 and "unit_reward" in _fields(r)
+    r = client.post(url, json=_body(method="per_unit", rate=None, unit_spend="1", unit_reward="-2"))
+    assert r.status_code == 422 and "unit_reward" in _fields(r)
+
+    r = client.post(url, json=_body(spend_rounding="round"))
+    assert r.status_code == 422 and "spend_rounding" in _fields(r)
+    r = client.post(url, json=_body(method="fixed", rate=None, fixed_amount="10", spend_rounding="floor"))
+    assert r.status_code == 422 and "spend_rounding" in _fields(r)
+
+    pct = _post(client, card.id)
+    assert pct["unit_reward"] is None and pct["spend_rounding"] == "keep"
+    listed = client.get(url).json()
+    assert listed[-1]["unit_reward"] is None and listed[-1]["spend_rounding"] == "keep"
+
+
 def test_calendar_month_window_round_trip(client, db_session, seed):
     card = seed.account("測試卡", is_credit=True)
     db_session.commit()

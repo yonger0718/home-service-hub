@@ -273,6 +273,8 @@ class RewardRuleIn(BaseModel):
     rate: Annotated[Decimal, Field(gt=0, le=100, decimal_places=4)] | None = None
     fixed_amount: Money | None = None
     unit_spend: Money | None = None
+    unit_reward: Money | None = None
+    spend_rounding: RoundingMode = "keep"
     window: Literal["statement_cycle", "calendar_month"] = "statement_cycle"
     posting: Literal["after_window", "after_transaction", "manual"]
     delay_days: int = Field(default=0, ge=0, le=365)

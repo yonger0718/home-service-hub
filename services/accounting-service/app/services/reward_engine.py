@@ -84,6 +84,7 @@ def _target(db: Session, rule: RewardRule, entry: LedgerEntry, purchase: LedgerE
                           entry.entry_date)
     refund_of = Decimal(purchase.amount) if entry is not purchase else None
     value = estimate(method=rule.method, rate=rule.rate, fixed_amount=rule.fixed_amount, unit_spend=rule.unit_spend,
+                     unit_reward=rule.unit_reward, spend_rounding=rule.spend_rounding,
                      txn_rounding=rule.txn_rounding, amount=Decimal(entry.amount), refund_of=refund_of)
     return window, post_on, value
 

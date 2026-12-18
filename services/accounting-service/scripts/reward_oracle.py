@@ -51,6 +51,8 @@ class Pair:
     moze_date: date
     refunded: bool = False
     flagged: bool = False
+    unit_reward: Decimal | None = None
+    spend_rounding: str = "keep"
 
 
 @dataclass
@@ -80,6 +82,7 @@ def _is_placeholder(p: Pair) -> bool:
 
 def _one(p: Pair) -> Decimal:
     return estimate(method=p.method, rate=p.rate, fixed_amount=p.fixed_amount, unit_spend=p.unit_spend,
+                    unit_reward=p.unit_reward, spend_rounding=p.spend_rounding,
                     txn_rounding=p.txn_rounding, amount=p.purchase_amount)
 
 
@@ -186,7 +189,8 @@ def load_pairs(db) -> list[Pair]:
             closing_day=closing[rule.account_id], window_start=w[0], window_end=w[1], posting=rule.posting, delay_days=rule.delay_days,
             post_month_offset=rule.post_month_offset, post_day=rule.post_day,
             moze_amount=Decimal(reward.amount), moze_date=reward.entry_date,
-            refunded=refunded, flagged=bool(reward.needs_review or purchase.needs_review)))
+            refunded=refunded, flagged=bool(reward.needs_review or purchase.needs_review),
+            unit_reward=rule.unit_reward, spend_rounding=rule.spend_rounding))
     return out
 
 

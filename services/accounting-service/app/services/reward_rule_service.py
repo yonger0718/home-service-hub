@@ -18,7 +18,8 @@ RULE_REFERENCED = "rule_referenced"
 
 # Columns copied from the payload verbatim; sort_order and share_cap_with have their own handling.
 _WRITE_FIELDS = (
-    "name", "method", "rate", "fixed_amount", "unit_spend", "window", "posting", "delay_days", "post_month_offset", "post_day",
+    "name", "method", "rate", "fixed_amount", "unit_spend", "unit_reward", "spend_rounding", "window", "posting",
+    "delay_days", "post_month_offset", "post_day",
     "txn_rounding", "total_rounding", "total_cap", "is_basic", "reward_account_id", "reward_project_id",
     "starts_on", "ends_on", "is_enabled", "description",
 )
@@ -61,6 +62,15 @@ def _check_payload(payload: RewardRuleIn, current: RewardRule | None) -> None:
             raise ValidationError("rate", "only percent rules have a rate")
         if payload.fixed_amount is not None:
             raise ValidationError("fixed_amount", "only fixed rules have an amount")
+    if method != "per_unit":
+        if payload.unit_reward is not None:
+            raise ValidationError("unit_reward", "only per_unit rules have a unit reward")
+        if payload.spend_rounding != "keep":
+            raise ValidationError("spend_rounding", "only per_unit rules round the spend")
+    if payload.unit_spend is not None and payload.unit_spend <= 0:
+        raise ValidationError("unit_spend", "must be greater than 0")
+    if payload.unit_reward is not None and payload.unit_reward <= 0:
+        raise ValidationError("unit_reward", "must be greater than 0")
     if payload.fixed_amount is not None and payload.fixed_amount <= 0:
         # #289: a stored MOZE placeholder (fixed, 0) may be re-saved as such; nothing else may be 0.
         keeps_placeholder = (

@@ -534,3 +534,28 @@ def test_locked_recompute_requires_held_window_locks(db_session):
     reward_engine.lock_windows(db_session, [(rule_a.id, NOV_WINDOW[0])])
     with pytest.raises(RuntimeError):
         reward_engine.recompute_window(db_session, rule_a.id, date(2026, 12, 16), locked=True)
+
+
+def test_per_unit_multiplier_and_spend_rounding_accrual_and_refund(db_session):
+    card = _card(db_session)
+    rule = _rule(
+        db_session,
+        card,
+        method="per_unit",
+        rate=None,
+        unit_spend=Decimal("1"),
+        unit_reward=Decimal("3"),
+        spend_rounding="round",
+        txn_rounding="keep",
+    )
+    spend = _spend(db_session, card, Decimal("209.72"), date(2026, 11, 20), [rule])
+    reward_engine.sync_entry(db_session, spend.id)
+    purchase_row = _one(db_session, source_entry_id=spend.id)
+    assert purchase_row.estimate == Decimal("630.0000") and purchase_row.amount == Decimal("630.0000")
+
+    refund = make_entry(
+        db_session, card, "209.72", kind="refund", entry_date=date(2026, 11, 22), refunds_entry_id=spend.id
+    )
+    reward_engine.sync_entry(db_session, refund.id)
+    refund_row = _one(db_session, source_entry_id=refund.id)
+    assert refund_row.estimate == Decimal("-630.0000") and refund_row.amount == Decimal("-630.0000")
