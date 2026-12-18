@@ -283,6 +283,111 @@ describe('EinvoiceUnmatchedComponent', () => {
     expect(toast()?.text).toBe('已連結：測試超商 $312');
   });
 
+  it('link 復原 sends one restore with expect_entry_id; unmatched puts the row back', () => {
+    open();
+    button(row(3), '.unm-pick').click();
+    detect();
+    http.expectOne(`${EINVOICE_URL}/3/targets?days=14`).flush([makeEinvoiceTarget({ id: 77 })]);
+    detect();
+    el.querySelector<HTMLButtonElement>('app-einvoice-target-sheet .target-row')!.click();
+    detect();
+    post('3/link').flush({ id: 3, state: 'linked' });
+    flushRead(LIST.filter((i) => i.id !== 3));
+    toast()!.action!.run();
+    detect();
+    const req = post('3/restore');
+    expect(req.request.body).toEqual({ expect_entry_id: 77 });
+    req.flush({ id: 3, state: 'unmatched' });
+    http.expectNone((r) => r.url.endsWith('/unlink') || r.url.endsWith('/undismiss'));
+    detect();
+    expect(row(3)).not.toBeNull();
+    expect(toast()?.text).toBe('已復原：測試超商 $312');
+    flushRead(LIST);
+  });
+
+  it('link 復原 answering ambiguous runs a read and does not put the row back locally', () => {
+    open();
+    button(row(3), '.unm-pick').click();
+    detect();
+    http.expectOne(`${EINVOICE_URL}/3/targets?days=14`).flush([makeEinvoiceTarget({ kind: 'group', id: 88 })]);
+    detect();
+    el.querySelector<HTMLButtonElement>('app-einvoice-target-sheet .target-row')!.click();
+    detect();
+    post('3/link').flush({ id: 3, state: 'linked' });
+    flushRead(LIST.filter((i) => i.id !== 3));
+    toast()!.action!.run();
+    detect();
+    const req = post('3/restore');
+    expect(req.request.body).toEqual({ expect_group_id: 88 });
+    req.flush({ id: 3, state: 'ambiguous' });
+    http.expectNone((r) => r.url.endsWith('/unlink') || r.url.endsWith('/undismiss'));
+    detect();
+    expect(row(3)).toBeNull();
+    expect(toast()?.text).toBe('已復原：測試超商 $312');
+    flushRead(LIST.filter((i) => i.id !== 3));
+    expect(row(3)).toBeNull();
+  });
+
+  it('undo error followed by a failed re-read keeps rows hidden and shows retry; retry lists what the server returns', () => {
+    open();
+    button(groups()[0], '.unm-mute').click();
+    post('2/dismiss').flush({ id: 2, state: 'dismissed' });
+    detect(); // confirming read is still in flight; rows 1 and 2 are hidden locally
+    const staleConfirm = read();
+    expect(row(1)).toBeNull();
+    expect(row(2)).toBeNull();
+    toast()!.action!.run();
+    detect();
+    http.expectOne((r) => r.method === 'DELETE' && r.url === `${EINVOICE_URL}/mutes/00000011`).flush(null);
+    detect();
+    const midRead = read();
+    post('2/undismiss').flush({ detail: 'x' }, { status: 500, statusText: 'err' });
+    detect();
+    // Stale reads before the recovery read are ignored; recovery read fails.
+    staleConfirm.flush({ ...makeInbox([]), einvoices: LIST });
+    midRead.flush({ ...makeInbox([]), einvoices: LIST });
+    read().flush({ detail: 'x' }, { status: 500, statusText: 'err' });
+    detect();
+    // Both rows stay hidden and the visible retry banner appears.
+    expect(row(1)).toBeNull();
+    expect(row(2)).toBeNull();
+    const banner = el.querySelector('app-banner');
+    expect(banner).not.toBeNull();
+    expect(text(banner)).toContain('重試');
+    // Retry succeeds: server lists row 1 (unmuted) and omits row 2 (still dismissed).
+    banner!.querySelector<HTMLButtonElement>('button')!.click();
+    detect();
+    read().flush({ ...makeInbox([]), einvoices: LIST.filter((i) => i.id !== 2) });
+    detect();
+    expect(el.querySelector('app-banner')).toBeNull();
+    expect(row(1)).not.toBeNull();
+    expect(row(2)).toBeNull();
+  });
+
+  it('link undo error followed by a successful re-read shows the server list', () => {
+    open();
+    button(row(3), '.unm-pick').click();
+    detect();
+    http.expectOne(`${EINVOICE_URL}/3/targets?days=14`).flush([makeEinvoiceTarget({ id: 77 })]);
+    detect();
+    el.querySelector<HTMLButtonElement>('app-einvoice-target-sheet .target-row')!.click();
+    detect();
+    post('3/link').flush({ id: 3, state: 'linked' });
+    detect(); // confirming read still in flight; row 3 is hidden locally
+    const staleConfirm = read();
+    toast()!.action!.run();
+    detect();
+    post('3/restore').flush({ detail: 'einvoice_changed' }, { status: 409, statusText: 'Conflict' });
+    detect();
+    expect(toast()).toMatchObject({ kind: 'error', text: '復原沒成功：這張發票已經變動' });
+    expect(row(3)).toBeNull();
+    staleConfirm.flush({ ...makeInbox([]), einvoices: LIST });
+    read().flush({ ...makeInbox([]), einvoices: LIST.filter((i) => i.id !== 3) });
+    detect();
+    expect(row(3)).toBeNull();
+    expect(sellers()).toEqual(['測試書店', '測試小吃']);
+  });
+
   it('記一筆 opens the entry form prefilled with the invoice (the save links it)', () => {
     open();
     const navigate = vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true);

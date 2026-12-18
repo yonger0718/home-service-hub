@@ -452,7 +452,7 @@ describe('EinvoiceFlowComponent', () => {
   describe('toast and 復原', () => {
     const toast = () => TestBed.inject(ToastService).current();
 
-    it('a link says 已連結 with 復原; 復原 unlinks + undismisses and shows the invoice again', () => {
+    it('a link says 已連結 with 復原; 復原 sends one restore with expect_entry_id and shows the invoice again', () => {
       open();
       key('1');
       post('1/link').flush({ id: 1, state: 'linked' });
@@ -460,14 +460,34 @@ describe('EinvoiceFlowComponent', () => {
       expect(toast()).toMatchObject({ kind: 'done', text: '已連結：測試咖啡 $85', action: { label: '復原' } });
       toast()!.action!.run();
       detect();
-      post('1/unlink').flush({ id: 1, state: 'dismissed' });
-      post('1/undismiss').flush({ id: 1, state: 'unmatched' });
-      // the API now lists it as unmatched (until the next matcher run): the flow keeps its candidates
-      flushRead([makeEinvoice({ ...coffee(1), state: 'unmatched', candidates: [] }), coffee(2), coffee(3)]);
+      const req = post('1/restore');
+      expect(req.request.body).toEqual({ expect_entry_id: 11 });
+      req.flush({ id: 1, state: 'ambiguous' });
+      http.expectNone((r) => r.url.endsWith('/unlink') || r.url.endsWith('/undismiss'));
+      flushRead([coffee(1), coffee(2), coffee(3)]);
       expect(shownNumber()).toContain('AB00000001');
       expect(answers().length).toBe(2);
       expect(progressText()).toBe('第 1 / 3 張');
       expect(toast()).toMatchObject({ kind: 'done', text: '已復原：測試咖啡 $85' });
+    });
+
+    it('a group link 復原 sends one restore with expect_group_id', () => {
+      const grouped = coffee(1, {
+        candidates: [makeEinvoiceTarget({ kind: 'group', id: 70, amount: '-85', date: '2026-10-22' })],
+      });
+      open([grouped, coffee(2)]);
+      key('1');
+      post('1/link').flush({ id: 1, state: 'linked' });
+      flushRead([coffee(2)]);
+      toast()!.action!.run();
+      detect();
+      const req = post('1/restore');
+      expect(req.request.body).toEqual({ expect_group_id: 70 });
+      req.flush({ id: 1, state: 'near' });
+      http.expectNone((r) => r.url.endsWith('/unlink') || r.url.endsWith('/undismiss'));
+      flushRead([grouped, coffee(2)]);
+      expect(shownNumber()).toContain('AB00000001');
+      expect(answers().length).toBe(1);
     });
 
     it('復原 with 有發票沒有帳 reminders off: the restored invoice stays although the read no longer lists it', () => {
@@ -477,8 +497,7 @@ describe('EinvoiceFlowComponent', () => {
       flushRead([coffee(2), coffee(3)]);
       toast()!.action!.run();
       detect();
-      post('1/unlink').flush({ id: 1, state: 'dismissed' });
-      post('1/undismiss').flush({ id: 1, state: 'unmatched' });
+      post('1/restore').flush({ id: 1, state: 'unmatched' });
       flushRead([coffee(2), coffee(3)]); // remind_unmatched off: unmatched invoices are not listed
       expect(shownNumber()).toContain('AB00000001');
       expect(progressText()).toBe('第 1 / 3 張');
@@ -488,7 +507,7 @@ describe('EinvoiceFlowComponent', () => {
       expect(shownNumber()).toContain('AB00000002');
     });
 
-    it('a 都不是 says so; 復原 is one undismiss', () => {
+    it('a 都不是 says so; 復原 is one restore that expects the invoice still dismissed', () => {
       open();
       key('3');
       post('1/dismiss').flush({ id: 1, state: 'dismissed' });
@@ -496,13 +515,16 @@ describe('EinvoiceFlowComponent', () => {
       expect(toast()).toMatchObject({ text: '已標成都不是：測試咖啡 $85', action: { label: '復原' } });
       toast()!.action!.run();
       detect();
-      post('1/undismiss').flush({ id: 1, state: 'unmatched' });
-      flushRead([makeEinvoice({ ...coffee(1), state: 'unmatched', candidates: [] }), coffee(2), coffee(3)]);
+      const req = post('1/restore');
+      expect(req.request.body).toEqual({ expect_dismissed: true });
+      req.flush({ id: 1, state: 'ambiguous' });
+      http.expectNone((r) => r.url.endsWith('/unlink') || r.url.endsWith('/undismiss'));
+      flushRead([coffee(1), coffee(2), coffee(3)]);
       expect(shownNumber()).toContain('AB00000001');
-      http.expectNone((r) => r.url.endsWith('/unlink'));
+      expect(answers().length).toBe(2);
     });
 
-    it('a pick from 選其他帳… also offers 復原', () => {
+    it('a pick from 選其他帳… also offers 復原 and restores with the picked target', () => {
       open();
       (Array.from(el.querySelectorAll<HTMLButtonElement>('.einv-link')).find((b) => text(b) === '選其他帳…'))!.click();
       detect();
@@ -513,19 +535,28 @@ describe('EinvoiceFlowComponent', () => {
       post('1/link').flush({ id: 1, state: 'linked' });
       flushRead([coffee(2), coffee(3)]);
       expect(toast()).toMatchObject({ text: '已連結：測試咖啡 $85', action: { label: '復原' } });
+      toast()!.action!.run();
+      detect();
+      const req = post('1/restore');
+      expect(req.request.body).toEqual({ expect_entry_id: 77 });
+      req.flush({ id: 1, state: 'ambiguous' });
+      flushRead([coffee(1), coffee(2), coffee(3)]);
+      expect(shownNumber()).toContain('AB00000001');
     });
 
-    it('a link 復原 whose undismiss fails says the invoice was unlinked and left as 都不是', () => {
+    it('a link 復原 failing with 409 einvoice_changed shows 復原沒成功 and never the removed partial message', () => {
       open();
       key('1');
       post('1/link').flush({ id: 1, state: 'linked' });
       flushRead([coffee(2), coffee(3)]);
       toast()!.action!.run();
       detect();
-      post('1/unlink').flush({ id: 1, state: 'dismissed' });
-      post('1/undismiss').flush({ detail: 'seller_muted' }, { status: 409, statusText: 'Conflict' });
-      flushRead([coffee(2), coffee(3)]); // the unlink went through: the inbox is read again
-      expect(toast()).toMatchObject({ kind: 'error', text: '已取消連結，但這張留在「都不是」：這家已設為不提醒' });
+      const req = post('1/restore');
+      expect(req.request.body).toEqual({ expect_entry_id: 11 });
+      req.flush({ detail: 'einvoice_changed' }, { status: 409, statusText: 'Conflict' });
+      detect();
+      expect(toast()).toMatchObject({ kind: 'error', text: '復原沒成功：這張發票已經變動' });
+      expect(toast()?.text).not.toContain('已取消連結，但這張留在「都不是」');
       expect(shownNumber()).toContain('AB00000002');
     });
 
@@ -536,7 +567,7 @@ describe('EinvoiceFlowComponent', () => {
       flushRead([coffee(2), coffee(3)]);
       toast()!.action!.run();
       detect();
-      post('1/undismiss').flush({ detail: 'seller_muted' }, { status: 409, statusText: 'Conflict' });
+      post('1/restore').flush({ detail: 'seller_muted' }, { status: 409, statusText: 'Conflict' });
       detect();
       expect(toast()).toMatchObject({ kind: 'error', text: '復原沒成功：這家已設為不提醒' });
       expect(shownNumber()).toContain('AB00000002');

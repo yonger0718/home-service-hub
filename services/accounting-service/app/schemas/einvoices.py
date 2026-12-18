@@ -104,6 +104,24 @@ class EinvoiceDismissIn(BaseModel):
     if_unmatched: StrictBool = False
 
 
+class EinvoiceRestoreIn(BaseModel):
+    """Optional precondition for 復原, naming what the caller is undoing; when the invoice is in another state the
+    answer is `einvoice_changed` and nothing changes. A target: the owner link must still sit on that entry or group.
+    `expect_dismissed`: the invoice must still be dismissed, so the 復原 of 都不是 never removes a link made since.
+    Current state only: the same answer made again in between is not told apart (see `einvoice_service.restore`)."""
+    model_config = Strict
+    expect_entry_id: Int32 | None = None
+    expect_group_id: Int32 | None = None
+    expect_dismissed: bool = False
+
+    @model_validator(mode="after")
+    def _at_most_one_expectation(self) -> "EinvoiceRestoreIn":
+        given = (self.expect_entry_id is not None) + (self.expect_group_id is not None) + self.expect_dismissed
+        if given > 1:
+            raise ValueError("give at most one of expect_entry_id, expect_group_id or expect_dismissed")
+        return self
+
+
 class EinvoiceStateOut(BaseModel):
     model_config = Strict
     id: int

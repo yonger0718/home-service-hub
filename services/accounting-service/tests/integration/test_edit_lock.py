@@ -230,6 +230,8 @@ EXPECTED_WRITES = {
     ("/einvoices/{invoice_id}/link", "POST"), ("/einvoices/{invoice_id}/unlink", "POST"),
     ("/einvoices/{invoice_id}/replace", "POST"),
     ("/einvoices/{invoice_id}/dismiss", "POST"), ("/einvoices/{invoice_id}/undismiss", "POST"),
+    # restore (#454) = the 復原 of a link or dismissal: the same stamp clear as unlink, nothing else on the entry.
+    ("/einvoices/{invoice_id}/restore", "POST"),
     ("/einvoices/mutes/{tax_id}", "POST"), ("/einvoices/mutes/{tax_id}", "DELETE"), ("/einvoices/preferences", "PATCH"),
     ("/einvoices/runbook-dismiss", "POST"),
     # Auto-pay switch (write scope, notification center E3a): merges auto_pay.enabled / enabled_from into the settings

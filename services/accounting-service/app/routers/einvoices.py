@@ -12,7 +12,7 @@ from ..database import get_db
 from ..schemas.einvoices import (
     EinvoiceDismissedOut, EinvoiceDismissIn, EinvoiceImportIn, EinvoiceImportOut, EinvoiceLinkIn, EinvoiceMatchOut, EinvoiceMuteOut,
     EinvoicePickerOut, EinvoicePreferencesIn, EinvoicePreferencesOut, EinvoiceReplaceIn, EinvoiceReplaceOut,
-    EinvoiceStateOut, EinvoiceTargetOut, RunbookDismissIn, RunbookDismissOut,
+    EinvoiceRestoreIn, EinvoiceStateOut, EinvoiceTargetOut, RunbookDismissIn, RunbookDismissOut,
 )
 from ..services import einvoice_matcher, einvoice_read, einvoice_service, settings_service
 from .errors import service_errors
@@ -155,5 +155,18 @@ def dismiss(invoice_id: int, body: EinvoiceDismissIn | None = None, db: Session 
 def undismiss(invoice_id: int, db: Session = Depends(get_db)):
     with _writes():
         out = einvoice_service.undismiss(db, invoice_id)
+        db.commit()
+    return out
+
+
+@router.post("/{invoice_id}/restore", response_model=EinvoiceStateOut, dependencies=WRITE)
+def restore(invoice_id: int, body: EinvoiceRestoreIn | None = None, db: Session = Depends(get_db)):
+    with _writes():
+        out = einvoice_service.restore(
+            db, invoice_id,
+            expect_entry_id=body.expect_entry_id if body else None,
+            expect_group_id=body.expect_group_id if body else None,
+            expect_dismissed=body.expect_dismissed if body else False,
+        )
         db.commit()
     return out

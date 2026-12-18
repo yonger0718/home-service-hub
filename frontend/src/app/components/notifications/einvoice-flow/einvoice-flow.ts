@@ -15,7 +15,6 @@ import {
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { Router, RouterLink } from '@angular/router';
-import { switchMap } from 'rxjs';
 
 import { AccountingService } from '../../../services/accounting.service';
 import { LayoutModeService } from '../../../services/layout-mode.service';
@@ -209,7 +208,10 @@ export class EinvoiceFlowComponent {
   link(index: number): void {
     const invoice = this.invoice();
     const target = invoice?.candidates[index];
-    if (invoice && target) this.write(invoice, 'linked', this.einvoices.link(invoice.id, targetBody(target)));
+    if (invoice && target) {
+      const body = targetBody(target);
+      this.write(invoice, 'linked', this.einvoices.link(invoice.id, body), body);
+    }
   }
 
   dismiss(): void {
@@ -223,7 +225,7 @@ export class EinvoiceFlowComponent {
 
   picked(invoice: InboxEinvoice, target: EinvoiceLinkTarget): void {
     this.picking.set(null);
-    this.write(invoice, 'linked', this.einvoices.link(invoice.id, target));
+    this.write(invoice, 'linked', this.einvoices.link(invoice.id, target), target);
   }
 
   /** 記成新的一筆: the entry form prefilled; the flow moves on when the form saved (the invoice links later). */
@@ -293,7 +295,12 @@ export class EinvoiceFlowComponent {
     }
   }
 
-  private write(invoice: InboxEinvoice, outcome: EinvoiceOutcome, call: ReturnType<EinvoiceService['link']>): void {
+  private write(
+    invoice: InboxEinvoice,
+    outcome: EinvoiceOutcome,
+    call: ReturnType<EinvoiceService['link']>,
+    linkedTarget?: EinvoiceLinkTarget,
+  ): void {
     if (this.busy()) return;
     this.busy.set(true);
     this.error.set(null);
@@ -304,7 +311,7 @@ export class EinvoiceFlowComponent {
         if (s) this.state.set(answer(s, invoice.id, outcome));
         const what = `${invoice.seller_name} ${invoiceAmount(invoice.total_amount)}`;
         this.toasts.done(outcome === 'linked' ? `已連結：${what}` : `已標成都不是：${what}`, {
-          undo: () => this.undo(invoice, outcome),
+          undo: () => this.undo(invoice, linkedTarget),
         });
         this.focusStep();
       },
@@ -316,23 +323,13 @@ export class EinvoiceFlowComponent {
   }
 
   /**
-   * 復原 a link or 都不是: unlink + undismiss, or undismiss. The API leaves the invoice `unmatched` until the next
-   * matcher run; the flow shows it again at once with its candidates, so it can be answered again.
+   * 復原 a link or 都不是 in one atomic restore call: the API returns the invoice to its match state itself, and the
+   * flow shows it again at once with its candidates so it can be answered again.
    */
-  private undo(invoice: InboxEinvoice, outcome: EinvoiceOutcome): void {
-    // A link's 復原 is two writes; when only the unlink went through, the invoice is left as 都不是 and the error says so.
-    let unlinked = false;
-    const call =
-      outcome === 'linked'
-        ? this.einvoices.unlink(invoice.id).pipe(
-            switchMap(() => {
-              unlinked = true;
-              return this.einvoices.undismiss(invoice.id);
-            }),
-          )
-        : this.einvoices.undismiss(invoice.id);
+  private undo(invoice: InboxEinvoice, linkedTarget?: EinvoiceLinkTarget): void {
     this.busy.set(true);
-    call.subscribe({
+    // No linked target = the 復原 of 都不是: the invoice must still be dismissed, so a link made since is never removed.
+    this.einvoices.restore(invoice.id, linkedTarget ?? 'dismissed').subscribe({
       next: () => {
         this.busy.set(false);
         const s = this.state();
@@ -343,7 +340,7 @@ export class EinvoiceFlowComponent {
       error: (err: unknown) => {
         this.busy.set(false);
         const why = einvoiceErrorText(err).replace(/^沒成功[：，]/, '');
-        this.toasts.error(unlinked ? `已取消連結，但這張留在「都不是」：${why}` : `復原沒成功：${why}`);
+        this.toasts.error(`復原沒成功：${why}`);
       },
     });
   }

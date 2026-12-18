@@ -286,6 +286,51 @@ def undismiss(db: Session, invoice_id: int) -> dict:
     return _state_out(db, invoice)
 
 
+def restore(db: Session, invoice_id: int, *, expect_entry_id: int | None = None,
+            expect_group_id: int | None = None, expect_dismissed: bool = False) -> dict:
+    """Atomic 復原 for an owner link or an owner/runbook dismissal: clears the link and stamp (if any) and
+    re-evaluates the invoice's own candidates in one transaction, returning it to `ambiguous`, `near` or `unmatched`
+    (never auto-linking, even with one rule candidate). Refuses without writing when the state moved on: the
+    expectations name what the caller is undoing, so the 復原 of 都不是 (`expect_dismissed`) never removes a link made
+    since, and the 復原 of a link never removes a link to another target. An expectation compares the CURRENT state only
+    (same target / still dismissed): an answer that was undone and made again in between looks the same and is
+    undone. Accepted (AGENT-744): the SPA offers 復原 for five seconds, and the invoice is kept with its candidates
+    re-evaluated, so nothing is lost; telling the two apart needs a per-answer revision on link and dismiss."""
+    lock(db)
+    invoice = _invoice(db, invoice_id)
+    if invoice.state == "void":
+        raise CodedConflictError("einvoice_void")
+    current = _current_link(db, invoice.id)
+    if current is not None:
+        if current.linked_by != "owner" or expect_dismissed:
+            raise CodedConflictError(CHANGED)
+        if (expect_entry_id is not None or expect_group_id is not None) and (
+            current.entry_id, current.group_id
+        ) != (expect_entry_id, expect_group_id):
+            raise CodedConflictError(CHANGED)
+    else:
+        if expect_entry_id is not None or expect_group_id is not None:
+            raise CodedConflictError(CHANGED)  # the link the caller is undoing is already gone
+        if invoice.state != "dismissed" or invoice.dismiss_reason not in UNDISMISSABLE:
+            raise CodedConflictError(CHANGED)
+    if invoice.seller_tax_id and db.get(EinvoiceSellerMute, invoice.seller_tax_id) is not None:
+        raise CodedConflictError("seller_muted")
+
+    invoice.state, invoice.dismiss_reason = "unmatched", None
+    db.flush()  # before the link delete, so the trigger sees a non-linked state
+    remove_link(db, invoice)
+
+    from . import einvoice_matcher  # the matcher imports this module
+    from .settings_service import read_einvoice_settings
+
+    if read_einvoice_settings(db)["enabled"]:
+        found, is_near = einvoice_matcher.candidates_for(db, invoice)
+        if found:
+            invoice.state = "near" if is_near else "ambiguous"
+    db.flush()
+    return _state_out(db, invoice)
+
+
 def create_mute(db: Session, tax_id: str) -> None:
     """Idempotent. The seller's `unmatched` invoices become dismissed(seller_muted) (§8)."""
     lock(db)
