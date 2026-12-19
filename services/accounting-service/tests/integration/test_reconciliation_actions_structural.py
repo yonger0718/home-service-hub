@@ -23,7 +23,7 @@ from app.services import entry_write_service as ews
 from app.services import ledger_service, policy_service, reward_engine
 from app.services import reconciliation_service as rec
 from app.services.edit_lock import EditLockedError
-from app.services.errors import CodedConflictError, ValidationError
+from app.services.errors import CodedConflictError, CodedValidationError, ValidationError
 from app.services import reconciliation_actions as registry
 from app.services.reconciliation_actions import engine, snapshots
 from app.services.reconciliation_actions import structural_actions as structural
@@ -174,6 +174,39 @@ def test_move_account_re_reconciles_both_statements_and_reverts(dirty_on, move, 
     assert [c.id for c in open_entry_cases] == [s.case.id]
     assert _fresh(db_session, ReconciliationAction, row.id).status == "reverted"
     assert revert.action == "revert"
+
+
+def test_move_account_revert_refuses_a_target_statement_made_historical(dirty_on, move, db_session):
+    """The revert releases the moved entry's claim on the stored target statement and reconciles it. A target
+    switched to historical after the apply is never written on (spec §5.1): the revert is refused
+    `historical_statement`, as it is for the case's own statement (and for the transfer actions, #179), and the
+    engine's savepoint leaves nothing behind."""
+    s = move
+    row, _ = _apply(db_session, s.case, "move_account", {"entry_id": s.entry.id, "account_id": s.b.id})
+    assert row.inverse["statement_ids"] == [s.stmt_b.id]
+    _fresh(db_session, AccountStatement, s.stmt_b.id).mode = "historical"
+    db_session.commit()
+
+    def state():
+        db_session.expire_all()
+        return {
+            "account": db_session.get(LedgerEntry, s.entry.id).account_id,
+            "status": db_session.get(ReconciliationAction, row.id).status,
+            "case": db_session.get(ReconciliationCase, s.case.id).status,
+            "reverts": sum(a.action == "revert" for a in _actions(db_session)),
+            "target": [(c.entry_id, c.line_id) for c in _active(db_session, s.stmt_b.id)],
+            "guc": db_session.execute(text("SELECT current_setting('app.reconciliation_action_id', true)")).scalar(),
+        }
+
+    before = state()
+    assert (before["account"], before["status"], before["case"], before["reverts"], before["target"]) == (
+        s.b.id, "applied", "resolved", 0, [(s.entry.id, s.line_b.id)])
+    with pytest.raises(CodedValidationError) as info:
+        engine.revert_action(db_session, action_id=row.id, actor="owner", label="owner-test")
+    assert info.value.code == "historical_statement"
+    assert state() == before  # before any rollback by the caller
+    db_session.commit()
+    assert state() == before
 
 
 def test_move_account_refuses_an_entry_with_reward_rule_links(dirty_on, move, seed, db_session):
