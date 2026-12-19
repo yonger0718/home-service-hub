@@ -28,6 +28,10 @@ class PortfolioUnavailable(RuntimeError):
         self.code = code
 
 
+# the host did not answer at all: a second read of it in the same reconcile would wait out the same timeout (#271)
+HOST_DOWN_CODES = frozenset({"timeout", "connect"})
+
+
 @dataclass(frozen=True)
 class Item:
     source_id: str

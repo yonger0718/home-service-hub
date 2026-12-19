@@ -1221,8 +1221,15 @@ def reconcile(db: Session, statement_id: int, *, run_id: int | None = None, lock
         # reservations `settle` and the dividend outcomes read later)
         feed, unavailable_code = (trade_settlement_service.fetch_for(db, account, statement, client=client)
                                   if settles else (None, None))
-        dividends, dividend_code = (dividend_service.fetch_for(db, account, statement, client=client)
-                                    if divides else (None, None))
+        if divides and unavailable_code in portfolio_client.HOST_DOWN_CODES:
+            # #271: the same host just timed out / refused the connection — no second read (another client timeout
+            # under this statement's row lock); the dividend lines keep their ordinary cases under the same code
+            log.info("dividend.source_unavailable",
+                        extra={"statement_id": statement.id, "code": unavailable_code, "skipped": True})
+            dividends, dividend_code = None, unavailable_code
+        else:
+            dividends, dividend_code = (dividend_service.fetch_for(db, account, statement, client=client)
+                                        if divides else (None, None))
         # auto-pay §4.5: a pair whose owner twin has arrived is retired before the population is read, so the line
         # meets only the twin (the deleted legs are absent from `load_candidates`)
         auto_pay_service.retire_twins_for_statement(db, statement, accounts)
