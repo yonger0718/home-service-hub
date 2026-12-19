@@ -5,7 +5,7 @@ housekeeping of both origins and the twin retirement; and the daily stand-in job
 - Feed (§4.1, §4.3): `fetch_by_settlement_window` asks the portfolio for every settlement whose (printed or derived)
   date can fall in a settlement window, the trade bound proven from the bank calendar (`settlement_match.trade_bounds`
   with the auto-pay `extra_holidays` / `extra_workdays`); a calendar that ends too early is `PortfolioUnavailable
-  ("calendar")` before any HTTP call, and the client raises `incomplete` for narrower bounds or `complete: false` —
+  ("calendar_expired")` before any HTTP call, and the client raises `incomplete` for narrower bounds or `complete: false` —
   no automatic assignment on an answer whose completeness is not asserted. `fetch_by_trade_date` reads trade days on
   the trade axis (every row of those trade dates, whatever its settlement date; rows of OTHER trade dates settling on
   `trade_from` come back too, so callers select by trade date and fingerprint). Undated rows stay in `Feed.rows`.
@@ -73,7 +73,8 @@ from app.services import (
 )
 from app.services.entry_write_service import STATEMENT_SOURCE
 from app.services.errors import CodedConflictError
-from app.services.portfolio_client import Feed, PortfolioClient, PortfolioUnavailable, Settlement
+from app.services.business_days import LAST_KNOWN_DAY
+from app.services.portfolio_client import CALENDAR_EXPIRED, Feed, PortfolioClient, PortfolioUnavailable, Settlement
 from app.services.reconciliation_actions import audit
 from app.services.schedule_locks import SETTLEMENT_JOB_LOCK_KEY, ImportRunningError, take_import_key_shared
 from app.services.statements import matching, retired, settlement_match
@@ -88,7 +89,7 @@ NEIGHBOUR_RECHECK_DAYS = 7  # spec §4.5 item 3: the revision hook flags stateme
 FACTS_KEYS = ("fingerprint", "trade_date", "settlement_date", "net_amount", "date_source", "bookable", "items")
 # window-read failures after which the drift re-reads are still tried: the calendar fault made no call, and an
 # `incomplete` answer came from a reachable server; after a transport / body failure they are skipped (one timeout)
-DRIFT_READ_AFTER = frozenset({"calendar", "incomplete"})
+DRIFT_READ_AFTER = frozenset({CALENDAR_EXPIRED, "incomplete"})
 _Q = Decimal("0.0001")
 TRANSFER_NAME = "證券交割"  # the pair's name, both origins (spec §4.4 item 2, §4.7 Booking)
 # a booking's unique violations → the code both origins report (Task 7: 409 codes; Task 9: skip reasons)
@@ -140,15 +141,15 @@ def fetch_by_settlement_window(db: Session, account: Account, settle_from: date,
                                client: PortfolioClient | None = None) -> Feed:
     """Every settlement whose printed or derived settlement date can fall in `settle_from … settle_to` (spec §4.1 two
     axes): the trade range is `settlement_match.trade_bounds` over the bank calendar — `CalendarExpired` is
-    `PortfolioUnavailable("calendar")` before any client call — then ONE client call; a `legs` row gets its T+2 date
-    (`with_dates`, None past the calendar). Raises `PortfolioUnavailable` (`connect`, `timeout`, `http_<status>`,
-    `bad_body`, `incomplete`, `calendar`)."""
+    `PortfolioUnavailable("calendar_expired")` before any client call — then ONE client call; a `legs` row gets its
+    T+2 date (`with_dates`, None past the calendar). Raises `PortfolioUnavailable` (`connect`, `timeout`,
+    `http_<status>`, `bad_body`, `incomplete`, `calendar_expired`)."""
     holidays, workdays = _calendar(db)
     try:
         trade_from, trade_to = settlement_match.trade_bounds(settle_from, settle_to, extra_holidays=holidays,
                                                              extra_workdays=workdays)
     except settlement_match.CalendarExpired:
-        raise PortfolioUnavailable("calendar") from None
+        raise PortfolioUnavailable(CALENDAR_EXPIRED) from None
     client = client if client is not None else portfolio_client.client_for()
     return _dated(db, client.settlements(broker_of(account), settle_from=settle_from, settle_to=settle_to,
                                          trade_from=trade_from, trade_to=trade_to))
@@ -516,7 +517,7 @@ def settle_window(statement: AccountStatement) -> tuple[date, date]:
 def fetch_for(db: Session, account: Account, statement: AccountStatement, *,
               client: PortfolioClient) -> tuple[Feed | None, str | None]:
     """The reconcile's one settlement-window read (spec §4.3): `(feed, None)`, or `(None, code)` on any
-    `PortfolioUnavailable` — `incomplete` and `calendar` included: nothing is assigned automatically then."""
+    `PortfolioUnavailable` — `incomplete` and `calendar_expired` included: nothing is assigned automatically then."""
     lo, hi = settle_window(statement)
     try:
         return fetch_by_settlement_window(db, account, lo, hi, client=client), None
@@ -1363,6 +1364,11 @@ def _run_locked(factory, today: date, dry_run: bool, report: dict) -> None:
             try:  # every feed is read before anything is written: unreachable → nothing booked, nothing retired (§9)
                 feeds.append((account.id, fetch_by_settlement_window(db, account, settle_from, today)))
             except PortfolioUnavailable as exc:
+                if exc.code == CALENDAR_EXPIRED:  # #243: not an outage; it lasts until the holiday table is extended
+                    logger.warning("settlement_job.calendar_expired", extra={
+                        "account_id": account.id, "code": exc.code, "last_known_day": LAST_KNOWN_DAY.isoformat()})
+                    report["status"] = CALENDAR_EXPIRED
+                    return
                 logger.info("settlement_job.source_unavailable", extra={"account_id": account.id, "code": exc.code})
                 report["status"] = "source_unavailable"
                 return
@@ -1384,7 +1390,7 @@ def run_stand_ins(engine: Engine, *, today: date | None = None, dry_run: bool = 
     dedicated connection — a second runner returns `busy` and writes nothing), per `settlement_source` account with
     a target (or a booked stand-in): ONE `fetch_by_settlement_window(settle_from, today)` with `settle_from =
     min(enabled_from, the oldest booked stand-in's settlement date)` — all feeds first, so `PortfolioUnavailable` →
-    `source_unavailable` with nothing written — then `housekeep`, `check_row` over its booked stand-ins, and the
+    `source_unavailable` (or `calendar_expired`, #243) with nothing written — then `housekeep`, `check_row` over its booked stand-ins, and the
     candidates (`stand_in_candidates` → `gate` → `book_stand_in` / `record_skip`). Each decision runs in its own
     transaction: the shared import key → (row → legs NOWAIT for a retirement or replacement) → write → commit; no
     account row lock (spec §4.7 Locks) — but inserting a leg takes the FK's `FOR KEY SHARE` on the account row while
@@ -1401,7 +1407,9 @@ def run_stand_ins(engine: Engine, *, today: date | None = None, dry_run: bool = 
     `housekeep` only: no `check_row`, its candidates reported `skipped` `currency_mismatch` with nothing written,
     `housekeeping.currency_mismatch` +1 (dry runs too), logged by code.
 
-    Report: `status` (completed | busy | disabled | source_unavailable | import_running | dry_run), `booked`
+    Report: `status` (completed | busy | disabled | source_unavailable | calendar_expired | import_running |
+    dry_run; `calendar_expired`: `LAST_KNOWN_DAY` is before today, or the window starts in the table's last two days
+    (no provable trade bound) — nothing written, like `source_unavailable`), `booked`
     [{account_id, settlement_date, booking_id}], `skipped` [{account_id, settlement_date, reason}] (gated candidates and
     `replaced_waiting` days, `final` included), `housekeeping` (every `HOUSEKEEPING_KEYS` key: `checked` = every
     booked stand-in looked at, claimed or not; the transitions; `settlement_busy`; `failed`; `currency_mismatch`

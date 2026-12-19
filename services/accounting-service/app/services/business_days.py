@@ -10,6 +10,8 @@ is listed below and nothing else; neither year has a make-up workday (補班), s
 Make-up holidays (補假) are included. Only dates that fall on weekdays are listed
 (weekends are never business days anyway). The 117年 (2028) calendar is usually
 published around May of the year before; extend the table and LAST_KNOWN_DAY then.
+The notifier's weekly digest warns from 120 days before LAST_KNOWN_DAY (#243); past it the settlement window
+read and the stand-in job answer ``calendar_expired``.
 """
 
 from datetime import date, timedelta

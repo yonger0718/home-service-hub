@@ -365,7 +365,8 @@ def test_a_window_past_the_calendar_assigns_nothing(seed, db_session, run, portf
     sid = submit_bank(db_session, run, bank, [settle_line(1, date(2028, 1, 6), "-1000")],
                       period=(date(2028, 1, 1), date(2028, 1, 31)))
     result = _reconcile(db_session, sid)
-    assert portfolio_stub.calls == [] and result.settlements["unavailable_code"] == "calendar"  # no provable bound
+    assert portfolio_stub.calls == []                                                           # no provable bound
+    assert (result.settlement_source_unavailable, result.settlements["unavailable_code"]) == (True, "calendar_expired")
     assert _cases(db_session, sid, "open")[0].context["hint"] == "settlement_pending"
 
 
@@ -438,6 +439,23 @@ def test_drift_case_is_carried_while_the_feed_is_down(seed, db_session, run, por
     portfolio_stub.down = True
     _reconcile(db_session, sid)  # the owner still sees it: silence never supersedes a drift case
     assert [c.id for c in _cases(db_session, sid, "open")] == [drift.id]
+
+
+def test_drift_is_still_read_when_the_window_is_past_the_calendar(seed, db_session, run, portfolio_stub):
+    """#243: `calendar_expired` made no call, so it is no sign of an outage: the drift re-reads (trade axis, no
+    business-day maths) still run and a changed booked row still opens its case."""
+    bank, target = settlement_bank(seed, db_session)
+    seed_stand_in(db_session, bank, target, settlement_date=date(2028, 1, 6), net="-12305",
+                  fingerprint="cathay:2028-01-04:aa", ids=("ct:5", "ct:7"))
+    portfolio_stub.rows = feed(("2028-01-04", "2028-01-06", "-12305", ("ct:5", "ct:7")),
+                               fingerprint="cathay:2028-01-04:aa", amounts=("-12299", "-6"))  # offsetting edit
+    sid = submit_bank(db_session, run, bank, [settle_line(1, date(2028, 1, 6), "-12305")],
+                      period=(date(2028, 1, 1), date(2028, 1, 31)))
+    result = _reconcile(db_session, sid)
+    assert result.settlements["unavailable_code"] == "calendar_expired"
+    assert portfolio_stub.calls and {(c["from"], c["to"]) for c in portfolio_stub.calls} == {
+        ("2028-01-04", "2028-01-04")}                           # the booked row's trade day only: no window read
+    assert [(c.kind, c.context["hint"]) for c in _cases(db_session, sid, "open")] == [("settlement", "source_drift")]
 
 
 def test_reconcile_tombstones_an_owner_deleted_bank_booking_before_reserving(seed, db_session, run, portfolio_stub):

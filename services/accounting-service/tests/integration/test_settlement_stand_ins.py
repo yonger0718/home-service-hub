@@ -5,6 +5,7 @@ owner-deleted and owner-edited pairs alone. Fictional amounts; the fixture's own
 from datetime import date
 from decimal import Decimal
 
+import pytest
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
@@ -200,6 +201,47 @@ def test_job_with_portfolio_down_changes_nothing(pg_engine, seed, db_session, po
     report = tss.run_stand_ins(pg_engine, today=date(2026, 9, 15))
     db_session.refresh(row)
     assert (report["status"], row.status, _entries(db_session)) == ("source_unavailable", "booked", 2)
+
+
+@pytest.mark.parametrize("today", [date(2028, 1, 1), date(2028, 1, 6)])
+def test_job_past_the_calendar_reports_calendar_expired_and_changes_nothing(pg_engine, seed, db_session, portfolio_stub,
+                                                                             stand_ins_on, caplog, monkeypatch, today):
+    """#243: the holiday table ending is not a portfolio outage. From the day after `LAST_KNOWN_DAY` (the job's
+    window ends today) the job stops with a status of its own, makes no call and writes nothing; the journal line
+    names the table's last day."""
+    bank, target, row = _booked(pg_engine, seed, db_session, portfolio_stub, stand_ins_on)
+    calls = len(portfolio_stub.calls)
+    monkeypatch.setattr(tss.logger, "disabled", False)  # alembic fileConfig disables pre-existing loggers
+    with caplog.at_level("INFO", logger=tss.logger.name):
+        report = tss.run_stand_ins(pg_engine, today=today)
+    db_session.refresh(row)
+    assert (report["status"], row.status, _entries(db_session)) == ("calendar_expired", "booked", 2)
+    assert (report["booked"], report["skipped"], len(portfolio_stub.calls)) == ([], [], calls)
+    (line,) = [r for r in caplog.records if r.getMessage() == "settlement_job.calendar_expired"]
+    assert (line.levelname, line.code, line.last_known_day, line.account_id) == (
+        "WARNING", "calendar_expired", "2027-12-31", bank.id)
+    assert not [r for r in caplog.records if r.getMessage() == "settlement_job.source_unavailable"]
+    (run,) = [r for r in caplog.records if r.getMessage() == "settlement_job.run"]
+    assert run.run_status == "calendar_expired"
+
+
+def test_job_on_the_last_computable_day_still_runs(pg_engine, seed, db_session, portfolio_stub, stand_ins_on):
+    """The day before the boundary of the test above: the window still ends inside the table."""
+    bank, target, row = _booked(pg_engine, seed, db_session, portfolio_stub, stand_ins_on)
+    report = tss.run_stand_ins(pg_engine, today=date(2027, 12, 31))
+    assert report["status"] == "completed"
+
+
+@pytest.mark.parametrize("enabled_from, status", [("2027-12-29", "completed"), ("2027-12-30", "calendar_expired"),
+                                                  ("2027-12-31", "calendar_expired")])
+def test_job_whose_window_starts_in_the_tables_last_two_days(pg_engine, seed, db_session, portfolio_stub, stand_ins_on,
+                                                             enabled_from, status):
+    """Inside the table still: the trade bound of the window's first day needs the T+2 of the day before it, which
+    steps past `LAST_KNOWN_DAY` for a window that starts on its last two days. Fail closed with the same status."""
+    bank, target = settlement_bank(seed, db_session); stand_ins_on(bank, target, enabled_from=enabled_from)
+    report = tss.run_stand_ins(pg_engine, today=date(2027, 12, 31))
+    assert (report["status"], len(portfolio_stub.calls)) == (status, 1 if status == "completed" else 0)
+    assert db_session.scalar(select(func.count(SettlementBooking.id))) == 0 and _entries(db_session) == 0
 
 
 def test_dry_run_writes_nothing(pg_engine, seed, db_session, portfolio_stub, stand_ins_on):

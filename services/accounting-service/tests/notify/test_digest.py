@@ -1,7 +1,9 @@
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 
-from notify.digest import QUESTION_TEXT, build_weekly
+import pytest
+
+from notify.digest import CALENDAR_WARN_DAYS, CalendarWarning, QUESTION_TEXT, build_weekly
 
 TZ8 = timezone(timedelta(hours=8))
 
@@ -153,3 +155,18 @@ def test_missing_moves_to_the_first_cycle_with_activity(fx):
                               card_activity={98: [spend]})
     m = next(m for m in build_weekly(snap, fx.cfg(), None).missing if m.name == "超市卡")
     assert (m.last_period_end, m.expected, m.days_late) == (date(2026, 9, 25), date(2026, 11, 25), 15)
+
+
+def test_calendar_warning_absent_above_threshold(fx):
+    today = date(2026, 11, 3)
+    snap = fx.weekly_snapshot(today=today, last_known_day=today + timedelta(days=CALENDAR_WARN_DAYS + 1))
+    assert build_weekly(snap, fx.cfg(), None).calendar is None
+
+
+@pytest.mark.parametrize("days_left", [120, 1, 0, -3])
+def test_calendar_warning_at_or_below_threshold(fx, days_left):
+    today = date(2026, 11, 3)
+    last_known = today + timedelta(days=days_left)
+    snap = fx.weekly_snapshot(today=today, last_known_day=last_known)
+    assert build_weekly(snap, fx.cfg(), None).calendar == CalendarWarning(
+        last_known_day=last_known, days_left=days_left)

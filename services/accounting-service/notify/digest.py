@@ -16,6 +16,7 @@ from .sinopac_futures import FuturesLine
 
 TAIPEI = ZoneInfo("Asia/Taipei")
 ACTIVE_DAYS = 90
+CALENDAR_WARN_DAYS = 120
 
 QUESTION_TEXT: dict[str, str] = {
     "bank_only": "只有銀行有", "ledger_only": "只有帳本有", "transfer": "疑似轉帳", "amount_differs": "金額不同",
@@ -60,6 +61,12 @@ class Gaps:
 
 
 @dataclass(frozen=True)
+class CalendarWarning:
+    last_known_day: date
+    days_left: int
+
+
+@dataclass(frozen=True)
 class WeeklyReport:
     today: date
     open_cases: list[AccountCases]
@@ -69,6 +76,7 @@ class WeeklyReport:
     last_daily_run: datetime | None
     cathay: list[CathayLine] = field(default_factory=list)
     futures: list[FuturesLine] = field(default_factory=list)
+    calendar: CalendarWarning | None = None
     finance: FinanceReport | None = None
     finance_error: bool = False
 
@@ -200,7 +208,14 @@ def _gaps(snap: Snapshot) -> Gaps:
     return Gaps(unlinked, no_rule, no_due)
 
 
+def _calendar_warning(snap: Snapshot) -> CalendarWarning | None:
+    days_left = (snap.calendar.last_known_day - snap.today).days
+    if days_left <= CALENDAR_WARN_DAYS:
+        return CalendarWarning(last_known_day=snap.calendar.last_known_day, days_left=days_left)
+    return None
+
+
 def build_weekly(snap: Snapshot, cfg: NotifyConfig, last_daily_run: datetime | None) -> WeeklyReport:
     return WeeklyReport(today=snap.today, open_cases=_open_cases(snap, cfg.weekly_open_case_limit),
                         missing=_missing(snap, cfg.expected_statement_grace_days), skips=_skips(snap),
-                        gaps=_gaps(snap), last_daily_run=last_daily_run)
+                        gaps=_gaps(snap), last_daily_run=last_daily_run, calendar=_calendar_warning(snap))

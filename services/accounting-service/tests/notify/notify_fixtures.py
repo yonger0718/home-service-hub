@@ -140,7 +140,7 @@ def snapshot(*, today: date = TODAY, statements_for: dict[str, list[dict]] | Non
              enabled_from: str | None = "2026-10-01", auto_pay_enabled: bool = True,
              source_overrides: dict[int, dict] | None = None, extra_cards: list[dict] | None = None,
              open_cases: dict[int, list[dict]] | None = None, inbox: dict | None = None,
-             card_activity: dict[int, list[dict]] | None = None) -> Snapshot:
+             card_activity: dict[int, list[dict]] | None = None, last_known_day: date | None = None) -> Snapshot:
     """`card_activity` left out = not read (no cycle is ever quiet); pass {card id: entries} to read it."""
     accounts = _default_accounts() + list(extra_cards or [])
     for acct in accounts:
@@ -156,7 +156,8 @@ def snapshot(*, today: date = TODAY, statements_for: dict[str, list[dict]] | Non
     settings = {"version": 1, "auto_pay": {"enabled": auto_pay_enabled, "enabled_from": enabled_from,
                                            "max_amount": "200000", "monthly_total": "500000",
                                            "twin_window_days": 7, "retry_days": 30}}
-    calendar = Calendar(holidays=HOLIDAYS, workdays=frozenset(), last_known_day=today + timedelta(days=60))
+    calendar = Calendar(holidays=HOLIDAYS, workdays=frozenset(),
+                        last_known_day=last_known_day or (today + timedelta(days=60)))
     return Snapshot(today=today, settings=settings, calendar=calendar, accounts=accounts, statements=statements,
                     payments=dict(payments or {}), source_entries=dict(source_entries or {}),
                     pending=list(pending or []), audit=list(audit or []), open_cases=dict(open_cases or {}),
@@ -186,6 +187,7 @@ def weekly_snapshot(*, inbox_items: dict[str, int] | None = None, oldest_created
                                  for i in range(n)]
     overrides.setdefault("inbox", inbox)
     overrides.setdefault("open_cases", open_cases)
+    overrides.setdefault("last_known_day", (overrides.get("today") or TODAY) + timedelta(days=400))
     return snapshot(statements_for=statements_for, **overrides)
 
 

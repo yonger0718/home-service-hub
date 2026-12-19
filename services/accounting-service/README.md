@@ -292,7 +292,9 @@ Notifications (notify/)
 debit reminder (07:00 Asia/Taipei, sent only when something is actionable (a new or due item, an overdue one, a shortfall, a cleared shortfall or an auto-pay skip)) and a Saturday 10:00 weekly digest (always sent),
 delivered through `hermes send` to `discord_target`. It only issues GET requests with a token labelled `notify`, scope `read`
 (`token_file` in the config, default `~/.config/homehub-notify-token`, mode 0600); it adds no tables, routes or frontend.
-Business days come from `GET /calendar/business-days`; a due date past its `last_known_day` is a failure.
+Business days come from `GET /calendar/business-days`; a due date past its `last_known_day` is a failure. The weekly digest
+warns ahead (#243): from 120 days before `last_known_day` it carries the block 「假日表快到期」 with the days left (「假日表已到期」
+once the day has passed), until `business_days.py` is extended.
 The weekly digest opens with a finance summary built from `GET /reports/breakdown` and `GET /reports/budgets/status`: last week's
 spending against the 4-week average with any unusual category, the month to date, budgets that are over or running ahead of
 the month, the card and scheduled debits of the next 7 days, and the net worth with its change since the previous digest.
@@ -812,6 +814,12 @@ is available, with `balance_kind` `"valuation"` and a `valuation` object; a ledg
   keeps its flag for the sweep. The answer is counts, ids and codes (`status`, `booked`, `skipped`, `housekeeping`,
   `flagged`, `reconciled`, `busy`, `errors` as `{statement_id, error}`). The daily `POST /reconciliation/sweep` runs the same job first and
   reports it as `stand_ins` (`status`, `booked`, `skipped`, `flagged`); a failed job never costs the day's reconciliation.
+- Job `status`: `completed`, `busy`, `disabled`, `import_running`, `source_unavailable` (the portfolio could not be read:
+  nothing booked, nothing retired) and `calendar_expired` (#243: the built-in holiday table, `business_days.LAST_KNOWN_DAY`,
+  ends before today, the end of the job's window — no portfolio call, nothing written, and it stays so until the
+  table is extended; a window that only starts in the table's last two days answers the same, because the trade bound
+  of its first day cannot be proven; the journal line `settlement_job.calendar_expired` names the table's last day). A reconcile reports the
+  same condition as `settlement_source_unavailable` with `settlements.unavailable_code` `calendar_expired`.
 - The route has no `dry_run` parameter. The read-only dry run is `trade_settlement_service.run_stand_ins(engine, dry_run=True)`
   from a Python shell: it books nothing (every `booked` entry has `booking_id: null`), rolls back, and ignores `stand_in_enabled`
   (its `previewed_settings` shows what it assumed). Feed its JSON report to `r6_dryrun.py --settlements --stand-ins`
