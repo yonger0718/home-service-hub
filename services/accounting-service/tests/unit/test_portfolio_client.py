@@ -133,9 +133,9 @@ def test_client_for_treats_empty_env_vars_as_unset(monkeypatch):
         return httpx.Response(200, json={"rows": [], "complete": True})
 
     client = pc.client_for()
-    client._transport = httpx.MockTransport(handler)
-    client.dividends("cathay", **DIV_WINDOW)
     assert client.base_url == "http://127.0.0.1:8001" and client.token is None
+    # A client built from exactly those two values asks the loopback host and sends no Authorization header.
+    pc.PortfolioClient(client.base_url, client.token, transport=httpx.MockTransport(handler)).dividends("cathay", **DIV_WINDOW)
     assert seen == [("127.0.0.1", 8001, None)]
 
 
