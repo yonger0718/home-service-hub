@@ -237,11 +237,10 @@ describe('ToastOutletComponent', () => {
     expect(seen).not.toHaveBeenCalled();
   });
 
-  it('scss: fixed, z-index above every PrimeNG overlay, width limited by --toast-fab-clear, no colour literal', () => {
+  it('scss: fixed, z-index above every PrimeNG overlay, width bounded by 24 px side margins, no colour literal', () => {
     const css = readFileSync(join(process.cwd(), 'src/app/components/shell/toast-outlet/toast-outlet.scss'), 'utf8');
     expect(css).toContain('position: fixed');
-    expect(css).toContain('var(--toast-fab-clear');
-    expect(css).toContain('max(240px, min(440px');
+    expect(css).toContain('max(240px, min(440px, calc(100vw - var(--sidebar-w, 0px) - 48px)))');
     expect(css).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
     expect(css).not.toMatch(/rgba?\(/);
   });

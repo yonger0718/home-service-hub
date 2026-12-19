@@ -27,8 +27,6 @@
   flex-direction: column;
   /* viewport minus .hub-page's vertical padding (compact on short screens) */
   height: calc(100dvh - var(--page-pad-y) - var(--page-pad-b));
-  /* The panes fill the viewport and scroll on their own: give back the shell's 記一筆 clearance (--fab-clear)… */
-  margin-bottom: calc(-1 * var(--fab-clear, 0px));
   min-height: 360px;
 }
 
@@ -40,11 +38,6 @@
   height: auto;
   margin-bottom: 0;
   min-height: 0;
-
-  /* …and let the list's last rows scroll clear of the button instead. */
-  .list-pane {
-    padding-bottom: calc(14px + var(--fab-clear, 0px));
-  }
 }
 
 .pane {
@@ -73,8 +66,6 @@
 .dwrap--sheet {
   display: block;
   height: auto;
-  /* One page scroll: the shell's own bottom padding clears the 記一筆 button. */
-  margin-bottom: 0;
   min-height: 0;
 }
 
@@ -93,8 +84,6 @@
   height: 100%;
   overflow-y: auto;
   padding: var(--pane-pad-top) 14px 14px;
-  /* With no drawer open the 記一筆 button floats over this pane: the last line scrolls clear of it, as in .list-pane. */
-  padding-bottom: calc(14px + var(--fab-clear, 0px));
 }
 
 /* The routed page over the right pane's base (≥ 1024 px, 日曆); the entry form is a wider drawer anchored right. By

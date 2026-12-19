@@ -284,7 +284,6 @@ describe('PortfolioAccountsPageComponent', () => {
       await settle(harness);
       flushDetail(7);
       expect(paneState.paneOpen()).toBe(false);
-      expect(paneState.fabRight()).toBeNull();
     });
   });
 

@@ -28,7 +28,6 @@ import { IMPORT_RUNNING_TOAST, isImportRunning } from '../accounting/schedule-ma
 import { apiErrorText, splitApiCode } from '../accounting/statements/statement-view';
 import { focusPageIfLost, focusRetryIfLost } from '../accounting/retry-focus';
 import { BannerComponent } from '../ui/banner/banner';
-import { PAGE_SCROLLER_SELECTOR } from '../shell/fab-visibility';
 import { PageHeaderComponent } from '../shell/page-header/page-header';
 import {
   COUNTED_TIERS,
@@ -418,7 +417,7 @@ export class NotificationsComponent {
    */
   private focusFlow(): void {
     if (this.flowAlone() !== null) {
-      const scrollers = [this.document.scrollingElement ?? this.document.documentElement, this.host.closest(PAGE_SCROLLER_SELECTOR)];
+      const scrollers = [this.document.scrollingElement ?? this.document.documentElement, this.host.closest('.hub-main, [data-page-scroller]')];
       for (const scroller of scrollers) {
         scroller?.scrollTo?.({ top: 0 });
       }

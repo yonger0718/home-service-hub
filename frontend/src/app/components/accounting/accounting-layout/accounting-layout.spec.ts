@@ -24,7 +24,7 @@ import { ToastService } from '../../../services/toast.service';
 import { ToastOutletComponent } from '../../shell/toast-outlet/toast-outlet';
 import { formatSigned } from '../format';
 import { buildDays } from '../timeline/timeline';
-import { AccountingLayoutComponent, FAB_RIGHT_BESIDE_CALENDAR_PANE, FAB_RIGHT_BESIDE_PANE } from './accounting-layout';
+import { AccountingLayoutComponent } from './accounting-layout';
 
 /** Evaluates `(min|max)-width: Npx` conditions against a fixed viewport width. */
 function matchMediaAt(width: number) {
@@ -1164,13 +1164,6 @@ describe('AccountingLayoutComponent', () => {
         });
       });
     });
-
-    it('publishes the calendar FAB offset while a pane is open in calendar mode', async () => {
-      localStorage.setItem('hh.accounting.timelineView', 'calendar');
-      const harness = await start('panes', '/accounting/entries/5?month=2026-10', 1100);
-      await find(harness, '.dbody--calendar');
-      expect(TestBed.inject(PaneStateService).fabRight()).toBe(FAB_RIGHT_BESIDE_CALENDAR_PANE);
-    });
   });
 
   describe('empty pane', () => {
@@ -1595,13 +1588,6 @@ describe('AccountingLayoutComponent', () => {
     expect(TestBed.inject(Router).url).toBe('/accounting/entries/5');
   });
 
-  it('draws no floating plus of its own (the shell has the app-wide 記一筆 button)', async () => {
-    const harness = await start('panes', '/accounting/accounts');
-
-    await find(harness, LIST);
-    expect(harness.routeNativeElement!.querySelector('.fab, .hub-fab')).toBeNull();
-  });
-
   it('publishes pane and form state for the shell', async () => {
     localStorage.setItem('hh.accounting.timelineView', 'list');
     const harness = await start('panes', '/accounting/entries/9');
@@ -1611,36 +1597,30 @@ describe('AccountingLayoutComponent', () => {
     expect(pane.paneOpen()).toBe(true);
     expect(pane.formOpen()).toBe(false);
     expect(pane.sheetOpen()).toBe(false);
-    expect(pane.fabRight()).toBe(FAB_RIGHT_BESIDE_PANE);
 
     await TestBed.inject(Router).navigateByUrl('/accounting/entry');
     harness.detectChanges();
     expect(pane.formOpen()).toBe(true);
     expect(pane.paneOpen()).toBe(true);
-    expect(pane.fabRight()).toBe(FAB_RIGHT_BESIDE_PANE);
 
     await TestBed.inject(Router).navigateByUrl('/accounting');
     harness.detectChanges();
-    expect(pane.fabRight()).toBeNull();
     expect(pane.paneOpen()).toBe(false);
 
     harness.fixture.destroy();
-    expect(pane.fabRight()).toBeNull();
     expect(pane.paneOpen()).toBe(false);
     expect(pane.formOpen()).toBe(false);
     expect(pane.sheetOpen()).toBe(false);
   });
 
-  it('clears the FAB offset and pane state when it is destroyed with a pane still open', async () => {
+  it('clears pane state when it is destroyed with a pane still open', async () => {
     const harness = await start('panes', '/accounting/entries/9');
     const pane = TestBed.inject(PaneStateService);
     await find(harness, PANE_PAGE);
     harness.detectChanges();
-    expect(pane.fabRight()).toBe(FAB_RIGHT_BESIDE_PANE);
     expect(pane.paneOpen()).toBe(true);
 
     harness.fixture.destroy();
-    expect(pane.fabRight()).toBeNull();
     expect(pane.paneOpen()).toBe(false);
   });
 
@@ -1651,7 +1631,6 @@ describe('AccountingLayoutComponent', () => {
     harness.detectChanges();
     expect(pane.sheetOpen()).toBe(true);
     expect(pane.paneOpen()).toBe(false);
-    expect(pane.fabRight()).toBeNull();
 
     await TestBed.inject(Router).navigateByUrl('/accounting');
     harness.detectChanges();
@@ -2249,17 +2228,12 @@ describe('AccountingLayoutComponent', () => {
       await find(harness, '.dwrap--sheet > app-page-header');
     });
 
-    it('lets .dwrap own the viewport height and the negative FAB margin', () => {
+    it('lets .dwrap own the viewport height without a negative margin', () => {
       const css = readFileSync(join(process.cwd(), 'src/app/components/accounting/accounting-layout/accounting-layout.scss'), 'utf8');
       const block = (name: string) => css.match(new RegExp(`\\n${name.replace('.', '\\.')} \\{([^}]*)\\}`))?.[1] ?? '';
-      expect(block('.dwrap')).toContain('margin-bottom: calc(-1 * var(--fab-clear, 0px))');
+      expect(block('.dwrap')).toContain('height: calc(100dvh - var(--page-pad-y) - var(--page-pad-b))');
+      expect(block('.dwrap')).not.toContain('margin-bottom: calc(-1');
       expect(block('.dbody')).not.toContain('margin-bottom: calc(-1');
-    });
-
-    it("lets the calendar's right-pane base scroll its last line clear of the 記一筆 button", () => {
-      const css = readFileSync(join(process.cwd(), 'src/app/components/accounting/accounting-layout/accounting-layout.scss'), 'utf8');
-      const block = css.match(/\n\.cal-base \{([^}]*)\}/)?.[1] ?? '';
-      expect(block).toContain('padding-bottom: calc(14px + var(--fab-clear, 0px))');
     });
     it("keeps the drawer's default scroll and padding (reminders, group page, form) and clips it only for the compact detail", () => {
       const css = readFileSync(join(process.cwd(), 'src/app/components/accounting/accounting-layout/accounting-layout.scss'), 'utf8');

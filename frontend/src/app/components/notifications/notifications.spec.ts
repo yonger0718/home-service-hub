@@ -2443,14 +2443,13 @@ describe('NotificationsComponent', () => {
       return rest.slice(0, rest.indexOf('\n}\n'));
     };
 
-    it('the review pane is a card, sticky, and runs to the page padding at both ends (記一筆 is hidden while the flow is open)', () => {
+    it('the review pane is a card, sticky, and runs to the page padding at both ends', () => {
       const card = block('.notif-pane--card');
       expect(card).toMatch(/background:\s*var\(--app-surface\)/);
       expect(card).toMatch(/position:\s*sticky/);
       // Its top is the page's top padding at rest and when stuck (one offset, every breakpoint); the same below.
       expect(card).toMatch(/top:\s*var\(--page-pad-y\)/);
       expect(card).toMatch(/max-height:\s*calc\(100dvh - 2 \* var\(--page-pad-y\)\)/);
-      expect(card).not.toMatch(/--fab-clear/);
       expect(card).not.toMatch(/top:\s*16px/);
       expect(card).toMatch(/overflow:\s*auto/);
       // Below panes the pane is no card: only the --card modifier carries surface, shadow and sticky.
@@ -2464,9 +2463,9 @@ describe('NotificationsComponent', () => {
       );
     });
 
-    it('with the flow open the row takes back the page\'s 記一筆 padding, so the sticky pane is not pushed out at the page end', () => {
+    it('with the flow open the row takes back the page bottom padding so the sticky pane is not pushed out at the page end', () => {
       expect(block('.notif-split--open')).toMatch(
-        /margin-bottom:\s*calc\(var\(--page-pad-y\) - var\(--page-pad-b\) - var\(--fab-clear, 0px\)\)/,
+        /margin-bottom:\s*calc\(var\(--page-pad-y\) - var\(--page-pad-b\)\)/,
       );
     });
 
@@ -2485,7 +2484,12 @@ describe('NotificationsComponent', () => {
       expect(block).toMatch(/top:\s*clamp\(0px, calc\(56px - 100%\), 12px\)/);
     });
 
-    it('a sheet open in the pane lifts the pane above the sidebar and the 記一筆 (z-index 1000) to the sheet\'s layer', () => {
+    it('the list keeps no bottom clearance for a floating button', () => {
+      expect(css).not.toMatch(/\.notif-page\s*\{[^}]*padding-bottom/);
+      expect(css).not.toContain('記一筆');
+    });
+
+    it('a sheet open in the pane lifts the pane above the sidebar (z-index 1000) to the sheet\'s layer', () => {
       expect(css).toMatch(/\.notif-pane--card:has\(\.overlay\)\s*\{[^}]*z-index:\s*1100/);
     });
 
