@@ -321,8 +321,9 @@
                   {{ stock.current_price | number:'1.2-2' }}
                 }
               </span>
-              <span class="stock-day" [class.up]="stock.day_change_amount >= 0" [class.down]="stock.day_change_amount < 0">
-                {{ stock.day_change_amount >= 0 ? '+' : '' }}{{ stock.day_change_amount | number:'1.2-2' }}
+              @let dayChange = holdingDayChange(stock);
+              <span class="stock-day" [class.up]="dayChange.sign > 0" [class.down]="dayChange.sign < 0">
+                {{ dayChange.text }}
                 <span class="day-pct">({{ pct(stock.day_change_percent, 'change') }})</span>
               </span>
             </span>
@@ -355,8 +356,8 @@
                     } @else {
                       <div class="d"><small>已記錄股利 (TWD)</small><div class="dividend">{{ money(stock.total_dividends) }}</div></div>
                     }
-                    @let nativeUnrealized = stock.unrealized_pnl_native;
-                    <div class="d"><small>未實現價差</small><div [class.up]="(+(nativeUnrealized ?? 0)) >= 0" [class.down]="(+(nativeUnrealized ?? 0)) < 0">{{ nativeUnrealized | nativeAmount: stock.native_currency }}</div></div>
+                    @let nativeUnrealized = foreignUnrealizedDisplay(stock);
+                    <div class="d"><small>未實現價差</small><div [class.up]="nativeUnrealized.sign > 0" [class.down]="nativeUnrealized.sign < 0">{{ nativeUnrealized.text }}</div></div>
                     <div class="d"><small>待收股利</small><div>{{ money(0, stock.native_currency) }}</div></div>
                     <div class="d"><small>預估含息損益</small><div>{{ money(holdingEstimate(stock), holdingCurrency(stock), 'change') }}</div></div>
                   } @else {

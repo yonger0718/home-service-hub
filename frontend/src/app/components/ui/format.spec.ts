@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { Amount, MoneyOptions, displayedSign, formatMoney, formatPct } from './format';
+import { Amount, MoneyOptions, displayedSign, formatMoney, formatNumber, formatPct } from './format';
 
 describe('formatMoney', () => {
   const rows: [Amount, MoneyOptions, string][] = [
@@ -50,6 +50,25 @@ describe('formatPct', () => {
 
   it.each(rows)('formatPct(%s, %o) is %s', (value, options, expected) => {
     expect(formatPct(value, options)).toBe(expected);
+  });
+});
+
+describe('formatNumber', () => {
+  const rows: [Amount, { sign?: 'change'; digits?: number }, string][] = [
+    [5, { sign: 'change' }, '+5.00'],
+    [-5, { sign: 'change' }, '−5.00'],
+    [0, { sign: 'change' }, '0.00'],
+    [-0.004, { sign: 'change' }, '0.00'],
+    [1250, { sign: 'change' }, '+1,250.00'],
+    [-1250.5, { sign: 'change' }, '−1,250.50'],
+    [-1250.5, {}, '−1,250.50'],
+    [1250.5, {}, '1,250.50'],
+    [12.3456, { digits: 4 }, '12.3456'],
+    [null, { sign: 'change' }, '—'],
+  ];
+
+  it.each(rows)('formatNumber(%s, %o) is %s', (value, options, expected) => {
+    expect(formatNumber(value, options)).toBe(expected);
   });
 });
 

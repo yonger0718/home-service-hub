@@ -20,4 +20,9 @@ describe('NativeAmountPipe', () => {
   it('returns a dash for null values', () => {
     expect(pipe.transform(null, 'USD')).toBe('—');
   });
+
+  it('drops the minus sign when a negative value rounds to zero', () => {
+    expect(pipe.transform(-0.001, 'USD')).toBe('0.00 USD');
+    expect(pipe.transform(-0.00001, 'GBp')).toBe('0.0000 GBp');
+  });
 });
