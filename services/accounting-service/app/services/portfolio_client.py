@@ -28,6 +28,13 @@ class PortfolioUnavailable(RuntimeError):
         self.code = code
 
 
+# No usable answer came back (`timeout`: the read ran out of time, which a slow endpoint alone can cause; `connect`: any
+# other transport error). A reconcile that sees one of these does not read the same host a second time (#271): a
+# judgement to avoid waiting again under the statement row, not proof that the other endpoint is down — a readable
+# feed skipped this way is read on the next reconcile.
+HOST_DOWN_CODES = frozenset({"timeout", "connect"})
+
+
 @dataclass(frozen=True)
 class Item:
     source_id: str

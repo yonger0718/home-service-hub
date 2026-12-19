@@ -159,20 +159,29 @@ def portfolio_stub(monkeypatch):
     date in `from … to`, or a printed `settlement_date` in `settle_from … settle_to`) with the request's bounds
     echoed; `.down = True` → 503; `.fail_after = n` → 503 from the request after the n-th on; `.narrow = True` → the
     echoed `from` is one day later; `.calls` = each request's query params. The dividends path serves `.dividends`
-    with `receipt_date` in `from … to` and `complete: .dividends_complete`; its params go to `.dividend_calls` only."""
+    with `receipt_date` in `from … to` and `complete: .dividends_complete`; its params go to `.dividend_calls` only.
+    `.error = "timeout" | "connect"` → every request (either path) is still recorded, then fails at the transport."""
     stub = SimpleNamespace(rows=[], down=False, fail_after=None, narrow=False, calls=[], dividends=[],
-                           dividends_complete=True, dividend_calls=[])
+                           dividends_complete=True, dividend_calls=[], error=None)
+
+    def unreachable(request: httpx.Request) -> None:
+        if stub.error == "timeout":
+            raise httpx.ReadTimeout("timed out", request=request)
+        if stub.error == "connect":
+            raise httpx.ConnectError("refused", request=request)
 
     def handler(request: httpx.Request) -> httpx.Response:
         params = dict(request.url.params)
         if request.url.path.endswith("/dividends"):
             stub.dividend_calls.append(params)
+            unreachable(request)
             if stub.down:
                 return httpx.Response(503)
             return httpx.Response(200, json={
                 "rows": [r for r in stub.dividends if params["from"] <= r["receipt_date"] <= params["to"]],
                 "complete": stub.dividends_complete})
         stub.calls.append(params)
+        unreachable(request)
         if stub.down or (stub.fail_after is not None and len(stub.calls) > stub.fail_after):
             return httpx.Response(503)
         lo, hi = date.fromisoformat(params["from"]), date.fromisoformat(params["to"])
