@@ -10,7 +10,7 @@ from decimal import Decimal
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import event, select, update
+from sqlalchemy import event, select, text, update
 
 from app.models import (
     EntryRewardRule, LedgerEntry, ReconciliationAction, ReconciliationCase, ReconciliationProposal,
@@ -21,8 +21,8 @@ from app.services import coverage_service, policy_service, proposal_service, set
 from app.services import entry_write_service as ews
 from app.services import reconciliation_actions, reward_engine
 from app.services import reconciliation_service as rec
-from app.services.errors import CodedConflictError
-from app.services.reconciliation_actions import transfer_actions
+from app.services.errors import CodedConflictError, CodedValidationError
+from app.services.reconciliation_actions import engine, transfer_actions
 from app.services.reconciliation_actions.base import POLICY
 from tests.helpers import set_dirty
 from tests.integration.statement_fixtures import (  # noqa: F401  (run is a fixture)
@@ -194,12 +194,29 @@ def test_a_transfer_action_revert_refuses_a_peer_statement_made_historical(actio
     assert row.inverse["statement_ids"] == [p.bstmt.id]
     _fresh(db_session, type(p.bstmt), p.bstmt.id).mode = "historical"
     db_session.commit()
-    exc = _refuse(db_session, lambda: _revert(db_session, row.id))
-    assert _code(exc) == "historical_statement"
-    assert _fresh(db_session, ReconciliationAction, row.id).status == "applied"
-    assert {r.line_id for r in _active(db_session, p.bstmt.id)} == {p.bline.id}
-    assert {r.line_id for r in _active(db_session, p.cstmt.id)} == {p.cline.id}
-    assert db_session.query(ReconciliationAction).filter_by(action="revert").count() == 0
+
+    def state():
+        db_session.expire_all()
+        return {
+            "status": db_session.get(ReconciliationAction, row.id).status,
+            "reverts": db_session.query(ReconciliationAction).filter_by(action="revert").count(),
+            "peer": {r.line_id for r in _active(db_session, p.bstmt.id)},
+            "own": {r.line_id for r in _active(db_session, p.cstmt.id)},
+            "audit": len(_audit(db_session, "action_reverted")),
+            "guc": db_session.execute(text("SELECT current_setting('app.reconciliation_action_id', true)")).scalar(),
+        }
+
+    before = state()
+    assert (before["status"], before["reverts"], before["peer"], before["own"]) == (
+        "applied", 0, {p.bline.id}, {p.cline.id})
+    with pytest.raises(CodedValidationError) as info:  # a 422 with this code, not the 409 of a busy statement
+        engine.revert_action(db_session, action_id=row.id, actor="owner", label="owner-test")
+    assert info.value.code == "historical_statement"
+    # the engine's own savepoint took everything back (the revert row, its GUC, the release, the audit line): the
+    # state is the same before the caller rolls anything back, and committing the outer transaction keeps it so
+    assert state() == before
+    db_session.commit()
+    assert state() == before
 
 
 def test_adjust_transfer_and_its_revert_re_estimate_the_out_legs_accrual(pair, seed, db_session):
