@@ -185,6 +185,14 @@ class MoveAccountAction(ActionBase):
 
     def invert(self, ctx: Context, action: ReconciliationAction) -> Effect:
         db = ctx.db
+        stored = [sid for sid in action.inverse.get("statement_ids", [])
+                  if db.get(AccountStatement, sid) is not None]
+        # the revert releases the moved entry's claim on a stored target statement and reconciles it; coverage is
+        # never written on a historical statement (spec §5.1), so a target switched after the apply refuses it —
+        # the engine's own check covers the case statement only (as #179 for the transfer actions). The targets are
+        # locked and refreshed (`revert_lock_targets`); the engine's savepoint drops the revert row with the refusal.
+        if any(db.get(AccountStatement, sid).mode != "live" for sid in stored):
+            raise CodedValidationError("action", "historical_statement")
         entry = db.get(LedgerEntry, action.params["entry_id"])
         if entry is None:
             raise NotRevertable(f"entry {action.params['entry_id']} is gone")
@@ -197,8 +205,6 @@ class MoveAccountAction(ActionBase):
         db.flush()
         reward_engine.after_write_captured(db, entry, before)
         _reopen(ctx.case)  # so the case statement's reconcile keeps this case instead of opening a twin
-        stored = [sid for sid in action.inverse.get("statement_ids", [])
-                  if db.get(AccountStatement, sid) is not None]
         _reconcile_keeping_case(db, ctx.case, [ctx.statement.id, *stored])
         return Effect(touched_entry_ids=[entry.id])
 

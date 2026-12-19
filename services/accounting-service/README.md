@@ -495,7 +495,7 @@ Action error codes (422 unless noted):
 | Code | Meaning |
 | --- | --- |
 | `action` "not allowed for this case"; `actor` | the action is not offered for the case kind/context, or not served for that actor |
-| `historical_statement` | a historical statement allows only `match`/`unmatch` |
+| `historical_statement` | a historical statement allows only `match`/`unmatch`; also the revert of `adjust_transfer`, `pair_transfer` or `move_account` when a statement it would write on (the stored peer / target) was made historical since |
 | `duplicate_effect` | the effect slot is taken (one creation per statement event; one coverage-only effect per case version, slot `c<case id>v<version>`) |
 | `line_not_in_case`, `line_claimed`, `not_claimed` | line problems (`match`, `unmatch`, creation family) |
 | `entry_out_of_scope`, `id_out_of_scope` | the id is not among the case's candidates/context (`id_out_of_scope` also for proposals) |
