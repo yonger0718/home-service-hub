@@ -21,7 +21,8 @@ _VALUATION_PATH = "/api/portfolio/ledger-feed/valuation"
 
 
 class PortfolioUnavailable(RuntimeError):
-    """connect | timeout | http_<status> | bad_body | incomplete | calendar (the last is raised by callers, not here)."""
+    """connect | timeout | http_<status> | bad_body | incomplete | calendar_expired (`CALENDAR_EXPIRED`: raised by
+    callers, not here — the business-day table ended before the range, no call was made)."""
 
     def __init__(self, code: str) -> None:
         super().__init__(code)
@@ -33,6 +34,9 @@ class PortfolioUnavailable(RuntimeError):
 # judgement to avoid waiting again under the statement row, not proof that the other endpoint is down — a readable
 # feed skipped this way is read on the next reconcile.
 HOST_DOWN_CODES = frozenset({"timeout", "connect"})
+# Not an outage (#243): `business_days.LAST_KNOWN_DAY` is before the range asked for. The portfolio was never called;
+# the fix is extending the holiday table, so it keeps a code of its own wherever a failed read is reported.
+CALENDAR_EXPIRED = "calendar_expired"
 
 
 @dataclass(frozen=True)
