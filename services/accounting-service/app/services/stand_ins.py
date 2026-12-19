@@ -6,7 +6,7 @@ import collections
 import itertools
 from datetime import timedelta
 from decimal import Decimal
-from typing import Iterable
+from typing import Iterable, Sequence
 
 from sqlalchemy import exists, func, or_, select
 from sqlalchemy.orm import Session
@@ -267,21 +267,39 @@ def _near(statement: AccountStatement, line: StatementLine, entry: LedgerEntry, 
     return abs((ml.flow - me.flow).quantize(matching.Q)) <= tol and drift_days(line, entry) <= rules.near_window_days
 
 
+def _split_members_elsewhere(db: Session, statement: AccountStatement, accounts: list[int],
+                             population: list[LedgerEntry]) -> list[LedgerEntry]:
+    """#132: the top-level members, on accounts outside `accounts` and in the statement's currency, of the groups the
+    population has a member of — the receivable of a purchase the owner split across two accounts. Whatever their
+    claim state (no line of this statement can claim them); another currency cannot be summed with the line and is
+    left out."""
+    group_ids = sorted({e.group_id for e in population if e.group_id is not None})
+    if not group_ids:
+        return []
+    return list(db.execute(select(LedgerEntry).where(
+        LedgerEntry.group_id.in_(group_ids), LedgerEntry.account_id.not_in(accounts),
+        LedgerEntry.currency == statement.currency, LedgerEntry.parent_entry_id.is_(None),
+        LedgerEntry.kind != "balance_adjustment").order_by(LedgerEntry.id)).scalars())
+
+
 def _split_twins(db: Session, statement: AccountStatement, line: StatementLine, population: list[LedgerEntry],
-                 rules) -> list[int]:
+                 rules, elsewhere: Sequence[LedgerEntry] = ()) -> list[int]:
     """Ids of `split` group members that together take the line: among the unclaimed, in-window, top-level members
     of one MOZE `split` group (never a reward_claim or installment group) whose kinds are each eligible for the
     line (`matching.eligible_kinds`), a subset of two or more whose flows sum to the line's flow exactly (within the
     drift window) or within the matcher's near tolerance (within the near window) — a purchase the owner split
     into an expense and a receivable, with or without a fee member the statement prints as its own line, estimated
     in TWD or converted exactly. Groups whose eligible population exceeds SPLIT_SUBSET_MAX are checked as a whole
-    only."""
+    only. `elsewhere` (#132, `_split_members_elsewhere`): the groups' members on other accounts, under the same
+    window and kind gates; they count towards a sum only beside at least one member of `population` (a subset
+    wholly on other accounts says nothing about this statement's line)."""
     from app.services import reconciliation_service  # local: reconciliation_service imports this module
     ml = reconciliation_service._as_line(line)
     flow = ml.flow.quantize(matching.Q)
     gate = matching.eligible_kinds(statement.kind, line.line_kind)
     by_group: dict[int, list[LedgerEntry]] = collections.defaultdict(list)
-    for e in population:
+    own = {e.id for e in population}
+    for e in (*population, *elsewhere):
         if e.group_id is not None and e.parent_entry_id is None and drift_days(line, e) <= rules.drift_window_days \
                 and matching._entry_class(reconciliation_service.entry_view(e)) in gate:
             by_group[e.group_id].append(e)
@@ -292,6 +310,8 @@ def _split_twins(db: Session, statement: AccountStatement, line: StatementLine, 
     tol = max(rules.near_tolerance_abs, (rules.near_tolerance_pct * abs(flow)).quantize(matching.Q))
 
     def takes(subset) -> bool:
+        if not any(e.id in own for e in subset):
+            return False
         total = sum((Decimal(e.amount) for e in subset), Decimal(0)).quantize(matching.Q)
         if total == flow:
             return True
@@ -361,7 +381,8 @@ def owner_twins(db: Session, statement: AccountStatement, line: StatementLine, a
     2026-10-17, widened 2026-10-17 after three double bookings on one card): an entry of `owner_population` (split
     members included — the matcher never claims one alone) or an unclaimed child (`owner_children`) that alone takes
     the line exactly (`_conserves`) or at a near amount (`_near`), the members of a group subset that together
-    take it, exactly or at a near amount (`_split_twins`). `settlement_parts=True` (the plain backfill, owner record
+    take it, exactly or at a near amount (`_split_twins`; the group's members on other accounts count towards the
+    sum, #132, and are named in the result). `settlement_parts=True` (the plain backfill, owner record
     rules and the case read model, #389) adds a larger settlement entry the line may be one part of
     (`_partial_settlement_twins`): a line no other evidence explains. The bookings that have such evidence (a
     portfolio fact, a peer line, a bank-only kind) keep the default."""
@@ -370,7 +391,8 @@ def owner_twins(db: Session, statement: AccountStatement, line: StatementLine, a
     candidates = population + owner_children(db, statement, accounts, rules, claimed=claimed)
     alone = [e.id for e in candidates if _conserves(statement, line, e, rules) or _near(statement, line, e, rules)]
     parts = _partial_settlement_twins(statement, line, population, rules) if settlement_parts else []
-    return sorted(set(alone) | set(_split_twins(db, statement, line, population, rules)) | set(parts))
+    elsewhere = _split_members_elsewhere(db, statement, accounts, population)
+    return sorted(set(alone) | set(_split_twins(db, statement, line, population, rules, elsewhere)) | set(parts))
 
 
 def replaced_event(db: Session, statement: AccountStatement, event_id: int | None) -> bool:

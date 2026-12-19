@@ -1875,6 +1875,53 @@ def test_near_split_twins_use_the_near_window(seed, db_session, run, dirty_on, d
         _books_one(db_session, stmt, "backfill_entry")
 
 
+@pytest.mark.parametrize("line_amount, blocked", [(3944, True), (3983, True), (5000, False)])
+def test_a_split_member_on_another_account_counts_towards_the_split_twin(seed, db_session, run, dirty_on, line_amount,
+                                                                         blocked):
+    """#132: a purchase the owner split into an expense on the card and a receivable on another account. The card
+    statement's population holds the expense alone, so no subset of it took the line and the policy booked a stand-in
+    beside the group. The group's members on other accounts (the statement's currency) now count towards the sum —
+    exactly or at a near amount — as long as one member of the subset is in the statement's own population."""
+    card = _card(seed, db_session)
+    other = seed.account("代墊款")
+    group = seed.group("split")
+    expense = seed.entry(card, "-986", day=DAY, group_id=group.id)
+    owed = seed.entry(other, "-2958", kind="receivable", day=DAY, group_id=group.id)
+    db_session.commit()
+    stmt, (line,), _ = _submit(db_session, run, card, [_line(1, DAY, "MYS", line_amount)])
+    assert _active(db_session, stmt.id) == []
+    statement = db_session.get(AccountStatement, stmt.id)
+    rules = rec.rules_for(settings_service.reconciliation_rules(db_session), statement.period_end)
+    twins = stand_ins.owner_twins(db_session, statement, db_session.get(StatementLine, line.id), [card.id], rules)
+    assert twins == (sorted([expense.id, owed.id]) if blocked else [])
+    case = _open_line_case(db_session, stmt.id, line.id)
+    if blocked:
+        _never_books(db_session, stmt, line, case, "backfill_entry")
+    else:
+        _books_one(db_session, stmt, "backfill_entry")
+
+
+def test_split_members_elsewhere_alone_are_no_twin(seed, db_session, run, dirty_on):
+    """#132: two members on other accounts that sum to the line are not this statement's twin when the group's member
+    on the card is no part of the sum (it is beyond the line's drift window here); another currency never counts."""
+    card = _card(seed, db_session)
+    other = seed.account("代墊款")
+    foreign = seed.account("外幣代墊", currency="USD")
+    far = seed.group("split")
+    seed.entry(card, "-10", day=DAY + timedelta(days=22), group_id=far.id)   # in the period, beyond the line's drift window
+    seed.entry(other, "-400", kind="receivable", day=DAY, group_id=far.id)
+    seed.entry(other, "-600", kind="receivable", day=DAY, group_id=far.id)
+    mixed = seed.group("split")
+    seed.entry(card, "-700", day=DAY, group_id=mixed.id)
+    seed.entry(foreign, "-1300", kind="receivable", day=DAY, group_id=mixed.id)
+    db_session.commit()
+    stmt, (first, second), _ = _submit(db_session, run, card, [_line(1, DAY, "MYS", 1000), _line(2, DAY, "SGP", 2000)])
+    statement = db_session.get(AccountStatement, stmt.id)
+    rules = rec.rules_for(settings_service.reconciliation_rules(db_session), statement.period_end)
+    for line in (first, second):
+        assert stand_ins.owner_twins(db_session, statement, db_session.get(StatementLine, line.id), [card.id], rules) == []
+
+
 def _books_one(db, stmt, action):
     _set_policy(db, _creation_policy(action))
     (action_id,) = policy_service.run_policy(db, stmt.id).applied
