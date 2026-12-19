@@ -86,7 +86,7 @@ describe('EntryDetailComponent', () => {
     const fixture = TestBed.createComponent(EntryDetailComponent);
     fixture.detectChanges();
     http.expectOne('/api/accounting/entries/42').flush(body);
-    http.expectOne(r => r.url === '/api/accounting/accounts').flush(accounts);
+    http.expectOne(r => r.url === '/api/accounting/accounts' && r.params.get('include_archived') === 'true').flush(accounts);
     fixture.detectChanges();
     return fixture;
   }
@@ -205,6 +205,52 @@ describe('EntryDetailComponent', () => {
   it('keeps points when the API sends no cash_equivalent', () => {
     const fixture = render(pointsDetail(), pointsAccount());
     expect(text(el(fixture).querySelector('.reward-amount'))).toBe('+120 亞洲萬里通');
+  });
+
+  it('prints points for an archived ordinary points account, never $', () => {
+    const archived = pointsAccount({ name: '舊點數帳戶', is_archived: true, is_credit: false });
+    const fixture = render(detail({
+      id: 42, amount: '-500.0000', name: '外套',
+      rewards: [entry({ id: 60, kind: 'reward', amount: '120.0000', name: '點數回饋', account_id: 11, account_name: '舊點數帳戶' })],
+      accruals: [accrual({
+        estimate: '120.0000', amount: '120.0000', state: 'posted', post_on: '2026-11-24', ledger_entry_id: 60,
+        ledger_amount: '120.0000', reward_account_id: 11, reward_account_name: '舊點數帳戶',
+      })],
+    }), archived);
+    const card = text(el(fixture).querySelector('.reward-card'))!;
+    expect(card).toContain('+120 舊點數帳戶');
+    expect(card).not.toContain('$120');
+  });
+
+  it('prints an archived cash-equivalent reward account as money', () => {
+    const archivedCash = pointsAccount({ name: '舊現金點數', is_archived: true, is_credit: false, cash_equivalent: true });
+    const fixture = render(detail({
+      id: 42, amount: '-500.0000', name: '外套',
+      rewards: [entry({ id: 60, kind: 'reward', amount: '120.0000', name: '點數回饋', account_id: 11, account_name: '舊現金點數' })],
+      accruals: [accrual({
+        estimate: '120.0000', amount: '120.0000', state: 'posted', post_on: '2026-11-24', ledger_entry_id: 60,
+        ledger_amount: '120.0000', reward_account_id: 11, reward_account_name: '舊現金點數',
+      })],
+    }), archivedCash);
+    const card = text(el(fixture).querySelector('.reward-card'))!;
+    expect(card).toContain('+$120');
+    expect(card).not.toContain('120 舊現金點數');
+  });
+
+  it('leaves archived accounts out of the refund and settle account pickers', () => {
+    const withArchived = pointsAccount({ name: '舊點數帳戶', is_archived: true, is_credit: false });
+
+    const refundFixture = render(detail({ id: 42, amount: '-500.0000', name: '外套' }), withArchived);
+    refundFixture.componentInstance.openPanel('refund');
+    refundFixture.detectChanges();
+    const refundOptions = Array.from(el(refundFixture).querySelectorAll<HTMLOptionElement>('.form-account option')).map(o => o.textContent);
+    expect(refundOptions).not.toContain('舊點數帳戶');
+
+    const settleFixture = render(RECEIVABLE, withArchived);
+    settleFixture.componentInstance.openPanel('settle');
+    settleFixture.detectChanges();
+    const settleOptions = Array.from(el(settleFixture).querySelectorAll<HTMLOptionElement>('.form-account option')).map(o => o.textContent);
+    expect(settleOptions).not.toContain('舊點數帳戶');
   });
 
   it('shows an imported reward row as a posted card', () => {

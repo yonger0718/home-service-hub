@@ -175,6 +175,180 @@ describe('accounting-ui', () => {
       expect(document.activeElement).toBe(empty);
       [box, outside, empty].forEach(node => node.remove());
     });
+
+    it('wraps Shift+Tab from the checked radio when a named radio group is the first tab stop', () => {
+      const box = document.createElement('div');
+      box.innerHTML = `
+        <input type="radio" name="pick" value="1" />
+        <input type="radio" name="pick" value="2" checked />
+        <input type="radio" name="pick" value="3" />
+        <button class="last">ok</button>`;
+      document.body.appendChild(box);
+      try {
+        const radios = Array.from(box.querySelectorAll<HTMLInputElement>('input[type="radio"]'));
+        const last = box.querySelector<HTMLButtonElement>('.last')!;
+        radios[1].focus();
+        const back = tab(true);
+        expect(trapFocus(box, back)).toBe(true);
+        expect(back.defaultPrevented).toBe(true);
+        expect(document.activeElement).toBe(last);
+      } finally { box.remove(); }
+    });
+
+    it('wraps Tab from the checked radio when a named radio group is the last tab stop', () => {
+      const box = document.createElement('div');
+      box.innerHTML = `
+        <button class="first">cancel</button>
+        <input type="radio" name="pick" value="1" />
+        <input type="radio" name="pick" value="2" checked />
+        <input type="radio" name="pick" value="3" />`;
+      document.body.appendChild(box);
+      try {
+        const first = box.querySelector<HTMLButtonElement>('.first')!;
+        const radios = Array.from(box.querySelectorAll<HTMLInputElement>('input[type="radio"]'));
+        radios[1].focus();
+        const forward = tab();
+        expect(trapFocus(box, forward)).toBe(true);
+        expect(forward.defaultPrevented).toBe(true);
+        expect(document.activeElement).toBe(first);
+      } finally { box.remove(); }
+    });
+
+    it('uses the first radio as the forward boundary and the last radio as the backward boundary when none is checked', () => {
+      const boxFirst = document.createElement('div');
+      boxFirst.innerHTML = `
+        <input type="radio" name="g1" value="1" />
+        <input type="radio" name="g1" value="2" />
+        <input type="radio" name="g1" value="3" />
+        <button class="last">ok</button>`;
+      const boxLast = document.createElement('div');
+      boxLast.innerHTML = `
+        <button class="first">cancel</button>
+        <input type="radio" name="g2" value="1" />
+        <input type="radio" name="g2" value="2" />
+        <input type="radio" name="g2" value="3" />`;
+      document.body.append(boxFirst, boxLast);
+      try {
+        const rFirst = Array.from(boxFirst.querySelectorAll<HTMLInputElement>('input[type="radio"]'));
+        const lastBtn = boxFirst.querySelector<HTMLButtonElement>('.last')!;
+        // Forward Tab from last wraps to the first radio; Shift+Tab from the first radio wraps to last.
+        lastBtn.focus();
+        expect(trapFocus(boxFirst, tab())).toBe(true);
+        expect(document.activeElement).toBe(rFirst[0]);
+        expect(trapFocus(boxFirst, tab(true))).toBe(true);
+        expect(document.activeElement).toBe(lastBtn);
+
+        const firstBtn = boxLast.querySelector<HTMLButtonElement>('.first')!;
+        const rLast = Array.from(boxLast.querySelectorAll<HTMLInputElement>('input[type="radio"]'));
+        // Shift+Tab from first wraps to the last radio; Tab from the last radio wraps to first.
+        firstBtn.focus();
+        expect(trapFocus(boxLast, tab(true))).toBe(true);
+        expect(document.activeElement).toBe(rLast[2]);
+        expect(trapFocus(boxLast, tab())).toBe(true);
+        expect(document.activeElement).toBe(firstBtn);
+      } finally {
+        boxFirst.remove();
+        boxLast.remove();
+      }
+    });
+
+    it('counts two radio groups with different names as two stops', () => {
+      const box = document.createElement('div');
+      box.innerHTML = `
+        <input type="radio" name="alpha" value="1" />
+        <input type="radio" name="alpha" value="2" checked />
+        <input type="radio" name="beta" value="1" />
+        <input type="radio" name="beta" value="2" checked />`;
+      document.body.appendChild(box);
+      try {
+        const alpha = Array.from(box.querySelectorAll<HTMLInputElement>('input[name="alpha"]'));
+        const beta = Array.from(box.querySelectorAll<HTMLInputElement>('input[name="beta"]'));
+
+        // Tab from group alpha is not at the end (group beta follows).
+        alpha[1].focus();
+        const innerForward = tab();
+        expect(trapFocus(box, innerForward)).toBe(false);
+        expect(innerForward.defaultPrevented).toBe(false);
+
+        // Shift+Tab from group alpha wraps to group beta's checked radio.
+        const back = tab(true);
+        expect(trapFocus(box, back)).toBe(true);
+        expect(back.defaultPrevented).toBe(true);
+        expect(document.activeElement).toBe(beta[1]);
+
+        // Shift+Tab from group beta is not at the start (group alpha precedes it).
+        const innerBack = tab(true);
+        expect(trapFocus(box, innerBack)).toBe(false);
+        expect(innerBack.defaultPrevented).toBe(false);
+
+        // Tab from group beta wraps to group alpha's checked radio.
+        const forward = tab();
+        expect(trapFocus(box, forward)).toBe(true);
+        expect(forward.defaultPrevented).toBe(true);
+        expect(document.activeElement).toBe(alpha[1]);
+      } finally { box.remove(); }
+    });
+
+    it('an unchecked group after a checked one is its own stop: its last radio is the forward boundary', () => {
+      const box = document.createElement('div');
+      box.innerHTML = `
+        <button class="first">cancel</button>
+        <input type="radio" name="alpha" value="1" checked />
+        <input type="radio" name="alpha" value="2" />
+        <input type="radio" name="beta" value="1" />
+        <input type="radio" name="beta" value="2" />`;
+      document.body.appendChild(box);
+      try {
+        const first = box.querySelector<HTMLButtonElement>('.first')!;
+        const beta = Array.from(box.querySelectorAll<HTMLInputElement>('input[name="beta"]'));
+        beta[1].focus();
+        const forward = tab();
+        expect(trapFocus(box, forward)).toBe(true);
+        expect(forward.defaultPrevented).toBe(true);
+        expect(document.activeElement).toBe(first);
+
+        // and backward from the first stop the wrap lands on that same radio, not on the checked one of the other group
+        first.focus();
+        const back = tab(true);
+        expect(trapFocus(box, back)).toBe(true);
+        expect(document.activeElement).toBe(beta[1]);
+      } finally { box.remove(); }
+    });
+
+    it('every radio of an unchecked boundary group is at the boundary (browsers differ on which one takes focus)', () => {
+      const box = document.createElement('div');
+      box.innerHTML = `
+        <input type="radio" name="head" value="1" />
+        <input type="radio" name="head" value="2" />
+        <button class="middle">middle</button>
+        <input type="radio" name="tail" value="1" />
+        <input type="radio" name="tail" value="2" />`;
+      document.body.appendChild(box);
+      try {
+        const head = Array.from(box.querySelectorAll<HTMLInputElement>('input[name="head"]'));
+        const tailGroup = Array.from(box.querySelectorAll<HTMLInputElement>('input[name="tail"]'));
+
+        // forward from the FIRST radio of the last group: the browser leaves the group, so the trap wraps
+        tailGroup[0].focus();
+        const forward = tab();
+        expect(trapFocus(box, forward)).toBe(true);
+        expect(forward.defaultPrevented).toBe(true);
+        expect(document.activeElement).toBe(head[0]);
+
+        // backward from the LAST radio of the first group: the same, the other way
+        head[1].focus();
+        const back = tab(true);
+        expect(trapFocus(box, back)).toBe(true);
+        expect(back.defaultPrevented).toBe(true);
+        expect(document.activeElement).toBe(tailGroup[1]);
+
+        // a Tab between the groups is still the browser's
+        box.querySelector<HTMLButtonElement>('.middle')!.focus();
+        const inner = tab();
+        expect(trapFocus(box, inner)).toBe(false);
+        expect(inner.defaultPrevented).toBe(false);
+      } finally { box.remove(); }
+    });
   });
 
 });
