@@ -10,8 +10,9 @@ export type EinvoiceOutcome = 'linked' | 'dismissed' | 'recorded';
 
 /**
  * The flow's order (the ambiguous / near invoices at the first read), the invoices still to decide (their latest
- * data), the answers given here, the skipped ones, the ones whose answer was undone here (`restored`: open until
- * answered again, whatever a read lists) and the invoice shown (`cursor`, null = the end state).
+ * data), the answers given here, the skipped ones, the ones whose answer was undone here (`restored`: kept open until
+ * answered again even if a read lists them as `unmatched` or omits them) and the invoice shown (`cursor`, null = the
+ * end state).
  */
 export interface EinvoiceFlowState {
   readonly order: readonly number[];
@@ -46,24 +47,28 @@ export function startFlow(invoices: readonly InboxEinvoice[]): EinvoiceFlowState
 }
 
 /**
- * A later read: invoices no longer listed and not answered here left elsewhere (another tab, the inbox panel) and
- * drop out of the flow; open ones take the new data; new invoices are not added (they show on the next open). An
- * invoice listed as `unmatched` (an answer undone here: the API puts it back to unmatched until the next matcher run)
- * stays open with the data the flow already has. `complete` false (the read's page was cut: fewer listed than the
- * count) proves nothing about an absent invoice: it stays, with the data the flow has. Nor does a restored one's
- * absence (the API leaves it `unmatched`, which it does not list when 有發票沒有帳 reminders are off): it stays.
+ * A later read: open, non-restored invoices that are no longer listed (on a complete read) or are now listed as
+ * `unmatched` left elsewhere (another tab, the inbox panel, or their candidate changed) and drop out of the flow;
+ * new invoices are not added (they show on the next open). Any open invoice the read lists takes the listed data
+ * (including a restored invoice listed as `unmatched`, which then has no candidates). A restored invoice stays open
+ * whatever the read lists; when absent (for example `unmatched` with 有發票沒有帳 reminders off) it keeps the data
+ * the flow has. `complete` false (the read's page was cut: fewer listed than the count) proves nothing about an
+ * absent invoice: it stays with the data the flow has.
  */
 export function afterRead(state: EinvoiceFlowState, invoices: readonly InboxEinvoice[], complete = true): EinvoiceFlowState {
   const listed = new Map(invoices.map((invoice) => [invoice.id, invoice]));
-  const order = state.order.filter(
-    (id) => state.outcome.has(id) || listed.has(id) || !complete || state.restored.has(id),
-  );
-  const data = (id: number): InboxEinvoice => {
+  const keep = (id: number): boolean => {
+    if (state.outcome.has(id) || state.restored.has(id)) return true;
     const fresh = listed.get(id);
-    if (!fresh) return state.open.get(id)!;
-    return fresh.state === 'unmatched' ? (state.open.get(id) ?? fresh) : fresh;
+    if (!fresh) return !complete;
+    return fresh.state !== 'unmatched';
   };
-  const open = new Map(order.filter((id) => !state.outcome.has(id)).map((id) => [id, data(id)]));
+  const order = state.order.filter(keep);
+  const open = new Map(
+    order
+      .filter((id) => !state.outcome.has(id))
+      .map((id) => [id, listed.get(id) ?? state.open.get(id)!]),
+  );
   const skipped = new Set([...state.skipped].filter((id) => open.has(id)));
   const next: EinvoiceFlowState = { ...state, order, open, skipped };
   if (state.cursor !== null && open.has(state.cursor)) {

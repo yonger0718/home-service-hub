@@ -490,7 +490,53 @@ describe('EinvoiceFlowComponent', () => {
       expect(answers().length).toBe(1);
     });
 
-    it('復原 with 有發票沒有帳 reminders off: the restored invoice stays although the read no longer lists it', () => {
+    it('復原 answered unmatched: shows a candidate-free card; key 1 sends dismiss and never link', () => {
+      open();
+      key('1');
+      post('1/link').flush({ id: 1, state: 'linked' });
+      flushRead([coffee(2), coffee(3)]);
+      toast()!.action!.run();
+      detect();
+      post('1/restore').flush({ id: 1, state: 'unmatched' });
+      flushRead([coffee(1, { state: 'unmatched', candidates: [] }), coffee(2), coffee(3)]);
+      expect(shownNumber()).toContain('AB00000001');
+      expect(text(el.querySelector('.flow-chip'))).toBe('沒有相近的帳');
+      expect(text(el.querySelector('.einv-reason'))).toBe('原本的帳已經改過，現在沒有相近的帳');
+      expect(answers().length).toBe(0);
+      expect(text(el.querySelector('.einv-none'))).toContain('都不是');
+      expect(text(el.querySelector('.einv-none kbd'))).toBe('1');
+      expect(Array.from(el.querySelectorAll('.einv-link')).map((b) => text(b))).toEqual(['選其他帳…', '記成新的一筆']);
+      expect(text(el.querySelector('.flow-hint'))).toBe('1 選擇 · S 略過 · ← → 上下張 · Esc 關閉');
+      key('1');
+      http.expectNone((r) => r.method === 'POST' && r.url === `${EINVOICE_URL}/1/link`);
+      const req = post('1/dismiss');
+      expect(req.request.body).toEqual({ mute_seller: false });
+      req.flush({ id: 1, state: 'dismissed' });
+      flushRead([coffee(2), coffee(3)]);
+      expect(shownNumber()).toContain('AB00000002');
+    });
+
+    it('復原 answered ambiguous when the read omits the invoice: it stays and can be linked again', () => {
+      open();
+      key('1');
+      post('1/link').flush({ id: 1, state: 'linked' });
+      flushRead([coffee(2), coffee(3)]);
+      toast()!.action!.run();
+      detect();
+      post('1/restore').flush({ id: 1, state: 'ambiguous' });
+      flushRead([coffee(2), coffee(3)]);
+      expect(shownNumber()).toContain('AB00000001');
+      expect(progressText()).toBe('第 1 / 3 張');
+      expect(answers().length).toBe(2);
+      key('2'); // answered again
+      const req = post('1/link');
+      expect(req.request.body).toEqual({ entry_id: 12 });
+      req.flush({ id: 1, state: 'linked' });
+      flushRead([coffee(2), coffee(3)]);
+      expect(shownNumber()).toContain('AB00000002');
+    });
+
+    it('復原 answered unmatched with 有發票沒有帳 reminders off: it stays as a candidate-free card and counts in progress', () => {
       open();
       key('1');
       post('1/link').flush({ id: 1, state: 'linked' });
@@ -501,10 +547,26 @@ describe('EinvoiceFlowComponent', () => {
       flushRead([coffee(2), coffee(3)]); // remind_unmatched off: unmatched invoices are not listed
       expect(shownNumber()).toContain('AB00000001');
       expect(progressText()).toBe('第 1 / 3 張');
-      key('2'); // answered again
+      expect(text(el.querySelector('.flow-chip'))).toBe('沒有相近的帳');
+      expect(answers().length).toBe(0);
+    });
+
+    it('復原 answered near for an invoice that was ambiguous: the following read replaces the card with the new candidates', () => {
+      open();
+      key('1');
       post('1/link').flush({ id: 1, state: 'linked' });
       flushRead([coffee(2), coffee(3)]);
-      expect(shownNumber()).toContain('AB00000002');
+      toast()!.action!.run();
+      detect();
+      post('1/restore').flush({ id: 1, state: 'near' });
+      const updated = coffee(1, {
+        state: 'near',
+        candidates: [makeEinvoiceTarget({ id: 99, amount: '-80', date: '2026-10-22', account_name: '現金', name: '改過咖啡' })],
+      });
+      flushRead([updated, coffee(2), coffee(3)]);
+      expect(shownNumber()).toContain('AB00000001');
+      expect(text(el.querySelector('.flow-chip'))).toBe('差一點');
+      expect(answers().map((b) => text(b.querySelector('.flow-answer-label')))).toEqual(['連結 改過咖啡']);
     });
 
     it('a 都不是 says so; 復原 is one restore that expects the invoice still dismissed', () => {

@@ -68,6 +68,14 @@ describe('einvoiceStep', () => {
     expect(einvoiceStep(coffee({ candidates: [entry()] })).solidFirst).toBe(true);
   });
 
+  it('unmatched invoice: 沒有相近的帳, reason explains the entry changed, no answers, solidFirst false', () => {
+    const step = einvoiceStep(coffee({ state: 'unmatched', candidates: [] }));
+    expect(step.chip).toBe('沒有相近的帳');
+    expect(step.reason).toBe('原本的帳已經改過，現在沒有相近的帳');
+    expect(step.answers).toEqual([]);
+    expect(step.solidFirst).toBe(false);
+  });
+
   it('labels fall back from name to category to 這筆帳; no category leaves it out of the sub line', () => {
     const step = einvoiceStep(coffee({ candidates: [entry({ name: null }), entry({ name: null, category: null })] }));
     expect(step.answers.map((a) => [a.label, a.sub])).toEqual([
