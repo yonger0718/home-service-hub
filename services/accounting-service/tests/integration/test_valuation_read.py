@@ -127,6 +127,20 @@ def test_currency_mismatch_is_logged_once_per_cache_period(client, seed, db_sess
         assert len(lines()) == 2
 
 
+def test_currency_mismatch_is_logged_per_account_currency_of_one_broker(client, seed, db_session, valuation_stub, caplog, monkeypatch):
+    twd = seed.account("國泰持股", valuation_source="portfolio:cathay")
+    jpy = seed.account("國泰日股", currency="JPY", valuation_source="portfolio:cathay")
+    valuation_stub.currency = "USD"
+    db_session.commit()
+    monkeypatch.setattr(valuation_service.logger, "disabled", False)
+    lines = lambda: [r.getMessage() for r in caplog.records if r.name == valuation_service.__name__]  # noqa: E731
+    with caplog.at_level("DEBUG"):
+        client.get(f"/accounts/{twd.id}"); client.get(f"/accounts/{twd.id}")
+        assert len(lines()) == 1
+        client.get(f"/accounts/{jpy.id}"); client.get(f"/accounts/{jpy.id}")   # another currency: its own first line
+        assert len(lines()) == 2
+
+
 def test_currency_mismatch_logs_again_after_the_currencies_agreed(client, seed, db_session, valuation_stub, caplog, monkeypatch):
     pos = seed.account("國泰持股", valuation_source="portfolio:cathay")
     valuation_stub.currency = "USD"
