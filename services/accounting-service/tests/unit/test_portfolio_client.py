@@ -123,6 +123,22 @@ def test_client_for_reads_the_environment_at_call_time(monkeypatch):
     assert client.base_url == "http://p.test" and client.token == TOKEN
 
 
+def test_client_for_treats_empty_env_vars_as_unset(monkeypatch):
+    monkeypatch.setenv("PORTFOLIO_BASE_URL", "")
+    monkeypatch.setenv("PORTFOLIO_READ_TOKEN", "")
+    seen = []
+
+    def handler(request):
+        seen.append((request.url.host, request.url.port, request.headers.get("authorization")))
+        return httpx.Response(200, json={"rows": [], "complete": True})
+
+    client = pc.client_for()
+    client._transport = httpx.MockTransport(handler)
+    client.dividends("cathay", **DIV_WINDOW)
+    assert client.base_url == "http://127.0.0.1:8001" and client.token is None
+    assert seen == [("127.0.0.1", 8001, None)]
+
+
 def test_cached_client_does_not_share_different_args_and_memoises_valuation():
     seen = []
 
@@ -168,6 +184,10 @@ def test_dividends_parse_send_the_receipt_window_and_memoise():
     ({"rows": [{**DIV, "amount": 990}], "complete": True}, "bad_body"),
     ({"rows": [{**DIV, "id": "7"}], "complete": True}, "bad_body"),
     ({"rows": [{**DIV, "id": True, "fingerprint": "dividend:True"}], "complete": True}, "bad_body"),
+    ({"rows": [{**DIV, "symbol": 9999}], "complete": True}, "bad_body"),
+    ({"rows": [{**DIV, "currency": 901}], "complete": True}, "bad_body"),
+    ({"rows": [{**DIV, "receipt_date": "2026-13-40"}], "complete": True}, "bad_body"),
+    ({"rows": [{**DIV, "receipt_date": 20260911}], "complete": True}, "bad_body"),
     ({"rows": [{**DIV, "fingerprint": "dividend:8"}], "complete": True}, "bad_body"),
     ({"complete": True}, "bad_body"),
     ({"rows": [DIV], "complete": False}, "incomplete"),
@@ -177,3 +197,14 @@ def test_malformed_or_incomplete_dividend_answers_are_unavailable(body, code):
     with pytest.raises(pc.PortfolioUnavailable) as info:
         client.dividends("cathay", **DIV_WINDOW)
     assert info.value.code == code and str(info.value) == code
+
+
+@pytest.mark.parametrize("make, code", [
+    (lambda r: (_ for _ in ()).throw(httpx.TimeoutException("slow")), "timeout"),
+    (lambda r: (_ for _ in ()).throw(httpx.ConnectError("down")), "connect"),
+])
+def test_dividend_transport_failures_are_unavailable(make, code):
+    client = pc.PortfolioClient("http://p.test", TOKEN, transport=httpx.MockTransport(make))
+    with pytest.raises(pc.PortfolioUnavailable) as info:
+        client.dividends("cathay", **DIV_WINDOW)
+    assert info.value.code == code and str(info.value) == code and TOKEN not in str(info.value) + repr(info.value)
