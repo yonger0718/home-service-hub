@@ -18,11 +18,15 @@ AMOUNT_QUANTUM = Decimal("0.0001")
 
 _cache: dict[tuple[str, date], tuple[float, Valuation]] = {}
 _failed: dict[tuple[str, date], float] = {}
+# When the broker/account currency mismatch was last logged, per (broker, account currency): one line per cache
+# period, like the unavailable path, instead of one per read.
+_mismatch_logged: dict[tuple[str, str], float] = {}
 
 
 def clear_cache() -> None:
     _cache.clear()
     _failed.clear()
+    _mismatch_logged.clear()
 
 
 def expire_cache() -> None:
@@ -31,6 +35,8 @@ def expire_cache() -> None:
         _cache[key] = (float("-inf"), valuation)
     for key in list(_failed):
         _failed[key] = float("-inf")
+    for pair in list(_mismatch_logged):
+        _mismatch_logged[pair] = float("-inf")
 
 
 def broker_of(account: Account) -> str | None:
@@ -82,6 +88,11 @@ def valuation_for(db, account: Account, as_of: date) -> dict | None:
                 _failed.pop(key, None)
                 _cache[key] = (time.monotonic(), valuation)
     if valuation.currency != account.currency:
-        logger.warning("valuation currency mismatch broker=%s code=currency", broker)
+        pair = (broker, account.currency)
+        logged_at = _mismatch_logged.get(pair)
+        if logged_at is None or time.monotonic() - logged_at >= CACHE_TTL_SECONDS:
+            logger.warning("valuation currency mismatch broker=%s code=currency", broker)
+            _mismatch_logged[pair] = time.monotonic()
         return None
+    _mismatch_logged.pop((broker, account.currency), None)
     return _shape(valuation, stale=stale)

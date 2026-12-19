@@ -110,6 +110,39 @@ def test_other_currency_is_unavailable_and_logs_only_the_code(client, seed, db_s
     assert mine and "code=currency" in mine[0] and not any("424242" in m for m in mine)
 
 
+def test_currency_mismatch_is_logged_once_per_cache_period(client, seed, db_session, valuation_stub, caplog, monkeypatch):
+    pos = seed.account("國泰持股", valuation_source="portfolio:cathay")
+    valuation_stub.currency = "USD"
+    db_session.commit()
+    monkeypatch.setattr(valuation_service.logger, "disabled", False)  # alembic fileConfig disables pre-existing loggers
+    lines = lambda: [r.getMessage() for r in caplog.records if r.name == valuation_service.__name__]  # noqa: E731
+    with caplog.at_level("DEBUG"):
+        for _ in range(3):                                         # warm reads of one cached valuation: one line
+            assert client.get(f"/accounts/{pos.id}").json()["valuation"] is None
+        assert lines() == ["valuation currency mismatch broker=cathay code=currency"]
+        client.get(f"/accounts/{pos.id}?as_of=2026-06-30")        # another cache key, the same pair: still one line
+        assert len(lines()) == 1
+        valuation_service.expire_cache()                           # the period ran out: the next read logs again
+        client.get(f"/accounts/{pos.id}"); client.get(f"/accounts/{pos.id}")
+        assert len(lines()) == 2
+
+
+def test_currency_mismatch_logs_again_after_the_currencies_agreed(client, seed, db_session, valuation_stub, caplog, monkeypatch):
+    pos = seed.account("國泰持股", valuation_source="portfolio:cathay")
+    valuation_stub.currency = "USD"
+    db_session.commit()
+    monkeypatch.setattr(valuation_service.logger, "disabled", False)
+    lines = lambda: [r.getMessage() for r in caplog.records if r.name == valuation_service.__name__]  # noqa: E731
+    with caplog.at_level("DEBUG"):
+        client.get(f"/accounts/{pos.id}")
+        valuation_stub.currency = "TWD"
+        valuation_service._cache.clear()                           # a fresh fetch, the throttle memory kept
+        assert client.get(f"/accounts/{pos.id}").json()["valuation"] is not None
+        valuation_stub.currency = "USD"; valuation_service._cache.clear()
+        client.get(f"/accounts/{pos.id}")                          # mismatched again within the period: a new line
+        assert len(lines()) == 2
+
+
 @pytest.mark.parametrize("source", ["portfolio", "portfolio:"])
 def test_valuation_source_without_a_broker_is_unavailable(client, seed, db_session, valuation_stub, source):
     pos = seed.account("國泰持股", valuation_source=source)
