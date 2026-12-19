@@ -102,7 +102,8 @@ export class EinvoiceFlowComponent {
     const invoice = this.invoice();
     return invoice ? einvoiceStep(invoice) : null;
   });
-  readonly keys = computed(() => answerKeys(this.invoice()?.candidates.length ?? 0));
+  /** From the answers shown, not the invoice's candidates: an `unmatched` card shows none, so 1 is 都不是 there. */
+  readonly keys = computed(() => answerKeys(this.step()?.answers.length ?? 0));
   readonly keyText = computed(() => {
     const k = this.keys();
     return keyHint(k.dismiss ?? k.candidates.filter((d) => d !== null).length, '張');

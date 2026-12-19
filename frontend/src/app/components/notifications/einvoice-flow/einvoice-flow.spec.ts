@@ -516,6 +516,24 @@ describe('EinvoiceFlowComponent', () => {
       expect(shownNumber()).toContain('AB00000002');
     });
 
+    it('an unmatched card never links: candidates a read still lists for it are neither shown nor on a key', () => {
+      open();
+      key('1');
+      post('1/link').flush({ id: 1, state: 'linked' });
+      flushRead([coffee(2), coffee(3)]);
+      toast()!.action!.run();
+      detect();
+      post('1/restore').flush({ id: 1, state: 'unmatched' });
+      flushRead([coffee(1, { state: 'unmatched' }), coffee(2), coffee(3)]); // listed unmatched, candidates still attached
+      expect(answers().length).toBe(0);
+      expect(text(el.querySelector('.einv-none kbd'))).toBe('1');
+      key('2');
+      http.expectNone((r) => r.method === 'POST' && r.url.startsWith(`${EINVOICE_URL}/1/`));
+      key('1');
+      post('1/dismiss').flush({ id: 1, state: 'dismissed' });
+      flushRead([coffee(2), coffee(3)]);
+    });
+
     it('復原 answered ambiguous when the read omits the invoice: it stays and can be linked again', () => {
       open();
       key('1');
@@ -559,6 +577,9 @@ describe('EinvoiceFlowComponent', () => {
       toast()!.action!.run();
       detect();
       post('1/restore').flush({ id: 1, state: 'near' });
+      detect();
+      expect(text(el.querySelector('.flow-chip'))).toBe('差一點'); // the answered state, before the read lands
+      expect(answers().length).toBe(2);
       const updated = coffee(1, {
         state: 'near',
         candidates: [makeEinvoiceTarget({ id: 99, amount: '-80', date: '2026-10-22', account_name: '現金', name: '改過咖啡' })],
