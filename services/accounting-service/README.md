@@ -292,7 +292,9 @@ Notifications (notify/)
 debit reminder (07:00 Asia/Taipei, sent only when something is actionable (a new or due item, an overdue one, a shortfall, a cleared shortfall or an auto-pay skip)) and a Saturday 10:00 weekly digest (always sent),
 delivered through `hermes send` to `discord_target`. It only issues GET requests with a token labelled `notify`, scope `read`
 (`token_file` in the config, default `~/.config/homehub-notify-token`, mode 0600); it adds no tables, routes or frontend.
-Business days come from `GET /calendar/business-days`; a due date past its `last_known_day` is a failure.
+Business days come from `GET /calendar/business-days`; a due date past its `last_known_day` is a failure. The weekly digest
+warns ahead (#243): from 120 days before `last_known_day` it carries the block 「假日表快到期」 with the days left (「假日表已到期」
+once the day has passed), until `business_days.py` is extended.
 The weekly digest opens with a finance summary built from `GET /reports/breakdown` and `GET /reports/budgets/status`: last week's
 spending against the 4-week average with any unusual category, the month to date, budgets that are over or running ahead of
 the month, the card and scheduled debits of the next 7 days, and the net worth with its change since the previous digest.
