@@ -10,16 +10,18 @@ from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ..models import Budget, Category, Project
 from ..schemas.reports import BudgetAmendIn, BudgetIn
 from . import ledger_service, report_service
-from .errors import ConflictError, NotFoundError, ValidationError
+from .errors import ConflictError, NotFoundError, ValidationError, violates
 from .report_rules import AMOUNT_QUANTUM, ReportFilters, entry_filters, period_bounds, spend_filter
 
 TOTAL_LABEL = "全部支出"
 _ALL_TIME = (date.min, date.max)
+_LIVE_IDENTITY_INDEX = "uq_budget_identity_live"
 
 
 def _identity(row: Budget):
@@ -132,8 +134,11 @@ def _require_month(effective_from: str | None) -> str:
     return effective_from
 
 
-def _starting_in(db: Session, identity: list, month: str) -> Budget | None:
-    return db.scalar(select(Budget).where(*identity, Budget.archived.is_(False), Budget.effective_from == month))
+def _starting_in(db: Session, identity: list, month: str | None) -> Budget | None:
+    query = select(Budget).where(*identity, Budget.archived.is_(False))
+    if month is not None:
+        query = query.where(Budget.effective_from == month)
+    return db.scalar(query)
 
 
 def create(db: Session, payload: BudgetIn) -> int:
@@ -157,11 +162,17 @@ def create(db: Session, payload: BudgetIn) -> int:
 
     row = Budget(scope=payload.scope, category_id=category_id, project_id=project_id, amount=payload.amount,
                  effective_from=month)
-    if _starting_in(db, _identity(row), month) if month else db.scalar(
-            select(Budget.id).where(*_identity(row), Budget.archived.is_(False))):
-        raise ConflictError(f"budget already starts in {month}" if month else "project already has a budget")
-    db.add(row)
-    db.flush()
+    conflict = f"budget already starts in {month}" if month else "project already has a budget"
+    if _starting_in(db, _identity(row), month) is not None:
+        raise ConflictError(conflict)
+    try:
+        with db.begin_nested():
+            db.add(row)
+            db.flush()
+    except IntegrityError as exc:
+        if violates(exc, _LIVE_IDENTITY_INDEX):
+            raise ConflictError(conflict) from exc
+        raise
     return row.id
 
 
@@ -180,8 +191,14 @@ def amend(db: Session, budget_id: int, payload: BudgetAmendIn) -> int:
         return existing.id
     new = Budget(scope=row.scope, category_id=row.category_id, project_id=None, amount=payload.amount,
                  effective_from=month)
-    db.add(new)
-    db.flush()
+    try:
+        with db.begin_nested():
+            db.add(new)
+            db.flush()
+    except IntegrityError as exc:
+        if violates(exc, _LIVE_IDENTITY_INDEX):
+            raise ConflictError(f"budget already starts in {month}") from exc
+        raise
     return new.id
 
 

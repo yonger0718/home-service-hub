@@ -42,3 +42,12 @@ class CodedConflictError(ConflictError):
     def __init__(self, code: str, detail: str | None = None):
         super().__init__(code if detail is None else f"{code}: {detail}")
         self.code = code
+
+
+def violates(exc, name: str) -> bool:
+    """Whether a database `IntegrityError` is the unique violation (SQLSTATE 23505) of the constraint or unique
+    index `name`, as the driver names it. The message is never searched (it quotes row values, which may hold the
+    name): a violation the driver does not name is not a match and propagates."""
+    orig = exc.orig
+    return (getattr(orig, "pgcode", None) == "23505"
+            and getattr(getattr(orig, "diag", None), "constraint_name", None) == name)
