@@ -1,0 +1,8 @@
+# Everything the tests need: the service, the worker and notifier extras, and the test runner.
+# The versions the requirement files leave open (the shared library's dependencies) follow the worker's
+# constraints file, the set the tests are known to pass with (Python 3.13 on aarch64).
+-c requirements-worker-constraints-aarch64-py313.txt
+-r requirements.txt
+-r requirements-worker.txt
+-r requirements-notify.txt
+pytest==9.1.1

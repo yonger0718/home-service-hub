@@ -702,6 +702,7 @@ Run summary keys (JSON on stdout and `finish.summary`): `listed`, `new_files`, `
 Tests
 -----
 
+    uv pip install -r requirements-dev.txt    # once: the service, worker and notifier requirements, and pytest
     .venv/bin/pytest
 
 Integration tests create a throw-away database `accounting_test_<random>` on the Postgres server named in the root `.env` and drop it afterwards.
