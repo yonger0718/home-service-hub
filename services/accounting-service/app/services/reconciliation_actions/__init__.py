@@ -134,8 +134,11 @@ NON_ENTRY_AMBIGUOUS_HINTS = frozenset({"settlement_ambiguous", "dividend_ambiguo
 
 
 def _lists_entries(case: ReconciliationCase) -> bool:
-    """#266: `adjust_amount` rewrites a listed entry candidate; a settlement or dividend ambiguity has none."""
-    return _context(case).get("hint") not in NON_ENTRY_AMBIGUOUS_HINTS
+    """`adjust_amount` on an ambiguity rewrites a listed entry candidate. #266: a settlement or dividend ambiguity
+    has none. #514: neither has one whose candidates are all groups (the action takes a group on `amount_delta` only)."""
+    if _context(case).get("hint") in NON_ENTRY_AMBIGUOUS_HINTS:
+        return False
+    return any(c.get("entry_id") is not None for c in case.candidates or ())
 
 
 # Reward engine plan P5: a `reward_early` line offers these and nothing else (not create_entry). #295 (owner

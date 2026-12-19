@@ -793,10 +793,28 @@ def test_adjust_amount_on_an_ambiguous_case_leaves_a_group_candidate_out_of_scop
     db_session.commit()
     case = _ambiguous_case(db_session, stmt, line, [first],
                            extra=[{"group_id": group.id, "reason": "foreign", "residual": "-5"}])
+    assert "adjust_amount" in registry.allowed(case)  # the listed entry keeps the action (#514)
     exc = _refuse(db_session, lambda: _apply(db_session, case, "adjust_amount",
                                              {"entry_id": member.id, "line_id": line.id, "group_id": group.id}))
     assert isinstance(exc, ValidationError) and exc.code == "entry_out_of_scope", exc
     assert _fresh(db_session, LedgerEntry, member.id).amount == Decimal("-1010") and _active(db_session, stmt.id) == []
+
+
+@pytest.mark.parametrize("candidates, offered", [
+    ([{"group_id": 5, "reason": "foreign", "residual": "-5"}, {"group_id": 6, "reason": "foreign", "residual": "3"}], False),
+    ([{"entry_id": None, "group_id": 5, "score": "0.9", "reasons": []},      # the scored reading names a group this way
+      {"entry_id": None, "group_id": 6, "score": "0.9", "reasons": []}], False),
+    ([{"entry_id": 11, "reason": "foreign", "residual": "-5"}, {"group_id": 5, "reason": "foreign", "residual": "3"}], True),
+    ([{"entry_id": 11}, {"entry_id": 12}], True),
+    ([], False),
+])
+def test_an_ambiguity_that_lists_no_entry_offers_no_adjust_amount(candidates, offered):
+    """#514: on `ambiguous`, `adjust_amount` takes a listed entry only (a `group_id` param is out of scope there, the
+    test above). A case whose candidates are all groups offered an adjustment the action refused for every one of
+    them; it now offers `match` and `dismiss`. One listed entry is enough to keep the action."""
+    for context in ({}, {"hint": "group_readings_incomplete", "group_ids": [5]}):
+        case = ReconciliationCase(kind="ambiguous", status="open", context=context, candidates=candidates)  # transient
+        assert registry.allowed(case) == (["match", "adjust_amount", "dismiss"] if offered else ["match", "dismiss"])
 
 
 def test_adjust_amount_of_a_plain_entry_without_a_pair(near_pair, db_session):
