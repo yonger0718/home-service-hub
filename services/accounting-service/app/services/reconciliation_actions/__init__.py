@@ -129,6 +129,15 @@ def _lists_transfer_leg(case: ReconciliationCase) -> bool:
     return any(_transfer_leg(case, c.get("entry_id")) for c in case.candidates or ())
 
 
+# `ambiguous` cases of the settlement and dividend families list broker rows / receipts, not ledger entries
+NON_ENTRY_AMBIGUOUS_HINTS = frozenset({"settlement_ambiguous", "dividend_ambiguous"})
+
+
+def _lists_entries(case: ReconciliationCase) -> bool:
+    """#266: `adjust_amount` rewrites a listed entry candidate; a settlement or dividend ambiguity has none."""
+    return _context(case).get("hint") not in NON_ENTRY_AMBIGUOUS_HINTS
+
+
 # Reward engine plan P5: a `reward_early` line offers these and nothing else (not create_entry). #295 (owner
 # 2026-11-06): `create_system_entry` (the inbox's 記成另一筆回饋) books the line as a promo credit of its own; it would
 # count the reward twice if the line was in fact the early payout, which the case note warns about
@@ -173,6 +182,7 @@ CONDITIONS: dict[tuple[str, str], Callable[[ReconciliationCase], bool]] = {
     ("amount_delta", "attach_fee"): lambda case: _context(case).get("fee_matches") is True,
     ("amount_delta", "adjust_transfer"): _designates_transfer_leg,
     ("ambiguous", "adjust_transfer"): _lists_transfer_leg,
+    ("ambiguous", "adjust_amount"): _lists_entries,
     ("ambiguous", "book_settlement"): lambda case: _context(case).get("hint") == "settlement_ambiguous",
     # a `source_drift` case names a claimed line: the owner reverts and re-reconciles, nothing is booked on it
     ("settlement", "book_settlement"): lambda case: _context(case).get("hint") is None,

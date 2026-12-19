@@ -110,7 +110,8 @@ def test_two_receipts_make_an_ambiguous_case_the_owner_override_books_one(seed, 
     _, sid, (case,) = _dividend_case(seed, db_session, run, portfolio_stub, rows=rows)
     assert (case.kind, case.context, [c["fingerprint"] for c in case.candidates]) == (
         "ambiguous", {"hint": "dividend_ambiguous"}, ["dividend:7", "dividend:8"])
-    assert "book_dividend" in reconciliation_actions.allowed(case) and "book_settlement" not in reconciliation_actions.allowed(case)
+    # #266: the candidates are receipts, so no entry action is offered beside `match` (an owner entry of the deposit)
+    assert reconciliation_actions.allowed(case) == ["match", "book_dividend", "dismiss"]
     result = policy_service.run_policy(db_session, sid); db_session.commit()
     assert (result.applied, result.proposed) == ([], []) and _booked(db_session) == 0   # the policy never answers one
     exc = _refuse(db_session, lambda: engine.apply_action(db_session, case_id=case.id, action="book_dividend",
