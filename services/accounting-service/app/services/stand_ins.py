@@ -269,15 +269,15 @@ def _near(statement: AccountStatement, line: StatementLine, entry: LedgerEntry, 
 
 def _split_members_elsewhere(db: Session, statement: AccountStatement, accounts: list[int],
                              population: list[LedgerEntry]) -> list[LedgerEntry]:
-    """#132: the top-level members, on accounts outside `accounts` and in the statement's currency, of the groups the
-    population has a member of — the receivable of a purchase the owner split across two accounts. Whatever their
+    """#132: the top-level members, on accounts outside `accounts` and in the statement's currency, of the `split`
+    groups the population has a member of — the receivable of a purchase the owner split across two accounts. Whatever their
     claim state (no line of this statement can claim them); another currency cannot be summed with the line and is
     left out."""
     group_ids = sorted({e.group_id for e in population if e.group_id is not None})
     if not group_ids:
         return []
-    return list(db.execute(select(LedgerEntry).where(
-        LedgerEntry.group_id.in_(group_ids), LedgerEntry.account_id.not_in(accounts),
+    return list(db.execute(select(LedgerEntry).join(EntryGroup, EntryGroup.id == LedgerEntry.group_id).where(
+        LedgerEntry.group_id.in_(group_ids), EntryGroup.kind == "split", LedgerEntry.account_id.not_in(accounts),
         LedgerEntry.currency == statement.currency, LedgerEntry.parent_entry_id.is_(None),
         LedgerEntry.kind != "balance_adjustment").order_by(LedgerEntry.id)).scalars())
 
@@ -292,48 +292,63 @@ def _split_twins(db: Session, statement: AccountStatement, line: StatementLine, 
     in TWD or converted exactly. Groups whose eligible population exceeds SPLIT_SUBSET_MAX are checked as a whole
     only. `elsewhere` (#132, `_split_members_elsewhere`): the groups' members on other accounts, under the same
     window and kind gates; they count towards a sum only beside at least one member of `population` (a subset
-    wholly on other accounts says nothing about this statement's line)."""
+    wholly on other accounts says nothing about this statement's line). A group is read twice — its own members
+    alone, then own members and members elsewhere together — each list under the cap on its own, so members
+    elsewhere can add a twin and never remove one."""
     from app.services import reconciliation_service  # local: reconciliation_service imports this module
     ml = reconciliation_service._as_line(line)
     flow = ml.flow.quantize(matching.Q)
     gate = matching.eligible_kinds(statement.kind, line.line_kind)
+
+    def eligible(e: LedgerEntry) -> bool:
+        return e.group_id is not None and e.parent_entry_id is None \
+            and drift_days(line, e) <= rules.drift_window_days \
+            and matching._entry_class(reconciliation_service.entry_view(e)) in gate
+
     by_group: dict[int, list[LedgerEntry]] = collections.defaultdict(list)
-    own = {e.id for e in population}
-    for e in (*population, *elsewhere):
-        if e.group_id is not None and e.parent_entry_id is None and drift_days(line, e) <= rules.drift_window_days \
-                and matching._entry_class(reconciliation_service.entry_view(e)) in gate:
+    for e in population:
+        if eligible(e):
             by_group[e.group_id].append(e)
     if not by_group:
         return []
+    own = {e.id for members in by_group.values() for e in members}
+    beside: dict[int, list[LedgerEntry]] = collections.defaultdict(list)
+    for e in elsewhere:
+        if e.group_id in by_group and eligible(e):
+            beside[e.group_id].append(e)
     split_ids = set(db.execute(select(EntryGroup.id).where(EntryGroup.id.in_(sorted(by_group)),
                                                             EntryGroup.kind == "split")).scalars())
     tol = max(rules.near_tolerance_abs, (rules.near_tolerance_pct * abs(flow)).quantize(matching.Q))
 
     def takes(subset) -> bool:
-        if not any(e.id in own for e in subset):
+        mine = [e for e in subset if e.id in own]
+        if not mine:
             return False
         total = sum((Decimal(e.amount) for e in subset), Decimal(0)).quantize(matching.Q)
         if total == flow:
             return True
         # 2026-10-19: a purchase abroad split into an expense and a receivable, estimated in TWD without the FX
-        # fee, is a twin at a near amount too — bound by the near window like `_near`
-        return abs(total - flow) <= tol and min(drift_days(line, e) for e in subset) <= rules.near_window_days
+        # fee, is a twin at a near amount too — bound by the near window like `_near`, measured on the statement's
+        # own members (a member elsewhere that happens to be near in time does not make the sum near, #132)
+        return abs(total - flow) <= tol and min(drift_days(line, e) for e in mine) <= rules.near_window_days
 
-    out: list[int] = []
+    def taking(members: list[LedgerEntry]) -> set[int]:
+        """Ids of the subsets of two or more `members` that take the line; above the cap, the whole only."""
+        if len(members) < 2:
+            return set()
+        if len(members) > SPLIT_SUBSET_MAX:
+            return {e.id for e in members} if takes(members) else set()
+        return {e.id for size in range(2, len(members) + 1)
+                for subset in itertools.combinations(members, size) if takes(subset) for e in subset}
+
+    out: set[int] = set()
     for group_id, members in by_group.items():
         if group_id not in split_ids:
             continue
-        if len(members) < 2:
-            continue
-        if len(members) > SPLIT_SUBSET_MAX:
-            if takes(members):
-                out.extend(e.id for e in members)
-            continue
-        for size in range(2, len(members) + 1):
-            for subset in itertools.combinations(members, size):
-                if takes(subset):
-                    out.extend(e.id for e in subset)
-    return sorted(set(out))
+        out |= taking(members)  # the statement's own members, as before #132: members elsewhere never hide them
+        if beside[group_id]:    # (the cap is applied to each list on its own)
+            out |= taking(members + beside[group_id])
+    return sorted(out)
 
 
 def _partial_settlement_twins(statement: AccountStatement, line: StatementLine, population: list[LedgerEntry],

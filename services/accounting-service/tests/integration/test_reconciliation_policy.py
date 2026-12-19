@@ -1901,14 +1901,73 @@ def test_a_split_member_on_another_account_counts_towards_the_split_twin(seed, d
         _books_one(db_session, stmt, "backfill_entry")
 
 
+def _twins_of(db, stmt, line, card):
+    statement = db.get(AccountStatement, stmt.id)
+    rules = rec.rules_for(settings_service.reconciliation_rules(db), statement.period_end)
+    return stand_ins.owner_twins(db, statement, db.get(StatementLine, line.id), [card.id], rules)
+
+
+def test_members_elsewhere_never_hide_a_twin_among_the_statements_own_members(seed, db_session, run, dirty_on):
+    """Review of PR #519 (high): two card members take the line; seven more members of the group sit on another
+    account. Counted together the group exceeds the subset cap and would be read as a whole only — the card members
+    are read on their own first, so the twin stays."""
+    card = _card(seed, db_session)
+    other = seed.account("代墊款")
+    group = seed.group("split")
+    first = seed.entry(card, "-400", day=DAY, group_id=group.id)
+    second = seed.entry(card, "-600", kind="receivable", day=DAY, group_id=group.id)
+    for _ in range(7):
+        seed.entry(other, "-2000", kind="receivable", day=DAY, group_id=group.id)
+    db_session.commit()
+    stmt, (line,), _ = _submit(db_session, run, card, [_line(1, DAY, "MYS", 1000)])
+    assert _active(db_session, stmt.id) == []
+    assert _twins_of(db_session, stmt, line, card) == sorted([first.id, second.id])
+    _never_books(db_session, stmt, line, _open_line_case(db_session, stmt.id, line.id), "backfill_entry")
+
+
+@pytest.mark.parametrize("own_days, elsewhere_days, line_amount, twin", [
+    (0, 22, 3944, False),   # the member elsewhere is beyond the line's drift window: it is not counted
+    (5, 0, 3983, True),     # near sum, the card member inside the near window
+    (6, 0, 3983, False),    # near sum, the card member beyond it — the member elsewhere being near does not help
+    (6, 0, 3944, True),     # the exact sum keeps the drift window
+])
+def test_members_elsewhere_keep_the_window_gates(seed, db_session, run, dirty_on, own_days, elsewhere_days,
+                                                 line_amount, twin):
+    card = _card(seed, db_session)
+    other = seed.account("代墊款")
+    group = seed.group("split")
+    expense = seed.entry(card, "-986", day=DAY + timedelta(days=own_days), group_id=group.id)
+    owed = seed.entry(other, "-2958", kind="receivable", day=DAY + timedelta(days=elsewhere_days), group_id=group.id)
+    db_session.commit()
+    stmt, (line,), _ = _submit(db_session, run, card, [_line(1, DAY, "MYS", line_amount)])
+    assert _twins_of(db_session, stmt, line, card) == (sorted([expense.id, owed.id]) if twin else [])
+
+
+def test_a_claimed_member_elsewhere_still_counts(seed, db_session, run, dirty_on, monkeypatch):
+    """A claim on the member elsewhere comes from its own account's statement and says nothing about this line: the
+    purchase is still recorded by the group (a claimed member of the statement's own accounts stays excluded)."""
+    card = _card(seed, db_session)
+    other = seed.account("代墊款")
+    group = seed.group("split")
+    expense = seed.entry(card, "-986", day=DAY, group_id=group.id)
+    owed = seed.entry(other, "-2958", kind="receivable", day=DAY, group_id=group.id)
+    db_session.commit()
+    stmt, (line,), _ = _submit(db_session, run, card, [_line(1, DAY, "MYS", 3944)])
+    real = coverage_service.claimed_entry_ids
+    monkeypatch.setattr(coverage_service, "claimed_entry_ids", lambda db: real(db) | {owed.id})
+    assert _twins_of(db_session, stmt, line, card) == sorted([expense.id, owed.id])
+    monkeypatch.setattr(coverage_service, "claimed_entry_ids", lambda db: real(db) | {expense.id})
+    assert _twins_of(db_session, stmt, line, card) == []
+
+
 def test_split_members_elsewhere_alone_are_no_twin(seed, db_session, run, dirty_on):
     """#132: two members on other accounts that sum to the line are not this statement's twin when the group's member
-    on the card is no part of the sum (it is beyond the line's drift window here); another currency never counts."""
+    on the card is no part of the sum; another currency never counts."""
     card = _card(seed, db_session)
     other = seed.account("代墊款")
     foreign = seed.account("外幣代墊", currency="USD")
     far = seed.group("split")
-    seed.entry(card, "-10", day=DAY + timedelta(days=22), group_id=far.id)   # in the period, beyond the line's drift window
+    seed.entry(card, "-5000", day=DAY, group_id=far.id)   # eligible for the line, but no part of a sum that takes it
     seed.entry(other, "-400", kind="receivable", day=DAY, group_id=far.id)
     seed.entry(other, "-600", kind="receivable", day=DAY, group_id=far.id)
     mixed = seed.group("split")
