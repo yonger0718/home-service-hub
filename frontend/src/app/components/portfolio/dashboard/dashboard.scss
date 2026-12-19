@@ -2,6 +2,11 @@
   padding-bottom: 2rem;
 }
 
+.page-load-error,
+.summary-reload-error {
+  margin: 0 0 var(--space-4);
+}
+
 .quote-stale {
   align-items: center;
   background: var(--app-banner-warn-soft);

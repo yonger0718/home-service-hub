@@ -16,6 +16,7 @@ import { DASHBOARD_CLOCK, PortfolioDashboardComponent } from './dashboard';
 import { FuturesCardComponent } from './futures-card/futures-card';
 import { hoverGuidePlugin } from './chart-guide.plugin';
 import { LayoutModeService } from '../../../services/layout-mode.service';
+import { BannerComponent } from '../../ui/banner/banner';
 import { BtnComponent } from '../../ui/btn/btn';
 import { PageHeaderComponent } from '../../shell/page-header/page-header';
 import { SegToggleComponent } from '../../ui/seg-toggle/seg-toggle';
@@ -157,6 +158,7 @@ describe('PortfolioDashboardComponent', () => {
             CommonModule,
             RouterLink,
             ChartStubComponent,
+            BannerComponent,
             BtnComponent,
             PageHeaderComponent,
             SegToggleComponent,
@@ -2204,6 +2206,170 @@ describe('PortfolioDashboardComponent', () => {
 
       expect(errSpy).toHaveBeenCalled();
       expect(root.querySelector('.quote-stale')).not.toBeNull();
+    });
+  });
+
+  describe('summary load failure', () => {
+    const emptySummary = (): PortfolioSummary => buildSummary({
+      holdings: [],
+      total_market_value: 0,
+      total_cash_twd: '0',
+      futures_equity_twd: '0',
+      total_assets_twd: '0',
+      total_dividends: 0,
+      total_pending_dividends_net: 0,
+    });
+
+    it.each([
+      ['500', { status: 500 }],
+      ['network error (status 0)', { status: 0 }],
+    ])('first load %s shows failure state with role="alert" and 重試, no 尚未建立投資組合, and keeps the futures card', (_label, error) => {
+      const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      portfolioService.getSummary.mockReturnValue(throwError(() => error));
+      const fixture = createFixture();
+      const root = fixture.nativeElement as HTMLElement;
+
+      const banner = root.querySelector('.page-load-error');
+      expect(errSpy).toHaveBeenCalled();
+      expect(banner).not.toBeNull();
+      expect(banner!.querySelector('[role="alert"]')).not.toBeNull();
+      expect(banner!.textContent).toContain('投資組合讀取失敗');
+      expect(banner!.textContent).toContain('請稍後再試。');
+      expect(banner!.querySelector<HTMLButtonElement>('.banner-action')?.textContent?.trim()).toBe('重試');
+      expect(root.querySelector('.empty')).toBeNull();
+      expect(root.textContent).not.toContain('尚未建立投資組合');
+      expect(root.querySelectorAll('app-futures-card').length).toBe(1);
+    });
+
+    it('clicking 重試 disables the button while in flight and shows holdings once it succeeds', () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      portfolioService.getSummary.mockReturnValue(throwError(() => ({ status: 500 })));
+      const fixture = createFixture();
+      const root = fixture.nativeElement as HTMLElement;
+
+      const retry$ = new Subject<PortfolioSummary>();
+      portfolioService.getSummary.mockReturnValue(retry$);
+      const retryButton = root.querySelector<HTMLButtonElement>('.page-load-error .banner-action')!;
+      retryButton.click();
+      fixture.detectChanges();
+
+      expect(portfolioService.getSummary).toHaveBeenCalledTimes(1);
+      expect(retryButton.disabled).toBe(true);
+      expect(root.querySelector('.page-load-error')).not.toBeNull();
+
+      retry$.next(buildSummary());
+      retry$.complete();
+      fixture.detectChanges();
+
+      expect(root.querySelector('.page-load-error')).toBeNull();
+      expect(root.querySelectorAll('.stock-row').length).toBe(1);
+      expect(root.querySelectorAll('app-futures-card').length).toBe(1);
+    });
+
+    it('clicking 重試 and succeeding without holdings shows the first-run empty state and futures card', () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      portfolioService.getSummary.mockReturnValue(throwError(() => ({ status: 500 })));
+      const fixture = createFixture();
+      const root = fixture.nativeElement as HTMLElement;
+
+      portfolioService.getSummary.mockReturnValue(of(emptySummary()));
+      root.querySelector<HTMLButtonElement>('.page-load-error .banner-action')!.click();
+      fixture.detectChanges();
+
+      expect(portfolioService.getSummary).toHaveBeenCalledTimes(1);
+      expect(root.querySelector('.page-load-error')).toBeNull();
+      expect(root.querySelector('.empty h4')?.textContent?.trim()).toBe('尚未建立投資組合');
+      expect(root.querySelectorAll('app-futures-card').length).toBe(1);
+    });
+
+    it('a later reload failing with data on screen keeps the holdings rows and shows the error notice with 重試', () => {
+      const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const ledger = new Subject<void>();
+      portfolioService.cashLedgerChanged$ = ledger;
+      const fixture = createFixture();
+      const root = fixture.nativeElement as HTMLElement;
+      expect(root.querySelectorAll('.stock-row').length).toBe(1);
+
+      portfolioService.getSummary.mockReturnValue(throwError(() => ({ status: 500 })));
+      ledger.next();
+      fixture.detectChanges();
+
+      const notice = root.querySelector('.summary-reload-error');
+      expect(errSpy).toHaveBeenCalled();
+      expect(notice).not.toBeNull();
+      expect(notice!.querySelector('[role="alert"]')).not.toBeNull();
+      expect(notice!.textContent).toContain('投資組合讀取失敗');
+      expect(notice!.textContent).toContain('目前顯示的是先前的資料。');
+      expect(root.querySelector('.page-load-error')).toBeNull();
+      expect(root.querySelector('.empty')).toBeNull();
+      expect(root.querySelectorAll('.stock-row').length).toBe(1);
+      expect(root.querySelectorAll('app-futures-card').length).toBe(1);
+
+      portfolioService.getSummary.mockReturnValue(of(buildSummary()));
+      notice!.querySelector<HTMLButtonElement>('.banner-action')!.click();
+      fixture.detectChanges();
+
+      expect(root.querySelector('.summary-reload-error')).toBeNull();
+      expect(root.querySelectorAll('.stock-row').length).toBe(1);
+    });
+
+    it('an older answer that arrives after a newer one is ignored', () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      const ledger = new Subject<void>();
+      portfolioService.cashLedgerChanged$ = ledger;
+      const fixture = createFixture();
+      const component = fixture.componentInstance;
+
+      const older = new Subject<PortfolioSummary>();
+      const newer = new Subject<PortfolioSummary>();
+      portfolioService.getSummary.mockReturnValueOnce(older).mockReturnValueOnce(newer);
+      ledger.next();
+      ledger.next();
+
+      newer.next(buildSummary({ total_cost: 777 }));
+      older.next(buildSummary({ total_cost: 111 }));
+      fixture.detectChanges();
+      expect(component.summary()?.total_cost).toBe(777);
+
+      // the same for a late failure: it must not put the failure notice over the newer answer
+      const failing = new Subject<PortfolioSummary>();
+      const fine = new Subject<PortfolioSummary>();
+      portfolioService.getSummary.mockReturnValueOnce(failing).mockReturnValueOnce(fine);
+      ledger.next();
+      ledger.next();
+      fine.next(buildSummary({ total_cost: 888 }));
+      failing.error({ status: 500 });
+      fixture.detectChanges();
+      expect(component.summary()?.total_cost).toBe(888);
+      expect(component.summaryFailed()).toBe(false);
+      expect((fixture.nativeElement as HTMLElement).querySelector('.summary-reload-error')).toBeNull();
+    });
+
+    it('orders the summary error banner before the stale-quote notice when both apply, and omits stale-quote when no summary exists', () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      portfolioService.refreshQuotes.mockReturnValue(throwError(() => ({ status: 500 })));
+      portfolioService.getSummary.mockReturnValue(throwError(() => ({ status: 500 })));
+      const firstFailFixture = createFixture();
+      const firstFailRoot = firstFailFixture.nativeElement as HTMLElement;
+      expect(firstFailRoot.querySelector('.page-load-error')).not.toBeNull();
+      expect(firstFailRoot.querySelector('.quote-stale')).toBeNull();
+      firstFailFixture.destroy();
+
+      portfolioService.refreshQuotes.mockReturnValue(of(null));
+      portfolioService.getSummary.mockReturnValue(of(buildSummary()));
+      const fixture = createFixture();
+      const root = fixture.nativeElement as HTMLElement;
+
+      portfolioService.refreshQuotes.mockReturnValue(throwError(() => ({ status: 500 })));
+      portfolioService.getSummary.mockReturnValue(throwError(() => ({ status: 500 })));
+      root.querySelector<HTMLButtonElement>('app-page-header app-btn button')!.click();
+      fixture.detectChanges();
+
+      const summaryErr = root.querySelector('.summary-reload-error')!;
+      const quoteStale = root.querySelector('.quote-stale')!;
+      expect(summaryErr).not.toBeNull();
+      expect(quoteStale).not.toBeNull();
+      expect(summaryErr.compareDocumentPosition(quoteStale) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     });
   });
 
