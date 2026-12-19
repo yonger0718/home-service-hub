@@ -45,6 +45,9 @@ export function nearIsClose(invoice: InboxEinvoice): boolean {
 }
 
 function reason(invoice: InboxEinvoice): string {
+  if (invoice.state === 'unmatched') {
+    return '原本的帳已經改過，現在沒有相近的帳';
+  }
   if (invoice.state === 'near') {
     return nearIsClose(invoice) ? '沒有金額完全相同的帳，這筆最接近' : '商家名稱對得上，金額不同';
   }
@@ -53,10 +56,11 @@ function reason(invoice: InboxEinvoice): string {
   return sameDay ? `同一天、同金額的帳有 ${n} 筆` : `金額相同的帳有 ${n} 筆`;
 }
 
-/** What the flow shows for one ambiguous / near invoice (D10). */
+/** What the flow shows for one invoice (ambiguous, near, or a restored unmatched one; D10). */
 export function einvoiceStep(invoice: InboxEinvoice): EinvoiceStep {
+  const unmatched = invoice.state === 'unmatched';
   return {
-    chip: invoice.state === 'near' ? '差一點' : '有兩筆都像',
+    chip: unmatched ? '沒有相近的帳' : invoice.state === 'near' ? '差一點' : '有兩筆都像',
     reason: reason(invoice),
     card: {
       seller: invoice.seller_name,
@@ -66,11 +70,13 @@ export function einvoiceStep(invoice: InboxEinvoice): EinvoiceStep {
       items: invoice.items.map((item) => ({ name: item.name, subtotal: invoiceAmount(item.subtotal) })),
       total: invoiceAmount(invoice.total_amount),
     },
-    answers: invoice.candidates.map((target) => {
-      const a = einvoiceAnswer(invoice, target);
-      return { ...a, label: `連結 ${a.name}` };
-    }),
-    solidFirst: invoice.state !== 'near' || nearIsClose(invoice),
+    answers: unmatched
+      ? []
+      : invoice.candidates.map((target) => {
+          const a = einvoiceAnswer(invoice, target);
+          return { ...a, label: `連結 ${a.name}` };
+        }),
+    solidFirst: !unmatched && (invoice.state !== 'near' || nearIsClose(invoice)),
   };
 }
 

@@ -102,7 +102,8 @@ export class EinvoiceFlowComponent {
     const invoice = this.invoice();
     return invoice ? einvoiceStep(invoice) : null;
   });
-  readonly keys = computed(() => answerKeys(this.invoice()?.candidates.length ?? 0));
+  /** From the answers shown, not the invoice's candidates: an `unmatched` card shows none, so 1 is 都不是 there. */
+  readonly keys = computed(() => answerKeys(this.step()?.answers.length ?? 0));
   readonly keyText = computed(() => {
     const k = this.keys();
     return keyHint(k.dismiss ?? k.candidates.filter((d) => d !== null).length, '張');
@@ -323,17 +324,24 @@ export class EinvoiceFlowComponent {
   }
 
   /**
-   * 復原 a link or 都不是 in one atomic restore call: the API returns the invoice to its match state itself, and the
-   * flow shows it again at once with its candidates so it can be answered again.
+   * 復原 a link or 都不是 in one atomic restore call: the API returns the invoice to its real match state (`ambiguous`,
+   * `near`, or `unmatched`), and the flow shows it again at once (candidate-free when `unmatched`, or with its
+   * captured candidates until the following read replaces them).
    */
   private undo(invoice: InboxEinvoice, linkedTarget?: EinvoiceLinkTarget): void {
     this.busy.set(true);
     // No linked target = the 復原 of 都不是: the invoice must still be dismissed, so a link made since is never removed.
     this.einvoices.restore(invoice.id, linkedTarget ?? 'dismissed').subscribe({
-      next: () => {
+      next: (out) => {
         this.busy.set(false);
+        const reopened: InboxEinvoice =
+          out.state === 'unmatched'
+            ? { ...invoice, state: 'unmatched', candidates: [] }
+            : out.state === 'ambiguous' || out.state === 'near'
+              ? { ...invoice, state: out.state }
+              : invoice;
         const s = this.state();
-        if (s) this.state.set(restore(s, invoice));
+        if (s) this.state.set(restore(s, reopened));
         this.toasts.done(`已復原：${invoice.seller_name} ${invoiceAmount(invoice.total_amount)}`);
         this.focusStep();
       },

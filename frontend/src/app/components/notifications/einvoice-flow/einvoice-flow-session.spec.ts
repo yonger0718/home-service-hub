@@ -3,7 +3,7 @@ import { provideRouter, Router } from '@angular/router';
 import { Component } from '@angular/core';
 import { describe, expect, it } from 'vitest';
 
-import { makeEinvoice } from '../../accounting/inbox/testing';
+import { makeEinvoice, makeEinvoiceTarget } from '../../accounting/inbox/testing';
 import {
   EinvoiceFlowSession,
   afterRead,
@@ -77,6 +77,35 @@ describe('e-invoice flow state', () => {
     const s = afterRead(startFlow([inv(1)]), [makeEinvoice({ id: 1, seller_name: '測試新名' })]);
     expect(s.open.get(1)?.seller_name).toBe('測試新名');
   });
+
+  it('an open, not restored invoice listed as unmatched leaves the flow; the cursor moves to the next open one', () => {
+    const s = afterRead(startFlow([inv(1), inv(2), inv(3)]), [inv(1, 'unmatched'), inv(2), inv(3)]);
+    expect(s.order).toEqual([2, 3]);
+    expect(s.open.has(1)).toBe(false);
+    expect(s.cursor).toBe(2);
+    expect(progress(s)).toEqual({ position: 1, total: 2, handled: 0, skipped: 0 });
+  });
+
+  it('a restored invoice listed as unmatched stays open and takes the listed data (no candidates)', () => {
+    const original = makeEinvoice({ id: 1, state: 'ambiguous', candidates: [makeEinvoiceTarget({ id: 11 })] });
+    let s = answer(startFlow([original, inv(2)]), 1, 'linked');
+    s = restore(s, original);
+    s = afterRead(s, [makeEinvoice({ id: 1, state: 'unmatched', candidates: [] }), inv(2)]);
+    expect(s.order).toEqual([1, 2]);
+    expect(s.cursor).toBe(1);
+    expect(s.open.get(1)?.state).toBe('unmatched');
+    expect(s.open.get(1)?.candidates).toEqual([]);
+  });
+
+  it('a restored invoice listed as ambiguous takes the listed (new) candidates', () => {
+    const oldTarget = makeEinvoiceTarget({ id: 11, name: '舊帳' });
+    const newTarget = makeEinvoiceTarget({ id: 22, name: '新帳' });
+    const original = makeEinvoice({ id: 1, state: 'ambiguous', candidates: [oldTarget] });
+    let s = answer(startFlow([original, inv(2)]), 1, 'linked');
+    s = restore(s, original);
+    s = afterRead(s, [makeEinvoice({ id: 1, state: 'ambiguous', candidates: [newTarget] }), inv(2)]);
+    expect(s.open.get(1)?.candidates).toEqual([newTarget]);
+  });
 });
 
 @Component({ template: '' })
@@ -87,8 +116,9 @@ describe('EinvoiceFlowSession', () => {
     let s1 = answer(startFlow([inv(1), inv(2)]), 1, 'linked');
     s1 = restore(s1, inv(1));
     expect(s1.cursor).toBe(1);
-    const s2 = afterRead(s1, [inv(2)]); // the API holds it unmatched and does not list it
+    const s2 = afterRead(s1, [inv(2)]); // absent from the read (e.g. unmatched with reminders off): keeps the flow's data
     expect(s2.open.has(1)).toBe(true);
+    expect(s2.open.get(1)).toBe(s1.open.get(1));
     expect(s2.order).toEqual([1, 2]);
     const s3 = afterRead(answer(s2, 1, 'dismissed'), [inv(2)]);
     expect(s3.outcome.get(1)).toBe('dismissed');
