@@ -272,14 +272,16 @@ def test_a_host_that_did_not_answer_the_settlement_read_gets_no_dividend_read(se
     portfolio_stub.dividends = [dividend_row(7, "2026-09-11", "990")]
     sid = submit_bank(db_session, run, bank, [settle_line(1, date(2026, 9, 14), "-12305"),
                                               dividend_line(2, date(2026, 9, 12), "990")])
-    assert "dividend" in {c.kind for c in _cases(db_session, sid, "open")}          # readable feed: the receipt is offered
+    (offered,) = [c for c in _cases(db_session, sid, "open") if c.kind == "dividend"]  # readable feed: the receipt
+    dividend_line_id = offered.line_id
     portfolio_stub.error, portfolio_stub.down = error, error is None
     settle_reads, before = len(portfolio_stub.calls), len(portfolio_stub.dividend_calls)
     result = _reconcile(db_session, sid)
     assert len(portfolio_stub.calls) == settle_reads + 1
     assert len(portfolio_stub.dividend_calls) == before + dividend_reads
     assert result.settlement_source_unavailable is True and result.settlements["dividend_unavailable_code"] == code
-    assert "dividend" not in {c.kind for c in _cases(db_session, sid, "open")}
+    (kept,) = [c for c in _cases(db_session, sid, "open") if c.line_id == dividend_line_id]
+    assert _plain(kept)                                                       # the line's ordinary case, still open
 
 
 def test_one_dividend_read_per_reconcile_and_none_without_a_label_or_source(seed, db_session, run, portfolio_stub):
