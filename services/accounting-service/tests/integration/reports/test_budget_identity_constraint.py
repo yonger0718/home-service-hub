@@ -14,7 +14,7 @@ from sqlalchemy.orm import sessionmaker
 from app.models import Budget, SavedReport
 from app.schemas.reports import BudgetAmendIn, BudgetIn, SavedReportIn
 from app.services import budget_service, saved_report_service
-from app.services.errors import ConflictError
+from app.services.errors import ConflictError, violates
 from tests.helpers import wait_until_blocked
 
 
@@ -119,6 +119,10 @@ def test_budget_create_maps_constraint_and_keeps_session_usable(db_session, seed
 
     monkeypatch.setattr(budget_service, "_starting_in", lambda *args, **kwargs: None)
 
+    # work of the same transaction done before the refusals, not yet committed
+    earlier_id = budget_service.create(db_session, BudgetIn(scope="total", amount=Decimal("15000"),
+                                                            effective_from="2026-09"))
+
     with pytest.raises(ConflictError, match="^budget already starts in 2026-10$"):
         budget_service.create(db_session, BudgetIn(scope="category", category_id=cat.id, amount=Decimal("3500"),
                                                    effective_from="2026-10"))
@@ -126,13 +130,14 @@ def test_budget_create_maps_constraint_and_keeps_session_usable(db_session, seed
     with pytest.raises(ConflictError, match="^project already has a budget$"):
         budget_service.create(db_session, BudgetIn(scope="project", project_id=project.id, amount=Decimal("9000")))
 
-    # Savepoint kept the session usable: another non-conflicting write commits cleanly.
+    # The savepoint took back the refused insert only: the earlier uncommitted write is kept, and another
+    # non-conflicting write commits with it.
     created_id = budget_service.create(db_session, BudgetIn(scope="total", amount=Decimal("20000"),
                                                             effective_from="2026-10"))
     db_session.commit()
     rows = _budgets(db_session)
-    assert len(rows) == 3
-    assert any(r.id == created_id and r.scope == "total" for r in rows)
+    assert len(rows) == 4
+    assert {earlier_id, created_id} <= {r.id for r in rows if r.scope == "total"}
 
 
 def test_budget_amend_maps_constraint_and_keeps_session_usable(db_session, seed, monkeypatch):
@@ -189,11 +194,29 @@ def test_saved_report_create_and_update_map_constraint_and_keep_session_usable(d
     assert [(r.id, r.name) for r in rows] == [(first_id, "月度報表"), (second_id, "年度報表"), (third_id, "季度報表")]
 
 
-def test_saved_report_other_integrity_error_propagates(db_session):
-    bad = SimpleNamespace(name="無效圖表", config=SimpleNamespace(stored=lambda: {"filters": {}}),
+@pytest.mark.parametrize("name", ["無效圖表", "saved_report_name_key"])
+def test_saved_report_other_integrity_error_propagates(db_session, name):
+    """A NOT NULL violation carries no constraint name and quotes the row in its detail: a report that is itself
+    named like the constraint must not turn it into a duplicate-name conflict (review of PR #525)."""
+    bad = SimpleNamespace(name=name, config=SimpleNamespace(stored=lambda: {"filters": {}}),
                           chart=None, pinned=False, sort_order=0)
-    with pytest.raises(IntegrityError):
+    with pytest.raises(IntegrityError) as excinfo:
         saved_report_service.create(db_session, bad)
+    assert excinfo.value.orig.pgcode == "23502"
+
+
+def test_violates_names_the_constraint_exactly(db_session):
+    """`violates` matches the unique violation of the named constraint only: the violation of another unique
+    constraint is not a match (review of PR #525)."""
+    db_session.add(SavedReport(name="重複名稱", config={"filters": {}}, chart="bar", sort_order=0))
+    db_session.flush()
+    with pytest.raises(IntegrityError) as excinfo:
+        with db_session.begin_nested():
+            db_session.add(SavedReport(name="重複名稱", config={"filters": {}}, chart="bar", sort_order=1))
+            db_session.flush()
+    assert violates(excinfo.value, "saved_report_name_key")
+    assert not violates(excinfo.value, "uq_budget_identity_live")
+    db_session.rollback()
 
 
 # --- API 409 envelope with pre-checks bypassed -------------------------------------------------------------------
@@ -257,29 +280,30 @@ def test_budget_create_race_across_two_sessions_is_conflict_not_integrity_error(
     pids: queue.Queue = queue.Queue()
     results: queue.Queue = queue.Queue()
 
-    def racer():
+    def racer():  # owns the second session: nothing else touches it while the thread may be running
         try:
             pids.put(second.execute(text("SELECT pg_backend_pid()")).scalar_one())
             results.put(budget_service.create(second, payload))
         except BaseException as exc:  # noqa: BLE001
             results.put(exc)
+        finally:
+            second.rollback()
+            second.close()
 
-    thread = None
+    thread = threading.Thread(target=racer)
     try:
         budget_service.create(first, payload)  # inserted and flushed, not yet committed
         first_pid = first.execute(text("SELECT pg_backend_pid()")).scalar_one()
-        thread = threading.Thread(target=racer)
         thread.start()
         wait_until_blocked(pg_engine, pids.get(timeout=5.0), blocker_pid=first_pid)
         first.commit()
-        thread.join(5.0)
-        outcome = results.get(timeout=5.0)
     finally:
-        if thread is not None:
+        first.rollback()  # a failed wait releases the blocker before the join (a no-op after the commit)
+        if thread.ident is not None:
             thread.join(5.0)
-        second.rollback()
-        second.close()
         first.close()
+    assert not thread.is_alive()
+    outcome = results.get(timeout=5.0)
 
     assert not isinstance(outcome, IntegrityError), outcome
     assert isinstance(outcome, ConflictError) and str(outcome) == "budget already starts in 2026-10", outcome

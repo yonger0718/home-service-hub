@@ -45,7 +45,9 @@ class CodedConflictError(ConflictError):
 
 
 def violates(exc, name: str) -> bool:
-    """Whether a database `IntegrityError` is the violation of the constraint or unique index `name` (the driver
-    names it; the message is the fallback)."""
-    constraint = getattr(getattr(exc.orig, "diag", None), "constraint_name", None)
-    return constraint == name if constraint is not None else name in str(exc.orig)
+    """Whether a database `IntegrityError` is the unique violation (SQLSTATE 23505) of the constraint or unique
+    index `name`, as the driver names it. The message is never searched (it quotes row values, which may hold the
+    name): a violation the driver does not name is not a match and propagates."""
+    orig = exc.orig
+    return (getattr(orig, "pgcode", None) == "23505"
+            and getattr(getattr(orig, "diag", None), "constraint_name", None) == name)
