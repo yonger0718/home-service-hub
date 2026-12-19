@@ -10,7 +10,7 @@ from decimal import Decimal
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import event, select, update
+from sqlalchemy import event, select, text, update
 
 from app.models import (
     EntryRewardRule, LedgerEntry, ReconciliationAction, ReconciliationCase, ReconciliationProposal,
@@ -21,8 +21,8 @@ from app.services import coverage_service, policy_service, proposal_service, set
 from app.services import entry_write_service as ews
 from app.services import reconciliation_actions, reward_engine
 from app.services import reconciliation_service as rec
-from app.services.errors import CodedConflictError
-from app.services.reconciliation_actions import transfer_actions
+from app.services.errors import CodedConflictError, CodedValidationError
+from app.services.reconciliation_actions import engine, transfer_actions
 from app.services.reconciliation_actions.base import POLICY
 from tests.helpers import set_dirty
 from tests.integration.statement_fixtures import (  # noqa: F401  (run is a fixture)
@@ -128,6 +128,95 @@ def test_adjust_transfer_revert_restores_both_legs_and_reopens_both_lines(pair, 
     assert _active(db_session, pair.cstmt.id) == [] and _active(db_session, pair.bstmt.id) == []
     assert _fresh(db_session, ReconciliationCase, case.id).status == "open"
     assert _delta(db_session, pair.bstmt) is not None  # the peer line has an open case again
+
+
+def test_adjust_transfer_revert_clears_the_peer_cases_provenance_note(pair, db_session):
+    """#180: the peer case is stamped `adjust_transfer from case <id>` when the action resolves it; reopened by the
+    revert it is an open case again and no longer carries that line."""
+    case = _delta(db_session, pair.cstmt)
+    row = _apply(db_session, case, "adjust_transfer", _adjust(pair))
+    peer_id = row.inverse["peer_case_id"]
+    assert _fresh(db_session, ReconciliationCase, peer_id).note == f"adjust_transfer from case {case.id}"
+    _revert(db_session, row.id)
+    peer = _fresh(db_session, ReconciliationCase, peer_id)
+    assert (peer.status, peer.note, peer.resolved_action_id) == ("open", None, None)
+
+
+def test_adjust_transfer_revert_keeps_a_peer_case_note_it_did_not_write(pair, db_session):
+    """#180: only the stamped provenance line is removed; a note written since stays on the reopened case."""
+    row = _apply(db_session, _delta(db_session, pair.cstmt), "adjust_transfer", _adjust(pair))
+    peer_id = row.inverse["peer_case_id"]
+    _fresh(db_session, ReconciliationCase, peer_id).note = "看過了"
+    db_session.commit()
+    _revert(db_session, row.id)
+    peer = _fresh(db_session, ReconciliationCase, peer_id)
+    assert (peer.status, peer.note) == ("open", "看過了")
+
+
+@pytest.mark.parametrize("field,value", [("description", "改"), ("amount", Decimal("20001"))])
+def test_adjust_transfer_revert_refuses_snapshot_conflict_after_a_leg_edit(field, value, pair, db_session):
+    """#181: a leg edited after the adjustment → the engine's snapshot gate refuses the revert; nothing is restored."""
+    row = _apply(db_session, _delta(db_session, pair.cstmt), "adjust_transfer", _adjust(pair))
+    setattr(db_session.get(LedgerEntry, pair.in_leg.id), field, value)
+    db_session.commit()
+    exc = _refuse(db_session, lambda: _revert(db_session, row.id))
+    assert isinstance(exc, CodedConflictError) and exc.code == "snapshot_conflict"
+    assert _fresh(db_session, LedgerEntry, pair.out_leg.id).amount == Decimal("-20000")
+    assert _fresh(db_session, ReconciliationAction, row.id).status == "applied"
+    assert {r.line_id for r in _active(db_session, pair.bstmt.id)} == {pair.bline.id}
+
+
+@pytest.mark.parametrize("busy", ["conflict_open", "needs_recheck", "parse_review"])
+def test_adjust_transfer_refuses_a_busy_peer_statement(busy, pair, db_session):
+    """#181: the peer statement has an open conflict, a pending recheck or an open parse_review case → the adjustment
+    is refused `peer_statement_busy` and neither leg is rewritten (the `pair_transfer` twin of this test exists)."""
+    if busy == "parse_review":
+        _hand_case(db_session, pair.bstmt, pair.bline, "parse_review")
+    else:
+        setattr(_fresh(db_session, type(pair.bstmt), pair.bstmt.id), busy, True)
+        db_session.commit()
+    exc = _refuse(db_session, lambda: _apply(db_session, _delta(db_session, pair.cstmt), "adjust_transfer", _adjust(pair)))
+    assert _code(exc) == "peer_statement_busy"
+    assert _fresh(db_session, LedgerEntry, pair.in_leg.id).amount == Decimal("19500")
+    assert db_session.query(ReconciliationAction).filter_by(action="adjust_transfer").count() == 0
+
+
+@pytest.mark.parametrize("action", ["adjust_transfer", "pair_transfer"])
+def test_a_transfer_action_revert_refuses_a_peer_statement_made_historical(action, dirty_on, seed, run, db_session):
+    """#179: the revert releases a claim on the stored peer statement and reconciles it. A peer statement switched to
+    historical after the apply is never written on (spec §5.1): the revert is refused `historical_statement`, as it
+    is for the case's own statement, and nothing changes."""
+    p = _make_pair(seed, run, db_session, owner_transfer=action == "adjust_transfer")
+    if action == "adjust_transfer":
+        row = _apply(db_session, _delta(db_session, p.cstmt), action, _adjust(p))
+    else:
+        row = _apply(db_session, _needs_peer(db_session, p.cstmt), action, _pair_params(p.bline))
+    assert row.inverse["statement_ids"] == [p.bstmt.id]
+    _fresh(db_session, type(p.bstmt), p.bstmt.id).mode = "historical"
+    db_session.commit()
+
+    def state():
+        db_session.expire_all()
+        return {
+            "status": db_session.get(ReconciliationAction, row.id).status,
+            "reverts": db_session.query(ReconciliationAction).filter_by(action="revert").count(),
+            "peer": {r.line_id for r in _active(db_session, p.bstmt.id)},
+            "own": {r.line_id for r in _active(db_session, p.cstmt.id)},
+            "audit": len(_audit(db_session, "action_reverted")),
+            "guc": db_session.execute(text("SELECT current_setting('app.reconciliation_action_id', true)")).scalar(),
+        }
+
+    before = state()
+    assert (before["status"], before["reverts"], before["peer"], before["own"]) == (
+        "applied", 0, {p.bline.id}, {p.cline.id})
+    with pytest.raises(CodedValidationError) as info:  # a 422 with this code, not the 409 of a busy statement
+        engine.revert_action(db_session, action_id=row.id, actor="owner", label="owner-test")
+    assert info.value.code == "historical_statement"
+    # the engine's own savepoint took everything back (the revert row, its GUC, the release, the audit line): the
+    # state is the same before the caller rolls anything back, and committing the outer transaction keeps it so
+    assert state() == before
+    db_session.commit()
+    assert state() == before
 
 
 def test_adjust_transfer_and_its_revert_re_estimate_the_out_legs_accrual(pair, seed, db_session):
@@ -505,6 +594,10 @@ def test_pair_transfer_revert_deletes_both_legs_and_reopens_both_cases(orphan_pa
     assert all(db_session.get(LedgerEntry, i) is None for i in row.created_entry_ids)
     assert _active(db_session, p.bstmt.id) == [] and _active(db_session, p.cstmt.id) == []
     assert _needs_peer(db_session, p.bstmt) is not None and _needs_peer(db_session, p.cstmt) is not None
+    # #180: the `pair_transfer from case <id>` line is gone from the stored peer case (the revert's reconcile then
+    # supersedes that row with a new needs_peer case, which never had it)
+    assert _fresh(db_session, ReconciliationCase, row.inverse["peer_case_id"]).note is None
+    assert _needs_peer(db_session, p.bstmt).note is None
 
 
 @pytest.mark.parametrize("field,value", [("description", "改"), ("category_id", "SEED_CATEGORY"),
@@ -592,6 +685,24 @@ def test_pair_transfer_transfer_twin_guard_binds_the_policy_and_policy_proposals
     # the plain owner action from the case is not checked
     row = _apply(db_session, _needs_peer(db_session, p.cstmt), "pair_transfer", _pair_params(p.bline))
     assert row.status == "applied"
+
+
+def test_pair_transfer_twin_rule_c_binds_on_its_own(orphan_pair, seed, db_session):
+    """#181: rule (c) (`stand_ins.owner_may_record`) without (a) or (b): an exact standalone transfer_in on the card
+    twelve days from the lines — beyond `transfer_pair_window_days`, so rules (a) and (b) never read it, inside the
+    drift window of the R6b twin rule."""
+    p = orphan_pair
+    twin = seed.entry(p.card, "20000", kind="transfer_in", day=date(2026, 9, 17))
+    db_session.commit()
+    rules = _rules(db_session, p.cstmt)
+    assert abs((date(2026, 9, 17) - p.cline.posted_date).days) > rules.transfer_pair_window_days
+    reason = transfer_actions.transfer_twin_reason(db_session, rules, (p.cstmt, p.cline), (p.bstmt, p.bline))
+    assert reason == f"owner_may_record line {p.cline.id}"
+    assert stand_ins.owner_twins(db_session, p.cstmt, p.cline, [p.card.id], rules) == [twin.id]
+    exc = _refuse(db_session, lambda: _apply(db_session, _needs_peer(db_session, p.cstmt), "pair_transfer",
+                                             _pair_params(p.bline), **POLICY_RUN))
+    assert _code(exc) == "candidate_changed"
+    assert db_session.query(ReconciliationAction).filter_by(action="pair_transfer").count() == 0
 
 
 def test_pair_transfer_owner_applying_an_agent_proposal_skips_the_twin_guard(orphan_pair, seed, db_session):
