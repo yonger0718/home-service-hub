@@ -43,7 +43,8 @@ from .ledger_actions import AMOUNT, CREATE, STATEMENT_SOURCE, _gate, _open_line,
 from .structural_actions import _reconcile_keeping_case, _reopen
 from .transfer_support import (  # noqa: F401  (re-exported: the public names of Task 3)
     BUSY_CASES, CANDIDATE_CHANGED, LINE_CASE_KINDS, _has_children, claim_on, complementary_lines, family_root,
-    peer_leg, peer_statement_refusal, peer_statements, reopen_peer_case, resolve_peer_case, stored_statement_ids,
+    peer_leg, peer_statement_refusal, peer_statements, refuse_historical_peer, reopen_peer_case, resolve_peer_case,
+    stored_statement_ids,
     verified_discovery, with_stored_statements,
 )
 
@@ -229,6 +230,7 @@ class AdjustTransferAction(ActionBase):
         """The engine's snapshot gate has already refused a changed or missing leg (409 `snapshot_conflict`). The
         order is fixed here: the engine releases and reopens only the primary case after `invert` returns."""
         db = ctx.db
+        refuse_historical_peer(db, action)
         touched = []
         restored = []
         for entry_id, fields in action.inverse["restore"].items():
@@ -478,6 +480,7 @@ class PairTransferAction(ActionBase):
         check of its own. Fixed order: release the claims, delete both legs, reopen the peer case and this case,
         reconcile both statements (the engine releases and reopens only the primary case after `invert`)."""
         db = ctx.db
+        refuse_historical_peer(db, action)
         legs = list(action.inverse["created_entry_ids"])
         _release(ctx, action)
         ews.delete_entries_cascade(db, legs)

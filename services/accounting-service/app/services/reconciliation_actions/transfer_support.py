@@ -18,7 +18,7 @@ from app.models import (
     StatementCoverage, StatementLine,
 )
 from app.services import coverage_service
-from app.services.errors import CodedConflictError
+from app.services.errors import CodedConflictError, CodedValidationError
 from app.services.statements import matching, retired
 
 from . import OPEN_STATUSES, audit
@@ -87,6 +87,11 @@ def peer_statement_refusal(statement: AccountStatement, db: Session) -> str | No
     return "peer_statement_busy" if busy else None
 
 
+def peer_note(action: str, case_id: int) -> str:
+    """The provenance line `resolve_peer_case` stamps on the peer case (`reopen_peer_case` removes it again)."""
+    return f"{action} from case {case_id}"
+
+
 def resolve_peer_case(db: Session, ctx: Context, peer_statement: AccountStatement,
                       peer_line: StatementLine) -> int | None:
     """§5.1 step 5: the peer line's open/proposed matcher case is resolved by this action row (`explanation` is an
@@ -100,7 +105,7 @@ def resolve_peer_case(db: Session, ctx: Context, peer_statement: AccountStatemen
     if case is None:
         return None
     action = db.get(ReconciliationAction, ctx.action_id).action
-    case.status, case.explanation, case.note = "resolved", None, f"{action} from case {ctx.case.id}"
+    case.status, case.explanation, case.note = "resolved", None, peer_note(action, ctx.case.id)
     case.resolved_by, case.resolved_action_id, case.resolved_at = ctx.actor, ctx.action_id, func.now()
     pending = db.execute(select(ReconciliationProposal).where(
         ReconciliationProposal.case_id == case.id, ReconciliationProposal.status == "pending")
@@ -120,6 +125,8 @@ def reopen_peer_case(db: Session, action: ReconciliationAction) -> None:
     case = None if case_id is None else db.get(ReconciliationCase, case_id)
     if case is not None and case.status == "resolved" and case.resolved_action_id == action.id:
         _reopen(case)
+        if case.note == peer_note(action.action, action.case_id):  # #180: an open case keeps no provenance line
+            case.note = None
         db.flush()
 
 
@@ -151,6 +158,16 @@ def verified_discovery(ctx: Context) -> dict:
 def stored_statement_ids(db: Session, action: ReconciliationAction) -> list[int]:
     """The action's stored `inverse.statement_ids` that still exist."""
     return [sid for sid in (action.inverse or {}).get("statement_ids", []) if db.get(AccountStatement, sid) is not None]
+
+
+def refuse_historical_peer(db: Session, action: ReconciliationAction) -> None:
+    """#179 (spec §5.1: coverage is never written on a historical statement): the revert releases a claim on each
+    stored peer statement and reconciles it, so one that is no longer live (switched after the apply) refuses the
+    revert `historical_statement` — the engine's own check covers the case statement only. Called first in `invert`:
+    the statements are locked, and the engine's savepoint drops the revert row with the refusal."""
+    for statement_id in stored_statement_ids(db, action):
+        if db.get(AccountStatement, statement_id).mode != "live":
+            raise CodedValidationError("action", "historical_statement")
 
 
 def with_stored_statements(db: Session, targets: LockSet, action: ReconciliationAction) -> LockSet:
