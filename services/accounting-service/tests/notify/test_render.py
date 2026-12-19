@@ -7,7 +7,7 @@ import pytest
 
 from notify import debits
 from notify.finance import Anomaly, BudgetFlag, FinanceReport, build_finance
-from notify.digest import AccountCases, CaseLine, Gaps, MissingStatement, WeeklyReport
+from notify.digest import AccountCases, CalendarWarning, CaseLine, Gaps, MissingStatement, WeeklyReport
 from notify.render import (fmt_amount, render_daily, render_failure, render_weekly, split_blocks, weekday_zh)
 
 GOLDEN = Path(__file__).parent / "golden"
@@ -344,3 +344,36 @@ def test_server_shaped_amounts_print_as_whole_numbers(fx):
     assert "支出 8,200 · 近 4 週平均 7,100（↑15%）· 收入 0" in lines
     assert "異常：娛樂 3,100（平常約 900）" in lines
     assert "支出 21,400 · 收入 60,000 · 結餘 +38,600" in lines
+
+
+def test_weekly_calendar_warning_upcoming(fx):
+    rep = replace(_empty(datetime(2026, 11, 20, 7, 0, tzinfo=TZ8)),
+                  calendar=CalendarWarning(last_known_day=date(2027, 12, 31), days_left=45))
+    (out,) = render_weekly(rep, fx.cfg())
+    expected = (
+        "**假日表快到期**\n"
+        "• 假日表只到 2027-12-31（剩 45 天），之後無法計算扣款日和交割日。請更新 business_days.py 的假日表。"
+    )
+    assert out.endswith(expected) and "本週沒有待處理" not in out
+
+
+def test_weekly_calendar_warning_expired(fx):
+    rep = replace(_empty(datetime(2026, 11, 20, 7, 0, tzinfo=TZ8)),
+                  calendar=CalendarWarning(last_known_day=date(2026, 11, 18), days_left=-3))
+    (out,) = render_weekly(rep, fx.cfg())
+    expected = (
+        "**假日表已到期**\n"
+        "• 假日表只到 2026-11-18（已過 3 天），扣款日和交割日無法計算。請更新 business_days.py 的假日表。"
+    )
+    assert out.endswith(expected) and "本週沒有待處理" not in out
+
+
+def test_weekly_calendar_block_between_futures_and_gaps(fx):
+    from notify.sinopac_futures import FuturesLine
+    rep = replace(_empty(datetime(2026, 11, 20, 7, 0, tzinfo=TZ8)),
+                  futures=[FuturesLine("f", "11/20 收到內容不同的同日對帳單")],
+                  calendar=CalendarWarning(last_known_day=date(2027, 12, 31), days_left=30),
+                  gaps=Gaps(["聯名卡"], [], []))
+    (out,) = render_weekly(rep, fx.cfg())
+    futures, calendar, gaps = (out.index(s) for s in ("**永豐期貨對帳單待處理**", "**假日表快到期**", "**設定缺漏**"))
+    assert futures < calendar < gaps and "本週沒有待處理" not in out

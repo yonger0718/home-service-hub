@@ -7,7 +7,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from .api import TZ
 from .config import NotifyConfig
 from .debits import REASON_TEXT, DailyReport, DebitItem, Skip, SourceBlock
-from .digest import AccountCases, CaseLine, WeeklyReport
+from .digest import AccountCases, CalendarWarning, CaseLine, WeeklyReport
 from .finance import FinanceReport
 
 LIMIT = 2000
@@ -210,6 +210,13 @@ def _finance_block(f: FinanceReport) -> str:
     return "\n".join(lines)
 
 
+def _calendar_block(c: CalendarWarning) -> str:
+    day = c.last_known_day.isoformat()
+    if c.days_left >= 0:
+        return f"**假日表快到期**\n• 假日表只到 {day}（剩 {c.days_left} 天），之後無法計算扣款日和交割日。請更新 business_days.py 的假日表。"
+    return f"**假日表已到期**\n• 假日表只到 {day}（已過 {abs(c.days_left)} 天），扣款日和交割日無法計算。請更新 business_days.py 的假日表。"
+
+
 def render_weekly(rep: WeeklyReport, cfg: NotifyConfig) -> list[str]:
     header = f"📋 帳務週報 {rep.today.isoformat()}"
     blocks: list[str] = []
@@ -226,6 +233,8 @@ def render_weekly(rep: WeeklyReport, cfg: NotifyConfig) -> list[str]:
         blocks.append("\n".join(["**國泰對帳單待處理**"] + [f"• {line.text}" for line in rep.cathay]))
     if rep.futures:
         blocks.append("\n".join(["**永豐期貨對帳單待處理**"] + [f"• {line.text}" for line in rep.futures]))
+    if rep.calendar is not None:
+        blocks.append(_calendar_block(rep.calendar))
     gaps = rep.gaps
     gap_lines = ([f"• {n} · 沒有設定扣款帳戶" for n in gaps.unlinked_cards]
                  + [f"• {n} · 缺結帳日或繳款規則，每日提醒無法涵蓋" for n in gaps.cards_without_rule]
