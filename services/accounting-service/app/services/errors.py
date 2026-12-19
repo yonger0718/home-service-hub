@@ -42,3 +42,10 @@ class CodedConflictError(ConflictError):
     def __init__(self, code: str, detail: str | None = None):
         super().__init__(code if detail is None else f"{code}: {detail}")
         self.code = code
+
+
+def violates(exc, name: str) -> bool:
+    """Whether a database `IntegrityError` is the violation of the constraint or unique index `name` (the driver
+    names it; the message is the fallback)."""
+    constraint = getattr(getattr(exc.orig, "diag", None), "constraint_name", None)
+    return constraint == name if constraint is not None else name in str(exc.orig)

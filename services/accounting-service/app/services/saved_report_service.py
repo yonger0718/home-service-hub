@@ -4,15 +4,18 @@ the ones that no longer exist are dropped from the returned copy and listed as s
 import copy
 
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ..models import Account, Category, Counterparty, Project, SavedReport
 from ..schemas.reports import SavedReportIn
-from .errors import ConflictError, NotFoundError, ValidationError
+from .errors import ConflictError, NotFoundError, ValidationError, violates
 
 # filter key -> table whose ids it holds; list-valued unless in _SCALAR
 _TABLES = {"account_id": Account, "category_id": Category, "project_id": Project, "counterparty_id": Counterparty}
 _SCALAR = {"counterparty_id"}
+_NAME_CONSTRAINT = "saved_report_name_key"
+_DUPLICATE_NAME_MESSAGE = "a saved report with this name already exists"
 
 
 def _ids(filters: dict, key: str) -> list[int]:
@@ -73,7 +76,7 @@ def _check_name(db: Session, name: str, own_id: int | None) -> None:
     if own_id is not None:
         query = query.where(SavedReport.id != own_id)
     if db.scalar(query) is not None:
-        raise ConflictError("a saved report with this name already exists")
+        raise ConflictError(_DUPLICATE_NAME_MESSAGE)
 
 
 def list_all(db: Session) -> list[dict]:
@@ -98,8 +101,14 @@ def create(db: Session, payload: SavedReportIn) -> int:
         sort_order = 0 if top is None else top + 1
     row = SavedReport(name=payload.name, config=config, chart=payload.chart, pinned=payload.pinned,
                       sort_order=sort_order)
-    db.add(row)
-    db.flush()
+    try:
+        with db.begin_nested():
+            db.add(row)
+            db.flush()
+    except IntegrityError as exc:
+        if violates(exc, _NAME_CONSTRAINT):
+            raise ConflictError(_DUPLICATE_NAME_MESSAGE) from exc
+        raise
     return row.id
 
 
@@ -108,10 +117,16 @@ def update(db: Session, report_id: int, payload: SavedReportIn) -> None:
     config = payload.config.stored()
     validate_refs(db, config)
     _check_name(db, payload.name, report_id)
-    row.name, row.config, row.chart, row.pinned = payload.name, config, payload.chart, payload.pinned
-    if payload.sort_order is not None:
-        row.sort_order = payload.sort_order
-    db.flush()
+    try:
+        with db.begin_nested():
+            row.name, row.config, row.chart, row.pinned = payload.name, config, payload.chart, payload.pinned
+            if payload.sort_order is not None:
+                row.sort_order = payload.sort_order
+            db.flush()
+    except IntegrityError as exc:
+        if violates(exc, _NAME_CONSTRAINT):
+            raise ConflictError(_DUPLICATE_NAME_MESSAGE) from exc
+        raise
 
 
 def delete(db: Session, report_id: int) -> None:

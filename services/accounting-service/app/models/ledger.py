@@ -415,6 +415,15 @@ class Budget(Base):
         CheckConstraint("scope IN ('total', 'category', 'project')", name="ck_budget_scope"),
         CheckConstraint("amount > 0", name="ck_budget_amount_positive"),
         Index("ix_budget_identity", "scope", "category_id", "project_id", "effective_from"),
+        Index(
+            "uq_budget_identity_live",
+            "scope",
+            text("coalesce(category_id, 0)"),
+            text("coalesce(project_id, 0)"),
+            text("coalesce(effective_from, '')"),
+            unique=True,
+            postgresql_where=text("NOT archived"),
+        ),
     )
 
     id = Column(Integer, primary_key=True)
