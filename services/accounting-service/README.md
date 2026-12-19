@@ -817,7 +817,8 @@ is available, with `balance_kind` `"valuation"` and a `valuation` object; a ledg
 - Job `status`: `completed`, `busy`, `disabled`, `import_running`, `source_unavailable` (the portfolio could not be read:
   nothing booked, nothing retired) and `calendar_expired` (#243: the built-in holiday table, `business_days.LAST_KNOWN_DAY`,
   ends before today, the end of the job's window — no portfolio call, nothing written, and it stays so until the
-  table is extended; the journal line `settlement_job.calendar_expired` names the table's last day). A reconcile reports the
+  table is extended; a window that only starts in the table's last two days answers the same, because the trade bound
+  of its first day cannot be proven; the journal line `settlement_job.calendar_expired` names the table's last day). A reconcile reports the
   same condition as `settlement_source_unavailable` with `settlements.unavailable_code` `calendar_expired`.
 - The route has no `dry_run` parameter. The read-only dry run is `trade_settlement_service.run_stand_ins(engine, dry_run=True)`
   from a Python shell: it books nothing (every `booked` entry has `booking_id: null`), rolls back, and ignores `stand_in_enabled`

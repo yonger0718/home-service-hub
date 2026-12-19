@@ -357,6 +357,15 @@ def test_weekly_calendar_warning_upcoming(fx):
     assert out.endswith(expected) and "本週沒有待處理" not in out
 
 
+def test_weekly_calendar_warning_on_the_last_day(fx):
+    """The table still covers its last day: the wording stays 快到期 with 0 days left."""
+    rep = replace(_empty(datetime(2026, 11, 20, 7, 0, tzinfo=TZ8)),
+                  calendar=CalendarWarning(last_known_day=date(2026, 11, 20), days_left=0))
+    (out,) = render_weekly(rep, fx.cfg())
+    assert out.endswith("**假日表快到期**\n• 假日表只到 2026-11-20（剩 0 天），之後無法計算扣款日和交割日。"
+                        "請更新 business_days.py 的假日表。")
+
+
 def test_weekly_calendar_warning_expired(fx):
     rep = replace(_empty(datetime(2026, 11, 20, 7, 0, tzinfo=TZ8)),
                   calendar=CalendarWarning(last_known_day=date(2026, 11, 18), days_left=-3))

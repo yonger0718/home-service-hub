@@ -1408,7 +1408,8 @@ def run_stand_ins(engine: Engine, *, today: date | None = None, dry_run: bool = 
     `housekeeping.currency_mismatch` +1 (dry runs too), logged by code.
 
     Report: `status` (completed | busy | disabled | source_unavailable | calendar_expired | import_running |
-    dry_run; `calendar_expired`: `LAST_KNOWN_DAY` is before today, nothing written, like `source_unavailable`), `booked`
+    dry_run; `calendar_expired`: `LAST_KNOWN_DAY` is before today, or the window starts in the table's last two days
+    (no provable trade bound) — nothing written, like `source_unavailable`), `booked`
     [{account_id, settlement_date, booking_id}], `skipped` [{account_id, settlement_date, reason}] (gated candidates and
     `replaced_waiting` days, `final` included), `housekeeping` (every `HOUSEKEEPING_KEYS` key: `checked` = every
     booked stand-in looked at, claimed or not; the transitions; `settlement_busy`; `failed`; `currency_mismatch`

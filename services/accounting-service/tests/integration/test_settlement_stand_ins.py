@@ -232,6 +232,18 @@ def test_job_on_the_last_computable_day_still_runs(pg_engine, seed, db_session, 
     assert report["status"] == "completed"
 
 
+@pytest.mark.parametrize("enabled_from, status", [("2027-12-29", "completed"), ("2027-12-30", "calendar_expired"),
+                                                  ("2027-12-31", "calendar_expired")])
+def test_job_whose_window_starts_in_the_tables_last_two_days(pg_engine, seed, db_session, portfolio_stub, stand_ins_on,
+                                                             enabled_from, status):
+    """Inside the table still: the trade bound of the window's first day needs the T+2 of the day before it, which
+    steps past `LAST_KNOWN_DAY` for a window that starts on its last two days. Fail closed with the same status."""
+    bank, target = settlement_bank(seed, db_session); stand_ins_on(bank, target, enabled_from=enabled_from)
+    report = tss.run_stand_ins(pg_engine, today=date(2027, 12, 31))
+    assert (report["status"], len(portfolio_stub.calls)) == (status, 1 if status == "completed" else 0)
+    assert db_session.scalar(select(func.count(SettlementBooking.id))) == 0 and _entries(db_session) == 0
+
+
 def test_dry_run_writes_nothing(pg_engine, seed, db_session, portfolio_stub, stand_ins_on):
     bank, target = settlement_bank(seed, db_session); stand_ins_on(bank, target, enabled_from="2026-09-01")
     portfolio_stub.rows = feed(("2026-09-10", "2026-09-14", "-12305", ("ct:5",)))
