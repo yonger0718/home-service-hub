@@ -70,11 +70,6 @@ const GROUP_URL = /^\/accounting(?:\/accounts\/\d+)?\/entries\/\d+\/group$/;
 const REMINDERS_URL = /^\/accounting\/reminders(?:\/|$)/;
 const PASSBOOK_URL = /^\/accounting\/accounts\/(\d+)(?:\/entries\/\d+(?:\/group)?)?$/;
 const FORM_URL = /^\/accounting\/(?:entry|entries\/\d+\/edit)(?:[/?#]|$)/;
-/** FAB `right` with a pane open: the list column's bottom-right corner (.hub-page side padding 1.75rem, .dbody gap
- * 16px, columns 5fr / 6fr, see accounting-layout.scss), so the button never covers the pane. */
-export const FAB_RIGHT_BESIDE_PANE = 'calc(1.75rem + (100vw - var(--sidebar-w) - 3.5rem - 16px) * 6 / 11 + 32px)';
-/** The same corner in calendar mode: the list column is 2fr of 3fr (`.dbody--calendar`). */
-export const FAB_RIGHT_BESIDE_CALENDAR_PANE = 'calc(1.75rem + (100vw - var(--sidebar-w) - 3.5rem - 16px) / 3 + 32px)';
 const SWIPE_CLOSE_PX = 80;
 /** A swipe that drifts more than this vertically is a scroll, not a close. */
 const SWIPE_MAX_DY = 40;
@@ -88,7 +83,7 @@ const PAGE_CLOSE = '.close[aria-label="關閉"], [data-pane-close]';
  * Host of every `/accounting` route (design D22): one screen per route on phones; on wider screens the list
  * on the left (rendered here, so it survives row selection) and the `pane` outlet on the right — a sheet
  * sliding in from the right at 760–1023 px, a persistent pane at ≥ 1024 px. Publishes its pane state to
- * `PaneStateService` for the shell (sidebar auto-collapse, the 記一筆 button).
+ * `PaneStateService` for the shell (sidebar auto-collapse).
  */
 @Component({
   selector: 'app-accounting-layout',
@@ -319,7 +314,6 @@ export class AccountingLayoutComponent {
     effect(() => {
       const beside = this.mode() === 'panes' && this.paneOpen();
       this.paneState.paneOpen.set(beside);
-      this.paneState.fabRight.set(beside ? (this.calendarMode() ? FAB_RIGHT_BESIDE_CALENDAR_PANE : FAB_RIGHT_BESIDE_PANE) : null);
       this.paneState.formOpen.set(this.formOpen());
       this.paneState.sheetOpen.set(this.sheetOpen());
     });
@@ -331,7 +325,6 @@ export class AccountingLayoutComponent {
       this.paneState.paneOpen.set(false);
       this.paneState.formOpen.set(false);
       this.paneState.sheetOpen.set(false);
-      this.paneState.fabRight.set(null);
     });
   }
 

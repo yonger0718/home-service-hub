@@ -2796,18 +2796,10 @@ describe('LedgerTimelineComponent', () => {
       expect(el.querySelector('app-calendar-day-panel .bill i.pi-credit-card[aria-hidden="true"]')).not.toBeNull();
     });
 
-    const notifLink = (el: HTMLElement) => el.querySelector<HTMLAnchorElement>('a.bell');
-
-    it('the month bar links to /notifications with the label 通知 and no count', () => {
+    it('no bell link in the month bar on the wide layout', () => {
       const { fixture, el } = renderCalendarWith(ACCOUNTS, 'panes');
-      const link = notifLink(el)!;
-      expect(link).not.toBeNull();
-      expect(link.getAttribute('href')).toBe('/notifications');
-      expect(link.getAttribute('aria-label')).toBe('通知');
-      expect(link.querySelector('i.pi-bell')).not.toBeNull();
-      expect(text(link)).toBe('');
+      expect(el.querySelector('.monthbar .bell, .monthbar a[href="/notifications"]')).toBeNull();
       expect(el.querySelector('.bell-count, .notif-count')).toBeNull();
-      expect(el.querySelector('button.bell')).toBeNull();
       fixture.detectChanges();
     });
 

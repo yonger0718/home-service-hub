@@ -1011,12 +1011,75 @@ describe('PortfolioDashboardComponent', () => {
       expect(detail(open({ unrealized_pnl: 1500 }), '未實現價差').classList.contains('up')).toBe(true);
     });
 
+    it('takes foreign 未實現價差 colour from the printed value and strips the sign from a rounded zero', () => {
+      const foreign = (unrealized_pnl_native: number): Partial<StockHolding> => ({
+        symbol: 'TEST',
+        name: 'Test Corp',
+        market: 'US',
+        native_currency: 'USD',
+        live_fx_rate_to_twd: 30,
+        unrealized_pnl_native,
+      });
+
+      const exactZero = detail(open(foreign(0)), '未實現價差');
+      expect(exactZero.textContent?.trim()).toBe('0.00 USD');
+      neutral(exactZero);
+
+      const tinyNegative = detail(open(foreign(-0.001)), '未實現價差');
+      expect(tinyNegative.textContent?.trim()).toBe('0.00 USD');
+      expect(tinyNegative.textContent).not.toContain('-');
+      expect(tinyNegative.textContent).not.toContain('−');
+      neutral(tinyNegative);
+
+      const gain = detail(open(foreign(200)), '未實現價差');
+      expect(gain.textContent?.trim()).toBe('200.00 USD');
+      expect(gain.classList.contains('up')).toBe(true);
+      expect(gain.classList.contains('down')).toBe(false);
+
+      const loss = detail(open(foreign(-200)), '未實現價差');
+      expect(loss.textContent?.trim()).toBe('-200.00 USD');
+      expect(loss.classList.contains('down')).toBe(true);
+      expect(loss.classList.contains('up')).toBe(false);
+    });
+
     it('leaves a holding XIRR of -0.0004 (prints 0.0%) uncoloured', () => {
       const root = open({ xirr: -0.0004, xirr_1y: -0.0004 });
       const cell = detail(root, 'XIRR');
       expect(cell.textContent?.trim()).toBe('0.0%');
       neutral(cell);
       expect(detail(open({ xirr: 0.5, xirr_1y: 0.5 }), 'XIRR').classList.contains('up')).toBe(true);
+    });
+
+    it('formats per-share day change with the shared minus sign, grouping and displayed-value colour', () => {
+      const dayEl = (overrides: Partial<StockHolding>) => {
+        const root = open({ symbol: '9998', name: '測試股', ...overrides });
+        return root.querySelector('.stock-day') as HTMLElement;
+      };
+      const text = (el: HTMLElement) => el.textContent?.replace(/\s+/g, ' ').trim() ?? '';
+
+      const negative = dayEl({ day_change_amount: -5, day_change_percent: -0.77 });
+      expect(text(negative)).toBe('−5.00 (−0.8%)');
+      expect(text(negative)).not.toContain('-');
+      expect(negative.classList.contains('down')).toBe(true);
+      expect(negative.classList.contains('up')).toBe(false);
+
+      const positive = dayEl({ day_change_amount: 5, day_change_percent: 0.77 });
+      expect(text(positive)).toBe('+5.00 (+0.8%)');
+      expect(positive.classList.contains('up')).toBe(true);
+      expect(positive.classList.contains('down')).toBe(false);
+
+      const zero = dayEl({ day_change_amount: 0, day_change_percent: 0 });
+      expect(text(zero)).toBe('0.00 (0.0%)');
+      neutral(zero);
+
+      const roundedZero = dayEl({ day_change_amount: -0.004, day_change_percent: -0.04 });
+      expect(text(roundedZero)).toBe('0.00 (0.0%)');
+      neutral(roundedZero);
+
+      const grouped = dayEl({ day_change_amount: -1250, day_change_percent: -2.5 });
+      expect(text(grouped)).toBe('−1,250.00 (−2.5%)');
+      expect(text(grouped)).not.toContain('-');
+      expect(grouped.classList.contains('down')).toBe(true);
     });
   });
 

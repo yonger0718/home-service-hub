@@ -202,7 +202,7 @@ export class AccountingAccountEntriesComponent implements OnInit {
       untracked(() => this.loadSummary(accountId, period));
     });
 
-    // Rows: after an entry write (e.g. the FAB form saving beside this pane), reload page 1 of the current
+    // Rows: after an entry write (e.g. the entry form saving beside this pane), reload page 1 of the current
     // account / period / filters, keeping the old rows until the new page lands, as the timeline does.
     let seenEntriesChange = this.accountingService.entriesChanged();
     effect(() => {

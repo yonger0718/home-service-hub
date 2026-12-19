@@ -43,6 +43,17 @@ export function formatPct(value: Amount, options: { sign?: 'change'; digits?: nu
   return `${prefix(n, text, options.sign === 'change')}${text}%`;
 }
 
+/**
+ * A grouped decimal number without a currency symbol or `%`, using the same rounding and sign rule
+ * as `formatMoney` / `formatPct` (shared U+2212 minus, `+` for `sign: 'change'`, unsigned when rounding to zero).
+ */
+export function formatNumber(value: Amount, options: { sign?: 'change'; digits?: number } = {}): string {
+  const n = toNumber(value);
+  if (n === null) return MISSING;
+  const text = body(Math.abs(n), options.digits ?? 2);
+  return `${prefix(n, text, options.sign === 'change')}${text}`;
+}
+
 /** Sign of a value as it will be displayed: 0 when the formatted body rounds to zero (`$0`, `0.0%`), else ±1. */
 export function displayedSign(value: Amount, formatted: string): -1 | 0 | 1 {
   if (!/[1-9]/.test(formatted)) return 0;

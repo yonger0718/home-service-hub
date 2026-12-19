@@ -3,7 +3,7 @@
   min-height: 100vh;
 }
 
-/* `--sidebar-w` (shell.ts) is set here, the common ancestor of the main column and the 記一筆 button. */
+/* `--sidebar-w` (shell.ts) is set here, the common ancestor of the main column and the toast outlet. */
 .hub-layout {
   background: var(--app-bg);
   display: flex;
@@ -22,90 +22,6 @@
 .hub-page {
   flex: 1;
   padding: var(--page-pad-y) 1.75rem var(--page-pad-b);
-}
-
-/* ── 記一筆 (app-wide, from 760 px) ─────────────────────────────── */
-
-.hub-fab {
-  align-items: center;
-  background: var(--app-primary);
-  border-radius: 50%;
-  bottom: 30px;
-  box-shadow: 0 8px 20px rgba(83, 58, 253, 0.35);
-  color: #fff;
-  display: flex;
-  height: 56px;
-  justify-content: center;
-  position: fixed;
-  right: var(--fab-right, 30px);
-  text-decoration: none;
-  transition:
-    transform 160ms var(--ease-standard),
-    opacity 160ms var(--ease-standard),
-    visibility 0s linear 0s;
-  width: 56px;
-  z-index: 1000;
-
-  &:hover .fab-tip,
-  &:focus-visible .fab-tip {
-    display: flex;
-  }
-
-  &:focus-visible {
-    box-shadow: 0 0 0 4px var(--app-focus-ring), 0 8px 20px rgba(83, 58, 253, 0.35);
-    outline: none;
-  }
-
-  &.is-hidden {
-    opacity: 0;
-    pointer-events: none;
-    transform: translateY(24px);
-    transition-delay: 0s, 0s, 160ms; /* visibility flips after the slide, so the button leaves the tab order last */
-    visibility: hidden;
-  }
-}
-
-.fab-plus {
-  font-size: 1.7rem;
-  line-height: 1;
-}
-
-.fab-tip {
-  align-items: center;
-  background: var(--app-accent);
-  border-radius: var(--radius-sm);
-  box-shadow: var(--app-raised-shadow);
-  color: var(--app-surface);
-  display: none;
-  font-size: 13px;
-  font-weight: var(--fw-semibold);
-  gap: 6px;
-  padding: 6px 10px;
-  pointer-events: none;
-  position: absolute;
-  right: calc(100% + 10px);
-  top: 50%;
-  transform: translateY(-50%);
-  white-space: nowrap;
-
-  kbd {
-    border: 1px solid currentColor;
-    border-radius: 4px;
-    font-family: inherit;
-    font-size: var(--fs-micro);
-    line-height: 1;
-    opacity: 0.8;
-    padding: 2px 5px;
-  }
-}
-
-/* From 760 px the 56 px 記一筆 button floats 30 px above the bottom edge: the page ends --fab-clear further down so
-   its last rows scroll clear of it. The accounting panes take that space back and pad their list pane instead. */
-@media (min-width: 760px) {
-  .hub-page {
-    --fab-clear: 88px;
-    padding-bottom: calc(var(--page-pad-b) + var(--fab-clear));
-  }
 }
 
 /* Compact height, panes mode (≥1024px): the layout is exactly one viewport tall, so the
@@ -137,10 +53,6 @@
 
 @media (prefers-reduced-motion: reduce) {
   .hub-main {
-    transition: none;
-  }
-
-  .hub-fab {
     transition: none;
   }
 }

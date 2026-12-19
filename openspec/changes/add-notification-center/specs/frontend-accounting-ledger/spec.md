@@ -4,7 +4,13 @@
 
 **Reason**: The timeline's 🔔 count added every overdue instance and every inbox question one by one and repeated the same number in three places. Pending work now has one site-wide count on 通知.
 
-**Migration**: The timeline header links to `/notifications`. The count rules move to `frontend-notification-center` (Notification count): a schedule definition, a card bill, a statement and the e-invoice task each count once; debts and invoices without an entry are tracked, not counted. The `ask + einvoice_ask` sums on the timeline and the reminders page go with it. `countReminders` may stay for 提醒中心's internal use.
+**Migration**: The timeline's month-bar bell is removed (通知 lives in the sidebar from 760 px and in page headers below 760 px). The count rules move to `frontend-notification-center` (Notification count): a schedule definition, a card bill, a statement and the e-invoice task each count once; debts and invoices without an entry are tracked, not counted. The `ask + einvoice_ask` sums on the timeline and the reminders page go with it. `countReminders` may stay for 提醒中心's internal use.
+
+### Requirement: Entry shortcuts
+
+**Reason**: It named the floating "+" as the app-wide way into the entry form; that button is gone.
+
+**Migration**: "Entry form shortcuts" keeps the manifest shortcut and the keys and names the sidebar 記一筆 control instead.
 
 ## ADDED Requirements
 
@@ -105,3 +111,15 @@ A failed stepper save in 記帳設定 › 發票 SHALL say 「沒存到，已改
 #### Scenario: Stepper save fails
 - **WHEN** raising 對帳日期範圍 from ±3 to ±4 天 fails
 - **THEN** the stepper SHALL show ±3 天 and its row SHALL be followed by 「沒存到，已改回 ±3 天」 and 重試
+
+### Requirement: Entry form shortcuts
+
+The web manifest SHALL declare a shortcut `記一筆` to `/accounting/entry`. The sidebar 記一筆 control and the `N` shortcut SHALL be provided app-wide by the shell (`frontend-app-shell`); on accounting pages at ≥ 1024 px the entry form opens in the right pane. On the entry page ⏎ saves, ⇧⏎ saves and continues, Esc cancels; on list pages E edits the selected entry.
+
+#### Scenario: Home-screen shortcut
+- **WHEN** the installed app's shortcut `記一筆` is launched
+- **THEN** the app SHALL open directly on `/accounting/entry`
+
+#### Scenario: Sidebar control opens the form in the pane
+- **WHEN** the owner clicks the sidebar 記一筆 control on `/accounting` at 1280 px
+- **THEN** the entry form SHALL open in the right pane

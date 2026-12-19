@@ -10,7 +10,7 @@ import { NavigationStateService } from './navigation-state.service';
 const ENTRY_FORM: ['/accounting/entry'] = ['/accounting/entry'];
 
 /**
- * 記一筆: the one way into the entry form from the shell's controls (floating button, sidebar link) and the N key.
+ * 記一筆: the one way into the entry form from the shell's controls (sidebar link) and the N key.
  * A dirty form is asked first; the calendar month / day of the page on screen is carried along.
  */
 @Injectable({ providedIn: 'root' })

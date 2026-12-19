@@ -223,9 +223,40 @@ export function focusables(container: HTMLElement): HTMLElement[] {
   );
 }
 
+function isNamedRadio(element: HTMLElement): element is HTMLInputElement {
+  return element instanceof HTMLInputElement && element.type === 'radio' && element.name !== '';
+}
+
+/** `a` and `b` are one Tab stop: the same element, or two radios of one named group. */
+function sameTabStop(a: HTMLElement | null, b: HTMLElement): boolean {
+  return a === b || (!!a && isNamedRadio(a) && isNamedRadio(b) && a.form === b.form && a.name === b.name);
+}
+
 /**
- * Tab / Shift+Tab wraps between the first and last focusable element of `container` (focus outside it is pulled in;
- * an empty container keeps focus on itself). Returns true, with the event default-prevented, when it moved focus;
+ * Collapses each named radio group (same `form` owner and `name`) in `items` to one Tab stop: the checked radio if
+ * one is reachable, else the first (`fallback: 'first'`) or last (`fallback: 'last'`) radio of the group.
+ */
+function tabStops(items: HTMLElement[], fallback: 'first' | 'last'): HTMLElement[] {
+  const chosen = new Map<HTMLFormElement | null, Map<string, HTMLInputElement>>();
+  for (const element of items) {
+    if (!isNamedRadio(element)) continue;
+    let byName = chosen.get(element.form);
+    if (!byName) {
+      byName = new Map();
+      chosen.set(element.form, byName);
+    }
+    const prev = byName.get(element.name);
+    if (element.checked || !prev || (fallback === 'last' && !prev.checked)) {
+      byName.set(element.name, element);
+    }
+  }
+  return items.filter(element => !isNamedRadio(element) || chosen.get(element.form)?.get(element.name) === element);
+}
+
+/**
+ * Tab / Shift+Tab wraps between the first and last tab stop of `container` (focus outside it is pulled in;
+ * an empty container keeps focus on itself). A named radio group counts as one stop (its checked radio, or its
+ * first/last when none is checked; every radio of a boundary group is at that boundary). Returns true, with the event default-prevented, when it moved focus;
  * a Tab between two inner elements is left to the browser. Handled keys and IME commits are ignored.
  */
 export function trapFocus(container: HTMLElement, event: KeyboardEvent): boolean {
@@ -238,11 +269,13 @@ export function trapFocus(container: HTMLElement, event: KeyboardEvent): boolean
     container.focus();
     return true;
   }
-  const first = items[0];
-  const last = items[items.length - 1];
+  const first = tabStops(items, 'first')[0];
+  const last = tabStops(items, 'last').at(-1)!;
   const active = container.ownerDocument.activeElement as HTMLElement | null;
   const inside = !!active && container.contains(active);
-  const atEdge = event.shiftKey ? active === first || active === container : active === last;
+  // Any radio of the boundary group is at the edge: with nothing checked, browsers differ on which radio of the
+  // group takes focus (the first in both directions, or the last going backward), and Tab leaves the group from all.
+  const atEdge = event.shiftKey ? sameTabStop(active, first) || active === container : sameTabStop(active, last);
   if (!inside || atEdge) {
     event.preventDefault();
     (event.shiftKey ? last : first).focus();
