@@ -227,6 +227,24 @@ def test_dividends_without_a_cathay_account_are_empty_and_complete(client):
     assert client.get(DIVIDENDS, params=D("2026-09-01", "2026-09-30")).json() == {"rows": [], "complete": True}
 
 
+def test_dividends_inverted_date_range_is_empty_and_complete(client, cathay):
+    cathay.dividend("2026-09-15", "100")
+    response = client.get(DIVIDENDS, params=D("2026-09-20", "2026-09-10"))
+    assert response.status_code == 200
+    body = response.json()
+    assert body["rows"] == [] and body["complete"] is True
+
+
+def test_dividends_with_two_active_cathay_accounts_raises_ambiguous(client, cathay, db_session):
+    db_session.add(BrokerAccount(
+        broker=BrokerEnum.CATHAY, nickname="Cathay TWD 2", currency="TWD",
+        opening_balance=Decimal("0"), opening_date=date(2026, 1, 1), is_active=True,
+    ))
+    db_session.commit()
+    with pytest.raises(cash_account_service.CashAccountAmbiguous):
+        client.get(DIVIDENDS, params=D("2026-09-01", "2026-09-30"))
+
+
 FUTURES = "sinopac_futures"
 
 
