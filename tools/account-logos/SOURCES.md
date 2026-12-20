@@ -14,6 +14,43 @@ Files are named `<slug>.<sha256[:8]>.<svg|png>` (content-hashed, so the SPA publ
 a changed mark ship under a new name); the slug column below is the first segment of the file name. This file
 lives in `tools/account-logos/` so it is not copied into the SPA build.
 
+## Safety rules (#175, #187)
+
+One rule file, `tools/account-logos/svg-rules.json`, is read by both sides:
+
+- `normalize.py` writes a file only when it passes; an SVG element outside `allowed_elements` rejects the download,
+  an attribute outside `allowed_attributes` or a `style` declaration outside `allowed_style_properties` is dropped
+  and named on stderr (look at the result before bundling it).
+- The build gate, `frontend/src/app/theme/account-logos.spec.ts` (`svgOffences`), fails on any bundled SVG that
+  breaks a rule, whoever wrote the file.
+
+The lists are allowlists: static shapes, gradients, clips, masks and a few filter primitives; geometry, paint and
+reference attributes; paint properties in `style`. Not on them, on purpose: text and fonts, `<image>` / `<feImage>`,
+`<a>`, `<pattern>`, `<marker>`, `<style>`, scripting, animation, event handlers, `data-*` and editor attributes.
+References (`href`, `xlink:href`, `url(…)`) may only point inside the file (`#id`). The older blocklists
+(`forbidden_*`) stay as a second check with their own messages. A mark that needs a new name gets it added to the
+list in the same pull request as the logo, with the reason in this file's notes column.
+
+Tests: `python3 -I -m unittest discover -s tools/account-logos -p "test_normalize.py"` and the spec above.
+
+### Serving (host, outside the SPA build)
+
+The SPA publisher copies `frontend/src/assets/logos/` to `/hub/assets/logos/`. The host's Caddy `handle /hub/*`
+block sends, after `uri strip_prefix /hub`:
+
+```caddyfile
+header X-Content-Type-Options "nosniff"
+@hub_logo path /assets/logos/*
+header @hub_logo Content-Security-Policy "default-src 'none'; style-src 'unsafe-inline'"
+```
+
+so a logo opened directly on the HomeHub origin can neither fetch nor run script even if a bad file got past the
+rules (`style-src 'unsafe-inline'` keeps `style=""` paints working in that view; the SPA shows logos through
+`<img>`, where the policy does not apply and scripts never run). Check after any Caddy change:
+`curl -sI https://<host>/hub/assets/logos/<file>.svg` shows both headers, and `/hub/` still shows `nosniff`.
+
+## Sources
+
 | slug | institution | source URL | fetched | notes |
 |---|---|---|---|---|
 | `standard-chartered` | 渣打 | https://commons.wikimedia.org/wiki/File:Standard_Chartered_Logo_(2021,_Logo_only).svg | 2026-10-26 | Commons SVG, symbol only |

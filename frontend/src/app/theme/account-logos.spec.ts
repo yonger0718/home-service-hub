@@ -8,6 +8,9 @@ import { ACCOUNT_LOGOS, LOGO_SLUG, accountLogo } from './account-logos';
 const DIR = join(__dirname, '../../assets/logos');
 /** Single source for the SVG rules, shared with tools/account-logos/normalize.py. */
 const RULES: {
+  allowed_elements: string[];
+  allowed_attributes: string[];
+  allowed_style_properties: string[];
   forbidden_elements: string[];
   forbidden_text: string[];
   forbidden_regex: string[];
@@ -60,14 +63,35 @@ function dimensions(path: string): [number, number] {
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const XML_NS = 'http://www.w3.org/XML/1998/namespace';
+const XLINK_NS = 'http://www.w3.org/1999/xlink';
+const XMLNS_NS = 'http://www.w3.org/2000/xmlns/';
+
+/** An attribute's name as svg-rules.json spells it (`fill`, `xlink:href`, `xml:space`); null for any other
+ *  namespace (an editor's `inkscape:label`, which the normaliser drops). */
+/** CSS whitespace only, as tools/account-logos/normalize.py trims it: `String.prototype.trim` would also remove
+ *  U+FEFF and no-break spaces, which CSS reads as part of the property name. */
+const cssTrim = (s: string) => s.replace(/^[ \t\n\r\f]+|[ \t\n\r\f]+$/g, '');
+
+function ruleName(a: Attr): string | null {
+  if (a.namespaceURI === null) return a.localName;
+  if (a.namespaceURI === XLINK_NS) return `xlink:${a.localName}`;
+  if (a.namespaceURI === XML_NS) return `xml:${a.localName}`;
+  return null;
+}
 
 /** Every rule offence in one SVG's text: the raw-text pass, then a DOM walk that re-checks each attribute value and
  *  each element's own text after the parser has decoded character references (`&#117;rl(…)` is `url(…)` in the DOM).
  *  Also rejected: any element outside the SVG namespace (an XHTML `<iframe>` / `<img>` would load in a standalone SVG
  *  document), any processing instruction or doctype at document level, and a backslash anywhere (a CSS escape such
- *  as `\75 rl(` spells `url(` past the regex). */
+ *  as `\75 rl(` spells `url(` past the regex). On top of those blocklists the file must stay inside the allowlists
+ *  (#187): every SVG element in `allowed_elements`, every attribute in `allowed_attributes` (namespace declarations
+ *  aside), every `style` declaration's property in `allowed_style_properties` — a name the lists do not know is an
+ *  offence even when no blocklist rule names it. */
 export function svgOffences(file: string, text: string): string[] {
   const forbidden = new Set(RULES.forbidden_elements);
+  const allowedElements = new Set(RULES.allowed_elements);
+  const allowedAttributes = new Set(RULES.allowed_attributes);
+  const allowedStyle = new Set(RULES.allowed_style_properties);
   const regexes = RULES.forbidden_regex.map((r) => new RegExp(r, 'i'));
   const banned = (where: string, value: string) => [
     ...RULES.forbidden_text
@@ -86,16 +110,37 @@ export function svgOffences(file: string, text: string): string[] {
     if (n.nodeType === 10) out.push(`${file}: <!DOCTYPE ${n.nodeName}>: doctype`);
   }
   for (const el of Array.from(doc.getElementsByTagName('*'))) {
-    if (el.namespaceURI !== SVG_NS)
-      out.push(`${file}: <${el.localName}>: foreign-namespace element`);
+    const foreign = el.namespaceURI !== SVG_NS;
+    if (foreign) out.push(`${file}: <${el.localName}>: foreign-namespace element`);
     if (forbidden.has(el.localName)) out.push(`${file}: <${el.localName}>: forbidden element`);
+    else if (!foreign && !allowedElements.has(el.localName))
+      out.push(`${file}: <${el.localName}>: element not in the allowlist`);
     for (const a of Array.from(el.attributes)) {
       const where = `<${el.localName} ${a.name}="${a.value}">`;
-      if (a.localName.toLowerCase().startsWith('on')) out.push(`${file}: ${where}: event handler`);
+      const handler = a.localName.toLowerCase().startsWith('on');
+      const base = a.namespaceURI === XML_NS && a.localName === 'base';
+      const declaration =
+        a.namespaceURI === XMLNS_NS || a.name === 'xmlns' || a.name.startsWith('xmlns:');
+      const name = ruleName(a);
+      if (handler) out.push(`${file}: ${where}: event handler`);
       if (a.localName === 'href' && !a.value.startsWith('#'))
         out.push(`${file}: ${where}: non-fragment href`);
-      if (a.namespaceURI === XML_NS && a.localName === 'base')
-        out.push(`${file}: ${where}: xml:base retargets fragment references`);
+      if (base) out.push(`${file}: ${where}: xml:base retargets fragment references`);
+      // the more specific message above stands alone; anything else unknown to the list is named here
+      if (!handler && !base && !declaration && (name === null || !allowedAttributes.has(name)))
+        out.push(`${file}: ${where}: attribute not in the allowlist`);
+      if (name === 'style')
+        for (const declared of a.value.split(';')) {
+          if (!cssTrim(declared)) continue;
+          const colon = declared.indexOf(':');
+          const property = cssTrim(colon < 0 ? declared : declared.slice(0, colon));
+          if (
+            colon < 0 ||
+            !/^[A-Za-z-]+$/.test(property) ||
+            !allowedStyle.has(property.toLowerCase())
+          )
+            out.push(`${file}: ${where}: style property "${property}" not in the allowlist`);
+        }
       out.push(...banned(where, a.value));
     }
     const ownText = Array.from(el.childNodes)
@@ -165,8 +210,8 @@ describe('bundled institution logos (#175)', () => {
         expect.stringMatching(/^b\.svg: <rect style=.*: forbidden text "data:"/),
       ]),
     );
-    expect(svgOffences('c.svg', svg(`<text>&#117;rl(//evil/x)</text>`))).toEqual([
-      expect.stringMatching(/^c\.svg: <text> text: forbidden pattern/),
+    expect(svgOffences('c.svg', svg(`<title>&#117;rl(//evil/x)</title>`))).toEqual([
+      expect.stringMatching(/^c\.svg: <title> text: forbidden pattern/),
     ]);
     expect(svgOffences('d.svg', svg(`<use xlink:href="http://evil/x.svg#a"/>`))).toEqual([
       expect.stringMatching(/^d\.svg: <use xlink:href=.*non-fragment href/),
@@ -231,6 +276,143 @@ describe('bundled institution logos (#175)', () => {
       expect(found, file).toEqual(expect.arrayContaining([expect.stringMatching(offence)]));
     }
     expect(svgOffences('ok.svg', `<svg ${NS}><rect fill="url(#g)"/></svg>`)).toEqual([]);
+  });
+
+  it('reports elements, attributes and style properties outside the allowlists (#187)', () => {
+    const NS = 'xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 4"';
+    const payloads: [string, string, RegExp][] = [
+      ['text.svg', `<svg ${NS}><text>x</text></svg>`, /<text>: element not in the allowlist$/],
+      [
+        'pattern.svg',
+        `<svg ${NS}><pattern id="p"/></svg>`,
+        /<pattern>: element not in the allowlist$/,
+      ],
+      [
+        'marker.svg',
+        `<svg ${NS}><marker id="m"/></svg>`,
+        /<marker>: element not in the allowlist$/,
+      ],
+      ['a.svg', `<svg ${NS}><a href="#x"/></svg>`, /<a>: element not in the allowlist$/],
+      [
+        'feimage.svg',
+        `<svg ${NS}><filter id="f"><feImage/></filter></svg>`,
+        /<feImage>: element not in the allowlist$/,
+      ],
+      ['switch.svg', `<svg ${NS}><switch/></svg>`, /<switch>: element not in the allowlist$/],
+      [
+        'data.svg',
+        `<svg ${NS}><rect data-name="x"/></svg>`,
+        /<rect data-name="x">: attribute not in the allowlist$/,
+      ],
+      [
+        'font.svg',
+        `<svg ${NS}><rect font-family="Arial"/></svg>`,
+        /<rect font-family="Arial">: attribute not in the allowlist$/,
+      ],
+      [
+        'tab.svg',
+        `<svg ${NS}><rect tabindex="0"/></svg>`,
+        /<rect tabindex="0">: attribute not in the allowlist$/,
+      ],
+      [
+        'role.svg',
+        `<svg ${NS}><rect role="img"/></svg>`,
+        /<rect role="img">: attribute not in the allowlist$/,
+      ],
+      [
+        'bg.svg',
+        `<svg ${NS} enable-background="new"/>`,
+        /<svg enable-background="new">: attribute not in the allowlist$/,
+      ],
+      [
+        'req.svg',
+        `<svg ${NS}><g requiredExtensions="x"/></svg>`,
+        /<g requiredExtensions="x">: attribute not in the allowlist$/,
+      ],
+      [
+        's-font.svg',
+        `<svg ${NS}><rect style="font-family:Arial"/></svg>`,
+        /style property "font-family" not in the allowlist$/,
+      ],
+      [
+        's-var.svg',
+        `<svg ${NS}><rect style="--x:1"/></svg>`,
+        /style property "--x" not in the allowlist$/,
+      ],
+      [
+        's-beh.svg',
+        `<svg ${NS}><rect style="fill:#fff;behavior:none"/></svg>`,
+        /style property "behavior" not in the allowlist$/,
+      ],
+      [
+        's-nocolon.svg',
+        `<svg ${NS}><rect style="fill"/></svg>`,
+        /style property "fill" not in the allowlist$/,
+      ],
+      [
+        's-bgimg.svg',
+        `<svg ${NS}><rect style="background-image:none"/></svg>`,
+        /style property "background-image" not in the allowlist$/,
+      ],
+    ];
+    for (const [file, text, offence] of payloads) {
+      const found = svgOffences(file, text);
+      expect(found.length, file).toBeGreaterThan(0);
+      expect(found, file).toEqual(expect.arrayContaining([expect.stringMatching(offence)]));
+    }
+    expect(svgOffences('script.svg', `<svg ${NS}><script/></svg>`)).toEqual([
+      expect.stringMatching(/^script\.svg: <script>: forbidden element$/),
+    ]);
+    expect(svgOffences('on.svg', `<svg ${NS}><rect onclick="x()"/></svg>`)).toEqual([
+      expect.stringMatching(/^on\.svg: <rect onclick="x\(\)">: event handler$/),
+    ]);
+    expect(
+      svgOffences(
+        'inkscape.svg',
+        `<svg ${NS} xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape"><g inkscape:label="x"/></svg>`,
+      ),
+    ).toEqual([
+      expect.stringMatching(
+        /^inkscape\.svg: <g inkscape:label="x">: attribute not in the allowlist$/,
+      ),
+    ]);
+    const clean = [
+      `<svg ${NS}><g id="g1" class="c" transform="translate(1 2)"/></svg>`,
+      `<svg ${NS}><path d="M0 0" fill="#000" fill-rule="evenodd" style="fill:#fff; stroke-width:2;"/></svg>`,
+      `<svg ${NS} xmlns:xlink="http://www.w3.org/1999/xlink"><use xlink:href="#a"/></svg>`,
+      `<svg ${NS} xml:space="preserve"><rect/></svg>`,
+      `<svg ${NS}><defs><linearGradient id="g" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#fff"/></linearGradient></defs></svg>`,
+      `<svg ${NS}><defs><filter id="f"><feColorMatrix type="matrix" values="1 0 0 0 0 0 1 0 0 0 0 0 1 0 0 0 0 0 1 0"/></filter></defs></svg>`,
+    ];
+    for (const text of clean) expect(svgOffences('clean.svg', text), text).toEqual([]);
+    // review of #187: only CSS whitespace is trimmed, and a property is ASCII letters and hyphens — the normaliser
+    // reads these the same way (tools/account-logos/test_normalize.py)
+    for (const before of ['\ufeff', '\u00a0', '\u2003'])
+      expect(
+        svgOffences('space.svg', `<svg ${NS}><rect style="${before}fill:#fff"/></svg>`),
+        JSON.stringify(before),
+      ).toEqual([expect.stringMatching(/style property ".fill" not in the allowlist$/)]);
+    expect(svgOffences('kelvin.svg', `<svg ${NS}><rect style="stro\u212ae:#fff"/></svg>`)).toEqual([
+      expect.stringMatching(/style property "stro\u212ae" not in the allowlist$/),
+    ]);
+    expect(
+      svgOffences('case.svg', `<svg ${NS}><rect style=" FILL : #fff ;\tStroke:none"/></svg>`),
+    ).toEqual([]);
+    const allowed = new Set(RULES.allowed_elements);
+    for (const el of RULES.forbidden_elements) expect(allowed.has(el), el).toBe(false);
+    for (const el of [
+      'text',
+      'image',
+      'feImage',
+      'a',
+      'style',
+      'script',
+      'foreignObject',
+      'pattern',
+      'marker',
+    ]) {
+      expect(allowed.has(el), el).toBe(false);
+    }
   });
 
   it('slugs are unique and labels non-empty', () => {

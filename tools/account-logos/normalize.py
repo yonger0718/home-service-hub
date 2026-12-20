@@ -7,7 +7,10 @@ Downloads are untrusted. SVG: size cap, a leading `<?xml …?>` declaration drop
 (svg-rules.json, case-insensitive; `<?` there rejects every other processing instruction) checked before parsing;
 then every element and attribute is checked (forbidden elements, on* handlers, non-fragment hrefs, any
 `forbidden_attr_chars` such as a CSS-escape backslash in a value or text), <metadata> and editor- / foreign-
-namespace elements and attributes are dropped, and the mark is wrapped in a
+namespace elements and attributes are dropped. What remains must be on the allowlists of svg-rules.json (#187):
+an SVG element outside `allowed_elements` rejects the file (dropping it would change the picture); an attribute
+outside `allowed_attributes`, or a `style` declaration outside `allowed_style_properties`, is dropped and named on
+stderr, so the output never carries a name the lists do not know. Then the mark is wrapped in a
 square <svg viewBox="0 0 S S"> with S = max(w, h) * 1.16 so it sits centred with 8 % padding on the long side.
 PNG: size cap, signature, square IHDR >= 180 px; re-written with only the IHDR/PLTE/tRNS/IDAT/IEND chunks.
 The output is <out-dir>/<slug>.<sha256[:8]>.<svg|png> (content-hashed, as the SPA publisher keeps every
@@ -35,6 +38,8 @@ SLUG = re.compile(r"^[a-z0-9-]{1,32}$")
 PNG_SIG = b"\x89PNG\r\n\x1a\n"
 PNG_KEEP = {b"IHDR", b"PLTE", b"tRNS", b"IDAT", b"IEND"}
 XML_DECL = re.compile(r"^\s*<\?xml\s[^?]*\?>")
+CSS_SPACE = " \t\n\r\f"  # CSS whitespace only: U+FEFF or a no-break space before a property is part of its name
+CSS_PROPERTY = re.compile(r"^[A-Za-z-]+$")
 NUMBER = re.compile(r"^\s*([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)\s*(px)?\s*$")
 
 
@@ -73,17 +78,51 @@ def length(value: str | None, what: str) -> float:
     return float(m.group(1))
 
 
+def rule_name(ns: str | None, local: str) -> str | None:
+    """An attribute's name as svg-rules.json spells it (`fill`, `xlink:href`, `xml:space`); None for any other
+    namespace."""
+    if ns is None:
+        return local
+    if ns == XLINK_NS:
+        return f"xlink:{local}"
+    if ns == XML_NS:
+        return f"xml:{local}"
+    return None
+
+
+def clean_style(value: str, where: str, dropped: list[str]) -> str:
+    """The `style` value with only the declarations whose property is in `allowed_style_properties`; a declaration
+    without a colon, or with another property (a custom property included), is dropped and noted. The property is
+    what stands before the first colon with CSS whitespace trimmed (`CSS_SPACE`, as the gate does — not every
+    character Python calls a space) and must be ASCII letters and hyphens before it is lower-cased. Nothing dropped:
+    the value is returned as it was written."""
+    kept, before = [], len(dropped)
+    for decl in value.split(";"):
+        if not decl.strip(CSS_SPACE):
+            continue
+        prop, colon, _ = decl.partition(":")
+        prop = prop.strip(CSS_SPACE)
+        if not colon or not CSS_PROPERTY.match(prop) or prop.lower() not in RULES["allowed_style_properties"]:
+            dropped.append(f"{where} style property {prop[:40]!r}")
+            continue
+        kept.append(decl.strip(CSS_SPACE))
+    return value if len(dropped) == before else ";".join(kept)
+
+
 def check_chars(value: str | None, where: str) -> None:
     for c in RULES["forbidden_attr_chars"]:
         if value and c in value:
             raise Rejected(f"forbidden character {c!r} in {where}: {value[:60]!r}")
 
 
-def sanitize(el: ET.Element) -> None:
-    """Reject unsafe content below (and including) `el`; drop metadata and editor-namespace nodes."""
+def sanitize(el: ET.Element, dropped: list[str]) -> None:
+    """Reject unsafe content below (and including) `el`; drop metadata and editor-namespace nodes, and every
+    attribute / style declaration outside the allowlists (each named in `dropped`)."""
     ns, local = split(el.tag)
     if local in RULES["forbidden_elements"]:
         raise Rejected(f"forbidden element <{local}>")
+    if local not in RULES["allowed_elements"]:
+        raise Rejected(f"element <{local}> is not in allowed_elements (svg-rules.json)")
     check_chars(el.text, f"<{local}> text")
     for child in el:
         check_chars(child.tail, f"<{local}> text")
@@ -99,6 +138,17 @@ def sanitize(el: ET.Element) -> None:
         if ans == XML_NS and alocal == "base":
             del el.attrib[name]  # xml:base would retarget fragment hrefs / url(#…) away from this document
             continue
+        known = rule_name(ans, alocal)
+        if known not in RULES["allowed_attributes"]:
+            del el.attrib[name]
+            dropped.append(f"<{local}> attribute {(known or alocal)[:40]!r}")
+            continue
+        if known == "style":
+            style = clean_style(el.attrib[name], f"<{local}>", dropped)
+            if not style:
+                del el.attrib[name]
+                continue
+            el.attrib[name] = style
         check_chars(el.attrib[name], f"<{local} {alocal}>")
     for child in list(el):
         if not isinstance(child.tag, str):
@@ -108,10 +158,12 @@ def sanitize(el: ET.Element) -> None:
         if clocal == "metadata" or cns != SVG_NS:
             el.remove(child)  # metadata, sodipodi:namedview, Illustrator private data …
             continue
-        sanitize(child)
+        sanitize(child, dropped)
 
 
-def normalize_svg(data: bytes) -> bytes:
+def normalize_svg(data: bytes, dropped: list[str] | None = None) -> bytes:
+    """The normalised SVG; `dropped` (when given) receives one note per attribute / style declaration left out."""
+    dropped = [] if dropped is None else dropped
     try:
         text = data.decode("utf-8-sig")
     except UnicodeDecodeError as e:
@@ -124,7 +176,7 @@ def normalize_svg(data: bytes) -> bytes:
         raise Rejected(f"XML parse error: {e}") from None
     if root.tag != f"{{{SVG_NS}}}svg":
         raise Rejected(f"root element is {root.tag!r}, not an SVG-namespace <svg>")
-    sanitize(root)
+    sanitize(root, dropped)
 
     vb = root.get("viewBox")
     if vb is not None:
@@ -216,7 +268,10 @@ def main(argv: list[str]) -> int:
         if len(data) > RULES["max_bytes"]:
             raise Rejected(f"input is {len(data)} bytes > {RULES['max_bytes']}")
         is_png = data.startswith(PNG_SIG)
-        result = (normalize_png if is_png else normalize_svg)(data)
+        dropped: list[str] = []
+        result = normalize_png(data) if is_png else normalize_svg(data, dropped)
+        for note in dict.fromkeys(dropped):
+            print(f"dropped (not in the allowlist): {note}", file=sys.stderr)
         digest = hashlib.sha256(result).hexdigest()[:8]
         out = args.out_dir / f"{args.slug}.{digest}.{'png' if is_png else 'svg'}"
         out.write_bytes(result)
