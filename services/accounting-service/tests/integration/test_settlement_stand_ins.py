@@ -449,6 +449,18 @@ def test_a_disabled_job_keeps_its_status_over_a_currency_mismatch(pg_engine, see
     assert _fresh(db_session, SettlementBooking, row.id).status == "booked"
 
 
+def test_two_accounts_on_a_feed_in_another_currency_are_both_counted(pg_engine, seed, db_session, portfolio_stub, stand_ins_on):
+    """#245 review: the status follows any non-zero count, not exactly one account."""
+    bank, target = settlement_bank(seed, db_session); stand_ins_on(bank, target, enabled_from="2026-09-01")
+    second = seed.account("第二交割戶", statement_live_from=date(2026, 1, 1), settlement_source=bank.settlement_source)
+    db_session.commit(); stand_ins_on(second, target, enabled_from="2026-09-01")
+    portfolio_stub.rows = feed(("2026-09-10", "2026-09-14", "-12305", ("ct:5",), {"currency": "USD"}))
+    report = tss.run_stand_ins(pg_engine, today=date(2026, 9, 14))
+    assert (report["status"], report["housekeeping"], report["booked"]) == ("currency_mismatch", _hk(currency_mismatch=2), [])
+    assert sorted(row["account_id"] for row in report["skipped"]) == sorted([bank.id, second.id])
+    assert db_session.scalar(select(func.count(SettlementBooking.id))) == 0 and _entries(db_session) == 0
+
+
 def test_a_clean_run_after_a_mismatch_is_completed_again(pg_engine, seed, db_session, portfolio_stub, stand_ins_on):
     """The status describes the run, nothing is remembered: the next run on a feed in the account's currency books."""
     bank, target = settlement_bank(seed, db_session); stand_ins_on(bank, target, enabled_from="2026-09-01")
