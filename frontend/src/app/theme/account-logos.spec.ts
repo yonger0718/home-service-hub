@@ -270,6 +270,130 @@ describe('bundled institution logos (#175)', () => {
     expect(svgOffences('ok.svg', `<svg ${NS}><rect fill="url(#g)"/></svg>`)).toEqual([]);
   });
 
+  it('reports elements, attributes and style properties outside the allowlists (#187)', () => {
+    const NS = 'xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 4"';
+    const payloads: [string, string, RegExp][] = [
+      ['text.svg', `<svg ${NS}><text>x</text></svg>`, /<text>: element not in the allowlist$/],
+      [
+        'pattern.svg',
+        `<svg ${NS}><pattern id="p"/></svg>`,
+        /<pattern>: element not in the allowlist$/,
+      ],
+      [
+        'marker.svg',
+        `<svg ${NS}><marker id="m"/></svg>`,
+        /<marker>: element not in the allowlist$/,
+      ],
+      ['a.svg', `<svg ${NS}><a href="#x"/></svg>`, /<a>: element not in the allowlist$/],
+      [
+        'feimage.svg',
+        `<svg ${NS}><filter id="f"><feImage/></filter></svg>`,
+        /<feImage>: element not in the allowlist$/,
+      ],
+      ['switch.svg', `<svg ${NS}><switch/></svg>`, /<switch>: element not in the allowlist$/],
+      [
+        'data.svg',
+        `<svg ${NS}><rect data-name="x"/></svg>`,
+        /<rect data-name="x">: attribute not in the allowlist$/,
+      ],
+      [
+        'font.svg',
+        `<svg ${NS}><rect font-family="Arial"/></svg>`,
+        /<rect font-family="Arial">: attribute not in the allowlist$/,
+      ],
+      [
+        'tab.svg',
+        `<svg ${NS}><rect tabindex="0"/></svg>`,
+        /<rect tabindex="0">: attribute not in the allowlist$/,
+      ],
+      [
+        'role.svg',
+        `<svg ${NS}><rect role="img"/></svg>`,
+        /<rect role="img">: attribute not in the allowlist$/,
+      ],
+      [
+        'bg.svg',
+        `<svg ${NS} enable-background="new"/>`,
+        /<svg enable-background="new">: attribute not in the allowlist$/,
+      ],
+      [
+        'req.svg',
+        `<svg ${NS}><g requiredExtensions="x"/></svg>`,
+        /<g requiredExtensions="x">: attribute not in the allowlist$/,
+      ],
+      [
+        's-font.svg',
+        `<svg ${NS}><rect style="font-family:Arial"/></svg>`,
+        /style property "font-family" not in the allowlist$/,
+      ],
+      [
+        's-var.svg',
+        `<svg ${NS}><rect style="--x:1"/></svg>`,
+        /style property "--x" not in the allowlist$/,
+      ],
+      [
+        's-beh.svg',
+        `<svg ${NS}><rect style="fill:#fff;behavior:none"/></svg>`,
+        /style property "behavior" not in the allowlist$/,
+      ],
+      [
+        's-nocolon.svg',
+        `<svg ${NS}><rect style="fill"/></svg>`,
+        /style property "fill" not in the allowlist$/,
+      ],
+      [
+        's-bgimg.svg',
+        `<svg ${NS}><rect style="background-image:none"/></svg>`,
+        /style property "background-image" not in the allowlist$/,
+      ],
+    ];
+    for (const [file, text, offence] of payloads) {
+      const found = svgOffences(file, text);
+      expect(found.length, file).toBeGreaterThan(0);
+      expect(found, file).toEqual(expect.arrayContaining([expect.stringMatching(offence)]));
+    }
+    expect(svgOffences('script.svg', `<svg ${NS}><script/></svg>`)).toEqual([
+      expect.stringMatching(/^script\.svg: <script>: forbidden element$/),
+    ]);
+    expect(svgOffences('on.svg', `<svg ${NS}><rect onclick="x()"/></svg>`)).toEqual([
+      expect.stringMatching(/^on\.svg: <rect onclick="x\(\)">: event handler$/),
+    ]);
+    expect(
+      svgOffences(
+        'inkscape.svg',
+        `<svg ${NS} xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape"><g inkscape:label="x"/></svg>`,
+      ),
+    ).toEqual([
+      expect.stringMatching(
+        /^inkscape\.svg: <g inkscape:label="x">: attribute not in the allowlist$/,
+      ),
+    ]);
+    const clean = [
+      `<svg ${NS}><g id="g1" class="c" transform="translate(1 2)"/></svg>`,
+      `<svg ${NS}><path d="M0 0" fill="#000" fill-rule="evenodd" style="fill:#fff; stroke-width:2;"/></svg>`,
+      `<svg ${NS} xmlns:xlink="http://www.w3.org/1999/xlink"><use xlink:href="#a"/></svg>`,
+      `<svg ${NS} xml:space="preserve"><rect/></svg>`,
+      `<svg ${NS}><defs><linearGradient id="g" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#fff"/></linearGradient></defs></svg>`,
+      `<svg ${NS}><defs><filter id="f"><feColorMatrix type="matrix" values="1 0 0 0 0 0 1 0 0 0 0 0 1 0 0 0 0 0 1 0"/></filter></defs></svg>`,
+    ];
+    for (const text of clean) expect(svgOffences('clean.svg', text), text).toEqual([]);
+    const allowed = new Set(RULES.allowed_elements);
+    for (const el of RULES.forbidden_elements) expect(allowed.has(el), el).toBe(false);
+    for (const el of [
+      'text',
+      'image',
+      'feImage',
+      'a',
+      'style',
+      'script',
+      'foreignObject',
+      'pattern',
+      'marker',
+    ]) {
+      expect(allowed.has(el), el).toBe(false);
+    }
+  });
+
   it('slugs are unique and labels non-empty', () => {
     expect(ACCOUNT_LOGOS.length).toBeGreaterThan(0);
     expect(new Set(ACCOUNT_LOGOS.map((l) => l.slug)).size).toBe(ACCOUNT_LOGOS.length);
