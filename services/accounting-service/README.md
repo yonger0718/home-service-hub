@@ -823,6 +823,13 @@ is available, with `balance_kind` `"valuation"` and a `valuation` object; a ledg
   table is extended; a window that only starts in the table's last two days answers the same, because the trade bound
   of its first day cannot be proven; the journal line `settlement_job.calendar_expired` names the table's last day). A reconcile reports the
   same condition as `settlement_source_unavailable` with `settlements.unavailable_code` `calendar_expired`.
+  A failure in one account's own reads counts `housekeeping.failed` (journal `settlement_job.account_failed`, class name
+  only) and the other accounts still run (#246).
+- A stored `settlement_source` that names no feed (the API refuses one; only a direct database write can leave it) is not
+  a source for the job and the re-check list, and every feed read on such an account fails closed before any HTTP call
+  with the code `unknown_source` (#246): a reconcile reports `settlement_source_unavailable` with
+  `settlements.unavailable_code` / `dividend_unavailable_code` `unknown_source`; `book_settlement` / `book_dividend` answer
+  409 `source_unavailable: unknown_source`.
 - The route has no `dry_run` parameter. The read-only dry run is `trade_settlement_service.run_stand_ins(engine, dry_run=True)`
   from a Python shell: it books nothing (every `booked` entry has `booking_id: null`), rolls back, and ignores `stand_in_enabled`
   (its `previewed_settings` shows what it assumed). Feed its JSON report to `r6_dryrun.py --settlements --stand-ins`
