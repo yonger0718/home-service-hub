@@ -322,7 +322,7 @@ class BookDividendAction(_TwinGuarded):
     Params = BookDividendParams
     case_kinds = frozenset({"dividend", "ambiguous"})
     actors = frozenset({OWNER, POLICY})
-    budget_exempt = True  # zero-charged and outside every policy cap (spec §4.6 / §8, `policy_service.cap_exempt_actions`)
+    budget_exempt = True  # zero-charged and outside every policy cap (spec §4.6 / §8, `policy_service.cap_exempt`)
 
     # --- unlocked ---------------------------------------------------------------------------------------------------
 

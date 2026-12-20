@@ -356,10 +356,13 @@ def _replace_candidate(db: Session, case: ReconciliationCase, statement: Account
 
 
 SETTLEMENT_AMOUNT = Decimal("0.0000")  # R7: a settlement booking moves no budget (the bank already moved the money)
+
+
 def cap_exempt_actions() -> frozenset[str]:
     """R7 owner ruling Q4 (b): zero-charged and outside `max_amount`, the monthly budget, `per_statement_total` and
-    `per_statement_count` — no reservation, no charge, never counted toward a cap. Derived at call time from the
-    registered actions' `budget_exempt` flag."""
+    `per_statement_count` — no reservation, no charge, never counted toward a cap. The one source is the action
+    class's `budget_exempt` (#245: the engine reads the same flag to let a policy apply run without a budget, so the
+    two cannot disagree); read at call time, because the registry fills as the action modules are imported."""
     return frozenset(name for name, action in registry.ACTIONS.items() if getattr(action, "budget_exempt", False))
 
 

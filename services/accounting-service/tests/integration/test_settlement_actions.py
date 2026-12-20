@@ -109,6 +109,20 @@ def test_policy_books_settlements_uncapped_and_charges_nothing(seed, db_session,
     assert db_session.scalar(select(func.count(SettlementBooking.id))) == 1
 
 
+def test_a_policy_settlement_booking_is_not_counted_toward_the_statement_caps(seed, db_session, run, portfolio_stub, policy_on):
+    """#245: the applied `book_settlement` row is left out of the per-statement count and total that the next,
+    capped candidate of the same statement is measured against (`policy_service.cap_exempt_actions`)."""
+    policy_on()
+    bank, _ = settlement_bank(seed, db_session)
+    portfolio_stub.rows = feed(("2026-09-10", "2026-09-14", "-12305", ("ct:5",)))
+    sid = submit_bank(db_session, run, bank, [settle_line(1, date(2026, 9, 14), "-12305")])
+    policy_service.run_policy(db_session, sid)
+    applied = db_session.execute(select(ReconciliationAction.action, ReconciliationAction.actor).where(
+        ReconciliationAction.status == "applied")).all()
+    assert applied == [("book_settlement", "policy")]
+    assert policy_service._applied_totals(db_session, sid) == (0, Decimal(0))
+
+
 def _case_and_booking(seed, db_session, run, portfolio_stub, *, net="-12305", ids=("ct:5",)):
     """One live bank statement with one settlement line and its unique feed row; returns (bank, target, sid, case)."""
     bank, target = settlement_bank(seed, db_session)
