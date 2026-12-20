@@ -28,11 +28,12 @@ from app.services import coverage_service, settings_service, stand_ins, transfer
 from app.services import entry_write_service as ews
 from app.services import reward_engine
 from app.services import reconciliation_service as rec
-from app.services.errors import CodedConflictError
+from app.services.edit_lock import EditLockedError
+from app.services.errors import CodedConflictError, CodedValidationError
 from app.services.reconciliation_hints import PEER_HINT  # noqa: F401  (transfer_actions.PEER_HINT: policy_service)
 from app.services.statements import matching, retired
 
-from . import OPEN_STATUSES, register, snapshots
+from . import OPEN_STATUSES, allowed, register, snapshots
 from .base import (
     OWNER, POLICY, ActionBase, ActionParams, Context, Effect, LockSet, Prepared, current_line, lockset_for,
     schedule_rows,
@@ -252,6 +253,29 @@ class AdjustTransferAction(ActionBase):
 
 
 register(AdjustTransferAction())
+
+
+def adjust_refusal(db: Session, case: ReconciliationCase, entry_id: int) -> str | None:
+    """Dry runs (#182): the code `adjust_transfer` would refuse the pair (the case's line, this leg) with as the data
+    stands, None when its own checks pass. It runs the discovery and `_plan` exactly as `validate_before` does, but
+    reads without locks and writes nothing; the engine's gates around them (case version, idempotency key, entry
+    snapshots, the policy budget) are not part of it. A prediction: the apply decides."""
+    from .engine import _context  # the engine imports this package
+    if ADJUST not in allowed(case):
+        return "action_not_allowed"
+    statement = db.get(AccountStatement, case.statement_id)
+    ctx = _context(db, case, statement, actor=OWNER, label="preview", run_id=None, request_id=None)
+    if ctx.line is None:
+        return "line_not_printed"
+    action = AdjustTransferAction()
+    params = AdjustTransferParams(entry_id=entry_id, line_id=ctx.line.id)
+    try:
+        action._plan(ctx, params, action._discover(ctx, params))
+    except (CodedValidationError, CodedConflictError) as exc:
+        return exc.code
+    except EditLockedError as exc:
+        return str(exc)
+    return None
 
 
 # --- pair_transfer (§5.3) -------------------------------------------------------------------------------------------

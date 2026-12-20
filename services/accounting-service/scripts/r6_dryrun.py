@@ -141,7 +141,9 @@ def policy_summary(after: dict) -> str:
 
 
 def transfers_summary(after: dict) -> str:
-    """Markdown for the R6c transfers section of a `r6_case_dump.py --policy` dump; the adjust_transfer preview is a prediction from an unlocked read, and the apply decides."""
+    """Markdown for the R6c transfers section of a `r6_case_dump.py --policy` dump: open case counts per account, then one
+    row per candidate pair with ids, buckets and the `adjust_transfer` preview (a prediction from an unlocked read: the
+    apply decides). Never an amount."""
     deltas, peers = after.get("transfer_delta", {}), after.get("needs_peer", {})
     lines = [f"# R6c transfers — candidate {after.get('sha')}", "", "| account | transfer_delta cases | needs_peer cases |", "|---|---|---|"]
     lines += [f"| {a} | {deltas.get(a, 0)} | {peers.get(a, 0)} |" for a in sorted(set(deltas) | set(peers), key=int)]

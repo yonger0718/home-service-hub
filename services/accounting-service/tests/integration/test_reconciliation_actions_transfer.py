@@ -368,16 +368,76 @@ REFUSAL_BANK_LINES = {
 }
 
 
-@pytest.mark.parametrize("variant,code", [("peer_claimed", "peer_leg_claimed"), ("two_peer_lines", "peer_ambiguous"),
-                                          ("child", "not_standalone"), ("cross_currency", "cross_currency"),
-                                          ("card_peer", "peer_is_card"), ("wrong_sign", "kind_sign")])
+REFUSALS = [("peer_claimed", "peer_leg_claimed"), ("two_peer_lines", "peer_ambiguous"), ("child", "not_standalone"),
+            ("cross_currency", "cross_currency"), ("card_peer", "peer_is_card"), ("wrong_sign", "kind_sign")]
+
+
+@pytest.mark.parametrize("variant,code", REFUSALS)
 def test_adjust_transfer_refusals(variant, code, dirty_on, seed, run, db_session):
     pair = _make_pair(seed, run, db_session, bank_lines=REFUSAL_BANK_LINES.get(variant, (BANK_LINE,)))
     case, params = _refusal_setup(variant, pair, seed, run, db_session)
+    assert transfer_actions.adjust_refusal(db_session, case, params["entry_id"]) == code  # #182: the dry run agrees
     exc = _refuse(db_session, lambda: _apply(db_session, case, "adjust_transfer", params))
     assert _code(exc) == code
     assert _fresh(db_session, LedgerEntry, pair.in_leg.id).amount == Decimal("19500")
     assert db_session.query(ReconciliationAction).filter_by(action="adjust_transfer").count() == 0
+
+
+def _read_only(db, fn):
+    """Run `fn` in a READ ONLY transaction (as `scripts/r6_case_dump.py` does): any write would raise."""
+    db.commit()
+    db.execute(text("SET TRANSACTION READ ONLY"))
+    try:
+        return fn()
+    finally:
+        db.rollback()
+
+
+def test_adjust_refusal_is_none_for_a_pair_the_apply_accepts_and_reads_only(pair, db_session):
+    # #182: the dry-run preview of a clean pair, from either statement's case, in a read-only transaction; then the
+    # apply it predicted goes through
+    card_case, bank_case = _delta(db_session, pair.cstmt), _delta(db_session, pair.bstmt)
+    assert _read_only(db_session, lambda: transfer_actions.adjust_refusal(db_session, card_case, pair.in_leg.id)) is None
+    assert _read_only(db_session, lambda: transfer_actions.adjust_refusal(db_session, bank_case, pair.out_leg.id)) is None
+    assert db_session.query(ReconciliationAction).count() == 0
+    _apply(db_session, _delta(db_session, pair.cstmt), "adjust_transfer", _adjust(pair))
+    assert _fresh(db_session, LedgerEntry, pair.in_leg.id).amount == Decimal("20000")
+
+
+@pytest.mark.parametrize("variant,code", REFUSALS)
+def test_adjust_refusal_predicts_each_refusal_in_a_read_only_transaction(variant, code, dirty_on, seed, run, db_session):
+    pair = _make_pair(seed, run, db_session, bank_lines=REFUSAL_BANK_LINES.get(variant, (BANK_LINE,)))
+    case, params = _refusal_setup(variant, pair, seed, run, db_session)
+    assert _read_only(db_session, lambda: transfer_actions.adjust_refusal(db_session, case, params["entry_id"])) == code
+
+
+@pytest.mark.parametrize("busy", ["conflict_open", "needs_recheck", "parse_review"])
+def test_adjust_refusal_names_a_busy_peer_statement(busy, pair, db_session):
+    if busy == "parse_review":
+        _hand_case(db_session, pair.bstmt, pair.bline, "parse_review")
+    else:
+        setattr(_fresh(db_session, type(pair.bstmt), pair.bstmt.id), busy, True)
+        db_session.commit()
+    assert transfer_actions.adjust_refusal(db_session, _delta(db_session, pair.cstmt), pair.in_leg.id) == "peer_statement_busy"
+
+
+def test_adjust_refusal_covers_what_stands_before_the_plan(pair, seed, db_session, monkeypatch):
+    # an entry the case does not list; a leg under the cutover edit lock; a case whose line is no longer printed; a
+    # case that is not open (the action is not offered at all)
+    case = _delta(db_session, pair.cstmt)
+    other = seed.entry(pair.card, "20000", kind="income", day=date(2026, 9, 5))
+    db_session.commit()
+    assert transfer_actions.adjust_refusal(db_session, case, other.id) == "entry_out_of_scope"
+    from app.services.edit_lock import EditLockedError
+    monkeypatch.setattr(ews, "assert_entry_editable", lambda db, entry: (_ for _ in ()).throw(EditLockedError()))
+    assert transfer_actions.adjust_refusal(db_session, case, pair.in_leg.id) == "locked_until_cutover"
+    monkeypatch.undo()
+    assert transfer_actions.adjust_refusal(db_session, case, pair.in_leg.id) is None
+    line_id, case.line_id = case.line_id, None
+    assert transfer_actions.adjust_refusal(db_session, case, pair.in_leg.id) == "line_not_printed"
+    case.line_id, case.status = line_id, "resolved"
+    assert transfer_actions.adjust_refusal(db_session, case, pair.in_leg.id) == "action_not_allowed"
+    db_session.rollback()
 
 
 def test_adjust_transfer_candidate_changed_when_the_peer_line_is_claimed_between_discovery_and_the_locks(
