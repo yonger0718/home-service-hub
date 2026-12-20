@@ -40,6 +40,7 @@ import {
   periodNouns,
   periodParams,
   periodWithUnit,
+  savingsRateText,
   seriesColor,
   shiftPeriod,
   tickLabel,
@@ -193,6 +194,16 @@ describe('report figures', () => {
     expect(n0(-490)).toBe('−490');
     expect(pct1(26236, 68126)).toBe('38.5%');
     expect(pct1(5, 0)).toBe('—');
+  });
+
+  it('prints the savings rate only when there is income and the rate is at least -100%', () => {
+    expect(savingsRateText(0, 100)).toBe('儲蓄率 —');
+    expect(savingsRateText(0, 0)).toBe('儲蓄率 —');
+    expect(savingsRateText(100, 60)).toBe('儲蓄率 40.0%');
+    expect(savingsRateText(100, 150)).toBe('儲蓄率 -50.0%');
+    expect(savingsRateText(100, 200)).toBe('儲蓄率 -100.0%');
+    expect(savingsRateText(100, 200.01)).toBe('儲蓄率 —');
+    expect(savingsRateText(4000, 24000)).toBe('儲蓄率 —');
   });
 
   it('marks more / less spending with ▲ / ▼ and an equal figure with —', () => {

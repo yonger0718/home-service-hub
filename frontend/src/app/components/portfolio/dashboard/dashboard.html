@@ -10,7 +10,7 @@
           (change)="selectMarketFilter($event)"
         ></app-seg-toggle>
       }
-      <a routerLink="/portfolio/import" [queryParams]="{ type: 'broker' }" class="btn btn-outline-secondary btn-sm">
+      <a routerLink="/portfolio/import" [queryParams]="{ type: 'broker' }" class="hub-link-btn">
         <i class="pi pi-upload" aria-hidden="true"></i>
         匯入券商
       </a>
@@ -95,16 +95,16 @@
               <div class="legend" [class.legend-four]="heroData.futures !== 0">
                 <div class="legend-item">
                   <span class="legend-label"><span class="swatch stocks" aria-hidden="true"></span>股票市值</span>
-                  <b class="legend-value">{{ twdPlain(heroData.stocks) }}</b>
+                  <b class="legend-value">{{ money(heroData.stocks, 'TWD') }}</b>
                 </div>
                 <div class="legend-item">
                   <span class="legend-label"><span class="swatch cash" aria-hidden="true"></span>交割戶現金</span>
-                  <b class="legend-value">{{ twdPlain(heroData.cash) }}</b>
+                  <b class="legend-value">{{ money(heroData.cash, 'TWD') }}</b>
                 </div>
                 @if (heroData.futures !== 0) {
                   <div class="legend-item">
                     <span class="legend-label"><span class="swatch futures" aria-hidden="true"></span>期貨權益</span>
-                    <b class="legend-value">{{ twdPlain(heroData.futures) }}</b>
+                    <b class="legend-value">{{ money(heroData.futures, 'TWD') }}</b>
                     @if (futuresStaleSince(); as since) {
                       <span class="legend-stale" data-testid="futures-legend-stale"><i class="pi pi-exclamation-triangle" aria-hidden="true"></i>停在 {{ monthDay(since) }}</span>
                     }
@@ -112,7 +112,7 @@
                 }
                 <div class="legend-item">
                   <span class="legend-label"><span class="swatch dashed" aria-hidden="true"></span>待收股利</span>
-                  <b class="legend-value">{{ twdPlain(heroData.pending) }}</b>
+                  <b class="legend-value">{{ money(heroData.pending, 'TWD') }}</b>
                 </div>
               </div>
             </div>
@@ -124,7 +124,7 @@
       <div class="kpi-row">
         <app-bento class="kpi-card">
           <div class="kpi-card-body">
-            <div class="label">總市值{{ isMarketFiltered() ? ' · ' + marketLabel(marketFilter()) : '' }}</div>
+            <div class="label">股票市值{{ isMarketFiltered() ? ' · ' + marketLabel(marketFilter()) : '' }}</div>
             <div class="value" [class.foreign]="isForeignTotals(totals)">{{ money(totals.total_market_value, totals.currency) }}</div>
             <div class="kpi-card-footer">
               <div class="meta">總成本 {{ money(totals.total_cost, totals.currency) }}</div>

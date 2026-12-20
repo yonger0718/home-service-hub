@@ -1,0 +1,46 @@
+/* The shape and the secondary colours of app-btn, shared with `a.hub-link-btn` (styles.scss): a router link that must
+   look like the button beside it. */
+@mixin btn-base {
+  align-items: center;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  cursor: pointer;
+  display: inline-flex;
+  font-family: inherit;
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-bold);
+  gap: 7px;
+  justify-content: center;
+  min-height: 38px;
+  padding: 0.6rem 1.1rem;
+  transition: all var(--dur-fast) var(--ease-ios);
+  white-space: nowrap;
+
+  i {
+    font-size: 0.9rem;
+  }
+
+  &:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 4px var(--app-focus-ring);
+  }
+
+  &:active:not(:disabled) {
+    transform: scale(0.97);
+  }
+
+  &:disabled {
+    cursor: not-allowed;
+    opacity: 0.55;
+  }
+}
+
+@mixin btn-secondary {
+  background: var(--app-surface);
+  border-color: var(--app-border);
+  color: var(--app-text);
+
+  &:hover:not(:disabled) {
+    background: var(--app-surface-soft);
+  }
+}

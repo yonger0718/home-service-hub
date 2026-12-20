@@ -15,7 +15,8 @@ import type { OverviewState } from './overview.service';
 
 /**
  * The accounting layout's empty pane. 清單 (≥ 1280 px): the month's category distribution and the next dues (no links, D7).
- * `calendar`: the 日曆 view's 本月摘要 — 今天, distribution + 看報表, 花最多的商家 and 這個月要處理.
+ * `calendar`: the 日曆 view's 本月摘要 — 今天, distribution + 看報表, 花最多的商家 (with what the ranking leaves out:
+ * the spending on entries without a merchant) and 這個月要處理.
  */
 @Component({
   selector: 'app-month-overview',
@@ -37,6 +38,8 @@ export class MonthOverviewComponent {
   readonly today = input<TodayCard | null>(null);
   /** Merchant ranking rows (null keys already filtered upstream). */
   readonly merchants = input<BreakdownRow[]>([]);
+  /** The month's spending on entries without a merchant (null when there is none): the ranking's blind spot. */
+  readonly merchantsBlank = input<BreakdownRow | null>(null);
   readonly merchantsState = input<CalendarPartState>('loading');
   /** Invoices still to reconcile. */
   readonly invoices = input<InboxEinvoice[]>([]);

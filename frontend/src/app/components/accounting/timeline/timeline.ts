@@ -63,7 +63,7 @@ import { displayTitle, formatMoney, formatSigned, formatSignedShort } from '../f
 import { FilterBarComponent, FilterChip } from '../../ui/filter-bar/filter-bar';
 import { batchKey, batchSub, loadedBatches } from '../reward-batch';
 import { PageHeaderComponent } from '../../shell/page-header/page-header';
-import { FALLBACK_COLOR, barSegments, categoryDistribution, distributionAriaText } from './category-distribution';
+import { FALLBACK_COLOR, barSegments, categoryDistribution, distributionAriaText, distributionColors } from './category-distribution';
 import { reviewTitle } from '../review-reason';
 
 export const TIMELINE_PAGE_SIZE = 50;
@@ -676,12 +676,15 @@ export class LedgerTimelineComponent implements OnInit {
     }
     return new Set([...marked].filter(date => !open.has(date)));
   });
-  /** The month's category dots as colours, in the service's order; an unknown category falls back to the muted colour. */
+  /**
+   * The month's category dots as colours, in the service's order: the colour the month's 支出類別 distribution shows the
+   * category in, else the category's own, else the muted colour.
+   */
   readonly calendarDots = computed<ReadonlyMap<string, readonly string[]>>(() => {
-    const colors = this.categoryColors();
-    return new Map(
-      [...this.calendarData.data().dots].map(([date, splits]) => [date, splits.map(split => colors.get(Number(split.key)) ?? FALLBACK_COLOR)]),
-    );
+    const shown = distributionColors(this.summary());
+    const own = this.categoryColors();
+    const color = (key: number): string => shown.get(key) ?? own.get(key) ?? FALLBACK_COLOR;
+    return new Map([...this.calendarData.data().dots].map(([date, splits]) => [date, splits.map(split => color(Number(split.key)))]));
   });
   readonly invoiceDays = computed(() => this.calendarData.data().invoiceDays);
   readonly billLines = computed(() => {
@@ -962,6 +965,7 @@ export class LedgerTimelineComponent implements OnInit {
     effect(() => pane.invoices.set(this.calendarData.data().invoices));
     effect(() => this.calendarData.wide.set(this.layoutMode.mode() === 'panes'));
     effect(() => pane.merchants.set(this.calendarData.data().merchants));
+    effect(() => pane.merchantsBlank.set(this.calendarData.data().merchantsBlank));
     effect(() => pane.merchantsState.set(this.calendarData.data().merchantsState));
     effect(() => pane.search.set(this.query()));
     effect(() => pane.searchDays.set(this.searchDays()));

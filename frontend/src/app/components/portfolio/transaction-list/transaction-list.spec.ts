@@ -151,13 +151,14 @@ describe('PortfolioTransactionListComponent', () => {
 
       const link = Array.from(el(fixture).querySelectorAll<HTMLAnchorElement>('app-page-header a')).find(a => a.textContent?.includes('匯入 CSV'));
       expect(link?.getAttribute('href')).toBe('/portfolio/import');
+      expect(link?.classList.contains('hub-link-btn')).toBe(true);
     });
 
-    it('links 期貨明細 → to /portfolio/futures in the desktop header', () => {
+    it('links 期貨明細 to /portfolio/futures in the desktop header', () => {
       const fixture = create();
-      const link = Array.from(el(fixture).querySelectorAll<HTMLAnchorElement>('app-page-header a')).find(a => a.textContent?.includes('期貨明細 →'));
+      const link = Array.from(el(fixture).querySelectorAll<HTMLAnchorElement>('app-page-header a')).find(a => a.textContent?.trim() === '期貨明細');
       expect(link?.getAttribute('href')).toBe('/portfolio/futures');
-      expect(link?.classList.contains('btn-outline-secondary')).toBe(true);
+      expect(link?.classList.contains('hub-link-btn')).toBe(true);
     });
 
     it('phoneMenu carries the 期貨明細 entry', () => {

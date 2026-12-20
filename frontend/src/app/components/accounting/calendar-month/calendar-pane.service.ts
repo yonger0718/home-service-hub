@@ -61,6 +61,8 @@ export class CalendarPaneService {
   readonly billLines = signal<BillLine[]>([]);
   readonly todayCard = signal<TodayCard | null>(null);
   readonly merchants = signal<BreakdownRow[]>([]);
+  /** The month's spending without a merchant; null when there is none. */
+  readonly merchantsBlank = signal<BreakdownRow | null>(null);
   readonly merchantsState = signal<CalendarPartState>('loading');
   readonly invoices = signal<InboxEinvoice[]>([]);
   readonly monthDues = signal<MonthDue[]>([]);
@@ -90,6 +92,7 @@ export class CalendarPaneService {
     this.billLines.set([]);
     this.todayCard.set(null);
     this.merchants.set([]);
+    this.merchantsBlank.set(null);
     this.merchantsState.set('loading');
     this.invoices.set([]);
     this.monthDues.set([]);
