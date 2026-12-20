@@ -1422,6 +1422,21 @@ def test_case_dump_transfer_pairs_give_one_row_per_listed_leg_of_an_ambiguous_ca
                           "adjust_transfer"} for r in pairs)
 
 
+def test_case_dump_transfer_pairs_fall_back_to_the_context_of_an_amount_delta_case(dirty_on, seed, run, db_session):
+    # #182: a stored case whose candidate carries no residual / distance: an amount_delta case repeats both on its
+    # context; an ambiguous one has nothing to fall back to and prints no bucket
+    from tests.integration.test_reconciliation_actions_ledger import _hand_case
+    from tests.integration.test_reconciliation_actions_transfer import _delta, _make_pair
+    pair = _make_pair(seed, run, db_session)
+    stored = _delta(db_session, pair.cstmt)
+    stored.candidates = [{"entry_id": pair.in_leg.id, "reason": "transfer"}]
+    _hand_case(db_session, pair.cstmt, pair.cline, "ambiguous", candidates=[{"entry_id": pair.in_leg.id, "reason": "transfer"}],
+               context={"hint": "transfer_delta", "residual": "500", "date_distance": 1})
+    rows = _case_dump()._transfer_pairs(db_session, [db_session.get(AccountStatement, pair.cstmt.id)])
+    assert [(r["kind"], r["residual_bucket"], r["day_distance"]) for r in rows] == [
+        ("amount_delta", "<1000", 1), ("ambiguous", None, None)]
+
+
 def test_case_dump_transfer_pairs_carry_the_refusal_code(dirty_on, seed, run, db_session):
     # #182: the bank printed the ledger figure too (its exact line claims the out leg) → the card-side pair is refused
     from tests.integration.test_reconciliation_actions_transfer import BANK_LINE, REFUSAL_BANK_LINES, _delta, _make_pair

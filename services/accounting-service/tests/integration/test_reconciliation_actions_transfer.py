@@ -421,6 +421,16 @@ def test_adjust_refusal_names_a_busy_peer_statement(busy, pair, db_session):
     assert transfer_actions.adjust_refusal(db_session, _delta(db_session, pair.cstmt), pair.in_leg.id) == "peer_statement_busy"
 
 
+def test_adjust_refusal_reports_a_conflict_code_too(pair, seed, db_session):
+    # a 409 of the plan (another entry settles the leg), not only its 422s — and the apply refuses the same way
+    seed.entry(pair.card, "100", kind="income", day=date(2026, 9, 6), settles_entry_id=pair.in_leg.id)
+    db_session.commit()
+    case = _delta(db_session, pair.cstmt)
+    assert transfer_actions.adjust_refusal(db_session, case, pair.in_leg.id) == "has_settlements"
+    exc = _refuse(db_session, lambda: _apply(db_session, case, "adjust_transfer", _adjust(pair)))
+    assert isinstance(exc, CodedConflictError) and _code(exc) == "has_settlements"
+
+
 def test_adjust_refusal_covers_what_stands_before_the_plan(pair, seed, db_session, monkeypatch):
     # an entry the case does not list; a leg under the cutover edit lock; a case whose line is no longer printed; a
     # case that is not open (the action is not offered at all)
