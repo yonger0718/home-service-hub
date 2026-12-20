@@ -155,6 +155,8 @@ def test_plain_commit_run_calls_homehub_after_posting(w):
      "completed:errors=2,busy=1,failed=2"),
     ({"status": "completed", "busy": 0, "housekeeping": {"failed": 0, "currency_mismatch": 1}, "errors": []},
      "completed:currency_mismatch=1"),
+    ({"status": "currency_mismatch", "busy": 0, "housekeeping": {"failed": 0, "currency_mismatch": 1}, "errors": []},
+     "currency_mismatch:currency_mismatch=1"),  # #245: what the API answers now; the count is the accounts
     ({"status": "disabled", "busy": 0, "housekeeping": {"failed": 1}, "errors": []}, "disabled:failed=1"),
     ({"status": "completed", "busy": 0, "housekeeping": {"failed": 0}, "errors": []}, "completed"),
     ({"status": "completed", "busy": True, "housekeeping": {"failed": "3"}, "errors": "x"}, "completed"),  # junk: no count

@@ -4,7 +4,7 @@ from datetime import date, timedelta
 from decimal import Decimal
 
 import pytest
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 
 from app import auth
 from app.models import (
@@ -376,6 +376,20 @@ def test_sweep_rechecks_statements_with_open_settlement_cases(client, seed, db_s
     res = client.post("/reconciliation/sweep", headers=W, json={"run_id": ingest_run.id, "lease_token": token})
     assert res.status_code == 200 and res.json()["statements"] == 1
     assert [c.kind for c in _settlement_cases(db_session, sid, "open")] == ["settlement"]
+
+
+def test_the_run_and_the_sweep_report_a_feed_in_another_currency(client, seed, db_session, run, portfolio_stub, stand_ins_on):
+    """#245: the sweep's `stand_ins` block has no housekeeping counts, so the job's status carries the mismatch."""
+    bank, target = settlement_bank(seed, db_session); stand_ins_on(bank, target, enabled_from="2026-09-01")
+    portfolio_stub.rows = feed(("2026-09-10", "2026-09-14", "-12305", ("ct:5",), {"currency": "USD"}))
+    res = client.post("/reconciliation/settlements/run", headers=W, json={"source": "portfolio:cathay"})
+    assert res.status_code == 200 and (res.json()["status"], res.json()["booked"]) == ("currency_mismatch", 0)
+    assert res.json()["housekeeping"]["currency_mismatch"] == 1
+    ingest_run, token = run
+    res = client.post("/reconciliation/sweep", headers=W, json={"run_id": ingest_run.id, "lease_token": token})
+    assert res.status_code == 200 and res.json()["stand_ins"] == {
+        "status": "currency_mismatch", "booked": 0, "skipped": 1, "flagged": 0}
+    assert db_session.scalar(select(func.count(SettlementBooking.id))) == 0
 
 
 def test_sweep_survives_a_failing_stand_in_job(client, seed, db_session, run, portfolio_stub, monkeypatch):

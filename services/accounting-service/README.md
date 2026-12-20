@@ -814,7 +814,10 @@ is available, with `balance_kind` `"valuation"` and a `valuation` object; a ledg
   keeps its flag for the sweep. The answer is counts, ids and codes (`status`, `booked`, `skipped`, `housekeeping`,
   `flagged`, `reconciled`, `busy`, `errors` as `{statement_id, error}`). The daily `POST /reconciliation/sweep` runs the same job first and
   reports it as `stand_ins` (`status`, `booked`, `skipped`, `flagged`); a failed job never costs the day's reconciliation.
-- Job `status`: `completed`, `busy`, `disabled`, `import_running`, `source_unavailable` (the portfolio could not be read:
+- Job `status`: `completed`, `busy`, `disabled`, `import_running`, `currency_mismatch` (#245: the run finished, but an
+  account's feed answered in another currency than the account's — that account's candidates were skipped and its booked
+  stand-ins left alone; `housekeeping.currency_mismatch` counts such accounts; a dry run or a disabled job keeps its own
+  status), `source_unavailable` (the portfolio could not be read:
   nothing booked, nothing retired) and `calendar_expired` (#243: the built-in holiday table, `business_days.LAST_KNOWN_DAY`,
   ends before today, the end of the job's window — no portfolio call, nothing written, and it stays so until the
   table is extended; a window that only starts in the table's last two days answers the same, because the trade bound
