@@ -15,6 +15,7 @@ from app.models import AccountStatement, LedgerEntry, SettlementBooking
 from app.schemas.statements import RevisionIn
 from app.services import entry_write_service as ews
 from app.services import pair_locks
+from app.services import portfolio_client
 from app.services import reconciliation_service as rec
 from app.services import stand_ins
 from app.services import statement_retire_service
@@ -593,22 +594,156 @@ def test_the_neighbour_flag_lands_after_the_ingest_commit_when_the_hook_pass_yie
     assert db_session.get(AccountStatement, aug).needs_recheck is True
 
 
-def test_drift_reads_stop_after_the_first_failure(seed, db_session, run, portfolio_stub):
+def _two_claimed(seed, db_session, run, portfolio_stub):
+    """Two stand-ins of two items each, both claimed by a September statement: `(statement id, rows a, rows b)` with
+    the feed rows they were booked from."""
     bank, target = settlement_bank(seed, db_session)
     for day, net, fp in ((14, "-12305", "cathay:2026-09-10:aa"), (15, "-4000", "cathay:2026-09-11:bb")):
         seed_stand_in(db_session, bank, target, settlement_date=date(2026, 9, day), net=net, fingerprint=fp,
-                      ids=(f"ct:{day}",))
-    portfolio_stub.rows = feed(("2026-09-10", "2026-09-14", "-12305", ("ct:14",)), fingerprint="cathay:2026-09-10:aa") \
-        + feed(("2026-09-11", "2026-09-15", "-4000", ("ct:15",)), fingerprint="cathay:2026-09-11:bb")
+                      ids=(f"ct:{day}", f"ct:{day}9"))
+    a = feed(("2026-09-10", "2026-09-14", "-12305", ("ct:14", "ct:149")), fingerprint="cathay:2026-09-10:aa")
+    b = feed(("2026-09-11", "2026-09-15", "-4000", ("ct:15", "ct:159")), fingerprint="cathay:2026-09-11:bb")
+    portfolio_stub.rows = a + b
     sid = submit_bank(db_session, run, bank, [settle_line(1, date(2026, 9, 14), "-12305"),
                                               settle_line(2, date(2026, 9, 15), "-4000")])
-    assert len(_active(db_session, sid)) == 2
+    assert len(_active(db_session, sid)) == 2 and _cases(db_session, sid, "open") == []
+    return sid, a, b
+
+
+def _edited(rows, *amounts):
+    """The same feed row with its item amounts moved (an offsetting edit: same net, same ids, same fingerprint)."""
+    return [{**r, "items": [{**i, "amount": f"{Decimal(a):.4f}"} for i, a in zip(r["items"], amounts)]} for r in rows]
+
+
+def test_drift_reads_stop_after_the_first_failure(seed, db_session, run, portfolio_stub):
+    sid, a, b = _two_claimed(seed, db_session, run, portfolio_stub)
+    portfolio_stub.rows = _edited(a, "-12299", "-6") + _edited(b, "-3990", "-10")  # both differ: both need a re-read
     portfolio_stub.fail_after = len(portfolio_stub.calls) + 1  # the window read answers, every later read fails
     result = _reconcile(db_session, sid)
     # one failed drift re-read; the second claimed line is not re-read (and nothing is superseded by the silence)
     assert len(portfolio_stub.calls) == portfolio_stub.fail_after + 1
     assert (result.settlement_source_unavailable, result.settlements["drift"]) == (False, 0)
     assert _cases(db_session, sid, "open") == []
+
+
+def test_claimed_rows_the_window_read_shows_unchanged_cost_no_drift_read(seed, db_session, run, portfolio_stub):
+    """#241: the reconcile's one window read already proves the claimed bookings unchanged — no call per claimed
+    line while the statement row and its locks are held."""
+    sid, _, _ = _two_claimed(seed, db_session, run, portfolio_stub)
+    before = len(portfolio_stub.calls)
+    result = _reconcile(db_session, sid)
+    assert len(portfolio_stub.calls) == before + 1 and portfolio_stub.calls[-1]["settle_from"] == "2026-08-27"
+    assert (result.settlements["claimed"], result.settlements["drift"]) == (2, 0)
+    assert _cases(db_session, sid, "open") == []
+
+
+def test_only_the_claimed_row_that_differs_in_the_window_read_is_re_read(seed, db_session, run, portfolio_stub):
+    sid, a, b = _two_claimed(seed, db_session, run, portfolio_stub)
+    portfolio_stub.rows = a + _edited(b, "-3990", "-10")
+    before = len(portfolio_stub.calls)
+    result = _reconcile(db_session, sid)
+    assert len(portfolio_stub.calls) == before + 2                      # the window read, then one trade-axis re-read
+    assert (portfolio_stub.calls[-1]["from"], portfolio_stub.calls[-1]["to"]) == ("2026-09-11", "2026-09-11")
+    (case,) = _cases(db_session, sid, "open")
+    assert (case.kind, case.context["hint"], result.settlements["drift"]) == ("settlement", "source_drift", 1)
+    assert [i["amount"] for i in case.context["now"]["items"]] == ["-3990.0000", "-10.0000"]
+    assert case.context["booked"]["fingerprint"] == "cathay:2026-09-11:bb"
+
+
+class _SwapAfter(list):
+    """`portfolio_stub.calls` that changes the served rows as the n-th request is recorded: the stub records a
+    request before it reads `.rows`, so the n-th request is the first one answered from the new rows."""
+
+    def __init__(self, seen, stub, at, rows):
+        super().__init__(seen)
+        self.stub, self.at, self.rows = stub, at, rows
+
+    def append(self, item):
+        super().append(item)
+        if len(self) == self.at:
+            self.stub.rows = self.rows
+
+
+def test_a_drift_case_rests_on_the_re_read_never_on_the_window_read(seed, db_session, run, portfolio_stub):
+    """#241: the window read is the older one (made before the row locks). When it shows other facts but the
+    trade-axis re-read shows the booked ones again, no case opens."""
+    sid, a, b = _two_claimed(seed, db_session, run, portfolio_stub)
+    portfolio_stub.rows = _edited(a, "-12299", "-6") + b               # what the window read sees
+    before = len(portfolio_stub.calls)
+    portfolio_stub.calls = _SwapAfter(portfolio_stub.calls, portfolio_stub, before + 2, a + b)  # back for the re-read
+    result = _reconcile(db_session, sid)
+    assert len(portfolio_stub.calls) == before + 2 and result.settlements["drift"] == 0
+    assert _cases(db_session, sid, "open") == []
+
+
+def test_a_claimed_row_missing_from_the_window_read_is_re_read_before_it_counts_as_gone(seed, db_session, run,
+                                                                                         portfolio_stub):
+    sid, a, b = _two_claimed(seed, db_session, run, portfolio_stub)
+    portfolio_stub.rows = a                                            # b's trade day vanished from the feed
+    before = len(portfolio_stub.calls)
+    _reconcile(db_session, sid)
+    assert len(portfolio_stub.calls) == before + 2
+    assert (portfolio_stub.calls[-1]["from"], portfolio_stub.calls[-1]["to"]) == ("2026-09-11", "2026-09-11")
+    (case,) = _cases(db_session, sid, "open")
+    assert (case.context["hint"], case.context["now"]) == ("source_drift", None)
+
+
+def test_an_open_drift_case_closes_once_the_window_read_shows_the_booked_facts_again(seed, db_session, run,
+                                                                                      portfolio_stub):
+    sid, a, b = _two_claimed(seed, db_session, run, portfolio_stub)
+    portfolio_stub.rows = a + _edited(b, "-3990", "-10")
+    _reconcile(db_session, sid)
+    assert len(_cases(db_session, sid, "open")) == 1
+    portfolio_stub.rows = a + b
+    before = len(portfolio_stub.calls)
+    _reconcile(db_session, sid)
+    assert len(portfolio_stub.calls) == before + 1 and _cases(db_session, sid, "open") == []
+
+
+def _settlement(trade_date, settlement_date, net, ids, fingerprint, currency="TWD"):
+    (raw,) = feed((trade_date, settlement_date, net, ids), fingerprint=fingerprint)
+    return portfolio_client._settlement({**raw, "currency": currency})
+
+
+def test_the_window_read_proves_a_pair_unchanged_only_with_both_parts(seed, db_session):
+    """#241 `_unchanged_in` for a pair (`a+b`): both parts among the window's rows, merged again, with the booked
+    facts. One part missing, a part in another currency, other facts, or no window feed proves nothing."""
+    bank, _ = settlement_bank(seed, db_session)
+    one = _settlement("2026-09-10", "2026-09-14", "-100", ("ct:1",), "cathay:2026-09-10:aa")
+    two = _settlement("2026-09-11", "2026-09-14", "-200", ("ct:2",), "cathay:2026-09-11:bb")
+    other = _settlement("2026-09-12", "2026-09-16", "-300", ("ct:3",), "cathay:2026-09-12:cc")
+    merged = tss.settlement_match.merge((one, two))
+    row = SettlementBooking(fingerprint=merged.fingerprint, trade_date=merged.trade_date,
+                            settlement_date=merged.settlement_date, facts=tss.facts_of(merged))
+
+    def window(*rows):
+        return portfolio_client.Feed(rows=tuple(rows), bounds=None, complete=True)
+
+    assert tss._unchanged_in(window(other, two, one), bank, row) is True
+    assert tss._unchanged_in(window(one, other), bank, row) is False
+    assert tss._unchanged_in(None, bank, row) is False
+    foreign = _settlement("2026-09-11", "2026-09-14", "-200", ("ct:2",), "cathay:2026-09-11:bb", currency="USD")
+    assert tss._unchanged_in(window(one, foreign), bank, row) is False
+    moved = _settlement("2026-09-11", "2026-09-14", "-201", ("ct:2",), "cathay:2026-09-11:bb")
+    assert tss._unchanged_in(window(one, moved), bank, row) is False
+    late = _settlement("2026-09-11", "2026-09-15", "-200", ("ct:2",), "cathay:2026-09-11:bb")  # no longer one pair
+    assert tss._unchanged_in(window(one, late), bank, row) is False
+
+
+def test_the_shared_selection_answers_none_for_half_a_pair_or_another_trade_day(seed, db_session):
+    """`_facts_among` (the selection `facts_now` and the window comparison share): one part of a pair is not the
+    pair, and a single fingerprint counts only on its own trade day."""
+    bank, _ = settlement_bank(seed, db_session)
+    one = _settlement("2026-09-10", "2026-09-14", "-100", ("ct:1",), "cathay:2026-09-10:aa")
+    two = _settlement("2026-09-11", "2026-09-14", "-200", ("ct:2",), "cathay:2026-09-11:bb")
+    pair = dict(fingerprint="cathay:2026-09-10:aa+cathay:2026-09-11:bb", trade_date=date(2026, 9, 10),
+                settlement_date=date(2026, 9, 14))
+    assert tss._facts_among([one, two], bank, **pair)["net_amount"] == "-300.0000"
+    assert tss._facts_among([one], bank, **pair) is None
+    assert tss._facts_among([one, two], bank, **{**pair, "settlement_date": None}) is None
+    single = dict(fingerprint="cathay:2026-09-10:aa", settlement_date=date(2026, 9, 14))
+    assert tss._facts_among([one, two], bank, trade_date=date(2026, 9, 10), **single)["net_amount"] == "-100.0000"
+    assert tss._facts_among([one, two], bank, trade_date=date(2026, 9, 9), **single) is None
 
 
 def test_a_historical_reconcile_makes_no_drift_read(seed, db_session, run, portfolio_stub):
