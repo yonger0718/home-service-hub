@@ -665,6 +665,22 @@ def test_an_unknown_stored_source_is_neither_rechecked_nor_read_by_the_job(seed,
     assert tss.recheck_statement_ids(db_session) == [] and tss._accounts(db_session, settings) == []
 
 
+def test_a_reconcile_on_a_typo_source_reports_unknown_source_without_a_call(seed, db_session, run, portfolio_stub):
+    """#246: the reconcile still runs on such an account (it has a stored source and a settlement line). It used to
+    ask the portfolio for a broker that does not exist on every run; now it fails closed before any call, with a code
+    that names the misconfiguration. The cases stay as they were."""
+    bank, target = settlement_bank(seed, db_session)
+    sid = submit_bank(db_session, run, bank, [settle_line(1, date(2026, 9, 14), "-12305")])   # feed empty -> pending
+    before = [(c.id, c.kind, c.context.get("hint")) for c in _cases(db_session, sid, "open")]
+    db_session.execute(update(type(bank)).where(type(bank).id == bank.id).values(settlement_source="portfolio:cathy"))
+    db_session.commit(); db_session.expire_all()
+    calls = (len(portfolio_stub.calls), len(portfolio_stub.dividend_calls))
+    result = _reconcile(db_session, sid)
+    assert (result.settlement_source_unavailable, result.settlements["unavailable_code"]) == (True, "unknown_source")
+    assert (len(portfolio_stub.calls), len(portfolio_stub.dividend_calls)) == calls            # no HTTP call at all
+    assert [(c.id, c.kind, c.context.get("hint")) for c in _cases(db_session, sid, "open")] == before
+
+
 def test_a_failed_neighbour_flag_logs_the_class_name_only(seed, db_session, run, portfolio_stub, monkeypatch, caplog):
     """Final review Minor 5: no message, no traceback (a driver message can carry amounts)."""
     import logging

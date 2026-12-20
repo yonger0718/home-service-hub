@@ -248,6 +248,21 @@ def test_policy_books_a_dividend_beside_a_larger_unclaimed_settlement_receipt(se
     assert db_session.scalar(select(SettlementBooking.status)) == "booked"
 
 
+def test_a_dividend_read_on_a_typo_source_is_unknown_source_without_a_call(seed, db_session, run, portfolio_stub, policy_on):
+    """#246: the dividend half of the same guard — no call with a broker name the portfolio does not know."""
+    policy_on()
+    portfolio_stub.down = True                                                              # the case stays plain
+    bank, sid, (case,) = _dividend_case(seed, db_session, run, portfolio_stub, rows=[dividend_row(7, "2026-09-11", "990")])
+    portfolio_stub.down = False
+    db_session.execute(update(Account).where(Account.id == bank.id).values(settlement_source="portfolio:cathy"))
+    db_session.commit(); db_session.expire_all()
+    calls = len(portfolio_stub.dividend_calls)
+    result = _reconcile(db_session, sid); policy_service.run_policy(db_session, sid); db_session.commit()
+    assert _plain(case) and result.settlement_source_unavailable is True
+    assert result.settlements["dividend_unavailable_code"] == "unknown_source"
+    assert len(portfolio_stub.dividend_calls) == calls and _booked(db_session) == 0
+
+
 @pytest.mark.parametrize("failure,code", [("down", "http_503"), ("incomplete", "incomplete"), ("usd", "currency_mismatch")])
 def test_an_unreadable_dividend_feed_leaves_the_ordinary_case(seed, db_session, run, portfolio_stub, policy_on, failure, code):
     policy_on()

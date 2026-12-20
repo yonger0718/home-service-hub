@@ -445,6 +445,18 @@ def test_an_ambiguity_of_broker_rows_or_receipts_offers_no_adjust_amount(hint, w
     assert reconciliation_actions.allowed(case) == want
 
 
+def test_book_settlement_on_a_typo_source_is_refused_without_a_call(seed, db_session, run, portfolio_stub):
+    """#246: a source written straight into the database that names no feed — the booking's re-read is refused 409
+    `source_unavailable: unknown_source` and the portfolio is not asked."""
+    bank, target, sid, case = _case_and_booking(seed, db_session, run, portfolio_stub)
+    db_session.execute(update(Account).where(Account.id == bank.id).values(settlement_source="portfolio:cathy"))
+    db_session.commit(); db_session.expire_all()
+    calls = len(portfolio_stub.calls)
+    exc = _refuse(db_session, lambda: _apply(db_session, case.id, "book_settlement", {"fingerprint": case.context["fingerprint"]}))
+    assert (_code(exc), str(exc)) == ("source_unavailable", "source_unavailable: unknown_source")
+    assert len(portfolio_stub.calls) == calls and db_session.scalar(select(func.count(SettlementBooking.id))) == 0
+
+
 def test_book_settlement_is_refused_once_the_feed_answers_in_another_currency(seed, db_session, run, portfolio_stub):
     """PR #234 review finding 1: the booking's re-read refuses a feed row in a currency other than the account's."""
     bank, target, sid, case = _case_and_booking(seed, db_session, run, portfolio_stub)
