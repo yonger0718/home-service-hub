@@ -70,10 +70,12 @@ function spendingRoots(items: readonly CategoryExpense[]): { id: number | null; 
 /**
  * Root category id → the colour the month's distribution shows it in, for the 日曆 day dots: a top-five root its
  * segment colour, a root of the tail its own colour or the 其他 tone. 未分類 (no id) and roots without spending are
- * not in the map; the caller falls back to the category's own colour.
+ * not in the map; the caller falls back to the category's own colour. A month without a bar (`expense ≥ 0`: no
+ * spending, or a net-refund month) has an empty map, so no dot takes a colour that no legend explains.
  */
 export function distributionColors(summary: MonthSummary | null): ReadonlyMap<number, string> {
   const colors = new Map<number, string>();
+  if (!(Number(summary?.expense ?? 0) < 0)) return colors;
   spendingRoots(summary?.by_category ?? []).forEach((root, rank) => {
     if (root.id !== null) colors.set(root.id, root.color ?? (rank < TOP_COUNT ? seriesColor(rank) : OTHER_COLOR));
   });

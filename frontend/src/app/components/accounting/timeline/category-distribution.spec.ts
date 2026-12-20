@@ -244,6 +244,15 @@ describe('distributionColors', () => {
     expect(distributionColors(null).size).toBe(0);
     expect(distributionColors(summary('0')).size).toBe(0);
   });
+
+  it('is empty whenever the month has no bar, even with a spending root (a net-refund month)', () => {
+    const roots = [cat('餐飲', '-100', null, 1), cat('退貨多', '300', null, 2)];
+
+    expect(categoryDistribution(summary('200', roots))).toEqual([]);
+    expect(distributionColors(summary('200', roots)).size).toBe(0);
+    expect(distributionColors(summary('0', roots)).size).toBe(0);
+    expect([...distributionColors(summary('-100', roots))]).toEqual([[1, 'var(--app-series-1)']]);
+  });
 });
 
 describe('barSegments', () => {
