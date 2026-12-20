@@ -788,7 +788,7 @@ def test_patch_sources_of_an_unknown_account_is_404(client, db_session, scoped):
         f"/accounts/{account.id + 100000}", headers=admin, json={"settlement_source": "portfolio:cathay"},
     )
     assert response.status_code == 404, response.text
-    assert response.json()["detail"] == "account not found"
+    assert (response.json()["code"], response.json()["message"]) == (404, "account not found")
     assert db_session.scalar(select(func.count(Account.id))) == before
 
 

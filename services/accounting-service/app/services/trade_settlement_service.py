@@ -1383,7 +1383,14 @@ def _run_locked(factory, today: date, dry_run: bool, report: dict) -> None:
         db.rollback()
     try:
         for account_id, feed in feeds:
-            _run_account(factory, account_id, feed, settings, today, report, dry_run=dry_run, enabled=enabled)
+            try:
+                _run_account(factory, account_id, feed, settings, today, report, dry_run=dry_run, enabled=enabled)
+            except _Stop:
+                raise
+            except Exception as exc:  # noqa: BLE001 — #246: the account's own reads run outside `_decide`; a
+                # failure there counts `failed` like a broken decision and the other accounts still run
+                _log_failure("settlement_job.account_failed", exc, account_id=account_id)
+                report["housekeeping"]["failed"] += 1
     except _Stop:
         report["status"] = "import_running"
         return
