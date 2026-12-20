@@ -74,7 +74,9 @@ from app.services import (
 from app.services.entry_write_service import STATEMENT_SOURCE
 from app.services.errors import CodedConflictError
 from app.services.business_days import LAST_KNOWN_DAY
-from app.services.portfolio_client import CALENDAR_EXPIRED, Feed, PortfolioClient, PortfolioUnavailable, Settlement
+from app.services.portfolio_client import (
+    CALENDAR_EXPIRED, UNKNOWN_SOURCE, Feed, PortfolioClient, PortfolioUnavailable, Settlement,
+)
 from app.services.reconciliation_actions import audit
 from app.services.schedule_locks import SETTLEMENT_JOB_LOCK_KEY, ImportRunningError, take_import_key_shared
 from app.services.statements import matching, retired, settlement_match
@@ -104,8 +106,13 @@ logger = logging.getLogger(__name__)
 
 
 def broker_of(account: Account) -> str:
-    """`portfolio:cathay` → `cathay` (spec §4.2: the feed's `broker` parameter)."""
-    return (account.settlement_source or "").removeprefix("portfolio:")
+    """`portfolio:cathay` → `cathay` (spec §4.2: the feed's `broker` parameter). A stored source outside
+    `SETTLEMENT_SOURCES` (#246: a typo written straight into the database; the API refuses one) raises
+    `PortfolioUnavailable("unknown_source")`, so every feed read fails closed before any HTTP call with a code that
+    names the misconfiguration instead of the portfolio's 4xx on every run."""
+    if account.settlement_source not in SETTLEMENT_SOURCES:
+        raise PortfolioUnavailable(UNKNOWN_SOURCE)
+    return account.settlement_source.removeprefix("portfolio:")
 
 
 def currency_mismatch(account: Account, rows: Iterable[Settlement] = ()) -> bool:
@@ -143,7 +150,8 @@ def fetch_by_settlement_window(db: Session, account: Account, settle_from: date,
     axes): the trade range is `settlement_match.trade_bounds` over the bank calendar — `CalendarExpired` is
     `PortfolioUnavailable("calendar_expired")` before any client call — then ONE client call; a `legs` row gets its
     T+2 date (`with_dates`, None past the calendar). Raises `PortfolioUnavailable` (`connect`, `timeout`,
-    `http_<status>`, `bad_body`, `incomplete`, `calendar_expired`)."""
+    `http_<status>`, `bad_body`, `incomplete`, `calendar_expired`, `unknown_source`)."""
+    broker = broker_of(account)  # first: an unknown stored source is refused before the calendar is read
     holidays, workdays = _calendar(db)
     try:
         trade_from, trade_to = settlement_match.trade_bounds(settle_from, settle_to, extra_holidays=holidays,
@@ -151,7 +159,7 @@ def fetch_by_settlement_window(db: Session, account: Account, settle_from: date,
     except settlement_match.CalendarExpired:
         raise PortfolioUnavailable(CALENDAR_EXPIRED) from None
     client = client if client is not None else portfolio_client.client_for()
-    return _dated(db, client.settlements(broker_of(account), settle_from=settle_from, settle_to=settle_to,
+    return _dated(db, client.settlements(broker, settle_from=settle_from, settle_to=settle_to,
                                          trade_from=trade_from, trade_to=trade_to))
 
 
@@ -1375,7 +1383,14 @@ def _run_locked(factory, today: date, dry_run: bool, report: dict) -> None:
         db.rollback()
     try:
         for account_id, feed in feeds:
-            _run_account(factory, account_id, feed, settings, today, report, dry_run=dry_run, enabled=enabled)
+            try:
+                _run_account(factory, account_id, feed, settings, today, report, dry_run=dry_run, enabled=enabled)
+            except _Stop:
+                raise
+            except Exception as exc:  # noqa: BLE001 — #246: the account's own reads run outside `_decide`; a
+                # failure there counts `failed` like a broken decision and the other accounts still run
+                _log_failure("settlement_job.account_failed", exc, account_id=account_id)
+                report["housekeeping"]["failed"] += 1
     except _Stop:
         report["status"] = "import_running"
         return

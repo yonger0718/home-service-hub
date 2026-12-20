@@ -3,6 +3,7 @@ from datetime import date, time, timedelta
 from decimal import Decimal
 
 import pytest
+from sqlalchemy import func, select
 
 from app import auth
 from app.models import (
@@ -776,6 +777,62 @@ def test_patch_refuses_an_unknown_settlement_source_and_clears_on_empty(client, 
     assert client.patch(f"/accounts/{account.id}", headers=admin, json={"settlement_source": "portfolio:cathay"}).status_code == 200
     response = client.patch(f"/accounts/{account.id}", headers=admin, json={"settlement_source": ""})
     assert response.status_code == 200 and response.json()["settlement_source"] is None
+
+
+def test_patch_sources_of_an_unknown_account_is_404(client, db_session, scoped):
+    account = _account(db_session, "測試券商")
+    db_session.commit()
+    before = db_session.scalar(select(func.count(Account.id)))
+    admin = {"Authorization": "Bearer adm-token"}
+    response = client.patch(
+        f"/accounts/{account.id + 100000}", headers=admin, json={"settlement_source": "portfolio:cathay"},
+    )
+    assert response.status_code == 404, response.text
+    assert (response.json()["code"], response.json()["message"]) == (404, "account not found")
+    assert db_session.scalar(select(func.count(Account.id))) == before
+
+
+def test_patch_sources_with_an_empty_body_changes_nothing(client, db_session, scoped):
+    account = _account(db_session, "測試券商")
+    db_session.commit()
+    admin = {"Authorization": "Bearer adm-token"}
+    setup = client.patch(
+        f"/accounts/{account.id}",
+        headers=admin,
+        json={"settlement_source": "portfolio:cathay", "valuation_source": "portfolio:x"},
+    )
+    assert setup.status_code == 200, setup.text
+    response = client.patch(f"/accounts/{account.id}", headers=admin, json={})
+    assert response.status_code == 200, response.text
+    assert (response.json()["settlement_source"], response.json()["valuation_source"]) == (
+        "portfolio:cathay", "portfolio:x",
+    )
+    body = client.get(f"/accounts/{account.id}", headers=admin).json()
+    assert (body["settlement_source"], body["valuation_source"]) == ("portfolio:cathay", "portfolio:x")
+
+
+def test_patch_null_clears_one_source_and_keeps_the_other(client, db_session, scoped):
+    account = _account(db_session, "測試券商")
+    db_session.commit()
+    admin = {"Authorization": "Bearer adm-token"}
+    setup = client.patch(
+        f"/accounts/{account.id}",
+        headers=admin,
+        json={"settlement_source": "portfolio:cathay", "valuation_source": "portfolio:x"},
+    )
+    assert setup.status_code == 200, setup.text
+
+    cleared_settlement = client.patch(f"/accounts/{account.id}", headers=admin, json={"settlement_source": None})
+    assert cleared_settlement.status_code == 200, cleared_settlement.text
+    assert (cleared_settlement.json()["settlement_source"], cleared_settlement.json()["valuation_source"]) == (
+        None, "portfolio:x",
+    )
+
+    cleared_valuation = client.patch(f"/accounts/{account.id}", headers=admin, json={"valuation_source": None})
+    assert cleared_valuation.status_code == 200, cleared_valuation.text
+    assert (cleared_valuation.json()["settlement_source"], cleared_valuation.json()["valuation_source"]) == (None, None)
+    body = client.get(f"/accounts/{account.id}", headers=admin).json()
+    assert (body["settlement_source"], body["valuation_source"]) == (None, None)
 
 
 def test_patch_refuses_a_settlement_source_in_a_currency_the_source_does_not_answer(client, db_session, scoped):

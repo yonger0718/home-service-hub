@@ -351,7 +351,8 @@ def sweep(body: Lease, request: Request, db: Session = Depends(get_db), engine: 
             flagged = trade_settlement_service.flag_for_recheck(db, report)
             db.commit()
             stand_ins = StandInsOut(status=report["status"], booked=len(report["booked"]),
-                                    skipped=len(report["skipped"]), flagged=flagged)
+                                    skipped=len(report["skipped"]), flagged=flagged,
+                                    failed=report["housekeeping"]["failed"])
         except Exception as exc:  # noqa: BLE001
             logger.error("sweep.stand_ins_failed: %s", type(exc).__name__)
             db.rollback()

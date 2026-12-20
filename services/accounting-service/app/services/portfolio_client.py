@@ -22,7 +22,8 @@ _VALUATION_PATH = "/api/portfolio/ledger-feed/valuation"
 
 class PortfolioUnavailable(RuntimeError):
     """connect | timeout | http_<status> | bad_body | incomplete | calendar_expired (`CALENDAR_EXPIRED`: raised by
-    callers, not here — the business-day table ended before the range, no call was made)."""
+    callers, not here — the business-day table ended before the range, no call was made) | unknown_source
+    (`UNKNOWN_SOURCE`: raised by callers too — the account's stored source names no feed, no call was made)."""
 
     def __init__(self, code: str) -> None:
         super().__init__(code)
@@ -37,6 +38,9 @@ HOST_DOWN_CODES = frozenset({"timeout", "connect"})
 # Not an outage (#243): `business_days.LAST_KNOWN_DAY` is before the range asked for. The portfolio was never called;
 # the fix is extending the holiday table, so it keeps a code of its own wherever a failed read is reported.
 CALENDAR_EXPIRED = "calendar_expired"
+# #246: a stored `settlement_source` outside `SETTLEMENT_SOURCES` (the API refuses one; only a direct database write
+# can leave it). No call is made with a broker name the portfolio does not know.
+UNKNOWN_SOURCE = "unknown_source"
 
 
 @dataclass(frozen=True)

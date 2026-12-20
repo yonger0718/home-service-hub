@@ -449,6 +449,32 @@ def test_a_disabled_job_keeps_its_status_over_a_currency_mismatch(pg_engine, see
     assert _fresh(db_session, SettlementBooking, row.id).status == "booked"
 
 
+def test_a_failing_read_of_one_account_counts_failed_and_the_next_account_still_runs(pg_engine, seed, db_session,
+                                                                                    portfolio_stub, stand_ins_on,
+                                                                                    monkeypatch, caplog):
+    """#246: `_run_account` reads the account's booked rows and candidates outside `_decide`. A failure there used to
+    leave `run_stand_ins` by exception; now it is counted and logged by class name, and the next account books."""
+    bank, target = settlement_bank(seed, db_session); stand_ins_on(bank, target, enabled_from="2026-09-01")
+    second = seed.account("第二交割戶", statement_live_from=date(2026, 1, 1), settlement_source=bank.settlement_source)
+    db_session.commit(); stand_ins_on(second, target, enabled_from="2026-09-01")
+    portfolio_stub.rows = feed(("2026-09-10", "2026-09-14", "-12305", ("ct:5",)))
+    real = tss.stand_in_candidates
+
+    def flaky(db, rows, account, settings, today):
+        if account.id == bank.id:
+            raise RuntimeError("boom 12305")
+        return real(db, rows, account, settings, today)
+
+    monkeypatch.setattr(tss, "stand_in_candidates", flaky)
+    monkeypatch.setattr(tss.logger, "disabled", False)
+    with caplog.at_level("ERROR", logger=tss.logger.name):
+        report = tss.run_stand_ins(pg_engine, today=date(2026, 9, 14))
+    assert (report["status"], report["housekeeping"]) == ("completed", _hk(failed=1))
+    assert [row["account_id"] for row in report["booked"]] == [second.id]
+    (line,) = [r for r in caplog.records if r.getMessage() == "settlement_job.account_failed"]
+    assert (line.account_id, line.error_class) == (bank.id, "RuntimeError") and "12305" not in caplog.text
+
+
 def test_two_accounts_on_a_feed_in_another_currency_are_both_counted(pg_engine, seed, db_session, portfolio_stub, stand_ins_on):
     """#245 review: the status follows any non-zero count, not exactly one account."""
     bank, target = settlement_bank(seed, db_session); stand_ins_on(bank, target, enabled_from="2026-09-01")
