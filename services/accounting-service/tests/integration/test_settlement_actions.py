@@ -474,3 +474,31 @@ def test_a_currency_change_racing_the_booking_is_refused_under_the_locks(pg_engi
     assert db_session.scalar(select(func.count(SettlementBooking.id))) == 0
     assert db_session.scalar(select(func.count(LedgerEntry.id)).where(LedgerEntry.source == "statement")) == 0
     assert db_session.scalar(select(func.count(ReconciliationAction.id))) == 0
+
+
+@pytest.mark.parametrize("lost, code", [("source", "no_source"), ("target", "no_target"), ("both", "no_source")])
+def test_a_source_or_target_lost_racing_the_booking_is_refused_under_the_locks(pg_engine, seed, db_session, run,
+                                                                               portfolio_stub, monkeypatch, lost, code):
+    """#245, the second refusal site: `check_before_locks` saw the source and the target entry; a concurrent writer
+    clears one (or both) before the account lock. `_plan` checks again under the locks, source first, with the same
+    two codes — nothing is booked."""
+    bank, target, sid, case = _case_and_booking(seed, db_session, run, portfolio_stub)
+    original = engine_locks.lock_account_and_barrier
+
+    def racing(db, targets, statement):
+        with Session(pg_engine) as writer:                                                    # the other request commits first
+            if lost in ("target", "both"):
+                block = settings_service.read_settlement_settings(writer)
+                stored = {k: v for k, v in block.items() if k in settings_service.SETTLEMENT_DEFAULTS}
+                put_settings(writer, settlement={**stored, "target_accounts": {}})
+            if lost in ("source", "both"):
+                writer.execute(update(Account).where(Account.id == bank.id).values(settlement_source=None))
+            writer.commit()
+        original(db, targets, statement)
+
+    monkeypatch.setattr(engine_locks, "lock_account_and_barrier", racing)
+    exc = _refuse(db_session, lambda: _apply(db_session, case.id, "book_settlement", {"fingerprint": case.context["fingerprint"]}))
+    assert _code(exc) == code
+    assert db_session.scalar(select(func.count(SettlementBooking.id))) == 0
+    assert db_session.scalar(select(func.count(LedgerEntry.id)).where(LedgerEntry.source == "statement")) == 0
+    assert db_session.scalar(select(func.count(ReconciliationAction.id))) == 0
