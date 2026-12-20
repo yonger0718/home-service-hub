@@ -626,6 +626,23 @@ def test_drift_reads_stop_after_the_first_failure(seed, db_session, run, portfol
     assert _cases(db_session, sid, "open") == []
 
 
+def test_a_failed_re_read_keeps_its_case_while_the_window_read_still_clears_the_next_line(seed, db_session, run,
+                                                                                          portfolio_stub):
+    """Review of #241: the window read's proof does not depend on the re-reads. Line 1 still differs and its re-read
+    fails → its open case is carried; line 2 is shown with its booked facts again → its case closes, with no call."""
+    sid, a, b = _two_claimed(seed, db_session, run, portfolio_stub)
+    portfolio_stub.rows = _edited(a, "-12299", "-6") + _edited(b, "-3990", "-10")
+    _reconcile(db_session, sid)
+    first, second = sorted(_cases(db_session, sid, "open"), key=lambda c: c.line_id)
+    assert {first.context["hint"], second.context["hint"]} == {"source_drift"}
+    portfolio_stub.rows = _edited(a, "-12299", "-6") + b               # b is back to its booked facts
+    portfolio_stub.fail_after = len(portfolio_stub.calls) + 1          # the window read answers, the re-read fails
+    result = _reconcile(db_session, sid)
+    assert len(portfolio_stub.calls) == portfolio_stub.fail_after + 1  # one failed re-read, nothing for line 2
+    assert [c.id for c in _cases(db_session, sid, "open")] == [first.id]
+    assert result.settlements["drift"] == 1
+
+
 def test_claimed_rows_the_window_read_shows_unchanged_cost_no_drift_read(seed, db_session, run, portfolio_stub):
     """#241: the reconcile's one window read already proves the claimed bookings unchanged — no call per claimed
     line while the statement row and its locks are held."""
