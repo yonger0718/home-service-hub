@@ -641,6 +641,22 @@ def _now_for(db: Session, account: Account, row: SettlementBooking, client: Port
                      settlement_date=row.settlement_date, client=client)
 
 
+def _unchanged_in(feed: Feed | None, account: Account, row: SettlementBooking) -> bool:
+    """#241: the reconcile's window read already shows the booking's settlement with the facts it was booked with
+    (`_facts_among` over the same fingerprint, trade date and settlement date as `_now_for`, then `same_facts`), so
+    no trade-axis re-read is needed. False proves nothing — no window feed, the row outside it, gone, under other
+    ids, in another currency, or with other facts: the caller re-reads. No HTTP call."""
+    if feed is None:
+        return False
+    trade_date = row.trade_date or date.fromisoformat(row.facts["trade_date"])
+    try:
+        now = _facts_among(feed.rows, account, fingerprint=row.facts["fingerprint"], trade_date=trade_date,
+                           settlement_date=row.settlement_date)
+    except PortfolioUnavailable:
+        return False
+    return now is not None and same_facts(row.facts, now)
+
+
 def facts_now(db: Session, account: Account, *, fingerprint: str, trade_date: date, settlement_date: date | None,
               client: PortfolioClient | None = None) -> dict | None:
     """A settlement's facts as the feed shows them now (M1; `book_settlement` and the drift re-read): its trade day
@@ -648,12 +664,25 @@ def facts_now(db: Session, account: Account, *, fingerprint: str, trade_date: da
     `trade_date` the earlier part, never re-read by one trade date) re-reads `trade_date … settlement_date` and merges
     its parts again. None: gone (or a pair without a settlement date). Raises `PortfolioUnavailable` — the feed's,
     or `currency_mismatch` for a row in another currency than the account's (`currency_mismatch`)."""
+    hi = trade_date if "+" not in fingerprint else settlement_date
+    if hi is None:
+        return None
+    feed = fetch_by_trade_date(db, account, trade_date, hi, client=client)
+    return _facts_among(feed.rows, account, fingerprint=fingerprint, trade_date=trade_date,
+                        settlement_date=settlement_date)
+
+
+def _facts_among(rows: Iterable[Settlement], account: Account, *, fingerprint: str, trade_date: date,
+                 settlement_date: date | None) -> dict | None:
+    """`facts_now`'s selection over rows already read: the row of `trade_date` with the fingerprint, or — a pair
+    (`a+b`) — its parts among the trade days `trade_date … settlement_date`, merged again. None: not (all) there, a
+    pair without a settlement date, or parts that no longer merge. Raises `PortfolioUnavailable("currency_mismatch")`
+    for a found row in another currency than the account's. Pure."""
     parts = fingerprint.split("+")
     hi = trade_date if len(parts) == 1 else settlement_date
     if hi is None:
         return None
-    feed = fetch_by_trade_date(db, account, trade_date, hi, client=client)
-    found = sorted((r for r in feed.rows if r.fingerprint in parts and trade_date <= r.trade_date <= hi
+    found = sorted((r for r in rows if r.fingerprint in parts and trade_date <= r.trade_date <= hi
                     and (len(parts) > 1 or r.trade_date == trade_date)), key=lambda r: r.fingerprint)
     if len(found) != len(parts) or len({r.fingerprint for r in found}) != len(parts):
         return None
@@ -665,15 +694,19 @@ def facts_now(db: Session, account: Account, *, fingerprint: str, trade_date: da
 
 def _drift(db: Session, statement: AccountStatement, account: Account, all_lines: list[StatementLine],
            legs: dict[int, SettlementBooking], client: PortfolioClient | None, skip_reads: bool,
-           coverage: Mapping[int, Iterable[int | None]] | None = None) -> list[dict]:
+           coverage: Mapping[int, Iterable[int | None]] | None = None, feed: Feed | None = None) -> list[dict]:
     """Spec §4.4 item 4 (AGENT-360 major 6): every current line of the statement whose active coverage entry is a
-    `booked` row's leg (either origin, owned and matcher coverage alike) has the row's facts re-read
-    (`_now_for`); a difference or a vanished row → a `settlement` case `{"hint": "source_drift", "booking_id",
-    "booked", "now"}` without candidates on that line (taken from `all_lines`). The pair stays; nothing is rebooked.
-    When the feed cannot be read (`skip_reads`, or a re-read raises) an open `source_drift` case of the line is
-    carried as it stands, never superseded by silence; the first re-read that raises sets `skip_reads` for the
-    remaining lines, so a portfolio that stops answering costs one client timeout, not one per line, while this
-    transaction holds the statement row and its locks. `coverage` as in `_graph`."""
+    `booked` row's leg (either origin, owned and matcher coverage alike) has the row's facts compared with the feed;
+    a difference or a vanished row → a `settlement` case `{"hint": "source_drift", "booking_id", "booked", "now"}`
+    without candidates on that line (taken from `all_lines`). The pair stays; nothing is rebooked. #241: the
+    reconcile's window read (`feed`, made before the candidate row locks; None when it failed) answers first — a
+    booking it shows with the booked facts is unchanged and costs no call (`_unchanged_in`); only the others (other
+    facts, gone, other ids, outside the window) are re-read on the trade axis (`_now_for`), and only that re-read
+    opens a case, so a case never rests on the older window read. When the feed cannot be read (`skip_reads`, or a
+    re-read raises) an open `source_drift` case of such a line is carried as it stands, never superseded by silence;
+    the first re-read that raises sets `skip_reads` for the remaining lines, so a portfolio that stops answering
+    costs one client timeout, not one per line, while this transaction holds the statement row and its locks.
+    `coverage` as in `_graph`."""
     from app.services.reconciliation_service import _case  # local: the reconciler calls this function
 
     by_line = {ln.id: ln for ln in all_lines}
@@ -694,6 +727,8 @@ def _drift(db: Session, statement: AccountStatement, account: Account, all_lines
     out = []
     for line_id, row in sorted(held.items()):
         line = by_line[line_id]
+        if _unchanged_in(feed, account, row):
+            continue
         now, readable = None, not skip_reads
         if readable:
             try:
@@ -738,7 +773,8 @@ def outcomes(db: Session, statement: AccountStatement, account: Account, result:
     feed unavailable / incomplete / past the calendar, or answering in another currency than the account's
     (`currency_mismatch`, code `currency_mismatch`, logged by code) → every placeholder `settlement_pending` and
     `unavailable`. Then
-    the drift cases (live statements only; the drift re-reads are portfolio GETs). Counts per `COUNT_KEYS` +
+    the drift cases (live statements only; a claimed booking the window read shows unchanged costs nothing, the
+    others are re-read: portfolio GETs, #241). Counts per `COUNT_KEYS` +
     `unavailable_code` (`claimed` 0: `settle` sets it). `coverage`: this statement's active coverage as the run would
     leave it (line id → entry ids) when it is not written (the dump: the run's claims plus the owner's coverage);
     None reads the stored rows (the reconcile, after `_write_coverage`)."""
@@ -795,7 +831,7 @@ def outcomes(db: Session, statement: AccountStatement, account: Account, result:
     cases = [outcome.get(c.line_id, c) if c.line_id in placeholders else c for c in result.cases]
     skip_reads = unavailable_code is not None and unavailable_code not in DRIFT_READ_AFTER
     # drift cases are live-only (the reconciler writes no historical cases): a historical reconcile re-reads nothing
-    drift = (_drift(db, statement, account, all_lines, legs, client, skip_reads, coverage)
+    drift = (_drift(db, statement, account, all_lines, legs, client, skip_reads, coverage, feed)
              if statement.mode == "live" else [])
     counts["drift"] = sum(1 for d in drift if d["context"].get("hint") == "source_drift")
     return Settled(cases=cases, drift=drift, counts=counts, unavailable=unavailable_code is not None)

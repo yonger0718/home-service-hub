@@ -208,7 +208,13 @@ money — and still revertable) books, under the statement lock, the account row
 4. **Source facts, not just ids.** The booking stores the net amount and the constituent amounts it saw; a later
    reconcile recomputes the settlement from the portfolio and, if the facts differ under unchanged ids (an
    edited import, a leg resync), opens a `settlement` case with `hint: "source_drift"` on the claimed line (any
-   origin) and never auto-rebooks (fail closed; the owner reverts and re-reconciles).
+   origin) and never auto-rebooks (fail closed; the owner reverts and re-reconciles). The comparison is served by
+   the reconcile's one window read (§4.3) first (#241): a claimed booking that read shows with its booked facts is
+   unchanged and costs no further call. Any other outcome — other facts, the row gone or under other ids, a
+   booking outside the window, or no window read at all — is re-read on the trade axis, one call per such booking,
+   and only that re-read opens a case, so a case never rests on the older window read. The first re-read that
+   fails stops the remaining ones for that reconcile; an open `source_drift` case is then carried, never closed by
+   silence.
 5. **Guards and shape.** The action re-checks under the barrier that no owner entry records the line
    (`stand_ins.owner_may_record`, as the `_TwinGuarded` creations do; owner ruling Q5 (b)) and that the line's
    event has no applied creation; it books and reverts the pair the way `pair_transfer` does (`create_transfer`,
