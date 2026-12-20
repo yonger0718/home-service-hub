@@ -152,7 +152,7 @@ class ActionBase:
     case_kinds: ClassVar[frozenset[str]] = frozenset()
     actors: ClassVar[frozenset[str]] = frozenset({OWNER})
     slot: ClassVar[str | None] = None  # ledger-effect actions set their fixed slot (ruling 7)
-    # R7: a policy apply of this action reserves and charges no budget (`policy_service.CAP_EXEMPT`)
+    # R7: a policy apply of this action reserves and charges no budget (read by `policy_service.cap_exempt_actions`)
     budget_exempt: ClassVar[bool] = False
 
     def effect_slot(self, ctx: Context, params) -> str:

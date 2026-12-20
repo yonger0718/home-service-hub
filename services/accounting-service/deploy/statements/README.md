@@ -777,7 +777,7 @@ A NULL source takes 67 out of both paths:
 `trade_settlement_service.applies()` is false, so the reconcile makes no feed read, no `housekeep`, no twin retirement, no
 claim link and no settlement outcome (its `settlements` count block is `{}`), and `_accounts()` / `recheck_statement_ids()`
 select only `settlement_source IN SETTLEMENT_SOURCES`, so the job and the re-check list skip 67. `book_settlement` is then
-refused `no_target`. The booked pairs and stand-ins stay in the ledger as they are; 67's settlement lines reconcile as
+refused `no_source`. The booked pairs and stand-ins stay in the ledger as they are; 67's settlement lines reconcile as
 ordinary bank lines (no `settlement_*` hints) until the source is set again, and owner deletes / edits made meanwhile are
 tombstoned by the first reconcile or job run after it is restored.
 

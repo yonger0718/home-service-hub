@@ -48,7 +48,7 @@ from app.services.reconciliation_actions.engine import BudgetExceeded
 from app.services.statements import matching
 
 __all__ = ["BudgetExceeded", "CapExceeded", "Candidate", "POLICY_ACTIONS", "PolicyResult", "apply_candidate",
-           "collect_candidates", "run_policy", "run_policy_safe"]
+           "cap_exempt", "cap_exempt_actions", "collect_candidates", "run_policy", "run_policy_safe"]
 
 log = logging.getLogger(__name__)
 
@@ -356,9 +356,18 @@ def _replace_candidate(db: Session, case: ReconciliationCase, statement: Account
 
 
 SETTLEMENT_AMOUNT = Decimal("0.0000")  # R7: a settlement booking moves no budget (the bank already moved the money)
-# R7 owner ruling Q4 (b): zero-charged and outside `max_amount`, the monthly budget, `per_statement_total` and
-# `per_statement_count` — no reservation, no charge, never counted toward a cap
-CAP_EXEMPT = frozenset({"book_settlement", "book_dividend"})
+
+
+def cap_exempt_actions() -> frozenset[str]:
+    """R7 owner ruling Q4 (b): zero-charged and outside `max_amount`, the monthly budget, `per_statement_total` and
+    `per_statement_count` — no reservation, no charge, never counted toward a cap. The one source is the action
+    class's `budget_exempt` (#245: the engine reads the same flag to let a policy apply run without a budget, so the
+    two cannot disagree); read at call time, because the registry fills as the action modules are imported."""
+    return frozenset(name for name, action in registry.ACTIONS.items() if getattr(action, "budget_exempt", False))
+
+
+def cap_exempt(action: str) -> bool:
+    return action in cap_exempt_actions()
 
 
 def _settlement_candidate(db: Session, case: ReconciliationCase, statement: AccountStatement) -> Candidate | None:
@@ -504,21 +513,21 @@ def _decision_label(result: tuple) -> str:
 
 
 def _applied_totals(db: Session, statement_id: int) -> tuple[int, Decimal]:
-    """(count, total amount) of the applied `actor='policy'` rows on the statement's cases, `CAP_EXEMPT` actions
+    """(count, total amount) of the applied `actor='policy'` rows on the statement's cases, `cap_exempt_actions()`
     left out (R7); the amount is what each row charged to the budget (`after.policy_budget.amount`)."""
     afters = db.execute(
         select(ReconciliationAction.after)
         .join(ReconciliationCase, ReconciliationCase.id == ReconciliationAction.case_id)
         .where(ReconciliationCase.statement_id == statement_id, ReconciliationAction.actor == POLICY,
                ReconciliationAction.status == "applied", ReconciliationAction.action != "revert",
-               ReconciliationAction.action.not_in(sorted(CAP_EXEMPT)))).scalars().all()
+               ReconciliationAction.action.not_in(sorted(cap_exempt_actions())))).scalars().all()
     total = sum((_money(((after or {}).get("policy_budget") or {}).get("amount", "0")) or Decimal(0)
                  for after in afters), Decimal(0))
     return len(afters), total
 
 
 def _cap_reason(db: Session, statement_id: int, candidate: Candidate, policy: dict) -> str | None:
-    if candidate.action in CAP_EXEMPT:
+    if cap_exempt(candidate.action):
         return None
     if candidate.amount > Decimal(str(_rule(policy, candidate.action).get("max_amount", "0"))):
         return "max_amount"
@@ -531,7 +540,7 @@ def _cap_reason(db: Session, statement_id: int, candidate: Candidate, policy: di
 
 
 def _amount_now(ctx: Context, candidate: Candidate) -> Decimal | None:
-    if candidate.action in CAP_EXEMPT:
+    if cap_exempt(candidate.action):
         return SETTLEMENT_AMOUNT
     if candidate.action == "replace_stand_in":
         return REPLACE_AMOUNT
@@ -726,7 +735,7 @@ def apply_candidate(db: Session, statement: AccountStatement, candidate: Candida
     """The engine with the policy's budget and precheck, then the `policy_applied` audit. Returns the action row, or
     None when the engine replayed an existing row (nothing charged). Raises what the engine raises (incl.
     `BudgetExceeded` / `CapExceeded`). Never commits: `run_policy` does, per candidate."""
-    budget = None if candidate.action in CAP_EXEMPT else (month, statement.currency, candidate.amount)  # R7: no charge
+    budget = None if cap_exempt(candidate.action) else (month, statement.currency, candidate.amount)  # R7: no charge
     row, replayed = engine.apply_action(
         db, case_id=candidate.case_id, action=candidate.action, params=candidate.params, actor=POLICY, label=POLICY,
         proposal_id=candidate.proposal_id, run_id=run_id, budget=budget, precheck=partial(_policy_precheck, candidate))

@@ -1383,6 +1383,8 @@ def _run_locked(factory, today: date, dry_run: bool, report: dict) -> None:
         report["status"] = "dry_run"
     elif not enabled:
         report["status"] = "disabled"
+    elif report["housekeeping"][CURRENCY_MISMATCH]:  # #245: the sweep's `stand_ins` carries no housekeeping counts
+        report["status"] = CURRENCY_MISMATCH
 
 
 def run_stand_ins(engine: Engine, *, today: date | None = None, dry_run: bool = False) -> dict:
@@ -1408,7 +1410,9 @@ def run_stand_ins(engine: Engine, *, today: date | None = None, dry_run: bool = 
     `housekeeping.currency_mismatch` +1 (dry runs too), logged by code.
 
     Report: `status` (completed | busy | disabled | source_unavailable | calendar_expired | import_running |
-    dry_run; `calendar_expired`: `LAST_KNOWN_DAY` is before today, or the window starts in the table's last two days
+    currency_mismatch | dry_run; `currency_mismatch` (#245): the run finished, but at least one account's feed
+    answered in another currency than the account's — that account got `housekeep` only, the others ran in full;
+    a dry run or a disabled job keeps its own status and shows the count in `housekeeping`; `calendar_expired`: `LAST_KNOWN_DAY` is before today, or the window starts in the table's last two days
     (no provable trade bound) — nothing written, like `source_unavailable`), `booked`
     [{account_id, settlement_date, booking_id}], `skipped` [{account_id, settlement_date, reason}] (gated candidates and
     `replaced_waiting` days, `final` included), `housekeeping` (every `HOUSEKEEPING_KEYS` key: `checked` = every

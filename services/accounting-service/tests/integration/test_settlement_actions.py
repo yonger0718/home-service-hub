@@ -21,7 +21,7 @@ from app.services.reconciliation_actions import engine, engine_locks
 from app.services.reconciliation_actions.base import LockSet
 from tests.conftest import Seed
 from tests.integration.settlement_fixtures import (  # noqa: F401  (portfolio_stub, policy_on are fixtures)
-    feed, policy_on, portfolio_stub, settle_line, settlement_bank, submit_bank,
+    feed, policy_on, portfolio_stub, put_settings, settle_line, settlement_bank, submit_bank,
 )
 from tests.integration.statement_fixtures import OCT, _active, _reconcile, _transfer, run  # noqa: F401
 from tests.integration.test_reconciliation_actions_ledger import _apply, _code, _fresh, _refuse, _revert
@@ -107,6 +107,20 @@ def test_policy_books_settlements_uncapped_and_charges_nothing(seed, db_session,
     assert db_session.scalar(select(func.coalesce(func.sum(PolicyBudget.used_count), 0))) == 0
     _reconcile(db_session, sid); policy_service.run_policy(db_session, sid)                 # idempotent
     assert db_session.scalar(select(func.count(SettlementBooking.id))) == 1
+
+
+def test_a_policy_settlement_booking_is_not_counted_toward_the_statement_caps(seed, db_session, run, portfolio_stub, policy_on):
+    """#245: the applied `book_settlement` row is left out of the per-statement count and total that the next,
+    capped candidate of the same statement is measured against (`policy_service.cap_exempt_actions`)."""
+    policy_on()
+    bank, _ = settlement_bank(seed, db_session)
+    portfolio_stub.rows = feed(("2026-09-10", "2026-09-14", "-12305", ("ct:5",)))
+    sid = submit_bank(db_session, run, bank, [settle_line(1, date(2026, 9, 14), "-12305")])
+    policy_service.run_policy(db_session, sid)
+    applied = db_session.execute(select(ReconciliationAction.action, ReconciliationAction.actor).where(
+        ReconciliationAction.status == "applied")).all()
+    assert applied == [("book_settlement", "policy")]
+    assert policy_service._applied_totals(db_session, sid) == (0, Decimal(0))
 
 
 def _case_and_booking(seed, db_session, run, portfolio_stub, *, net="-12305", ids=("ct:5",)):
@@ -241,6 +255,26 @@ def test_refused_without_a_target_account(seed, db_session, run, portfolio_stub)
     (case,) = _cases(db_session, sid, "open")
     exc = _refuse(db_session, lambda: _apply(db_session, case.id, "book_settlement", {"fingerprint": case.context["fingerprint"]}))
     assert _code(exc) == "no_target" and db_session.scalar(select(func.count(SettlementBooking.id))) == 0
+
+
+def test_refused_without_a_settlement_source(seed, db_session, run, portfolio_stub):
+    bank, _target, _sid, case = _case_and_booking(seed, db_session, run, portfolio_stub)
+    bank.settlement_source = None
+    db_session.commit()
+    exc = _refuse(db_session, lambda: _apply(db_session, case.id, "book_settlement", {"fingerprint": case.context["fingerprint"]}))
+    assert _code(exc) == "no_source" and db_session.scalar(select(func.count(SettlementBooking.id))) == 0
+
+
+def test_refused_no_source_before_no_target_when_both_missing(seed, db_session, run, portfolio_stub):
+    bank, _target, _sid, case = _case_and_booking(seed, db_session, run, portfolio_stub)
+    block = settings_service.read_settlement_settings(db_session)
+    stored = {k: v for k, v in block.items() if k in settings_service.SETTLEMENT_DEFAULTS}
+    targets = {k: v for k, v in stored["target_accounts"].items() if k != str(bank.id)}
+    put_settings(db_session, settlement={**stored, "target_accounts": targets})
+    bank.settlement_source = None
+    db_session.commit()
+    exc = _refuse(db_session, lambda: _apply(db_session, case.id, "book_settlement", {"fingerprint": case.context["fingerprint"]}))
+    assert _code(exc) == "no_source" and db_session.scalar(select(func.count(SettlementBooking.id))) == 0
 
 
 def test_a_day_another_fingerprint_holds_is_day_booked(seed, db_session, run, portfolio_stub):
@@ -437,6 +471,34 @@ def test_a_currency_change_racing_the_booking_is_refused_under_the_locks(pg_engi
     monkeypatch.setattr(engine_locks, "lock_account_and_barrier", racing)
     exc = _refuse(db_session, lambda: _apply(db_session, case.id, "book_settlement", {"fingerprint": case.context["fingerprint"]}))
     assert _code(exc) == "currency_mismatch"
+    assert db_session.scalar(select(func.count(SettlementBooking.id))) == 0
+    assert db_session.scalar(select(func.count(LedgerEntry.id)).where(LedgerEntry.source == "statement")) == 0
+    assert db_session.scalar(select(func.count(ReconciliationAction.id))) == 0
+
+
+@pytest.mark.parametrize("lost, code", [("source", "no_source"), ("target", "no_target"), ("both", "no_source")])
+def test_a_source_or_target_lost_racing_the_booking_is_refused_under_the_locks(pg_engine, seed, db_session, run,
+                                                                               portfolio_stub, monkeypatch, lost, code):
+    """#245, the second refusal site: `check_before_locks` saw the source and the target entry; a concurrent writer
+    clears one (or both) before the account lock. `_plan` checks again under the locks, source first, with the same
+    two codes — nothing is booked."""
+    bank, target, sid, case = _case_and_booking(seed, db_session, run, portfolio_stub)
+    original = engine_locks.lock_account_and_barrier
+
+    def racing(db, targets, statement):
+        with Session(pg_engine) as writer:                                                    # the other request commits first
+            if lost in ("target", "both"):
+                block = settings_service.read_settlement_settings(writer)
+                stored = {k: v for k, v in block.items() if k in settings_service.SETTLEMENT_DEFAULTS}
+                put_settings(writer, settlement={**stored, "target_accounts": {}})
+            if lost in ("source", "both"):
+                writer.execute(update(Account).where(Account.id == bank.id).values(settlement_source=None))
+            writer.commit()
+        original(db, targets, statement)
+
+    monkeypatch.setattr(engine_locks, "lock_account_and_barrier", racing)
+    exc = _refuse(db_session, lambda: _apply(db_session, case.id, "book_settlement", {"fingerprint": case.context["fingerprint"]}))
+    assert _code(exc) == code
     assert db_session.scalar(select(func.count(SettlementBooking.id))) == 0
     assert db_session.scalar(select(func.count(LedgerEntry.id)).where(LedgerEntry.source == "statement")) == 0
     assert db_session.scalar(select(func.count(ReconciliationAction.id))) == 0

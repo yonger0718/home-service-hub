@@ -418,7 +418,7 @@ def test_job_skips_a_feed_in_another_currency_and_books_nothing(pg_engine, seed,
     report = tss.run_stand_ins(pg_engine, today=date(2026, 9, 14))
     skip = [{"account_id": bank.id, "settlement_date": "2026-09-14", "reason": "currency_mismatch"}]
     assert (preview["status"], preview["booked"], preview["skipped"]) == ("dry_run", [], skip)
-    assert (report["status"], report["booked"], report["skipped"]) == ("completed", [], skip)
+    assert (report["status"], report["booked"], report["skipped"]) == ("currency_mismatch", [], skip)  # #245
     assert report["housekeeping"] == _hk(currency_mismatch=1) and report["touched_dates"] == {}
     assert db_session.scalar(select(func.count(SettlementBooking.id))) == 0 and _entries(db_session) == 0
 
@@ -431,8 +431,44 @@ def test_job_leaves_its_stand_ins_alone_while_the_feed_answers_in_another_curren
     report = tss.run_stand_ins(pg_engine, today=date(2026, 9, 15))
     db_session.expire_all()
     assert report["housekeeping"] == _hk(currency_mismatch=1) and report["booked"] == []
+    assert report["status"] == "currency_mismatch"
     assert [(r.id, r.status) for r in db_session.scalars(select(SettlementBooking))] == [(old.id, "booked")]
     assert _entries(db_session) == 2
+
+
+def test_a_disabled_job_keeps_its_status_over_a_currency_mismatch(pg_engine, seed, db_session, portfolio_stub, stand_ins_on):
+    """#245: `currency_mismatch` replaces `completed` only. A disabled job (it still reads the feed for its booked
+    stand-in) answers `disabled`; the count stays in `housekeeping`."""
+    bank, target, row = _booked(pg_engine, seed, db_session, portfolio_stub, stand_ins_on)
+    block = {k: v for k, v in _settings(db_session).items() if k in settings_service.SETTLEMENT_DEFAULTS}
+    settings_service.update_reconciliation_settings(db_session, {"settlement": {**block, "stand_in_enabled": False}})
+    db_session.commit()
+    portfolio_stub.rows = feed(("2026-09-10", "2026-09-14", "-12305", ("ct:5",), {"currency": "USD"}))
+    report = tss.run_stand_ins(pg_engine, today=date(2026, 9, 15))
+    assert (report["status"], report["housekeeping"]) == ("disabled", _hk(currency_mismatch=1))
+    assert _fresh(db_session, SettlementBooking, row.id).status == "booked"
+
+
+def test_two_accounts_on_a_feed_in_another_currency_are_both_counted(pg_engine, seed, db_session, portfolio_stub, stand_ins_on):
+    """#245 review: the status follows any non-zero count, not exactly one account."""
+    bank, target = settlement_bank(seed, db_session); stand_ins_on(bank, target, enabled_from="2026-09-01")
+    second = seed.account("第二交割戶", statement_live_from=date(2026, 1, 1), settlement_source=bank.settlement_source)
+    db_session.commit(); stand_ins_on(second, target, enabled_from="2026-09-01")
+    portfolio_stub.rows = feed(("2026-09-10", "2026-09-14", "-12305", ("ct:5",), {"currency": "USD"}))
+    report = tss.run_stand_ins(pg_engine, today=date(2026, 9, 14))
+    assert (report["status"], report["housekeeping"], report["booked"]) == ("currency_mismatch", _hk(currency_mismatch=2), [])
+    assert sorted(row["account_id"] for row in report["skipped"]) == sorted([bank.id, second.id])
+    assert db_session.scalar(select(func.count(SettlementBooking.id))) == 0 and _entries(db_session) == 0
+
+
+def test_a_clean_run_after_a_mismatch_is_completed_again(pg_engine, seed, db_session, portfolio_stub, stand_ins_on):
+    """The status describes the run, nothing is remembered: the next run on a feed in the account's currency books."""
+    bank, target = settlement_bank(seed, db_session); stand_ins_on(bank, target, enabled_from="2026-09-01")
+    portfolio_stub.rows = feed(("2026-09-10", "2026-09-14", "-12305", ("ct:5",), {"currency": "USD"}))
+    assert tss.run_stand_ins(pg_engine, today=date(2026, 9, 14))["status"] == "currency_mismatch"
+    portfolio_stub.rows = feed(("2026-09-10", "2026-09-14", "-12305", ("ct:5",)))
+    report = tss.run_stand_ins(pg_engine, today=date(2026, 9, 14))
+    assert (report["status"], len(report["booked"]), report["housekeeping"]) == ("completed", 1, _hk())
 
 
 def test_gate_refuses_a_target_in_another_currency(seed, db_session, portfolio_stub, stand_ins_on):

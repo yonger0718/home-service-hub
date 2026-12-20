@@ -132,9 +132,9 @@ POLICY_DEFAULTS = {
                 "replace_stand_in": {"enabled": True, "max_amount": "0"},
                 "pair_transfer": {"enabled": False, "max_amount": "50000"},
                 # portfolio integration spec §4.4 (owner ruling Q4 (b)): on by default, zero-charged and cap-exempt
-                # (`policy_service.CAP_EXEMPT`): the bank already moved the money
+                # (`policy_service.cap_exempt_actions`): the bank already moved the money
                 "book_settlement": {"enabled": True, "max_amount": "0"},
-                # spec §4.6 / §8: on by default, zero-charged and cap-exempt (`CAP_EXEMPT`)
+                # spec §4.6 / §8: on by default, zero-charged and cap-exempt (`policy_service.cap_exempt_actions`)
                 "book_dividend": {"enabled": True, "max_amount": "0"}},
     "per_currency_enabled": ["TWD"],
 }

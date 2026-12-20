@@ -7,8 +7,9 @@ Steps (the engine's order, `engine.apply_action`):
   the settlement is re-read from the feed on its trade day (`trade_settlement_service.facts_now`; the trade axis
   returns the day's row whatever its settlement date) — the one HTTP call, made before the writer barrier is taken.
   A portfolio failure is 409 `source_unavailable`.
-- `check_before_locks` (statement + case locks): the statement not `needs_recheck` (409), a target account in
-  `settlement.target_accounts` (409 `no_target`), the `_TwinGuarded` dirty-flag check.
+- `check_before_locks` (statement + case locks): the statement not `needs_recheck` (409), the account's settlement
+  source set (409 `no_source`), a target account in `settlement.target_accounts` (409 `no_target`), the `_TwinGuarded`
+  dirty-flag check.
 - `validate_before` (account row + writer barrier, `_TwinGuarded`; the plan is proved once and stored on the context
   for `apply`): every `booked` row of this event, fingerprint or
   (account, settlement date) is locked row → legs NOWAIT (`trade_settlement_service.lock_pair`, 409
@@ -17,7 +18,8 @@ Steps (the engine's order, `engine.apply_action`):
   open (`line_claimed` …); a booked row of the fingerprint for another event → 409 `already_booked`; of the day under
   another fingerprint → 409 `day_booked`; the locked candidate equal to the re-read (net, settlement date,
   `(source_id, amount)` set, `bookable`, `date_source`: `same_facts`), bookable and of the line's flow, else 409
-  `candidate_changed` (AGENT-360 major 3); the target still mapped and the source still set (409 `no_target`); the
+  `candidate_changed` (AGENT-360 major 3); the source still set (409 `no_source`) and the target still mapped
+  (409 `no_target`); the
   bank (refreshed by the engine's account lock), the re-read target and the source in one currency
   (`tss.pair_currency_ok`, else 409 `currency_mismatch`; PR #234 re-check finding 1); the owner-twin re-check for
   guarded actors (`_twin_check` plus the settlement twin `find_twins` within `settlement.twin_window_days`).
@@ -177,7 +179,9 @@ class BookSettlementAction(_TwinGuarded):
     def check_before_locks(self, ctx: Context, params: BookSettlementParams) -> None:
         if ctx.statement.needs_recheck:
             raise CodedConflictError("needs_recheck", f"statement {ctx.statement.id} awaits its re-check")
-        if not ctx.account.settlement_source or _target_id(ctx) is None:
+        if not ctx.account.settlement_source:
+            raise CodedConflictError("no_source", f"account {ctx.statement.account_id} has no settlement source")
+        if _target_id(ctx) is None:
             raise CodedConflictError("no_target", f"account {ctx.statement.account_id} has no settlement target")
         super().check_before_locks(ctx, params)
 
@@ -210,8 +214,10 @@ class BookSettlementAction(_TwinGuarded):
         if not prepared.data.get("read") or not tss.same_facts(candidate, now) or not now["bookable"] \
                 or Decimal(now["net_amount"]) != Decimal(line.flow_amount):
             raise CodedConflictError("candidate_changed", f"settlement {params.fingerprint} changed in the feed")
+        if not ctx.account.settlement_source:
+            raise CodedConflictError("no_source", f"account {ctx.statement.account_id} has no settlement source")
         target_id = _target_id(ctx)
-        if not ctx.account.settlement_source or target_id is None:
+        if target_id is None:
             raise CodedConflictError("no_target", f"account {ctx.statement.account_id} has no settlement target")
         # PR #234 re-check finding 1: `prepare` checked the currencies unlocked; the engine's account lock refreshed
         # `ctx.account`, and the target is re-read here — a concurrent currency change is refused, never booked.
@@ -316,7 +322,7 @@ class BookDividendAction(_TwinGuarded):
     Params = BookDividendParams
     case_kinds = frozenset({"dividend", "ambiguous"})
     actors = frozenset({OWNER, POLICY})
-    budget_exempt = True  # zero-charged and outside every policy cap (spec §4.6 / §8, `policy_service.CAP_EXEMPT`)
+    budget_exempt = True  # zero-charged and outside every policy cap (spec §4.6 / §8, `policy_service.cap_exempt`)
 
     # --- unlocked ---------------------------------------------------------------------------------------------------
 
