@@ -28,14 +28,15 @@ from app.services import coverage_service, settings_service, stand_ins, transfer
 from app.services import entry_write_service as ews
 from app.services import reward_engine
 from app.services import reconciliation_service as rec
-from app.services.errors import CodedConflictError
+from app.services.edit_lock import EditLockedError
+from app.services.errors import CodedConflictError, CodedValidationError
 from app.services.reconciliation_hints import PEER_HINT  # noqa: F401  (transfer_actions.PEER_HINT: policy_service)
 from app.services.statements import matching, retired
 
-from . import OPEN_STATUSES, register, snapshots
+from . import COVERAGE_ACTIONS, OPEN_STATUSES, allowed, register, snapshots
 from .base import (
-    OWNER, POLICY, ActionBase, ActionParams, Context, Effect, LockSet, Prepared, current_line, lockset_for,
-    schedule_rows,
+    OWNER, POLICY, ActionBase, ActionParams, Context, Effect, LockSet, Prepared, current_line, line_for_event,
+    lockset_for, schedule_rows,
 )
 from .coverage_actions import _line_claimed as line_claimed
 from .coverage_actions import case_line
@@ -252,6 +253,43 @@ class AdjustTransferAction(ActionBase):
 
 
 register(AdjustTransferAction())
+
+
+def adjust_refusal(db: Session, case: ReconciliationCase, entry_id: int) -> str | None:
+    """Dry runs (#182): the code `adjust_transfer` would refuse the pair (the case's line, this leg) with as the data
+    stands, None when it would go through. The engine's order, read without locks and writing nothing: the case
+    checks (`case_closed`; `action_not_allowed`, the engine's uncoded 422; `historical_statement`), the action's
+    discovery and `_plan` exactly as `validate_before` runs them, then the one-effect-per-event index
+    (`duplicate_effect`: an applied `adjust_transfer` already holds this event). The line is the one the owner would
+    name: the case's line on the current revision, else its event's (`case_line` accepts either); with neither, any
+    line id is refused `line_not_in_case`. Not part of it: the case version, the idempotency key, the entry
+    snapshots and the policy budget. A prediction: the apply decides."""
+    from .engine import _context  # the engine imports this package
+    if case.status not in OPEN_STATUSES:
+        return "case_closed"
+    if ADJUST not in allowed(case):
+        return "action_not_allowed"
+    statement = db.get(AccountStatement, case.statement_id)
+    if statement.mode == "historical" and ADJUST not in COVERAGE_ACTIONS:
+        return "historical_statement"
+    ctx = _context(db, case, statement, actor=OWNER, label="preview", run_id=None, request_id=None)
+    line = ctx.line if ctx.line is not None else line_for_event(db, case, statement)
+    if line is None:
+        return "line_not_in_case"
+    action = AdjustTransferAction()
+    params = AdjustTransferParams(entry_id=entry_id, line_id=line.id)
+    try:
+        action._plan(ctx, params, action._discover(ctx, params))
+    except (CodedValidationError, CodedConflictError) as exc:
+        return exc.code
+    except EditLockedError as exc:
+        return str(exc)
+    if case.event_id is not None and db.execute(select(exists().where(
+            ReconciliationAction.event_id == case.event_id, ReconciliationAction.action == ADJUST,
+            ReconciliationAction.effect_slot == action.effect_slot(ctx, params),
+            ReconciliationAction.status == "applied"))).scalar_one():
+        return "duplicate_effect"
+    return None
 
 
 # --- pair_transfer (§5.3) -------------------------------------------------------------------------------------------

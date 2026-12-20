@@ -1388,6 +1388,65 @@ def test_case_dump_counts_transfer_delta_and_needs_peer_cases_per_account(dirty_
     assert [(r["statement_id"], r["account_id"], r["kind"], r["day_distance"]) for r in pairs] == [
         (delta.bstmt.id, delta.bank.id, "amount_delta", 1), (delta.cstmt.id, delta.card.id, "amount_delta", 1)]
     assert all(r["residual_bucket"] is not None for r in pairs)
+    # #182: each row names its case and leg, and says whether adjust_transfer would go through
+    assert [(r["case_id"], r["entry_id"], r["adjust_transfer"]) for r in pairs] == [
+        (_delta(db_session, delta.bstmt).id, delta.out_leg.id, "ok"), (_delta(db_session, delta.cstmt).id, delta.in_leg.id, "ok")]
+
+
+def test_case_dump_transfer_pairs_give_one_row_per_listed_leg_of_an_ambiguous_case(dirty_on, seed, run, db_session):
+    # #182: two owner transfers fit one payment line → the matcher opens an ambiguous transfer_delta case on each
+    # statement, listing both legs with their residual and day distance; the dump gives one row per leg (bucket,
+    # distance, refusal preview) and never an amount
+    from tests.integration.test_reconciliation_actions_transfer import BANK_LINE, CARD_LINE, _bank
+    from tests.integration.statement_fixtures import _card, _cases, _transfer
+    bank, card = _bank(seed, db_session), _card(seed, db_session, name="卡")
+    near = _transfer(seed, bank, card, "19500", date(2026, 9, 4))
+    far = _transfer(seed, bank, card, "19600", date(2026, 9, 2))
+    db_session.commit()
+    bstmt, _, _ = _submit(db_session, run, bank, [BANK_LINE], kind="bank")
+    cstmt, _, _ = _submit(db_session, run, card, [CARD_LINE])
+    amb = {s.id: next(c for c in _cases(db_session, s.id, "open")
+                      if c.kind == "ambiguous" and (c.context or {}).get("hint") == "transfer_delta") for s in (bstmt, cstmt)}
+    statements = [db_session.get(AccountStatement, sid) for sid in (bstmt.id, cstmt.id)]
+    db_session.commit()
+    db_session.execute(text("SET TRANSACTION READ ONLY"))  # as the script's session: a write would raise
+    pairs = _case_dump()._transfer_pairs(db_session, statements)
+    db_session.rollback()
+    assert [(r["statement_id"], r["account_id"], r["case_id"], r["entry_id"], r["kind"], r["residual_bucket"], r["day_distance"],
+             r["adjust_transfer"]) for r in pairs] == [
+        (bstmt.id, bank.id, amb[bstmt.id].id, far[0].id, "ambiguous", "<1000", 3, "ok"),
+        (bstmt.id, bank.id, amb[bstmt.id].id, near[0].id, "ambiguous", "<1000", 1, "ok"),
+        (cstmt.id, card.id, amb[cstmt.id].id, far[1].id, "ambiguous", "<1000", 3, "ok"),
+        (cstmt.id, card.id, amb[cstmt.id].id, near[1].id, "ambiguous", "<1000", 1, "ok")]
+    assert all(set(r) == {"statement_id", "account_id", "case_id", "entry_id", "kind", "residual_bucket", "day_distance",
+                          "adjust_transfer"} for r in pairs)
+
+
+def test_case_dump_transfer_pairs_fall_back_to_the_context_of_an_amount_delta_case(dirty_on, seed, run, db_session):
+    # #182: a stored case whose candidate carries no residual / distance: an amount_delta case repeats both on its
+    # context; an ambiguous one has nothing to fall back to and prints no bucket
+    from tests.integration.test_reconciliation_actions_ledger import _hand_case
+    from tests.integration.test_reconciliation_actions_transfer import _delta, _make_pair
+    pair = _make_pair(seed, run, db_session)
+    stored = _delta(db_session, pair.cstmt)
+    stored.candidates = [{"entry_id": pair.in_leg.id, "reason": "transfer"}]
+    _hand_case(db_session, pair.cstmt, pair.cline, "ambiguous", candidates=[{"entry_id": pair.in_leg.id, "reason": "transfer"}],
+               context={"hint": "transfer_delta", "residual": "500", "date_distance": 1})
+    rows = _case_dump()._transfer_pairs(db_session, [db_session.get(AccountStatement, pair.cstmt.id)])
+    assert [(r["kind"], r["residual_bucket"], r["day_distance"]) for r in rows] == [
+        ("amount_delta", "<1000", 1), ("ambiguous", None, None)]
+
+
+def test_case_dump_transfer_pairs_carry_the_refusal_code(dirty_on, seed, run, db_session):
+    # #182: the bank printed the ledger figure too (its exact line claims the out leg) → the card-side pair is refused
+    from tests.integration.test_reconciliation_actions_transfer import BANK_LINE, REFUSAL_BANK_LINES, _delta, _make_pair
+    pair = _make_pair(seed, run, db_session, bank_lines=REFUSAL_BANK_LINES["peer_claimed"])
+    statements = [db_session.get(AccountStatement, sid) for sid in (pair.bstmt.id, pair.cstmt.id)]
+    pairs = _case_dump()._transfer_pairs(db_session, statements)
+    card_rows = [r for r in pairs if r["statement_id"] == pair.cstmt.id]
+    assert [(r["case_id"], r["entry_id"], r["adjust_transfer"]) for r in card_rows] == [
+        (_delta(db_session, pair.cstmt).id, pair.in_leg.id, "peer_leg_claimed")]
+    assert BANK_LINE is REFUSAL_BANK_LINES["peer_claimed"][0]
 
 
 def test_anchor_is_idempotent_on_rerun_and_after_an_earlier_statement_is_added(seed, db_session, run, dirty_on):

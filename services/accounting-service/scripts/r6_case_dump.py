@@ -126,8 +126,12 @@ def _count_hint(db, statements, hint: str, kind: str | tuple[str, ...] = "line_u
 
 
 def _transfer_pairs(db, statements) -> list[dict]:
-    """One row per open amount_delta/ambiguous transfer_delta case: ids, kind, residual bucket and day distance only."""
+    """One row per candidate pair (the case's line, a listed transfer leg) of every open amount_delta/ambiguous
+    transfer_delta case: ids, kind, residual bucket, day distance and `adjust_transfer` — "ok" or the code the action's
+    own checks would refuse the pair with (`transfer_actions.adjust_refusal`: an unlocked read, a prediction). Never
+    an amount. An `ambiguous` case lists several legs: one row each, in candidate order."""
     from app.models import ReconciliationCase
+    from app.services.reconciliation_actions.transfer_actions import adjust_refusal
     rows = []
     for stmt in sorted(statements, key=lambda s: s.id):
         cases = db.scalars(select(ReconciliationCase).where(
@@ -136,9 +140,16 @@ def _transfer_pairs(db, statements) -> list[dict]:
             .order_by(ReconciliationCase.id)).all()
         for c in cases:
             ctx = c.context or {}
-            rows.append({"statement_id": stmt.id, "account_id": stmt.account_id, "kind": c.kind,
-                         "residual_bucket": _bucket(Decimal(str(ctx["residual"]))) if ctx.get("residual") is not None else None,
-                         "day_distance": ctx.get("date_distance")})
+            for cand in [x for x in c.candidates or [] if isinstance(x, dict) and x.get("entry_id") is not None]:
+                # the matcher writes residual and date_distance on every candidate; an amount_delta case repeats
+                # them on its context (the fallback for a case written before the candidates carried them)
+                residual = cand.get("residual", ctx.get("residual") if c.kind == "amount_delta" else None)
+                distance = cand.get("date_distance", ctx.get("date_distance") if c.kind == "amount_delta" else None)
+                rows.append({"statement_id": stmt.id, "account_id": stmt.account_id, "case_id": c.id,
+                             "entry_id": cand["entry_id"], "kind": c.kind,
+                             "residual_bucket": None if residual is None else _bucket(Decimal(str(residual))),
+                             "day_distance": distance,
+                             "adjust_transfer": adjust_refusal(db, c, cand["entry_id"]) or "ok"})
     return rows
 
 
