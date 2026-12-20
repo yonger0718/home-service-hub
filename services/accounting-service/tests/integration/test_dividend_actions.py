@@ -436,6 +436,19 @@ def test_the_dividend_family_and_its_dismissal_rule():
     assert not set(ds.FAMILY_HINTS) & set(tss.SETTLEMENT_CASE_HINTS)                       # never a stand-in hint
 
 
+def test_book_dividend_on_a_typo_source_is_refused_without_a_call(seed, db_session, run, portfolio_stub):
+    """#246 review: the action's own re-read (`read_window`) meets the same guard — a valid candidate first, then
+    the stored source is changed to a name no feed has: 409, the portfolio is not asked, nothing is booked."""
+    bank, _, (case,) = _dividend_case(seed, db_session, run, portfolio_stub)
+    assert case.kind == "dividend"
+    db_session.execute(update(Account).where(Account.id == bank.id).values(settlement_source="portfolio:cathy"))
+    db_session.commit(); db_session.expire_all()
+    calls = len(portfolio_stub.dividend_calls)
+    exc = _refuse(db_session, lambda: _apply(db_session, case.id, "book_dividend", {"fingerprint": "dividend:7"}))
+    assert (_code(exc), str(exc)) == ("source_unavailable", "source_unavailable: unknown_source")
+    assert len(portfolio_stub.dividend_calls) == calls and _booked(db_session) == 0
+
+
 CHANGES = {"amount": lambda s: setattr(s, "dividends", [dividend_row(7, "2026-09-11", "980")]),
            "gone": lambda s: setattr(s, "dividends", []),
            "moved": lambda s: setattr(s, "dividends", [dividend_row(7, "2026-09-13", "990")]),

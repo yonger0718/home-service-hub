@@ -388,7 +388,7 @@ def test_the_run_and_the_sweep_report_a_feed_in_another_currency(client, seed, d
     ingest_run, token = run
     res = client.post("/reconciliation/sweep", headers=W, json={"run_id": ingest_run.id, "lease_token": token})
     assert res.status_code == 200 and res.json()["stand_ins"] == {
-        "status": "currency_mismatch", "booked": 0, "skipped": 1, "flagged": 0}
+        "status": "currency_mismatch", "booked": 0, "skipped": 1, "flagged": 0, "failed": 0}
     assert db_session.scalar(select(func.count(SettlementBooking.id))) == 0
 
 
@@ -405,8 +405,35 @@ def test_sweep_survives_a_failing_stand_in_job(client, seed, db_session, run, po
     ingest_run, token = run
     res = client.post("/reconciliation/sweep", headers=W, json={"run_id": ingest_run.id, "lease_token": token})
     assert res.status_code == 200 and res.json()["statements"] == 1
-    assert res.json()["stand_ins"] == {"status": "failed", "booked": 0, "skipped": 0, "flagged": 0}
+    assert res.json()["stand_ins"] == {"status": "failed", "booked": 0, "skipped": 0, "flagged": 0, "failed": 0}
     assert "12305" not in res.text
+
+
+@pytest.mark.parametrize("failing, want", [("first", {"status": "completed", "booked": 1, "skipped": 0, "failed": 1}),
+                                           ("all", {"status": "completed", "booked": 0, "skipped": 0, "failed": 2})])
+def test_the_sweep_reports_accounts_that_failed_inside_a_completed_job(client, seed, db_session, run, portfolio_stub,
+                                                                       stand_ins_on, monkeypatch, failing, want):
+    """#246 review: an account whose own read raises no longer aborts the job, so `completed` alone would look like
+    a quiet day. The sweep's block carries the count; the other account still books."""
+    bank, target = settlement_bank(seed, db_session); stand_ins_on(bank, target, enabled_from="2026-09-01")
+    second = seed.account("第二交割戶", statement_live_from=date(2026, 1, 1), settlement_source=bank.settlement_source)
+    db_session.commit(); stand_ins_on(second, target, enabled_from="2026-09-01")
+    portfolio_stub.rows = feed(("2026-09-10", "2026-09-14", "-12305", ("ct:5",)))
+    real = tss.stand_in_candidates
+
+    def flaky(db, rows, account, settings, today):
+        if failing == "all" or account.id == bank.id:
+            raise RuntimeError("boom 12305")
+        return real(db, rows, account, settings, today)
+
+    monkeypatch.setattr(tss, "stand_in_candidates", flaky)
+    ingest_run, token = run
+    res = client.post("/reconciliation/sweep", headers=W, json={"run_id": ingest_run.id, "lease_token": token})
+    assert res.status_code == 200 and {k: res.json()["stand_ins"][k] for k in want} == want
+    assert "12305" not in res.text
+    booked = db_session.scalars(select(SettlementBooking.account_id).where(SettlementBooking.status == "booked")).all()
+    assert booked == ([second.id] if failing == "first" else [])
+
 
 
 def _flag_setup(seed, db_session, run):

@@ -513,12 +513,16 @@ class SettlementRunOut(BaseModel):
 
 
 class StandInsOut(BaseModel):
-    """The stand-in job's outcome as the sweep reports it: a status code and counts."""
+    """The stand-in job's outcome as the sweep reports it: a status code and counts. `failed` is the job's
+    `housekeeping.failed` (#246): decisions and accounts that raised while the rest of the run went on — a run can
+    be `completed` with every account failed, so the count must travel with the status. 0 when the job itself
+    raised (`status: "failed"`)."""
     model_config = Strict
     status: str
     booked: int
     skipped: int
     flagged: int
+    failed: int = 0
 
 
 class SweepOut(BaseModel):

@@ -813,7 +813,7 @@ is available, with `balance_kind` `"valuation"` and a `valuation` object; a ledg
   each, then the owner rules and the policy, as the sweep does) so the flag clears within the call; a statement that yields
   keeps its flag for the sweep. The answer is counts, ids and codes (`status`, `booked`, `skipped`, `housekeeping`,
   `flagged`, `reconciled`, `busy`, `errors` as `{statement_id, error}`). The daily `POST /reconciliation/sweep` runs the same job first and
-  reports it as `stand_ins` (`status`, `booked`, `skipped`, `flagged`); a failed job never costs the day's reconciliation.
+  reports it as `stand_ins` (`status`, `booked`, `skipped`, `flagged`, `failed`); a failed job never costs the day's reconciliation.
 - Job `status`: `completed`, `busy`, `disabled`, `import_running`, `currency_mismatch` (#245: the run finished, but an
   account's feed answered in another currency than the account's — that account's candidates were skipped and its booked
   stand-ins left alone; `housekeeping.currency_mismatch` counts such accounts; a dry run or a disabled job keeps its own
@@ -824,7 +824,8 @@ is available, with `balance_kind` `"valuation"` and a `valuation` object; a ledg
   of its first day cannot be proven; the journal line `settlement_job.calendar_expired` names the table's last day). A reconcile reports the
   same condition as `settlement_source_unavailable` with `settlements.unavailable_code` `calendar_expired`.
   A failure in one account's own reads counts `housekeeping.failed` (journal `settlement_job.account_failed`, class name
-  only) and the other accounts still run (#246).
+  only) and the other accounts still run (#246). The sweep's `stand_ins` block carries that count as `failed` next to
+  `status`, because such a run still ends `completed`.
 - A stored `settlement_source` that names no feed (the API refuses one; only a direct database write can leave it) is not
   a source for the job and the re-check list, and every feed read on such an account fails closed before any HTTP call
   with the code `unknown_source` (#246): a reconcile reports `settlement_source_unavailable` with
