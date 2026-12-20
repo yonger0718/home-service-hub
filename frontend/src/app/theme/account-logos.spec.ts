@@ -8,6 +8,9 @@ import { ACCOUNT_LOGOS, LOGO_SLUG, accountLogo } from './account-logos';
 const DIR = join(__dirname, '../../assets/logos');
 /** Single source for the SVG rules, shared with tools/account-logos/normalize.py. */
 const RULES: {
+  allowed_elements: string[];
+  allowed_attributes: string[];
+  allowed_style_properties: string[];
   forbidden_elements: string[];
   forbidden_text: string[];
   forbidden_regex: string[];
@@ -60,14 +63,31 @@ function dimensions(path: string): [number, number] {
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const XML_NS = 'http://www.w3.org/XML/1998/namespace';
+const XLINK_NS = 'http://www.w3.org/1999/xlink';
+const XMLNS_NS = 'http://www.w3.org/2000/xmlns/';
+
+/** An attribute's name as svg-rules.json spells it (`fill`, `xlink:href`, `xml:space`); null for any other
+ *  namespace (an editor's `inkscape:label`, which the normaliser drops). */
+function ruleName(a: Attr): string | null {
+  if (a.namespaceURI === null) return a.localName;
+  if (a.namespaceURI === XLINK_NS) return `xlink:${a.localName}`;
+  if (a.namespaceURI === XML_NS) return `xml:${a.localName}`;
+  return null;
+}
 
 /** Every rule offence in one SVG's text: the raw-text pass, then a DOM walk that re-checks each attribute value and
  *  each element's own text after the parser has decoded character references (`&#117;rl(…)` is `url(…)` in the DOM).
  *  Also rejected: any element outside the SVG namespace (an XHTML `<iframe>` / `<img>` would load in a standalone SVG
  *  document), any processing instruction or doctype at document level, and a backslash anywhere (a CSS escape such
- *  as `\75 rl(` spells `url(` past the regex). */
+ *  as `\75 rl(` spells `url(` past the regex). On top of those blocklists the file must stay inside the allowlists
+ *  (#187): every SVG element in `allowed_elements`, every attribute in `allowed_attributes` (namespace declarations
+ *  aside), every `style` declaration's property in `allowed_style_properties` — a name the lists do not know is an
+ *  offence even when no blocklist rule names it. */
 export function svgOffences(file: string, text: string): string[] {
   const forbidden = new Set(RULES.forbidden_elements);
+  const allowedElements = new Set(RULES.allowed_elements);
+  const allowedAttributes = new Set(RULES.allowed_attributes);
+  const allowedStyle = new Set(RULES.allowed_style_properties);
   const regexes = RULES.forbidden_regex.map((r) => new RegExp(r, 'i'));
   const banned = (where: string, value: string) => [
     ...RULES.forbidden_text
@@ -86,16 +106,33 @@ export function svgOffences(file: string, text: string): string[] {
     if (n.nodeType === 10) out.push(`${file}: <!DOCTYPE ${n.nodeName}>: doctype`);
   }
   for (const el of Array.from(doc.getElementsByTagName('*'))) {
-    if (el.namespaceURI !== SVG_NS)
-      out.push(`${file}: <${el.localName}>: foreign-namespace element`);
+    const foreign = el.namespaceURI !== SVG_NS;
+    if (foreign) out.push(`${file}: <${el.localName}>: foreign-namespace element`);
     if (forbidden.has(el.localName)) out.push(`${file}: <${el.localName}>: forbidden element`);
+    else if (!foreign && !allowedElements.has(el.localName))
+      out.push(`${file}: <${el.localName}>: element not in the allowlist`);
     for (const a of Array.from(el.attributes)) {
       const where = `<${el.localName} ${a.name}="${a.value}">`;
-      if (a.localName.toLowerCase().startsWith('on')) out.push(`${file}: ${where}: event handler`);
+      const handler = a.localName.toLowerCase().startsWith('on');
+      const base = a.namespaceURI === XML_NS && a.localName === 'base';
+      const declaration =
+        a.namespaceURI === XMLNS_NS || a.name === 'xmlns' || a.name.startsWith('xmlns:');
+      const name = ruleName(a);
+      if (handler) out.push(`${file}: ${where}: event handler`);
       if (a.localName === 'href' && !a.value.startsWith('#'))
         out.push(`${file}: ${where}: non-fragment href`);
-      if (a.namespaceURI === XML_NS && a.localName === 'base')
-        out.push(`${file}: ${where}: xml:base retargets fragment references`);
+      if (base) out.push(`${file}: ${where}: xml:base retargets fragment references`);
+      // the more specific message above stands alone; anything else unknown to the list is named here
+      if (!handler && !base && !declaration && (name === null || !allowedAttributes.has(name)))
+        out.push(`${file}: ${where}: attribute not in the allowlist`);
+      if (name === 'style')
+        for (const declared of a.value.split(';')) {
+          if (!declared.trim()) continue;
+          const colon = declared.indexOf(':');
+          const property = (colon < 0 ? declared : declared.slice(0, colon)).trim().toLowerCase();
+          if (colon < 0 || !allowedStyle.has(property))
+            out.push(`${file}: ${where}: style property "${property}" not in the allowlist`);
+        }
       out.push(...banned(where, a.value));
     }
     const ownText = Array.from(el.childNodes)
@@ -165,8 +202,8 @@ describe('bundled institution logos (#175)', () => {
         expect.stringMatching(/^b\.svg: <rect style=.*: forbidden text "data:"/),
       ]),
     );
-    expect(svgOffences('c.svg', svg(`<text>&#117;rl(//evil/x)</text>`))).toEqual([
-      expect.stringMatching(/^c\.svg: <text> text: forbidden pattern/),
+    expect(svgOffences('c.svg', svg(`<title>&#117;rl(//evil/x)</title>`))).toEqual([
+      expect.stringMatching(/^c\.svg: <title> text: forbidden pattern/),
     ]);
     expect(svgOffences('d.svg', svg(`<use xlink:href="http://evil/x.svg#a"/>`))).toEqual([
       expect.stringMatching(/^d\.svg: <use xlink:href=.*non-fragment href/),
