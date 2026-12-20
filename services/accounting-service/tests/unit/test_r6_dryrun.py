@@ -202,11 +202,60 @@ def test_transfers_summary_renders_the_pairs_table_and_tolerates_an_older_dump()
                   "transfer_pairs": [{"statement_id": 7, "account_id": 3, "kind": "amount_delta", "residual_bucket": "<1000", "day_distance": 1},
                                      {"statement_id": 8, "account_id": 3, "kind": "ambiguous", "residual_bucket": None, "day_distance": None}]})
     text = dr.transfers_summary(after)
-    assert "| statement | account | kind | residual bucket | day distance |" in text
-    assert "| 7 | 3 | amount_delta | <1000 | 1 |" in text
-    assert "| 8 | 3 | ambiguous | - | - |" in text
+    assert "| statement | account | case | entry | kind | residual bucket | day distance | adjust_transfer |" in text
+    assert "| 7 | 3 | - | - | amount_delta | <1000 | 1 | - |" in text
+    assert "| 8 | 3 | - | - | ambiguous | - | - | - |" in text
+    assert "adjust_transfer preview:" not in text
     del after["transfer_pairs"]
     assert "## Pairs" not in dr.transfers_summary(after)
+
+
+def test_transfers_summary_shows_the_refusal_preview_per_pair():
+    after = _dump({"1": {"claims": [], "cases": []}}, sha="cand")
+    after.update({"transfer_delta": {"3": 3}, "needs_peer": {},
+                  "transfer_pairs": [
+                      {"statement_id": 7, "account_id": 3, "case_id": 11, "entry_id": 21, "kind": "amount_delta",
+                       "residual_bucket": "<1000", "day_distance": 1, "adjust_transfer": "ok"},
+                      {"statement_id": 7, "account_id": 3, "case_id": 12, "entry_id": 22, "kind": "amount_delta",
+                       "residual_bucket": "<5000", "day_distance": 0, "adjust_transfer": "peer_leg_claimed"},
+                      {"statement_id": 8, "account_id": 3, "case_id": 13, "entry_id": 23, "kind": "ambiguous",
+                       "residual_bucket": "<1000", "day_distance": 2, "adjust_transfer": "not_standalone"},
+                      {"statement_id": 8, "account_id": 3, "case_id": 13, "entry_id": 24, "kind": "ambiguous",
+                       "residual_bucket": ">=5000", "day_distance": 3, "adjust_transfer": "peer_leg_claimed"},
+                  ]})
+    text = dr.transfers_summary(after)
+    assert "| 7 | 3 | 11 | 21 | amount_delta | <1000 | 1 | ok |" in text
+    assert "| 7 | 3 | 12 | 22 | amount_delta | <5000 | 0 | peer_leg_claimed |" in text
+    assert "| 8 | 3 | 13 | 23 | ambiguous | <1000 | 2 | not_standalone |" in text
+    assert "| 8 | 3 | 13 | 24 | ambiguous | >=5000 | 3 | peer_leg_claimed |" in text
+    assert "\n\nadjust_transfer preview: 4 pairs, 1 ok, refused: not_standalone 1, peer_leg_claimed 2\n" in text
+
+
+def test_transfers_summary_preview_line_says_none_when_every_pair_is_ok():
+    after = _dump({"1": {"claims": [], "cases": []}}, sha="cand")
+    after.update({"transfer_delta": {"3": 2}, "needs_peer": {},
+                  "transfer_pairs": [
+                      {"statement_id": 7, "account_id": 3, "case_id": 11, "entry_id": 21, "kind": "amount_delta",
+                       "residual_bucket": "<1000", "day_distance": 1, "adjust_transfer": "ok"},
+                      {"statement_id": 8, "account_id": 3, "case_id": 12, "entry_id": 22, "kind": "amount_delta",
+                       "residual_bucket": "<5000", "day_distance": 0, "adjust_transfer": "ok"},
+                  ]})
+    text = dr.transfers_summary(after)
+    assert "\n\nadjust_transfer preview: 2 pairs, 2 ok, refused: none\n" in text
+
+
+def test_transfers_summary_preview_line_counts_only_rows_with_the_key():
+    after = _dump({"1": {"claims": [], "cases": []}}, sha="cand")
+    after.update({"transfer_delta": {"3": 2}, "needs_peer": {},
+                  "transfer_pairs": [
+                      {"statement_id": 7, "account_id": 3, "kind": "amount_delta", "residual_bucket": "<1000", "day_distance": 1},
+                      {"statement_id": 8, "account_id": 3, "case_id": 12, "entry_id": 22, "kind": "amount_delta",
+                       "residual_bucket": "<5000", "day_distance": 0, "adjust_transfer": "peer_is_card"},
+                  ]})
+    text = dr.transfers_summary(after)
+    assert "| 7 | 3 | - | - | amount_delta | <1000 | 1 | - |" in text
+    assert "| 8 | 3 | 12 | 22 | amount_delta | <5000 | 0 | peer_is_card |" in text
+    assert "\n\nadjust_transfer preview: 1 pairs, 0 ok, refused: peer_is_card 1\n" in text
 
 
 def test_settlements_listing_lists_one_row_per_settlement_line():

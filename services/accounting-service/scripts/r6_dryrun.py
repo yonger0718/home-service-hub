@@ -141,16 +141,24 @@ def policy_summary(after: dict) -> str:
 
 
 def transfers_summary(after: dict) -> str:
-    """Markdown for the R6c transfers section of a `r6_case_dump.py --policy` dump: open case counts per account, nothing else."""
+    """Markdown for the R6c transfers section of a `r6_case_dump.py --policy` dump; the adjust_transfer preview is a prediction from an unlocked read, and the apply decides."""
     deltas, peers = after.get("transfer_delta", {}), after.get("needs_peer", {})
     lines = [f"# R6c transfers — candidate {after.get('sha')}", "", "| account | transfer_delta cases | needs_peer cases |", "|---|---|---|"]
     lines += [f"| {a} | {deltas.get(a, 0)} | {peers.get(a, 0)} |" for a in sorted(set(deltas) | set(peers), key=int)]
     lines += ["", f"total: transfer_delta {sum(deltas.values())}, needs_peer {sum(peers.values())}"]
     pairs = after.get("transfer_pairs")
     if pairs:
-        lines += ["", "## Pairs", "", "| statement | account | kind | residual bucket | day distance |", "|---|---|---|---|---|"]
-        lines += [f"| {p['statement_id']} | {p['account_id']} | {p['kind']} | {p['residual_bucket'] or '-'} | "
-                  f"{'-' if p['day_distance'] is None else p['day_distance']} |" for p in pairs]
+        lines += ["", "## Pairs", "", "| statement | account | case | entry | kind | residual bucket | day distance | adjust_transfer |",
+                  "|---|---|---|---|---|---|---|---|"]
+        lines += [f"| {p['statement_id']} | {p['account_id']} | {p.get('case_id', '-')} | {p.get('entry_id', '-')} | {p['kind']} | "
+                  f"{p['residual_bucket'] or '-'} | {'-' if p['day_distance'] is None else p['day_distance']} | {p.get('adjust_transfer', '-')} |"
+                  for p in pairs]
+        previewed = [p["adjust_transfer"] for p in pairs if "adjust_transfer" in p]
+        if previewed:
+            ok = sum(1 for v in previewed if v == "ok")
+            refused = Counter(v for v in previewed if v != "ok")
+            tail = ", ".join(f"{k} {v}" for k, v in sorted(refused.items())) or "none"
+            lines += ["", f"adjust_transfer preview: {len(previewed)} pairs, {ok} ok, refused: {tail}"]
     return "\n".join(lines) + "\n"
 
 
