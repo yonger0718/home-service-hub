@@ -14,7 +14,7 @@ from sqlalchemy import event, select, text, update
 
 from app.models import (
     EntryRewardRule, LedgerEntry, ReconciliationAction, ReconciliationCase, ReconciliationProposal,
-    RewardAccrual, StatementCoverage,
+    RewardAccrual, StatementCoverage, StatementLine,
 )
 from app.schemas.reconciliation import ProposalIn
 from app.services import coverage_service, policy_service, proposal_service, settings_service, stand_ins
@@ -431,23 +431,81 @@ def test_adjust_refusal_reports_a_conflict_code_too(pair, seed, db_session):
     assert isinstance(exc, CodedConflictError) and _code(exc) == "has_settlements"
 
 
-def test_adjust_refusal_covers_what_stands_before_the_plan(pair, seed, db_session, monkeypatch):
-    # an entry the case does not list; a leg under the cutover edit lock; a case whose line is no longer printed; a
-    # case that is not open (the action is not offered at all)
+def test_adjust_refusal_names_an_entry_outside_the_case_and_the_cutover_lock(pair, seed, db_session, monkeypatch):
+    from app.services.edit_lock import EditLockedError
     case = _delta(db_session, pair.cstmt)
     other = seed.entry(pair.card, "20000", kind="income", day=date(2026, 9, 5))
     db_session.commit()
     assert transfer_actions.adjust_refusal(db_session, case, other.id) == "entry_out_of_scope"
-    from app.services.edit_lock import EditLockedError
     monkeypatch.setattr(ews, "assert_entry_editable", lambda db, entry: (_ for _ in ()).throw(EditLockedError()))
     assert transfer_actions.adjust_refusal(db_session, case, pair.in_leg.id) == "locked_until_cutover"
     monkeypatch.undo()
     assert transfer_actions.adjust_refusal(db_session, case, pair.in_leg.id) is None
-    line_id, case.line_id = case.line_id, None
-    assert transfer_actions.adjust_refusal(db_session, case, pair.in_leg.id) == "line_not_printed"
-    case.line_id, case.status = line_id, "resolved"
-    assert transfer_actions.adjust_refusal(db_session, case, pair.in_leg.id) == "action_not_allowed"
-    db_session.rollback()
+
+
+def _preview_then_apply(db, case, params):
+    """The preview's answer, then the apply's refusal for the same pair (its code; None for an uncoded 422)."""
+    preview = transfer_actions.adjust_refusal(db, case, params["entry_id"])
+    return preview, _refuse(db, lambda: _apply(db, case.id, "adjust_transfer", params))
+
+
+def test_adjust_refusal_follows_the_engines_case_checks(pair, seed, db_session):
+    # review of #182: what the engine refuses before it calls the action — a closed case (409 `case_closed`), a case
+    # the action is not offered on (the engine's 422 carries no code: the preview's own label), a historical statement
+    other = seed.entry(pair.card, "20050", kind="income", day=date(2026, 9, 5))
+    db_session.commit()
+    plain = _delta_case(db_session, pair.cstmt, pair.cline, other, fee_matches=False)
+    preview, exc = _preview_then_apply(db_session, plain, {"entry_id": other.id, "line_id": pair.cline.id})
+    assert (preview, _code(exc), str(exc)) == ("action_not_allowed", None, "action: not allowed for this case")
+    case = _delta(db_session, pair.cstmt)
+    _fresh(db_session, type(pair.cstmt), pair.cstmt.id).mode = "historical"
+    db_session.commit()
+    preview, exc = _preview_then_apply(db_session, case, _adjust(pair))
+    assert (preview, _code(exc)) == ("historical_statement", "historical_statement")
+    _fresh(db_session, type(pair.cstmt), pair.cstmt.id).mode = "live"
+    _fresh(db_session, ReconciliationCase, case.id).status = "resolved"
+    db_session.commit()
+    preview, exc = _preview_then_apply(db_session, _fresh(db_session, ReconciliationCase, case.id), _adjust(pair))
+    assert (preview, _code(exc)) == ("case_closed", "case_closed")
+    assert _fresh(db_session, LedgerEntry, pair.in_leg.id).amount == Decimal("19500")
+
+
+def test_adjust_refusal_takes_the_event_line_when_the_case_names_none(pair, db_session):
+    # review of #182: `case_line` accepts a current-revision line of the case's event, so a case without a line id is
+    # still adjustable — the preview says so, and the apply with that line goes through
+    case = _delta(db_session, pair.cstmt)
+    case.line_id = None
+    db_session.commit()
+    assert transfer_actions.adjust_refusal(db_session, case, pair.in_leg.id) is None
+    _apply(db_session, case, "adjust_transfer", _adjust(pair))
+    assert _fresh(db_session, LedgerEntry, pair.in_leg.id).amount == Decimal("20000")
+
+
+def test_adjust_refusal_without_any_line_of_the_case_is_line_not_in_case(pair, db_session):
+    # neither a line id nor an event: no line id the owner could name belongs to the case
+    case = _delta(db_session, pair.cstmt)
+    case.line_id, case.event_id = None, None
+    db_session.commit()
+    preview, exc = _preview_then_apply(db_session, case, _adjust(pair))
+    assert (preview, _code(exc)) == ("line_not_in_case", "line_not_in_case")
+
+
+def test_adjust_refusal_sees_an_applied_adjust_transfer_on_the_event(pair, db_session):
+    # review of #182: one `adjust_transfer` per event while applied (the effect index). A reverted row does not hold
+    # the slot. An applied one does: its claims went stale afterwards and a case is open on the same line again —
+    # the plan passes, the insert is refused `duplicate_effect`
+    first = _apply(db_session, _delta(db_session, pair.cstmt), "adjust_transfer", _adjust(pair))
+    _revert(db_session, first.id)
+    reopened = _delta(db_session, pair.cstmt)
+    assert transfer_actions.adjust_refusal(db_session, reopened, pair.in_leg.id) is None
+    assert _apply(db_session, reopened, "adjust_transfer", _adjust(pair)).status == "applied"
+    db_session.execute(update(StatementCoverage).where(StatementCoverage.statement_id.in_((pair.bstmt.id, pair.cstmt.id)))
+                       .values(status="stale"))
+    db_session.commit()
+    again = _transfer_case(db_session, pair.cstmt, _fresh(db_session, StatementLine, pair.cline.id),
+                           _fresh(db_session, LedgerEntry, pair.in_leg.id))
+    preview, exc = _preview_then_apply(db_session, again, _adjust(pair))
+    assert (preview, _code(exc)) == ("duplicate_effect", "duplicate_effect")
 
 
 def test_adjust_transfer_candidate_changed_when_the_peer_line_is_claimed_between_discovery_and_the_locks(
