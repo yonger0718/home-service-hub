@@ -68,6 +68,10 @@ const XMLNS_NS = 'http://www.w3.org/2000/xmlns/';
 
 /** An attribute's name as svg-rules.json spells it (`fill`, `xlink:href`, `xml:space`); null for any other
  *  namespace (an editor's `inkscape:label`, which the normaliser drops). */
+/** CSS whitespace only, as tools/account-logos/normalize.py trims it: `String.prototype.trim` would also remove
+ *  U+FEFF and no-break spaces, which CSS reads as part of the property name. */
+const cssTrim = (s: string) => s.replace(/^[ \t\n\r\f]+|[ \t\n\r\f]+$/g, '');
+
 function ruleName(a: Attr): string | null {
   if (a.namespaceURI === null) return a.localName;
   if (a.namespaceURI === XLINK_NS) return `xlink:${a.localName}`;
@@ -127,10 +131,14 @@ export function svgOffences(file: string, text: string): string[] {
         out.push(`${file}: ${where}: attribute not in the allowlist`);
       if (name === 'style')
         for (const declared of a.value.split(';')) {
-          if (!declared.trim()) continue;
+          if (!cssTrim(declared)) continue;
           const colon = declared.indexOf(':');
-          const property = (colon < 0 ? declared : declared.slice(0, colon)).trim().toLowerCase();
-          if (colon < 0 || !allowedStyle.has(property))
+          const property = cssTrim(colon < 0 ? declared : declared.slice(0, colon));
+          if (
+            colon < 0 ||
+            !/^[A-Za-z-]+$/.test(property) ||
+            !allowedStyle.has(property.toLowerCase())
+          )
             out.push(`${file}: ${where}: style property "${property}" not in the allowlist`);
         }
       out.push(...banned(where, a.value));
@@ -377,6 +385,19 @@ describe('bundled institution logos (#175)', () => {
       `<svg ${NS}><defs><filter id="f"><feColorMatrix type="matrix" values="1 0 0 0 0 0 1 0 0 0 0 0 1 0 0 0 0 0 1 0"/></filter></defs></svg>`,
     ];
     for (const text of clean) expect(svgOffences('clean.svg', text), text).toEqual([]);
+    // review of #187: only CSS whitespace is trimmed, and a property is ASCII letters and hyphens — the normaliser
+    // reads these the same way (tools/account-logos/test_normalize.py)
+    for (const before of ['\ufeff', '\u00a0', '\u2003'])
+      expect(
+        svgOffences('space.svg', `<svg ${NS}><rect style="${before}fill:#fff"/></svg>`),
+        JSON.stringify(before),
+      ).toEqual([expect.stringMatching(/style property ".fill" not in the allowlist$/)]);
+    expect(svgOffences('kelvin.svg', `<svg ${NS}><rect style="stro\u212ae:#fff"/></svg>`)).toEqual([
+      expect.stringMatching(/style property "stro\u212ae" not in the allowlist$/),
+    ]);
+    expect(
+      svgOffences('case.svg', `<svg ${NS}><rect style=" FILL : #fff ;\tStroke:none"/></svg>`),
+    ).toEqual([]);
     const allowed = new Set(RULES.allowed_elements);
     for (const el of RULES.forbidden_elements) expect(allowed.has(el), el).toBe(false);
     for (const el of [

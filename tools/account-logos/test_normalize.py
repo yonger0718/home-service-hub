@@ -81,6 +81,35 @@ class NormalizeAllowlistTests(unittest.TestCase):
         self.assertEqual(rect_none.get("style"), raw_style)
         self.assertEqual(dropped_none, [])
 
+    def test_only_css_whitespace_is_trimmed_and_a_property_is_ascii(self) -> None:
+        """Review of #187: the gate and the normaliser read a property the same way. U+FEFF, a no-break space or an
+        em space before `fill` is part of the name (CSS does not skip them), and a Kelvin sign is not a `k`."""
+        for raw in ("\ufefffill:#fff", "\u00a0fill:#fff", "\u2003fill:#fff", "stro\u212ae:#fff"):
+            with self.subTest(style=raw):
+                dropped: list[str] = []
+                out = normalize.normalize_svg(svg(f'<rect style="{raw}"/>'), dropped)
+                self.assertNotIn("style", ET.fromstring(out)[0][0].attrib)
+                self.assertEqual(len(dropped), 1)
+        dropped = []
+        raw = " FILL : #fff ;\tStroke:none"
+        out = normalize.normalize_svg(svg(f'<rect style="{raw}"/>'), dropped)
+        self.assertEqual((ET.fromstring(out)[0][0].get("style"), dropped), (raw.replace("\t", " "), []))
+
+    def test_character_references_are_checked_after_parsing(self) -> None:
+        """Review of #187: `&#117;rl(` is not `url(` in the raw text; only the check of the serialised output
+        (`check_text(result)`) sees it."""
+        cases = [
+            ('<rect fill="&#117;rl(https://example.invalid/x.svg#g)"/>', "forbidden pattern"),
+            ('<rect style="fill:&#117;rl(https://example.invalid/x.svg#g)"/>', "forbidden pattern"),
+            ('<rect style="fill:url(&#100;ata:image/png;base64,AA)"/>', "forbidden"),
+            ("<title>&#117;rl(//example.invalid/x)</title>", "forbidden pattern"),
+        ]
+        for body, expected in cases:
+            with self.subTest(body=body):
+                with self.assertRaises(normalize.Rejected) as ctx:
+                    normalize.normalize_svg(svg(body))
+                self.assertIn(expected, str(ctx.exception))
+
     def test_editor_namespace_attribute_dropped_silently(self) -> None:
         dropped: list[str] = []
         out = normalize.normalize_svg(

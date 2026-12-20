@@ -38,6 +38,8 @@ SLUG = re.compile(r"^[a-z0-9-]{1,32}$")
 PNG_SIG = b"\x89PNG\r\n\x1a\n"
 PNG_KEEP = {b"IHDR", b"PLTE", b"tRNS", b"IDAT", b"IEND"}
 XML_DECL = re.compile(r"^\s*<\?xml\s[^?]*\?>")
+CSS_SPACE = " \t\n\r\f"  # CSS whitespace only: U+FEFF or a no-break space before a property is part of its name
+CSS_PROPERTY = re.compile(r"^[A-Za-z-]+$")
 NUMBER = re.compile(r"^\s*([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)\s*(px)?\s*$")
 
 
@@ -90,18 +92,20 @@ def rule_name(ns: str | None, local: str) -> str | None:
 
 def clean_style(value: str, where: str, dropped: list[str]) -> str:
     """The `style` value with only the declarations whose property is in `allowed_style_properties`; a declaration
-    without a colon, or with another property (a custom property included), is dropped and noted. Nothing dropped:
+    without a colon, or with another property (a custom property included), is dropped and noted. The property is
+    what stands before the first colon with CSS whitespace trimmed (`CSS_SPACE`, as the gate does — not every
+    character Python calls a space) and must be ASCII letters and hyphens before it is lower-cased. Nothing dropped:
     the value is returned as it was written."""
     kept, before = [], len(dropped)
     for decl in value.split(";"):
-        if not decl.strip():
+        if not decl.strip(CSS_SPACE):
             continue
         prop, colon, _ = decl.partition(":")
-        prop = prop.strip().lower()
-        if not colon or prop not in RULES["allowed_style_properties"]:
+        prop = prop.strip(CSS_SPACE)
+        if not colon or not CSS_PROPERTY.match(prop) or prop.lower() not in RULES["allowed_style_properties"]:
             dropped.append(f"{where} style property {prop[:40]!r}")
             continue
-        kept.append(decl.strip())
+        kept.append(decl.strip(CSS_SPACE))
     return value if len(dropped) == before else ";".join(kept)
 
 
