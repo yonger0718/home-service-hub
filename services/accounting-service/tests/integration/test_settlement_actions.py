@@ -21,7 +21,7 @@ from app.services.reconciliation_actions import engine, engine_locks
 from app.services.reconciliation_actions.base import LockSet
 from tests.conftest import Seed
 from tests.integration.settlement_fixtures import (  # noqa: F401  (portfolio_stub, policy_on are fixtures)
-    feed, policy_on, portfolio_stub, settle_line, settlement_bank, submit_bank,
+    feed, policy_on, portfolio_stub, put_settings, settle_line, settlement_bank, submit_bank,
 )
 from tests.integration.statement_fixtures import OCT, _active, _reconcile, _transfer, run  # noqa: F401
 from tests.integration.test_reconciliation_actions_ledger import _apply, _code, _fresh, _refuse, _revert
@@ -241,6 +241,26 @@ def test_refused_without_a_target_account(seed, db_session, run, portfolio_stub)
     (case,) = _cases(db_session, sid, "open")
     exc = _refuse(db_session, lambda: _apply(db_session, case.id, "book_settlement", {"fingerprint": case.context["fingerprint"]}))
     assert _code(exc) == "no_target" and db_session.scalar(select(func.count(SettlementBooking.id))) == 0
+
+
+def test_refused_without_a_settlement_source(seed, db_session, run, portfolio_stub):
+    bank, _target, _sid, case = _case_and_booking(seed, db_session, run, portfolio_stub)
+    bank.settlement_source = None
+    db_session.commit()
+    exc = _refuse(db_session, lambda: _apply(db_session, case.id, "book_settlement", {"fingerprint": case.context["fingerprint"]}))
+    assert _code(exc) == "no_source" and db_session.scalar(select(func.count(SettlementBooking.id))) == 0
+
+
+def test_refused_no_source_before_no_target_when_both_missing(seed, db_session, run, portfolio_stub):
+    bank, _target, _sid, case = _case_and_booking(seed, db_session, run, portfolio_stub)
+    block = settings_service.read_settlement_settings(db_session)
+    stored = {k: v for k, v in block.items() if k in settings_service.SETTLEMENT_DEFAULTS}
+    targets = {k: v for k, v in stored["target_accounts"].items() if k != str(bank.id)}
+    put_settings(db_session, settlement={**stored, "target_accounts": targets})
+    bank.settlement_source = None
+    db_session.commit()
+    exc = _refuse(db_session, lambda: _apply(db_session, case.id, "book_settlement", {"fingerprint": case.context["fingerprint"]}))
+    assert _code(exc) == "no_source" and db_session.scalar(select(func.count(SettlementBooking.id))) == 0
 
 
 def test_a_day_another_fingerprint_holds_is_day_booked(seed, db_session, run, portfolio_stub):

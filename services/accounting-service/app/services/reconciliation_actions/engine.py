@@ -225,7 +225,7 @@ def apply_action(db: Session, *, case_id: int, action: str, params: dict, actor:
     if budget is not None and actor != POLICY:
         raise ValidationError("actor", "only the policy spends the policy budget")
     if actor == POLICY and budget is None and not getattr(impl, "budget_exempt", False):
-        raise ValidationError("budget", "the policy must spend the policy budget")  # R1d item 6 (R7: CAP_EXEMPT aside)
+        raise ValidationError("budget", "the policy must spend the policy budget")  # R1d item 6 (R7: `budget_exempt` aside)
     case = db.get(ReconciliationCase, case_id)
     if case is None:
         raise NotFoundError(f"case {case_id} not found")
