@@ -157,6 +157,7 @@
 .rr-window,
 .rr-total-label,
 .rr-posting,
+.rr-excluded,
 .rr-muted,
 .rr-row-window,
 .rr-footer-stats {
@@ -201,6 +202,7 @@
   gap: 8px;
 
   .rr-posting { margin-left: auto; white-space: nowrap; }
+  .rr-excluded { white-space: nowrap; }
 }
 
 .rr-title { font-size: 0.9375rem; font-weight: 700; }

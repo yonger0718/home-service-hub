@@ -21,6 +21,7 @@ from .edit_lock import assert_editable
 from .entry_write_service import (
     DEFAULT_BASIC_RULE_KINDS,
     EDITABLE_KINDS,
+    DefaultKey,
     InferredRules,
     PreparedEntry,
     apply_prepared_update,
@@ -58,12 +59,13 @@ KEEP_FIELDS = ("name", "project_id", "tags", "description")  # what SplitKeepIn 
 
 
 def with_default_split_reward_rules(db: Session, payload: SplitIn) -> tuple[SplitIn, InferredRules]:
-    """Fill `reward_rule_ids` on every new full split member (no `id`) whose HTTP body omitted the field (#503), and
-    return what was inferred for `default_rules_confirmed`. All members are resolved by one `resolve_default_rules`
-    call, so two members on the same card and day always get the same rule. `model_copy(update=...)` leaves each
-    member's `model_fields_set` for the other fields intact for `member_payload`'s group-inheritance loop.
-    Called at the HTTP boundary only."""
-    keys: dict[int, tuple[int, date]] = {}
+    """Fill `reward_rule_ids` on every new full split member (no `id`) whose HTTP body omitted the field (#503) and
+    whose category is not excluded by that rule (#507), and return what was inferred (or skipped) for
+    `default_rules_confirmed` and the response. All members are resolved by one `resolve_default_rules` call, so two
+    members on the same card, day and category always get the same answer (members with different categories may
+    differ). `model_copy(update=...)` leaves each member's `model_fields_set` for the other fields intact for
+    `member_payload`'s group-inheritance loop. Called at the HTTP boundary only."""
+    keys: dict[int, DefaultKey] = {}
     for index, item in enumerate(payload.members):
         if (
             isinstance(item, SplitMemberIn)
@@ -71,17 +73,22 @@ def with_default_split_reward_rules(db: Session, payload: SplitIn) -> tuple[Spli
             and "reward_rule_ids" not in item.model_fields_set
             and item.kind in DEFAULT_BASIC_RULE_KINDS
         ):
-            keys[index] = (item.account_id, item.entry_date or payload.entry_date)
+            keys[index] = (item.account_id, item.entry_date or payload.entry_date, item.category_id)
     if not keys:
         return payload, InferredRules()
     chosen = resolve_default_rules(db, keys.values())
     members = list(payload.members)
     filled = set()
+    skipped: dict[str, tuple[int, int]] = {}
     for index, key in keys.items():
-        if chosen[key] is not None:
-            members[index] = members[index].model_copy(update={"reward_rule_ids": [chosen[key]]})
-            filled.add(f"members.{index}.reward_rule_ids")  # the name `_prepare` gives this member's errors
-    return payload.model_copy(update={"members": members}), InferredRules(chosen, frozenset(filled))
+        choice = chosen[key]
+        path = f"members.{index}.reward_rule_ids"  # the name `_prepare` gives this member's errors
+        if choice.rule_id is not None:
+            members[index] = members[index].model_copy(update={"reward_rule_ids": [choice.rule_id]})
+            filled.add(path)
+        elif choice.skipped_rule_id is not None and key[2] is not None:
+            skipped[path] = (choice.skipped_rule_id, key[2])
+    return payload.model_copy(update={"members": members}), InferredRules(chosen, frozenset(filled), skipped)
 
 
 def member_payload(payload: SplitIn, member: SplitMemberIn) -> EntryIn:

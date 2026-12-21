@@ -308,6 +308,13 @@
   outline: none;
 }
 
+.rule-excluded-hint {
+  color: var(--app-text-muted);
+  display: block;
+  font-size: 0.78rem;
+  margin: 2px 0 4px;
+}
+
 .note {
   background: var(--app-surface-soft);
   border: 0;

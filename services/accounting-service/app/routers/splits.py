@@ -16,8 +16,9 @@ def post_split(payload: SplitIn, db: Session = Depends(get_db)):
         payload, inferred = split_service.with_default_split_reward_rules(db, payload)
         with entry_write_service.default_rules_confirmed(db, inferred):
             result = split_service.create_split_result(db, payload)
+        skipped = entry_write_service.skipped_split_defaults(db, inferred)
     db.commit()
-    return result.out()
+    return {**result.out(), "default_rules_skipped": skipped}
 
 
 @router.put("/{group_id}", response_model=SplitOut)
@@ -31,8 +32,9 @@ def put_split(group_id: int, payload: SplitIn, request: Request, drop_children: 
         payload, inferred = split_service.with_default_split_reward_rules(db, payload)
         with entry_write_service.default_rules_confirmed(db, inferred):
             result = split_service.update_split(db, group_id, payload, drop_children=drop_children)
+        skipped = entry_write_service.skipped_split_defaults(db, inferred)
     db.commit()
-    return result.out()
+    return {**result.out(), "default_rules_skipped": skipped}
 
 
 @router.delete("/{group_id}", status_code=204)

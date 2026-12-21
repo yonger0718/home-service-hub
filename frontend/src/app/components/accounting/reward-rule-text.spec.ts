@@ -36,12 +36,16 @@ describe('text', () => {
     expect(periodText({ starts_on: null, ends_on: null })).toBe('無期限');
   });
   it('maps a rule to its input without id, account, moze_id, shared cap', () => {
-    const input = ruleToInput(makeRule({ rate: '1.5000', total_cap: '150.0000', moze_id: 'B-1', shared_cap_id: 'x' }));
+    const input = ruleToInput(makeRule({
+      rate: '1.5000', total_cap: '150.0000', moze_id: 'B-1', shared_cap_id: 'x',
+      is_basic: true, excluded_category_ids: [10, 20],
+    }));
     expect(input).not.toHaveProperty('id');
     expect(input).not.toHaveProperty('moze_id');
     expect(input).not.toHaveProperty('shared_cap_id');
     expect(input.total_cap).toBe('150');
     expect(input.rate).toBe('1.5');
+    expect(input.excluded_category_ids).toEqual([10, 20]);
   });
 });
 

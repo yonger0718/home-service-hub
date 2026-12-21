@@ -1077,11 +1077,20 @@ def update_category(db: Session, category_id: int, payload: CategoryIn) -> None:
 
 
 def delete_category(db: Session, category_id: int) -> None:
+    # The row lock first, the reference counts after it as statements of their own: a reward rule write that lists
+    # this category holds it FOR KEY SHARE until its commit (`reward_rule_service._normalise_excluded_categories`),
+    # so this waits for it and the count below then sees its list (the list has no foreign key to refuse the delete).
+    db.execute(select(Category.id).where(Category.id == category_id).with_for_update())
     category = _get(db, Category, category_id, "category")
     schedule_entry_hooks.assert_not_referenced(db, category_id=category_id)
     entries = _count(db, LedgerEntry.category_id == category_id)
     if entries:
         raise ConflictError(f"category is used by {entries} entries; hide it instead")
+    rules = db.scalar(
+        select(func.count()).select_from(RewardRule).where(RewardRule.excluded_category_ids.any(category_id))
+    )
+    if rules:
+        raise ConflictError(f"category is excluded by {rules} reward rules; remove it from them first")
     if db.scalar(select(Category.id).where(Category.parent_id == category_id).limit(1)) is not None:
         raise ConflictError("category has sub-categories")
     db.delete(category)

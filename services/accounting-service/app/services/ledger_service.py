@@ -57,8 +57,8 @@ REWARD_RULE_FIELDS = (
     "id", "account_id", "name", "method", "rate", "fixed_amount", "unit_spend", "unit_reward", "spend_rounding",
     "window", "posting", "delay_days",
     "post_month_offset", "post_day", "txn_rounding", "total_rounding", "total_cap", "shared_cap_id", "is_basic",
-    "reward_account_id", "reward_project_id", "starts_on", "ends_on", "is_enabled", "description", "sort_order",
-    "moze_id",
+    "excluded_category_ids", "reward_account_id", "reward_project_id", "starts_on", "ends_on", "is_enabled",
+    "description", "sort_order", "moze_id",
 )
 ACCOUNT_FIELDS = (
     "id", "name", "currency", "opening_balance", "group_id", "icon", "logo", "color", "is_archived", "include_in_total",

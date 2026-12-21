@@ -3,10 +3,10 @@ import {
   output, signal,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { Observable } from 'rxjs';
+import { Observable, forkJoin } from 'rxjs';
 
 import {
-  LedgerAccount, Project, RewardMethod, RewardPosting, RewardRule, RewardRuleInput, RewardWindow, RoundingMode, ShareCapWith,
+  CategoryNode, LedgerAccount, Project, RewardMethod, RewardPosting, RewardRule, RewardRuleInput, RewardWindow, RoundingMode, ShareCapWith,
 } from '../../../models/accounting.model';
 import { AccountingService } from '../../../services/accounting.service';
 import { focusables, isHandledKey, restoreOverlayFocus, trapFocus } from '../accounting-ui';
@@ -34,6 +34,7 @@ export interface RuleForm {
   total_cap: string;
   share_cap_with: ShareCapWith;
   is_basic: boolean;
+  excluded_category_ids: number[];
   reward_account_id: number | null;
   reward_project_id: number | null;
   starts_on: string;
@@ -44,8 +45,8 @@ export interface RuleForm {
 
 /** Fields that render their own `small.err[data-field]`; any other 422 key goes to the message line. */
 const FIELD_KEYS = new Set(['name', 'rate', 'fixed_amount', 'unit_spend', 'unit_reward', 'spend_rounding', 'delay_days',
-  'post_month_offset', 'post_day', 'total_cap', 'share_cap_with', 'reward_account_id', 'reward_project_id', 'starts_on',
-  'ends_on', 'description']);
+  'post_month_offset', 'post_day', 'total_cap', 'share_cap_with', 'excluded_category_ids', 'reward_account_id',
+  'reward_project_id', 'starts_on', 'ends_on', 'description']);
 
 const ROUNDING_ORDER: RoundingMode[] = ['round', 'floor', 'ceil', 'keep'];
 
@@ -105,6 +106,12 @@ export class RewardRuleSheetComponent implements OnInit {
   readonly confirmingDelete = signal(false);
   readonly confirmingDiscard = signal(false);
   readonly busy = signal(false);
+  readonly expenseCategories = signal<CategoryNode[]>([]);
+  readonly receivableCategories = signal<CategoryNode[]>([]);
+  readonly categoriesError = signal(false);
+  /** False while the category names are on their way and after a failed read: no id can be named yet. */
+  readonly categoriesLoaded = signal(false);
+  readonly excludedPanelOpen = signal(false);
 
   readonly roundingModes = ROUNDING_ORDER;
   readonly roundingLabels = REWARD_ROUNDING_LABELS;
@@ -128,6 +135,50 @@ export class RewardRuleSheetComponent implements OnInit {
   readonly projectOptions = computed(() => {
     const current = this.form().reward_project_id;
     return this.projects().filter(p => !p.is_archived || p.id === current);
+  });
+  private readonly categoryNames = computed(() => {
+    const names = new Map<number, string>();
+    for (const tree of [this.expenseCategories(), this.receivableCategories()]) {
+      for (const main of tree) {
+        names.set(main.id, main.name);
+        for (const sub of main.children) {
+          names.set(sub.id, sub.name);
+        }
+      }
+    }
+    return names;
+  });
+  readonly excludedSummary = computed(() => {
+    const ids = this.form().excluded_category_ids;
+    if (ids.length === 0) {
+      return '無';
+    }
+    if (!this.categoriesLoaded()) {
+      // Only a successful read can tell a deleted category from one whose name has not arrived.
+      return `${ids.length} 個類別`;
+    }
+    const names = this.categoryNames();
+    const labels = ids.map(id => names.get(id) ?? '（已刪除的類別）');
+    return labels.length <= 3 ? labels.join('、') : `${labels.slice(0, 3).join('、')} 等 ${labels.length} 個`;
+  });
+  readonly categoryGroups = computed(() => {
+    const chosen = new Set(this.form().excluded_category_ids);
+    const filterTree = (nodes: CategoryNode[]) =>
+      nodes
+        .filter(main => !main.is_hidden || chosen.has(main.id) || main.children.some(sub => chosen.has(sub.id)))
+        .map(main => ({
+          ...main,
+          children: main.children.filter(sub => !sub.is_hidden || chosen.has(sub.id)),
+        }));
+    const expense = filterTree(this.expenseCategories());
+    const receivable = filterTree(this.receivableCategories());
+    const groups: { kind: 'expense' | 'receivable'; label: string; categories: CategoryNode[] }[] = [
+      { kind: 'expense', label: '支出', categories: expense },
+    ];
+    if (receivable.length > 0) {
+      groups.push({ kind: 'receivable', label: '代付', categories: receivable });
+    }
+    return groups;
   });
 
   ngOnInit(): void {
@@ -155,6 +206,7 @@ export class RewardRuleSheetComponent implements OnInit {
         total_cap: decimalText(rule.total_cap),
         share_cap_with: sharing?.id ?? null,
         is_basic: rule.is_basic,
+        excluded_category_ids: [...rule.excluded_category_ids].sort((a, b) => a - b),
         reward_account_id: rule.reward_account_id ?? this.accountId(),
         reward_project_id: rule.reward_project_id,
         starts_on: rule.starts_on ?? '',
@@ -166,6 +218,22 @@ export class RewardRuleSheetComponent implements OnInit {
       this.form.set({ ...this.blankForm(), reward_account_id: this.accountId() });
     }
     this.initial = JSON.stringify(this.form());
+    forkJoin({
+      expense: this.accounting.getCategories('expense'),
+      receivable: this.accounting.getCategories('receivable'),
+    })
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: ({ expense, receivable }) => {
+          this.expenseCategories.set(expense);
+          this.receivableCategories.set(receivable);
+          this.categoriesError.set(false);
+          this.categoriesLoaded.set(true);
+        },
+        error: () => {
+          this.categoriesError.set(true);
+        },
+      });
     // The same state the 刪除 button's first press sets; ignored on a create (no rule, no 刪除 button).
     const deleting = rule !== null && this.startDelete();
     if (deleting) {
@@ -181,6 +249,41 @@ export class RewardRuleSheetComponent implements OnInit {
 
   set<K extends keyof RuleForm>(key: K, value: RuleForm[K]): void {
     this.form.update(form => ({ ...form, [key]: value }));
+  }
+
+  toggleBasic(): void {
+    const next = !this.form().is_basic;
+    this.set('is_basic', next);
+    if (!next) {
+      this.excludedPanelOpen.set(false);
+    }
+  }
+
+  isExcluded(id: number): boolean {
+    return this.form().excluded_category_ids.includes(id);
+  }
+
+  toggleMainCategory(main: CategoryNode, checked: boolean): void {
+    const childIds = new Set(main.children.map(sub => sub.id));
+    this.form.update(form => {
+      const next = form.excluded_category_ids.filter(id => id !== main.id && !childIds.has(id));
+      if (checked) {
+        next.push(main.id);
+      }
+      next.sort((a, b) => a - b);
+      return { ...form, excluded_category_ids: next };
+    });
+  }
+
+  toggleSubCategory(id: number, checked: boolean): void {
+    this.form.update(form => {
+      const next = form.excluded_category_ids.filter(other => other !== id);
+      if (checked) {
+        next.push(id);
+      }
+      next.sort((a, b) => a - b);
+      return { ...form, excluded_category_ids: next };
+    });
   }
 
   idOrNull(value: string): number | null {
@@ -392,6 +495,7 @@ export class RewardRuleSheetComponent implements OnInit {
       total_rounding: form.total_rounding,
       total_cap: decimalOrNull(form.total_cap),
       is_basic: form.is_basic,
+      excluded_category_ids: form.is_basic ? [...form.excluded_category_ids].sort((a, b) => a - b) : [],
       reward_account_id: form.reward_account_id,
       reward_project_id: form.reward_project_id,
       starts_on: form.starts_on || null,
@@ -410,7 +514,7 @@ export class RewardRuleSheetComponent implements OnInit {
       name: '', method: 'percent', rate: '', fixed_amount: '', unit_spend: '', unit_reward: '', window: 'statement_cycle',
       posting: 'after_window', delay_days: '0', post_month_offset: '0', post_day: '1', spend_rounding: 'keep',
       txn_rounding: 'keep', total_rounding: 'keep', total_cap: '',
-      share_cap_with: null, is_basic: false, reward_account_id: null, reward_project_id: null, starts_on: '',
+      share_cap_with: null, is_basic: false, excluded_category_ids: [], reward_account_id: null, reward_project_id: null, starts_on: '',
       ends_on: '', is_enabled: true, description: '',
     };
   }

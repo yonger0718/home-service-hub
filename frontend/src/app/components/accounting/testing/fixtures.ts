@@ -76,6 +76,7 @@ export function makeRule(overrides: Partial<RewardRule> = {}): RewardRule {
     total_cap: null,
     shared_cap_id: null,
     is_basic: false,
+    excluded_category_ids: [],
     reward_account_id: null,
     reward_project_id: null,
     starts_on: null,

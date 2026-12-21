@@ -284,6 +284,7 @@ class RewardRuleIn(BaseModel):
     total_rounding: RoundingMode = "keep"
     total_cap: Money | None = None
     is_basic: bool = False
+    excluded_category_ids: Annotated[list[Int32], Field(max_length=200)] | None = None
     reward_account_id: Int32 | None = None
     reward_project_id: Int32 | None = None
     starts_on: date | None = None
@@ -330,10 +331,23 @@ class OrderIn(BaseModel):
     ids: list[Int32] = Field(min_length=1)
 
 
+class DefaultRuleSkippedOut(BaseModel):
+    rule_id: int
+    rule_name: str
+    category_id: int
+    reason: Literal["category_excluded"] = "category_excluded"
+
+
+class SplitDefaultRuleSkippedOut(DefaultRuleSkippedOut):
+    index: int
+
+
 class EntryWriteOut(EntryDetailOut):
-    """Detail of the written entry plus the foreign-transaction fee the client may add (never added silently)."""
+    """Detail of the written entry plus the foreign-transaction fee the client may add (never added silently), and
+    any default basic reward rule skipped because of the entry's category."""
 
     proposed_fee: Decimal | None = None
+    default_rule_skipped: DefaultRuleSkippedOut | None = None
 
 
 class TransferOut(BaseModel):
@@ -354,6 +368,7 @@ class SplitOut(BaseModel):
     group_id: int | None
     member_ids: list[int]
     members: list[SplitMemberRefOut]
+    default_rules_skipped: list[SplitDefaultRuleSkippedOut] = []
 
 
 class RewardAccrualPostIn(BaseModel):

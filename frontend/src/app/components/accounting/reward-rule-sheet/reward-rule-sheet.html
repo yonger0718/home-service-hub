@@ -53,8 +53,59 @@
       }
       <div>
         <span class="k">基本回饋</span>
-        <button type="button" class="tog rule-basic" role="switch" aria-label="基本回饋" [class.on]="form().is_basic" [attr.aria-checked]="form().is_basic" (click)="set('is_basic', !form().is_basic)"></button>
+        <button type="button" class="tog rule-basic" role="switch" aria-label="基本回饋" [class.on]="form().is_basic" [attr.aria-checked]="form().is_basic" (click)="toggleBasic()"></button>
       </div>
+      @if (form().is_basic) {
+        <div class="rule-excluded-row">
+          <span class="k">不適用類別</span>
+          <span class="v rule-excluded-value">
+            <span class="rule-excluded-summary">{{ excludedSummary() }}</span>
+            <button
+              type="button"
+              class="rule-excluded-edit"
+              [attr.aria-expanded]="excludedPanelOpen()"
+              (click)="excludedPanelOpen.set(!excludedPanelOpen())"
+            >選擇</button>
+          </span>
+        </div>
+        @if (errors()['excluded_category_ids']; as e) { <small class="err" data-field="excluded_category_ids">{{ e }}</small> }
+        @if (excludedPanelOpen()) {
+          <div class="rule-excluded-panel">
+            @if (categoriesError()) {
+              <p class="rule-excluded-error" role="alert">類別載入失敗</p>
+            } @else {
+              @for (group of categoryGroups(); track group.kind) {
+                <div class="rule-excluded-group">
+                  <p class="rule-excluded-heading">{{ group.label }}</p>
+                  @for (main of group.categories; track main.id) {
+                    <label class="rule-excluded-item">
+                      <input
+                        type="checkbox"
+                        [value]="main.id"
+                        [checked]="isExcluded(main.id)"
+                        (change)="toggleMainCategory(main, $any($event.target).checked)"
+                      />
+                      <span>{{ main.name }}</span>
+                    </label>
+                    @for (sub of main.children; track sub.id) {
+                      <label class="rule-excluded-item rule-excluded-sub" [class.covered]="isExcluded(main.id)">
+                        <input
+                          type="checkbox"
+                          [value]="sub.id"
+                          [checked]="isExcluded(main.id) || isExcluded(sub.id)"
+                          [disabled]="isExcluded(main.id)"
+                          (change)="toggleSubCategory(sub.id, $any($event.target).checked)"
+                        />
+                        <span>{{ sub.name }}</span>
+                      </label>
+                    }
+                  }
+                </div>
+              }
+            }
+          </div>
+        }
+      }
       <div class="rule-col">
         <span class="k">說明</span>
         <textarea class="rule-description" rows="2" maxlength="2000" aria-label="說明" [value]="form().description" (input)="set('description', $any($event.target).value)"></textarea>

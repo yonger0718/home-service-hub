@@ -52,7 +52,8 @@ def test_dissolve_with_a_full_member_fills_blank_fields_from_the_payload(client,
     response = client.put(f"/splits/{group_id}", json=_split(survivor, name="新名", merchant="新店", description="新備註"))
 
     assert response.status_code == 200, response.text
-    assert response.json() == {"group_id": None, "member_ids": [survivor_id], "members": [{"id": survivor_id, "client_key": None}]}
+    assert response.json() == {"group_id": None, "member_ids": [survivor_id],
+                               "members": [{"id": survivor_id, "client_key": None}], "default_rules_skipped": []}
     row = _row(db_session, survivor_id)
     # field by field, from the payload's parent values (not the stored 聚餐/鼎泰豐/生日); whitespace counts as empty
     assert (row.name, row.merchant, row.description, row.group_id) == ("新名", "自己的店", "新備註", None)

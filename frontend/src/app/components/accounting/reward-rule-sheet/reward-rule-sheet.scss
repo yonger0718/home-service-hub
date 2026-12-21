@@ -80,3 +80,91 @@ legend {
   background: var(--app-danger);
   color: #fff;
 }
+
+.rule-excluded-value {
+  gap: 8px;
+  min-width: 0;
+}
+
+.rule-excluded-summary {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rule-excluded-edit {
+  background: var(--app-surface-soft);
+  border: 1px solid var(--app-border);
+  border-radius: var(--radius-sm);
+  color: var(--app-text);
+  cursor: pointer;
+  flex: 0 0 auto;
+  font: inherit;
+  font-size: 0.85rem;
+  font-weight: 700;
+  min-height: 34px;
+  padding: 4px 10px;
+}
+
+.kv > div.rule-excluded-panel {
+  align-items: stretch;
+  flex-direction: column;
+  gap: 6px;
+  min-height: 0;
+  padding: 8px 0;
+}
+
+.rule-excluded-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.rule-excluded-heading {
+  color: var(--app-text-muted);
+  font-size: 0.75rem;
+  font-weight: 700;
+  margin: 4px 0 2px;
+}
+
+.rule-excluded-item {
+  align-items: center;
+  color: var(--app-text);
+  cursor: pointer;
+  display: flex;
+  gap: 10px;
+  min-height: 36px;
+  padding: 4px;
+
+  input[type='checkbox'] {
+    accent-color: var(--app-primary);
+    background: transparent;
+    border: 0;
+    flex: 0 0 auto;
+    height: 18px;
+    max-width: none;
+    min-height: 0;
+    padding: 0;
+    width: 18px;
+  }
+
+  &.rule-excluded-sub {
+    padding-left: 26px;
+  }
+
+  &.covered {
+    color: var(--app-text-muted);
+  }
+}
+
+.rule-excluded-error {
+  color: var(--app-danger);
+  font-size: 0.85rem;
+  margin: 0;
+}
+
+@media (max-width: 759.98px) {
+  .rule-excluded-item {
+    min-height: 44px;
+  }
+}

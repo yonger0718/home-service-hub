@@ -141,42 +141,70 @@ def check_project(db: Session, project_id: int | None) -> None:
 
 DEFAULT_BASIC_RULE_KINDS = ("expense", "receivable")
 BASIC_RULE_AMBIGUOUS = "basic_rule_ambiguous"
-DefaultKey = tuple[int, date]  # (account id, entry date) of a new entry that sent no `reward_rule_ids`
-DefaultRules = dict[DefaultKey, int | None]  # the basic rule inferred for each key; None = the card has none that day
+DefaultKey = tuple[int, date, int | None]  # (account id, entry date, category id) of a new entry without `reward_rule_ids`
+
+
+@dataclass(frozen=True)
+class DefaultChoice:
+    """What the default resolved to for one (account, day, category): either a rule to attach, or a basic rule
+    skipped because the entry's category (or its parent) is in that rule's `excluded_category_ids`, or neither."""
+
+    rule_id: int | None
+    skipped_rule_id: int | None
+
+
+DefaultRules = dict[DefaultKey, DefaultChoice]
 
 
 @dataclass(frozen=True)
 class InferredRules:
-    """What one request had filled in for it: the rule resolved for each (account, day), and the error-field paths
-    of the `reward_rule_ids` this server wrote (`reward_rule_ids`, or `members.{i}.reward_rule_ids` in a split).
-    A validation error on one of those paths is never about something the caller sent."""
+    """What one request had filled in for it: the default resolved for each (account, day, category), the error-field
+    paths of the `reward_rule_ids` this server wrote (`reward_rule_ids`, or `members.{i}.reward_rule_ids` in a split),
+    and the skipped paths (`path -> (rule_id, category_id)`). A validation error on one of `fields` is never about
+    something the caller sent."""
 
     chosen: DefaultRules = field(default_factory=dict)
     fields: frozenset[str] = frozenset()
+    skipped: dict[str, tuple[int, int]] = field(default_factory=dict)
 
 
 def resolve_default_rules(db: Session, keys: Iterable[DefaultKey]) -> DefaultRules:
-    """The basic rule active on each (account, date): `is_basic`, `is_enabled`, the date inside starts_on..ends_on.
-    ONE statement for every key, so all the new entries of one request are answered from the same view of the rules
-    (two members of a split never get different defaults). An unknown account resolves to None; the write path then
-    answers its usual 422. Two basic rules active on one day (only a race between two rule writes can leave that,
-    `basic_rule_overlap` refuses it otherwise) is the 409 `basic_rule_ambiguous`: the caller names the rule itself."""
-    wanted = sorted(set(keys))
+    """The basic rule active on each (account, date, category): `is_basic`, `is_enabled`, the date inside
+    starts_on..ends_on, skipped when the entry's category or its parent is in `excluded_category_ids` (#507).
+    ONE statement for the rules and ONE for the needed categories' `parent_id`, so all the new entries of one
+    request are answered from the same view (two split members with the same card, day and category always get the
+    same answer; different categories may differ). An unknown account or unknown category is not excluded here; the
+    write path answers its usual 422 later. Two basic rules active on one day (only a race between two rule writes
+    can leave that, `basic_rule_overlap` refuses it otherwise) is the 409 `basic_rule_ambiguous`, decided BEFORE
+    exclusions are looked at: the caller names the rule itself."""
+    wanted = sorted(set(keys), key=lambda k: (k[0], k[1], -1 if k[2] is None else k[2]))
     if not wanted:
         return {}
     rows = db.execute(
-        select(RewardRule.id, RewardRule.account_id, RewardRule.starts_on, RewardRule.ends_on)
+        select(
+            RewardRule.id,
+            RewardRule.account_id,
+            RewardRule.starts_on,
+            RewardRule.ends_on,
+            RewardRule.excluded_category_ids,
+        )
         .where(
-            RewardRule.account_id.in_(sorted({account_id for account_id, _ in wanted})),
+            RewardRule.account_id.in_(sorted({account_id for account_id, _, _ in wanted})),
             RewardRule.is_basic.is_(True),
             RewardRule.is_enabled.is_(True),
         )
         .order_by(RewardRule.id)
     ).all()
+    category_ids = sorted({category_id for _, _, category_id in wanted if category_id is not None})
+    parents: dict[int, int | None] = (
+        dict(db.execute(select(Category.id, Category.parent_id).where(Category.id.in_(category_ids))).all())
+        if category_ids
+        else {}
+    )
     chosen: DefaultRules = {}
-    for account_id, on in wanted:
+    for account_id, on, category_id in wanted:
         active = [
-            row.id
+            row
             for row in rows
             if row.account_id == account_id
             and (row.starts_on is None or row.starts_on <= on)
@@ -185,39 +213,112 @@ def resolve_default_rules(db: Session, keys: Iterable[DefaultKey]) -> DefaultRul
         if len(active) > 1:
             raise CodedConflictError(
                 BASIC_RULE_AMBIGUOUS,
-                f"rules {', '.join(map(str, active))} are all basic on {on.isoformat()}; send reward_rule_ids",
+                f"rules {', '.join(str(row.id) for row in active)} are all basic on {on.isoformat()}; send reward_rule_ids",
             )
-        chosen[(account_id, on)] = active[0] if active else None
+        if not active:
+            chosen[(account_id, on, category_id)] = DefaultChoice(None, None)
+            continue
+        rule = active[0]
+        excluded = set(rule.excluded_category_ids or ())
+        is_excluded = (
+            category_id is not None
+            and category_id in parents
+            and (category_id in excluded or (parents[category_id] is not None and parents[category_id] in excluded))
+        )
+        chosen[(account_id, on, category_id)] = (
+            DefaultChoice(None, rule.id) if is_excluded else DefaultChoice(rule.id, None)
+        )
     return chosen
 
 
 def with_default_reward_rules(db: Session, payload: EntryIn) -> tuple[EntryIn, InferredRules]:
-    """Fill `reward_rule_ids` with the account's active basic rule when the HTTP body omitted the field (#503), and
-    return what was inferred for `default_rules_confirmed`. Called at the HTTP boundary only, so the `EntryIn(...)`
-    built in code (schedules, reconciliation) keeps "no field = no rule"."""
+    """Fill `reward_rule_ids` with the account's active basic rule when the HTTP body omitted the field (#503) and
+    the entry's category is not excluded by that rule (#507), and return what was inferred (or skipped) for
+    `default_rules_confirmed` and the response. Called at the HTTP boundary only, so the `EntryIn(...)` built in
+    code (schedules, reconciliation) keeps "no field = no rule"."""
     if "reward_rule_ids" in payload.model_fields_set or payload.kind not in DEFAULT_BASIC_RULE_KINDS:
         return payload, InferredRules()
-    key = (payload.account_id, payload.entry_date)
+    key = (payload.account_id, payload.entry_date, payload.category_id)
     chosen = resolve_default_rules(db, [key])
-    rule_id = chosen[key]
-    if rule_id is None:
-        return payload, InferredRules(chosen)
-    return payload.model_copy(update={"reward_rule_ids": [rule_id]}), InferredRules(chosen, frozenset({"reward_rule_ids"}))
+    choice = chosen[key]
+    if choice.rule_id is None:
+        skipped = (
+            {"reward_rule_ids": (choice.skipped_rule_id, payload.category_id)}
+            if choice.skipped_rule_id is not None and payload.category_id is not None
+            else {}
+        )
+        return payload, InferredRules(chosen, skipped=skipped)
+    return (
+        payload.model_copy(update={"reward_rule_ids": [choice.rule_id]}),
+        InferredRules(chosen, frozenset({"reward_rule_ids"})),
+    )
 
 
 def confirm_default_rules(db: Session, chosen: DefaultRules) -> None:
     """After the write and before the commit: the inferred rules are read before the write path takes any lock, so a
-    rule write could have slipped in between (a basic rule demoted, ended, or a new one added). Take the inferred
-    rules FOR SHARE (`reward_engine.share_rules`; the accrual path usually holds them already, and from here to the
-    commit no rule write can change them), resolve the same keys again and refuse the write with the retryable 409
-    `retry` when the answer moved. Nothing inferred (every caller sent the field) is a no-op."""
+    rule write could have slipped in between (a basic rule demoted, ended, a new one added, or its excluded
+    categories changed). Take every inferred rule and every skipped rule FOR SHARE (`reward_engine.share_rules`;
+    the accrual path usually holds inferred ones already, and from here to the commit no rule write can change any
+    of them), resolve the same keys again and refuse the write with the retryable 409 `retry` when anything moved
+    (the chosen rule or the skipped rule of any key). Nothing inferred (every caller sent the field) is a no-op.
+
+    A key that resolved to no rule at all has nothing to hold: a basic rule created or enabled for the card after
+    this final read and before the commit is not attached. That read is the cutoff. The result is the one of this
+    entry having been written just before that rule write, and a rule write never revisits existing entries."""
     if not chosen:
         return
-    inferred = sorted({rule_id for rule_id in chosen.values() if rule_id is not None})
-    if inferred:
-        reward_engine.share_rules(db, inferred)
+    watched = sorted(
+        {
+            rule_id
+            for choice in chosen.values()
+            for rule_id in (choice.rule_id, choice.skipped_rule_id)
+            if rule_id is not None
+        }
+    )
+    if watched:
+        reward_engine.share_rules(db, watched)
     if resolve_default_rules(db, chosen) != chosen:
         raise CodedConflictError(RETRY, "a reward rule of the card changed during the write; try again")
+
+
+def skipped_entry_default(db: Session, inferred: InferredRules) -> dict | None:
+    """The `default_rule_skipped` dict for POST /entries, or None when nothing was skipped."""
+    hit = inferred.skipped.get("reward_rule_ids")
+    if hit is None:
+        return None
+    rule_id, category_id = hit
+    name = db.scalar(select(RewardRule.name).where(RewardRule.id == rule_id))
+    return {
+        "rule_id": rule_id,
+        "rule_name": name,
+        "category_id": category_id,
+        "reason": "category_excluded",
+    }
+
+
+def skipped_split_defaults(db: Session, inferred: InferredRules) -> list[dict]:
+    """The `default_rules_skipped` list for split writes, in request member index order."""
+    if not inferred.skipped:
+        return []
+    items = sorted(
+        (int(path.split(".")[1]), rule_id, category_id)
+        for path, (rule_id, category_id) in inferred.skipped.items()
+    )
+    names = dict(
+        db.execute(
+            select(RewardRule.id, RewardRule.name).where(RewardRule.id.in_(sorted({r for _, r, _ in items})))
+        ).all()
+    )
+    return [
+        {
+            "index": index,
+            "rule_id": rule_id,
+            "rule_name": names[rule_id],
+            "category_id": category_id,
+            "reason": "category_excluded",
+        }
+        for index, rule_id, category_id in items
+    ]
 
 
 @contextmanager

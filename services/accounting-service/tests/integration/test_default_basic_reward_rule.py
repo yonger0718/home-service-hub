@@ -664,8 +664,8 @@ def test_confirmation_holds_the_inferred_rule_against_rule_writes_until_the_comm
     factory = sessionmaker(bind=pg_engine, autoflush=False)
 
     with factory() as writer, factory() as rule_writer:
-        chosen = entry_write_service.resolve_default_rules(writer, [(card.id, DAY)])
-        assert chosen == {(card.id, DAY): basic.id}
+        chosen = entry_write_service.resolve_default_rules(writer, [(card.id, DAY, None)])
+        assert chosen == {(card.id, DAY, None): entry_write_service.DefaultChoice(basic.id, None)}
         entry_write_service.confirm_default_rules(writer, chosen)
 
         with pytest.raises(CodedConflictError) as refused:

@@ -7,7 +7,7 @@ from uuid import uuid4
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from ..models import Account, AccountLogoImage, EntryRewardRule, LedgerEntry, Project, RewardAccrual, RewardRule
+from ..models import Account, AccountLogoImage, Category, EntryRewardRule, LedgerEntry, Project, RewardAccrual, RewardRule
 from ..schemas.writes import RewardRuleIn, ShareCapWith
 from . import ledger_service
 from .account_logo_service import HASH_PREFIX
@@ -80,6 +80,8 @@ def _check_payload(payload: RewardRuleIn, current: RewardRule | None) -> None:
             raise ValidationError("fixed_amount", "must be greater than 0")
     if payload.starts_on and payload.ends_on and payload.starts_on > payload.ends_on:
         raise ValidationError("ends_on", "must not be before starts_on")
+    if payload.excluded_category_ids and not payload.is_basic:
+        raise ValidationError("excluded_category_ids", "only a basic rule has excluded categories")
 
 
 def _check_refs(db: Session, payload: RewardRuleIn, account_id: int, current: RewardRule | None) -> None:
@@ -116,6 +118,50 @@ def _carry_per_unit_fields(payload: RewardRuleIn, rule: RewardRule) -> RewardRul
         return payload
     kept = {f: getattr(rule, f) for f in _CARRIED_PER_UNIT_FIELDS if f not in payload.model_fields_set}
     return payload.model_copy(update=kept) if kept else payload
+
+
+def _carry_excluded_categories(payload: RewardRuleIn, rule: RewardRule) -> RewardRuleIn:
+    """A PUT replaces the whole row, but a client written before `excluded_category_ids` existed does not send the
+    key. Keep the stored list while the rule stays basic; clear it when the rule becomes non-basic, or when the
+    caller sends `[]` or `null` explicitly."""
+    if "excluded_category_ids" in payload.model_fields_set or not payload.is_basic:
+        return payload
+    return payload.model_copy(update={"excluded_category_ids": list(rule.excluded_category_ids or [])})
+
+
+def _normalise_excluded_categories(db: Session, payload: RewardRuleIn) -> list[int]:
+    """Validate and sort `excluded_category_ids` without duplicates: every id must exist and be an expense or
+    receivable category (`DEFAULT_BASIC_RULE_KINDS`).
+
+    The list has no foreign key, so the categories are read FOR KEY SHARE NOWAIT in id order and stay locked until
+    this rule write commits. `settings_service.delete_category` takes its row FOR UPDATE before it counts the rules
+    naming it: a delete that started first makes this write answer the retryable 409 `retry` (a rule writer never
+    waits), and a delete that comes second waits for this commit and then sees the list. Entry writes (the foreign
+    key's own KEY SHARE) and other rule writes naming the same category take the same lock and do not conflict. A
+    category write that changes a key column (a rename or a re-parent: `uq_category_kind_parent_name`) does conflict,
+    like the delete: 409 `retry` here while it is in flight, and it waits for this write the other way round."""
+    from . import reward_engine  # reward_engine imports this module
+    from .entry_write_service import DEFAULT_BASIC_RULE_KINDS  # lazy: entry_write_service imports reward_engine
+
+    raw = payload.excluded_category_ids
+    if not raw:
+        return []
+    ids = sorted(set(raw))
+    with reward_engine.no_wait(db, "a category of this rule is being written; try again"):
+        kinds = dict(
+            db.execute(
+                select(Category.id, Category.kind)
+                .where(Category.id.in_(ids))
+                .order_by(Category.id)
+                .with_for_update(read=True, key_share=True, nowait=True)  # read=True: KEY SHARE, not NO KEY UPDATE
+            ).all()
+        )
+    for cid in ids:
+        if cid not in kinds:
+            raise ValidationError("excluded_category_ids", f"category {cid} does not exist")
+        if kinds[cid] not in DEFAULT_BASIC_RULE_KINDS:
+            raise ValidationError("excluded_category_ids", f"category {cid} is not an expense or receivable category")
+    return ids
 
 
 def _write_fields(rule: RewardRule, payload: RewardRuleIn) -> None:
@@ -182,9 +228,12 @@ def _check_group_window(db: Session, rule: RewardRule, payload: RewardRuleIn) ->
 
 
 def _save(db: Session, rule: RewardRule, payload: RewardRuleIn, *, is_new: bool) -> None:
-    """Shared tail of create and update: refs → write fields → overlap → share cap → flush."""
+    """Shared tail of create and update: refs → write fields → excluded categories → overlap → share cap → flush.
+    The category locks open a savepoint, which flushes the session: the fields are written first so that a new rule
+    is flushed whole."""
     _check_refs(db, payload, rule.account_id, None if is_new else rule)
     _write_fields(rule, payload)
+    rule.excluded_category_ids = _normalise_excluded_categories(db, payload)
     db.flush()  # a new rule needs its id so the overlap query can exclude it
     _check_basic_overlap(db, rule.account_id, rule)
     _apply_share_cap(db, rule, payload.share_cap_with)
@@ -237,6 +286,7 @@ def update(db: Session, account_id: int, rule_id: int, payload: RewardRuleIn) ->
         db, payload.share_cap_with)})
     touched = set(group_rule_ids(db, rule))
     payload = _carry_per_unit_fields(payload, rule)
+    payload = _carry_excluded_categories(payload, rule)
     _check_payload(payload, rule)
     if payload.sort_order is not None:
         rule.sort_order = payload.sort_order

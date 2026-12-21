@@ -31,6 +31,7 @@ function rule(overrides: Partial<RewardRule>): RewardRule {
     total_cap: null,
     shared_cap_id: null,
     is_basic: false,
+    excluded_category_ids: [],
     reward_account_id: null,
     reward_project_id: null,
     starts_on: null,
@@ -226,6 +227,17 @@ describe('AccountRulesComponent', () => {
     for (const r of [A, B, C]) {
       expect(text(rowOf(r.id).querySelector('.rule-posting'))).toBe(`· ${postingSummary(r)}`);
     }
+  });
+
+  it('shows · 排除 N 類 only when excluded_category_ids is non-empty', () => {
+    const withExcl = rule({ id: 21, name: '基本 1%', is_basic: true, excluded_category_ids: [10, 20] });
+    const withoutExcl = rule({ id: 22, name: '基本 0.5%', is_basic: true, excluded_category_ids: [] });
+    const disabledExcl = rule({ id: 23, name: '停用基本', is_basic: true, is_enabled: false, excluded_category_ids: [10] });
+    update(() => host.rules.set([withExcl, withoutExcl, disabledExcl]));
+
+    expect(text(rowOf(21).querySelector('.rule-excluded'))).toBe('· 排除 2 類');
+    expect(rowOf(22).querySelector('.rule-excluded')).toBeNull();
+    expect(text(rowOf(23).querySelector('.rule-excluded'))).toBe('· 排除 1 類');
   });
 
   it('an active rule with an end date shows · 至 M/D (with the year when it is not this year); other rows show none', () => {
