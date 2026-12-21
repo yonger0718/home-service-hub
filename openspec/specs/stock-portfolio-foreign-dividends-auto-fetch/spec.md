@@ -87,7 +87,7 @@ The cron SHALL update a `dividends` row only when it is the single row of its `(
 
 ### Requirement: Rows the cron would no longer write are reported
 
-On every run the cron SHALL check each stored `yfinance` row of the symbol, whether or not the feed still lists its ex-date. A row whose ex-date has no holding before it (reason `no_holding`), or whose ex-date is absent from the feed (reason `not_in_feed`), SHALL be left in place, counted in `stale`, and named in a `quotes.foreign_dividends.stale` log entry carrying `symbol`, `market`, `ex_dividend_date` and `reason`.
+On every run the cron SHALL check each stored `yfinance` row of the symbol, whether or not the feed still lists its ex-date. A row whose ex-date has no holding before it (reason `no_holding`), or whose ex-date is absent from a non-empty feed (reason `not_in_feed`), SHALL be left in place, counted in `stale`, and named in a `quotes.foreign_dividends.stale` log entry carrying `symbol`, `market`, `ex_dividend_date` and `reason`.
 
 #### Scenario: A row without a holding is reported, not removed
 - **GIVEN** a `dividends` row with `source='yfinance'` for an ex-date before which nothing was held
@@ -101,7 +101,7 @@ On every run the cron SHALL check each stored `yfinance` row of the symbol, whet
 
 ### Requirement: A hand edit takes a fetched row over
 
-`yfinance` as a `source` is reserved for the cron. `POST /dividends` and `PUT /dividends/{id}` SHALL store `manual` in place of `yfinance` (any letter case), so a row created or edited through the API is no longer rewritten by the cron. Other source values SHALL be stored as sent.
+`yfinance` as a `source` is reserved for the cron. `POST /dividends`, and `PUT /dividends/{id}` of a US / LSE row, SHALL store `manual` in place of `yfinance` (any letter case), so a foreign row created or edited through the API is no longer rewritten by the cron. Taiwan rows are never read by the cron. Other source values SHALL be stored as sent.
 
 #### Scenario: An edited amount survives the next run
 - **GIVEN** a row the cron wrote, then edited through `PUT /dividends/{id}` with a different amount

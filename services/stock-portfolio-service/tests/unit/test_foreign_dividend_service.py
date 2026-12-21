@@ -559,7 +559,7 @@ def test_trades_are_read_as_days_and_signed_quantities(db_session) -> None:
 
     trades = foreign_dividend_service._foreign_trades(db_session)
 
-    assert trades == {
+    assert {key: sorted(rows) for key, rows in trades.items()} == {
         ("AAPL", "US"): [(date(2026, 5, 14), Decimal("10")), (date(2026, 5, 20), Decimal("-4"))],
         ("VOD", "LSE"): [(date(2026, 5, 1), Decimal("7"))],
     }
@@ -761,3 +761,21 @@ def test_a_dividend_created_by_hand_cannot_claim_the_job_source(db_session, monk
 
     assert db_session.query(models.Dividend).filter_by(symbol="AAPL").one().amount == Decimal("9.99")
     assert result["kept"] == 1
+
+
+def test_an_empty_feed_reports_no_row_as_dropped(db_session, monkeypatch) -> None:
+    """yfinance answers a failed fetch with an empty series: that is not a rewritten history."""
+    _reset_fake_ticker()
+    FakeTicker.series = {"AAPL": {"2026-05-15": "0.25"}}
+    monkeypatch.setattr(foreign_dividend_service.yf, "Ticker", FakeTicker)
+    _seed_tx(db_session, symbol="AAPL", market="US", quantity="10")
+    _seed_fx(db_session, date(2026, 5, 15))
+    foreign_dividend_service.refresh_today(db_session)
+    FakeTicker.series = {"AAPL": {}}
+
+    with structlog.testing.capture_logs() as logs:
+        result = foreign_dividend_service.refresh_today(db_session)
+
+    assert result["stale"] == 0 and result["errors"] == []
+    assert [e for e in logs if e["event"] == "quotes.foreign_dividends.stale"] == []
+    assert db_session.query(models.Dividend).count() == 1

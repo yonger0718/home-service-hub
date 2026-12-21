@@ -190,7 +190,8 @@ def refresh_today(db: Session) -> dict[str, object]:
                     continue
                 if _quantity_held_at(trades, row_day, splits) <= 0:
                     reason = "no_holding"
-                elif row_day not in feed_days:
+                elif feed_days and row_day not in feed_days:
+                    # an empty feed is a failed fetch more often than a rewritten history: say nothing
                     reason = "not_in_feed"
                 else:
                     continue
