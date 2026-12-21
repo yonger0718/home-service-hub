@@ -1082,6 +1082,11 @@ def delete_category(db: Session, category_id: int) -> None:
     entries = _count(db, LedgerEntry.category_id == category_id)
     if entries:
         raise ConflictError(f"category is used by {entries} entries; hide it instead")
+    rules = db.scalar(
+        select(func.count()).select_from(RewardRule).where(RewardRule.excluded_category_ids.any(category_id))
+    )
+    if rules:
+        raise ConflictError(f"category is excluded by {rules} reward rules; remove it from them first")
     if db.scalar(select(Category.id).where(Category.parent_id == category_id).limit(1)) is not None:
         raise ConflictError("category has sub-categories")
     db.delete(category)

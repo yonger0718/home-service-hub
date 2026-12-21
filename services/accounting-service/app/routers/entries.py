@@ -75,9 +75,13 @@ def get_entry(entry_id: int, db: Session = Depends(get_db)):
     return detail
 
 
-def _written(db: Session, entry_id: int) -> dict:
+def _written(db: Session, entry_id: int, *, default_rule_skipped: dict | None = None) -> dict:
     detail = ledger_service.get_entry_detail(db, entry_id)
-    return {**detail, "proposed_fee": entry_write_service.proposed_fee_for_entry(db, entry_id)}
+    return {
+        **detail,
+        "proposed_fee": entry_write_service.proposed_fee_for_entry(db, entry_id),
+        "default_rule_skipped": default_rule_skipped,
+    }
 
 
 @router.post("", response_model=EntryWriteOut, status_code=201)
@@ -88,8 +92,9 @@ def post_entry(payload: EntryIn, db: Session = Depends(get_db)):
             entry_id = entry_write_service.create_entry(db, payload)
         if payload.invoice_number:
             einvoice_matcher.link_saved_entry(db, entry_id, payload.invoice_number)
+        skipped = entry_write_service.skipped_entry_default(db, inferred)
     db.commit()
-    return _written(db, entry_id)
+    return _written(db, entry_id, default_rule_skipped=skipped)
 
 
 @router.put("/{entry_id}", response_model=EntryWriteOut)
@@ -157,8 +162,9 @@ def put_entry_split(entry_id: int, payload: SplitIn, request: Request, drop_chil
         payload, inferred = split_service.with_default_split_reward_rules(db, payload)
         with entry_write_service.default_rules_confirmed(db, inferred):
             result = split_service.convert_to_split(db, entry_id, payload, drop_children=drop_children)
+        skipped = entry_write_service.skipped_split_defaults(db, inferred)
     db.commit()
-    return result.out()
+    return {**result.out(), "default_rules_skipped": skipped}
 
 
 @router.post("/{entry_id}/settle", response_model=EntryDetailOut, status_code=201)

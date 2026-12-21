@@ -39,6 +39,7 @@ class RewardRuleOut(BaseModel):
     total_cap: Decimal | None
     shared_cap_id: UUID | None
     is_basic: bool
+    excluded_category_ids: list[int]
     reward_account_id: int | None
     reward_project_id: int | None
     starts_on: date | None

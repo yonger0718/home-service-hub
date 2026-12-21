@@ -247,6 +247,7 @@ class RewardRule(Base):
     spend_rounding = Column(rounding_mode_enum, nullable=False, server_default=text("'keep'"))
     shared_cap_id = Column(Uuid, nullable=True)
     is_basic = Column(Boolean, nullable=False, server_default=text("false"))
+    excluded_category_ids = Column(ARRAY(Integer), nullable=False, server_default=text("'{}'::integer[]"))
     reward_account_id = Column(Integer, ForeignKey("account.id"), nullable=True)
     reward_project_id = Column(Integer, ForeignKey("project.id"), nullable=True)
     starts_on = Column(Date, nullable=True)

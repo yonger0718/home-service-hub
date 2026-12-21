@@ -201,6 +201,7 @@ def test_update_with_only_new_members_replaces_the_old_ones(client, db_session, 
     assert response.json() == {
         "group_id": group_id, "member_ids": [m.id for m in members],
         "members": [{"id": m.id, "client_key": None} for m in members],
+        "default_rules_skipped": [],
     }
     assert not set(old_ids) & {m.id for m in members}
     assert [(m.account_id, m.amount, m.entry_date) for m in members] == [
@@ -528,7 +529,7 @@ def test_post_echoes_client_keys_in_request_order(client, db_session, seed):
 
     assert response.status_code == 201, response.text
     body = response.json()
-    assert set(body) == {"group_id", "member_ids", "members"}
+    assert set(body) == {"group_id", "member_ids", "members", "default_rules_skipped"}
     assert body["members"] == [
         {"id": body["member_ids"][0], "client_key": "k-a"}, {"id": body["member_ids"][1], "client_key": "k-b"},
     ]
@@ -558,7 +559,7 @@ def test_upsert_keeps_ids_and_applies_keep_full_keep_meta_new_and_drop(client, d
     assert body == {"group_id": group_id, "member_ids": [new_id, lunch_id, drink_id], "members": [
         {"id": new_id, "client_key": "new"}, {"id": lunch_id, "client_key": "lunch"},
         {"id": drink_id, "client_key": None},
-    ]}
+    ], "default_rules_skipped": []}
     rows = {m.id: m for m in _members(db_session, group_id)}
     assert set(rows) == {lunch_id, drink_id, new_id}  # dessert dropped, nobody recreated
     assert (rows[lunch_id].amount, rows[lunch_id].name) == (Decimal("-120"), "午餐")
@@ -974,11 +975,14 @@ def test_all_four_split_writes_answer_the_same_envelope(client, db_session, seed
     for response, status in ((created, 201), (upserted, 200), (dissolved, 200), (converted, 200)):
         assert response.status_code == status, response.text
         body = response.json()
-        assert set(body) == {"group_id", "member_ids", "members"}
+        assert set(body) == {"group_id", "member_ids", "members", "default_rules_skipped"}
         assert [member["id"] for member in body["members"]] == body["member_ids"]
     assert [m["client_key"] for m in upserted.json()["members"]] == ["a", None, "c"]
     assert upserted.json()["member_ids"][:2] == [first_id, second_id]
-    assert dissolved.json() == {"group_id": None, "member_ids": [first_id], "members": [{"id": first_id, "client_key": "a"}]}
+    assert dissolved.json() == {
+        "group_id": None, "member_ids": [first_id], "members": [{"id": first_id, "client_key": "a"}],
+        "default_rules_skipped": [],
+    }
     assert converted.json()["member_ids"][0] == anchor_id and converted.json()["group_id"] is not None
 
 

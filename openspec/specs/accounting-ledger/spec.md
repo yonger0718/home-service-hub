@@ -283,7 +283,9 @@ The system SHALL persist `entry_group (id, kind enum split | reward_claim | inst
 
 ### Requirement: Reward rule model
 
-The system SHALL persist reward rules in `reward_rule` with: `id`, `account_id` (FK, NOT NULL), `name`, `method` (enum `percent`, `fixed`), `rate` (NUMERIC(8,4), percent, nullable), `fixed_amount` (NUMERIC(20,4), nullable), `window` (enum, `statement_cycle` only in 2a), `posting` (enum `after_window`, `after_transaction`, `manual`), `delay_days` (SMALLINT), `post_month_offset` (SMALLINT 0–2) and `post_day` (SMALLINT 1–31), `txn_rounding` and `total_rounding` (enum `keep`, `round`, `floor`, `ceil`), `total_cap` (NUMERIC(20,4), nullable), `shared_cap_id` (UUID, nullable), `is_basic` (BOOLEAN), `reward_account_id` (FK), `reward_project_id` (FK, nullable), `starts_on` and `ends_on` (DATE), `is_enabled` (BOOLEAN), `description`, `sort_order`, `moze_id` (UNIQUE, nullable).
+The system SHALL persist reward rules in `reward_rule` with: `id`, `account_id` (FK, NOT NULL), `name`, `method` (enum `percent`, `fixed`), `rate` (NUMERIC(8,4), percent, nullable), `fixed_amount` (NUMERIC(20,4), nullable), `window` (enum, `statement_cycle` only in 2a), `posting` (enum `after_window`, `after_transaction`, `manual`), `delay_days` (SMALLINT), `post_month_offset` (SMALLINT 0–2) and `post_day` (SMALLINT 1–31), `txn_rounding` and `total_rounding` (enum `keep`, `round`, `floor`, `ceil`), `total_cap` (NUMERIC(20,4), nullable), `shared_cap_id` (UUID, nullable), `is_basic` (BOOLEAN), `excluded_category_ids` (INTEGER[], NOT NULL, default `'{}'`, stored sorted ascending without duplicates), `reward_account_id` (FK), `reward_project_id` (FK, nullable), `starts_on` and `ends_on` (DATE), `is_enabled` (BOOLEAN), `description`, `sort_order`, `moze_id` (UNIQUE, nullable).
+
+`excluded_category_ids` SHALL accept at most 200 ids, SHALL be non-empty only when `is_basic` is true (HTTP 422 naming `excluded_category_ids` otherwise), and every id SHALL reference an existing `expense` or `receivable` category (HTTP 422 naming `excluded_category_ids` otherwise). A `PUT` that omits `excluded_category_ids` SHALL keep the stored list while `is_basic` stays true and clear it when `is_basic` becomes false; an explicit `[]` or `null` SHALL clear it. Deleting a category that appears in any rule's `excluded_category_ids` SHALL be refused with HTTP 409.
 
 The system SHALL persist attachments in `entry_reward_rule (entry_id, rule_id)` with a composite primary key and `ON DELETE RESTRICT` on `rule_id`. In 2a rules are created only by import; `GET /api/accounting/accounts/{id}/reward-rules` SHALL list them. No reward is computed in 2a. Imports SHALL upsert rules by `moze_id` and SHALL never delete a rule that any entry references (see the backup import spec), so attachments on manual entries survive re-imports.
 
@@ -291,6 +293,15 @@ The system SHALL persist attachments in `entry_reward_rule (entry_id, rule_id)` 
 - **GIVEN** an account with 3 imported rules, 2 enabled
 - **WHEN** its rules are listed
 - **THEN** all 3 SHALL be returned with `is_enabled` reflecting the backup
+
+#### Scenario: Excluded categories require a basic rule
+- **WHEN** a client saves a reward rule with `is_basic = false` and a non-empty `excluded_category_ids`
+- **THEN** the response SHALL be HTTP 422 naming `excluded_category_ids`
+
+#### Scenario: Deleting an excluded category is refused
+- **GIVEN** a basic reward rule whose `excluded_category_ids` contains category `Insurance`
+- **WHEN** `DELETE /api/accounting/categories/{id}` is called for `Insurance`
+- **THEN** the response SHALL be HTTP 409 naming the count of rules that exclude it
 
 ### Requirement: Preference model and endpoint
 
@@ -748,3 +759,25 @@ An account SHALL carry `cash_equivalent` (1 點 = 1 元; default false) on every
 - **GIVEN** an account with `cash_equivalent` true
 - **WHEN** it is saved with a body that omits `cash_equivalent`
 - **THEN** `cash_equivalent` SHALL still be true
+
+### Requirement: Default basic reward rule
+
+When a new HTTP `expense` or `receivable` entry (`POST /api/accounting/entries`) or a new full split member (`POST /api/accounting/splits`, `PUT /api/accounting/splits/{id}`, `PUT /api/accounting/entries/{id}/split`) omits `reward_rule_ids`, the server SHALL attach the card's single enabled basic rule active on the entry date. Two enabled basic rules active on the same day SHALL be refused with HTTP 409 `basic_rule_ambiguous` before category exclusions are evaluated.
+
+When the active basic rule's `excluded_category_ids` contains the entry's `category_id` or that category's `parent_id`, the default SHALL be skipped: no rule SHALL be attached and the response SHALL report the skip in `default_rule_skipped` (`{rule_id, rule_name, category_id, reason: "category_excluded"}`) on `POST /api/accounting/entries`, or in `default_rules_skipped` (each item also carrying `index`) on split writes. An entry without a category SHALL never be excluded, and an explicit `reward_rule_ids` SHALL always win without consulting `excluded_category_ids`.
+
+#### Scenario: Default skipped for an excluded category
+- **GIVEN** a card with an active basic rule `Basic 1%` excluding category `Insurance`
+- **WHEN** `POST /api/accounting/entries` creates an `expense` in `Insurance` without `reward_rule_ids`
+- **THEN** no rule SHALL be attached (`rules` empty) and `default_rule_skipped` SHALL name `Basic 1%`, `Insurance` and `category_excluded`
+
+#### Scenario: Sub-category of an excluded main category is skipped
+- **GIVEN** a card with an active basic rule excluding main category `Insurance`
+- **AND** `Insurance/Life` is a sub-category of `Insurance`
+- **WHEN** `POST /api/accounting/entries` creates an `expense` in `Insurance/Life` without `reward_rule_ids`
+- **THEN** no rule SHALL be attached and `default_rule_skipped` SHALL report `category_id` = `Insurance/Life` with `category_excluded`
+
+#### Scenario: Explicit reward_rule_ids still attaches an excluded basic rule
+- **GIVEN** a card with an active basic rule `Basic 1%` excluding category `Insurance`
+- **WHEN** `POST /api/accounting/entries` creates an `expense` in `Insurance` with `reward_rule_ids` containing `Basic 1%`
+- **THEN** `Basic 1%` SHALL be attached and `default_rule_skipped` SHALL be null
