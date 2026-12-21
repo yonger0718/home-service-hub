@@ -4,7 +4,7 @@ import { makeRule } from './testing/fixtures';
 import { RewardUsage } from '../../models/accounting.model';
 import {
   REWARD_WINDOW_LABELS, RULE_STATE_LABELS, basicOverlapRuleId, fullDate, methodSummary, monthDay, parseReferenced, periodText,
-  rateChip, referencedText, rewardFigure, postingSummary, ruleState, ruleTitle, ruleToInput, unitSpendSymbol, usageUnit, windowText,
+  rateChip, rateChipRedundant, referencedText, rewardFigure, postingSummary, ruleState, ruleTitle, ruleToInput, unitSpendSymbol, usageUnit, windowText,
 } from './reward-rule-text';
 
 describe('ruleState', () => {
@@ -25,6 +25,7 @@ describe('text', () => {
     expect(after(1, 15)).toBe('下期 15 號入帳');
     expect(after(2, 15)).toBe('下下期 15 號入帳');
     expect(after(1, 5)).toBe('下期 5 號入帳');
+    expect(postingSummary(makeRule({ posting: 'after_transaction', delay_days: 0 }))).toBe('交易當天入帳');
     expect(postingSummary(makeRule({ posting: 'after_transaction', delay_days: 3 }))).toBe('交易後 3 天入帳');
     expect(postingSummary(makeRule({ posting: 'manual' }))).toBe('手動入帳');
   });
@@ -138,5 +139,19 @@ describe('overview text helpers', () => {
 
   it('state labels use the spec words', () => {
     expect(RULE_STATE_LABELS).toEqual({ active: '生效中', disabled: '已停用', expired: '已過期', upcoming: '未開始' });
+  });
+
+  it.each([
+    ['3%', '3%', true],
+    ['3％', '3%', true],
+    ['0.88無上限', '0.88%', true],
+    ['遊戲5%', '10%', false],
+    ['13% 加碼', '3%', false],
+    ['3.5% 回饋', '3%', false],
+    ['3.5% 回饋', '5%', false],
+    ['海外消費', '2%', false],
+    ['點數加碼 3X', '每 US$1 給 3 單位', false],
+  ] as const)('rateChipRedundant(%s, %s) → %s', (title, chip, expected) => {
+    expect(rateChipRedundant(title, chip)).toBe(expected);
   });
 });

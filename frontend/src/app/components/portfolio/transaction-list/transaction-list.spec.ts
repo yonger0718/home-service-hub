@@ -22,10 +22,8 @@ import { PortfolioService } from '../../../services/portfolio.service';
 import { ToastService } from '../../../services/toast.service';
 import { cycleFocusables } from '../../shell/toast-outlet/toast-focus';
 import { ToastOutletComponent } from '../../shell/toast-outlet/toast-outlet';
-import { ALLOCATION_SERIES, abbrInk, holdingAbbr } from '../dashboard/dashboard-math';
 import { PortfolioTransactionListComponent } from './transaction-list';
 import { monthHeading } from './transaction-math';
-import { squareToken } from '../square';
 
 interface Call<Q, R> {
   query: Q;
@@ -110,12 +108,12 @@ describe('PortfolioTransactionListComponent', () => {
     return fixture.nativeElement as HTMLElement;
   }
 
-  function cards(fixture: ComponentFixture<PortfolioTransactionListComponent>) {
-    return Array.from(el(fixture).querySelectorAll('.kpi-row .kpi-card')).map(card => ({
-      label: card.querySelector('.label')?.textContent?.trim(),
-      value: card.querySelector('.value')?.textContent?.trim(),
-      meta: card.querySelector('.meta')?.textContent?.trim(),
-      card,
+  function summaryItems(fixture: ComponentFixture<PortfolioTransactionListComponent>) {
+    return Array.from(el(fixture).querySelectorAll('.tx-summary .tx-summary-item')).map(item => ({
+      text: item.textContent?.replace(/\s+/g, ' ').trim(),
+      value: item.querySelector('b')?.textContent?.trim(),
+      meta: item.querySelector('.meta')?.textContent?.trim(),
+      item,
     }));
   }
 
@@ -342,40 +340,45 @@ describe('PortfolioTransactionListComponent', () => {
     });
   });
 
-  describe('summary cards', () => {
-    it('renders the four cards in order with TWD all-in values from tradeTotals', () => {
+  describe('summary strip', () => {
+    it('renders the four items in order with TWD all-in values from tradeTotals', () => {
       const fixture = create();
       settle(fixture);
 
-      const all = cards(fixture);
-      expect(all.map(c => c.label)).toEqual(['買進金額', '賣出金額', '手續費＋交易稅', '已實現損益']);
+      expect(el(fixture).querySelector('.kpi-row')).toBeNull();
+      const all = summaryItems(fixture);
       expect(all.map(c => c.value)).toEqual(['$100,140', '$99,600', '$540', '+$8,800']);
+      expect(all[0].text).toContain('買進');
       expect(all[0].meta).toBe('1 筆');
+      expect(all[1].text).toContain('賣出');
       expect(all[1].meta).toBe('1 筆');
+      expect(all[2].text).toContain('手續費＋交易稅');
       expect(all[2].meta).toBe('佔成交額 0.27%');
-      expect(all[3].meta).toBe('查看明細 →');
+      expect(all[3].text).toContain('已實現損益');
+      expect(all[3].item.querySelector('a')?.textContent?.trim()).toBe('明細 ›');
     });
 
-    it('shows — on every card while the summary loads', () => {
+    it('shows — on every item while the summary loads', () => {
       const fixture = create();
 
-      expect(cards(fixture).map(c => c.value)).toEqual(['—', '—', '—', '—']);
+      expect(summaryItems(fixture).map(c => c.value)).toEqual(['—', '—', '—', '—']);
     });
 
-    it('links the 已實現損益 card to /portfolio/realized-pnl, coloured by sign', () => {
+    it('links 明細 › to /portfolio/realized-pnl and colours 已實現損益 by sign', () => {
       const fixture = create();
       settle(fixture, [buy, sell], '8800.00');
 
-      const realized = cards(fixture)[3];
-      const link = realized.card.closest('a');
+      const realized = summaryItems(fixture)[3];
+      const link = realized.item.querySelector('a');
       expect(link?.getAttribute('href')).toBe('/portfolio/realized-pnl');
-      expect(realized.card.querySelector('.value')?.classList).toContain('up');
+      expect(realized.item.closest('a')).toBeNull();
+      expect(realized.item.querySelector('b')?.classList).toContain('up');
 
       fixture.componentInstance.onSideFilterChange('SELL');
       settle(fixture, [sell], '-1234.40');
-      const down = cards(fixture)[3];
+      const down = summaryItems(fixture)[3];
       expect(down.value).toBe('−$1,234');
-      expect(down.card.querySelector('.value')?.classList).toContain('down');
+      expect(down.item.querySelector('b')?.classList).toContain('down');
     });
 
     it('parses the decimal-string filter_scope_total into a number', () => {
@@ -403,7 +406,7 @@ describe('PortfolioTransactionListComponent', () => {
       respond(summaryCalls[2], { items: [sell], total: 1 });
       respond(realizedCalls[2], realizedPage('10.00'));
       fixture.detectChanges();
-      expect(cards(fixture).map(c => c.value)).toEqual(['$0', '$99,600', '$400', '+$10']);
+      expect(summaryItems(fixture).map(c => c.value)).toEqual(['$0', '$99,600', '$400', '+$10']);
     });
 
     it('reloads the summary after the debounced search, not on every keystroke', () => {
@@ -453,42 +456,42 @@ describe('PortfolioTransactionListComponent', () => {
       respond(realizedCalls[0], realizedPage('8800.00'));
       fixture.detectChanges();
 
-      expect(cards(fixture).map(c => c.value)).toEqual(['$0', '$99,600', '$400', '+$10']);
+      expect(summaryItems(fixture).map(c => c.value)).toEqual(['$0', '$99,600', '$400', '+$10']);
     });
 
-    it('hides the cards when the summary load fails and keeps the list', () => {
+    it('hides the strip when the summary load fails and keeps the list', () => {
       const fixture = create();
       respond(listCalls[0], { items: [buy, sell], total: 2 });
       summaryCalls[0].response.error(new Error('boom'));
       respond(realizedCalls[0], realizedPage('8800.00'));
       fixture.detectChanges();
 
-      expect(el(fixture).querySelector('.kpi-row')).toBeNull();
+      expect(el(fixture).querySelector('.tx-summary')).toBeNull();
       expect(fixture.componentInstance.timelineRows()).toHaveLength(2);
       expect(el(fixture).textContent).not.toContain('無股票交易');
     });
 
-    it('keeps the three trade cards and shows — for 已實現損益 when only the realized load fails', () => {
+    it('keeps the three trade items and shows — for 已實現損益 when only the realized load fails', () => {
       const fixture = create();
       respond(listCalls[0], { items: [buy, sell], total: 2 });
       respond(summaryCalls[0], { items: [buy, sell], total: 2 });
       realizedCalls[0].response.error({ status: 422 });
       fixture.detectChanges();
 
-      const all = cards(fixture);
+      const all = summaryItems(fixture);
       expect(all.map(c => c.value)).toEqual(['$100,140', '$99,600', '$540', '—']);
-      expect(all[3].card.querySelector('.value')?.classList).not.toContain('up');
-      expect(all[3].card.querySelector('.value')?.classList).not.toContain('down');
+      expect(all[3].item.querySelector('b')?.classList).not.toContain('up');
+      expect(all[3].item.querySelector('b')?.classList).not.toContain('down');
     });
 
     const usdWithoutFx = () => tx({ market: 'US', currency: 'USD', price: 10, quantity: 1 });
 
-    it('notes foreign rows without an fx rate once under the cards, also on a phone', () => {
+    it('notes foreign rows without an fx rate once under the strip, also on a phone', () => {
       TestBed.inject(LayoutModeService).set('phone');
       const fixture = create();
       settle(fixture, [buy, sell, usdWithoutFx()]);
 
-      expect(cards(fixture).map(c => c.meta)).toEqual(['1 筆', '1 筆']);
+      expect(summaryItems(fixture).map(c => c.meta)).toEqual(['1 筆', '1 筆']);
       expect(el(fixture).querySelector('.summary-note')?.textContent?.trim()).toBe('不含外幣 1 筆');
     });
 
@@ -496,7 +499,7 @@ describe('PortfolioTransactionListComponent', () => {
       const fixture = create();
       settle(fixture, []);
 
-      expect(cards(fixture)[2].meta).toBe('佔成交額 —');
+      expect(summaryItems(fixture)[2].meta).toBe('佔成交額 —');
     });
 
     it('notes the 5,000-row cap when the summary paging stopped early', () => {
@@ -528,19 +531,19 @@ describe('PortfolioTransactionListComponent', () => {
       const fixture = create();
       settle(fixture, [buy, sell], '-0.40');
 
-      const realized = cards(fixture)[3];
+      const realized = summaryItems(fixture)[3];
       expect(realized.value).toBe('$0');
-      expect(realized.card.querySelector('.value')?.classList).not.toContain('up');
-      expect(realized.card.querySelector('.value')?.classList).not.toContain('down');
+      expect(realized.item.querySelector('b')?.classList).not.toContain('up');
+      expect(realized.item.querySelector('b')?.classList).not.toContain('down');
     });
 
     it('colours a realized value of -0.5 down: it displays as −$1', () => {
       const fixture = create();
       settle(fixture, [buy, sell], '-0.50');
 
-      const realized = cards(fixture)[3];
+      const realized = summaryItems(fixture)[3];
       expect(realized.value).toBe('−$1');
-      expect(realized.card.querySelector('.value')?.classList).toContain('down');
+      expect(realized.item.querySelector('b')?.classList).toContain('down');
     });
 
     it('cancels a superseded summary load instead of paging on', () => {
@@ -585,12 +588,16 @@ describe('PortfolioTransactionListComponent', () => {
       expect(realizedCalls[0].response.observed).toBe(false);
     });
 
-    it('shows only the 買進金額 and 賣出金額 cards on a phone', () => {
+    it('shows only 買進 and 賣出 on a phone', () => {
       TestBed.inject(LayoutModeService).set('phone');
       const fixture = create();
       settle(fixture);
 
-      expect(cards(fixture).map(c => c.label)).toEqual(['買進金額', '賣出金額']);
+      const items = summaryItems(fixture);
+      expect(items).toHaveLength(2);
+      expect(items[0].text).toContain('買進');
+      expect(items[1].text).toContain('賣出');
+      expect(items.map(c => c.value)).toEqual(['$100,140', '$99,600']);
     });
   });
 
@@ -660,22 +667,14 @@ describe('PortfolioTransactionListComponent', () => {
       expect(days).toEqual(['10/15 週四', '10/02 週五', '09/18 週五', '09/10 週四', '08/21 週五', '08/21 週五']);
     });
 
-    it('renders the square from holdingAbbr with a token stable per symbol and its ink', () => {
+    it('renders no symbol square on any row and keeps the wide columns', () => {
       const fixture = create();
       settle(fixture, all);
 
-      const square = (t: Transaction) => card(fixture, t).querySelector('.tl-square') as HTMLElement;
-      expect(square(twBuy).textContent?.trim()).toBe(holdingAbbr('00878', '國泰永續高股息'));
-      expect(square(twSell).textContent?.trim()).toBe('17');
-      expect(square(usBuy).textContent?.trim()).toBe('A');
+      expect(el(fixture).querySelector('.tl-square')).toBeNull();
       for (const t of all) {
-        const token = squareToken(t.symbol);
-        expect(ALLOCATION_SERIES).toContain(token);
-        expect(square(t).style.background).toBe(`var(${token})`);
-        expect(square(t).classList).toContain(abbrInk(token) === 'dark' ? 'ink-dark' : 'ink-light');
+        expect(card(fixture, t).classList).toContain('tl-card-rich');
       }
-      expect(square(dayBuy).style.background).toBe(square(daySell).style.background);
-      expect(squareToken('2330')).toBe(squareToken('2330'));
     });
 
     it('shows name + symbol, the 買 / 賣 SideTag and 當沖 only on day trades', () => {
@@ -721,14 +720,14 @@ describe('PortfolioTransactionListComponent', () => {
       expect(amount(usNoFx)).toEqual(['−801.00 USD', '—']);
     });
 
-    it('collapses rows on a phone: square, name + SideTag, quantity · broker, the date beneath the amount', () => {
+    it('collapses rows on a phone: name + SideTag, quantity · broker, the date beneath the amount, and no square', () => {
       TestBed.inject(LayoutModeService).set('phone');
       const fixture = create();
       settle(fixture, all);
 
       expect(el(fixture).querySelector('.timeline')?.classList).toContain('tl-compact');
       const row = card(fixture, twBuy);
-      expect(text(row, '.tl-square')).toBe('78');
+      expect(row.querySelector('.tl-square')).toBeNull();
       expect(text(row, '.tl-name app-side-tag')).toBe('買');
       expect(text(row, '.tl-meta')).toBe('5,000 股 @ 22.05 · 國泰');
       expect(text(row, '.tl-amt')).toBe('−110,407');

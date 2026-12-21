@@ -11,56 +11,6 @@
   <app-btn variant="soft" icon="pi-plus" (click)="openNew()">新增交易</app-btn>
 </app-page-header>
 
-@if (!summaryFailed()) {
-  @let totals = summary();
-  <div class="kpi-row">
-    <app-bento class="kpi-card">
-      <div class="kpi-card-body">
-        <div class="label">買進金額</div>
-        <div class="value">{{ formatCardAmount(totals?.buyTotal ?? null) }}</div>
-        <div class="kpi-card-footer">
-          <div class="meta">{{ totals ? totals.buyCount + ' 筆' : '—' }}</div>
-        </div>
-      </div>
-    </app-bento>
-    <app-bento class="kpi-card">
-      <div class="kpi-card-body">
-        <div class="label">賣出金額</div>
-        <div class="value">{{ formatCardAmount(totals?.sellTotal ?? null) }}</div>
-        <div class="kpi-card-footer">
-          <div class="meta">{{ totals ? totals.sellCount + ' 筆' : '—' }}</div>
-        </div>
-      </div>
-    </app-bento>
-    @if (!isPhone()) {
-      <app-bento class="kpi-card">
-        <div class="kpi-card-body">
-          <div class="label">手續費＋交易稅</div>
-          <div class="value">{{ formatCardAmount(totals?.fees ?? null) }}</div>
-          <div class="kpi-card-footer">
-            <div class="meta">{{ totals ? feeShareLabel(totals.feeShare) : '—' }}</div>
-          </div>
-        </div>
-      </app-bento>
-      @let realizedValue = realized();
-      <a class="kpi-link" routerLink="/portfolio/realized-pnl">
-        <app-bento class="kpi-card">
-          <div class="kpi-card-body">
-            <div class="label">已實現損益</div>
-            <div class="value" [class.up]="cardSign(realizedValue) > 0" [class.down]="cardSign(realizedValue) < 0">{{ formatSignedCard(realizedValue) }}</div>
-            <div class="kpi-card-footer">
-              <div class="meta">查看明細 →</div>
-            </div>
-          </div>
-        </app-bento>
-      </a>
-    }
-  </div>
-  @if (summaryNote()) {
-    <p class="summary-note">{{ summaryNote() }}</p>
-  }
-}
-
 <app-filter-bar [chips]="filterChips()" (remove)="removeFilter($event)" (clearAll)="clearFilters()" (reset)="resetSecondaryFilters()">
   <div class="search-wrap" filterBarSearch>
     <i class="pi pi-search" aria-hidden="true"></i>
@@ -106,6 +56,34 @@
     </label>
   </div>
 </app-filter-bar>
+
+@if (!summaryFailed()) {
+  @let totals = summary();
+  <div class="tx-summary" [class.tx-summary--phone]="isPhone()">
+    <span class="tx-summary-item">
+      買進 <b>{{ formatCardAmount(totals?.buyTotal ?? null) }}</b>
+      <span class="meta">{{ totals ? totals.buyCount + ' 筆' : '—' }}</span>
+    </span>
+    <span class="tx-summary-item">
+      賣出 <b>{{ formatCardAmount(totals?.sellTotal ?? null) }}</b>
+      <span class="meta">{{ totals ? totals.sellCount + ' 筆' : '—' }}</span>
+    </span>
+    @if (!isPhone()) {
+      <span class="tx-summary-item">
+        手續費＋交易稅 <b>{{ formatCardAmount(totals?.fees ?? null) }}</b>
+        <span class="meta">{{ totals ? feeShareLabel(totals.feeShare) : '—' }}</span>
+      </span>
+      @let realizedValue = realized();
+      <span class="tx-summary-item tx-summary-realized">
+        已實現損益 <b [class.up]="cardSign(realizedValue) > 0" [class.down]="cardSign(realizedValue) < 0">{{ formatSignedCard(realizedValue) }}</b>
+        <a class="tx-summary-link" routerLink="/portfolio/realized-pnl">明細 ›</a>
+      </span>
+    }
+  </div>
+  @if (summaryNote()) {
+    <p class="summary-note">{{ summaryNote() }}</p>
+  }
+}
 
 @if (loading()) {
   <div class="result-meta">

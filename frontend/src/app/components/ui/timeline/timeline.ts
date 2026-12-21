@@ -26,6 +26,8 @@ export interface TimelineRow {
   amountNote?: string;
   /** Coloured initials square before the name; `token` is a CSS custom property name such as `--app-primary`. */
   square?: TimelineSquare;
+  /** The wide columns of a square row (name line, quantity, broker) without the square itself. */
+  rich?: boolean;
 }
 
 export interface TimelineSquare {
@@ -123,19 +125,19 @@ function monthLabelOf(key: string): string {
     </div>
 
     <ng-template #card let-row>
-      <article class="tl-card" [class.tl-card-expanded]="rowDetails()" [class.tl-card-rich]="!!row.square" [attr.data-row-id]="row.id">
+      <article class="tl-card" [class.tl-card-expanded]="rowDetails()" [class.tl-card-rich]="!!row.square || !!row.rich" [attr.data-row-id]="row.id">
         <div class="tl-lhs">
           @if (row.square; as square) {
             <span class="tl-square" [class.ink-dark]="square.ink === 'dark'" [class.ink-light]="square.ink === 'light'"
               [style.background]="'var(' + square.token + ')'" aria-hidden="true">{{ square.text }}</span>
-          } @else {
+          } @else if (!row.rich) {
             <app-side-tag [variant]="row.side" [label]="row.sideLabel || ''"></app-side-tag>
           }
           <div>
-            @if (row.square || row.tags?.length) {
+            @if (row.square || row.rich || row.tags?.length) {
               <div class="tl-name tl-name-line">
                 <span class="tl-primary">{{ row.primary }}</span>
-                @if (row.square) {
+                @if (row.square || row.rich) {
                   <app-side-tag [variant]="row.side" [label]="row.sideLabel || ''"></app-side-tag>
                 }
                 @for (tag of row.tags ?? []; track $index) {
@@ -149,7 +151,7 @@ function monthLabelOf(key: string): string {
               @if (compactMeta(row); as meta) {
                 <div class="tl-meta"><span>{{ meta }}</span></div>
               }
-            } @else if (!row.square && (row.meta || row.metaBadge)) {
+            } @else if (!row.square && !row.rich && (row.meta || row.metaBadge)) {
               <div class="tl-meta">
                 @if (row.metaBadge) {
                   <span class="tl-meta-badge">{{ row.metaBadge }}</span>
@@ -159,13 +161,13 @@ function monthLabelOf(key: string): string {
                 }
               </div>
             }
-            @if (!compact() && !row.square && row.sub) {
+            @if (!compact() && !row.square && !row.rich && row.sub) {
               <div class="tl-sub">{{ row.sub }}</div>
             }
           </div>
         </div>
         @if (!compact()) {
-          @if (row.square) {
+          @if (row.square || row.rich) {
             <div class="tl-qty">
               @if (row.meta) {
                 <div class="tl-qty-main">{{ row.meta }}</div>
@@ -175,7 +177,7 @@ function monthLabelOf(key: string): string {
               }
             </div>
           }
-          @if (row.square || row.broker) {
+          @if (row.square || row.rich || row.broker) {
             <div class="tl-broker">{{ row.broker ?? '' }}</div>
           }
         }

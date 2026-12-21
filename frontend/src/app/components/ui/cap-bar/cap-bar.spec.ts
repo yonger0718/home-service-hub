@@ -44,9 +44,13 @@ describe('capBarView', () => {
     expect(view.text).toBe('$220 / $200 · 快到上限');
   });
 
-  it('no cap: the one-line text and no bar', () => {
-    const view = capBarView('236', '64', null, MONEY);
-    expect(view).toEqual({ near: false, text: '無上限 · 本期 $236 已入帳 + $64 預估' });
+  it('no cap: the one-line text for each zero/non-zero combination and no bar', () => {
+    expect(capBarView('0', '0', null, MONEY)).toEqual({ near: false, text: '無上限 · 本期尚無回饋' });
+    expect(capBarView('236', '0', null, MONEY)).toEqual({ near: false, text: '無上限 · 本期已入帳 $236' });
+    expect(capBarView('0', '64', null, MONEY)).toEqual({ near: false, text: '無上限 · 本期預估 $64' });
+    expect(capBarView('236', '64', null, MONEY)).toEqual({ near: false, text: '無上限 · 本期 $236 已入帳 + $64 預估' });
+    expect(capBarView('120', '0', null, MILES)).toEqual({ near: false, text: '無上限 · 本期已入帳 120 測試里程' });
+    expect(capBarView('0', '30', null, MILES)).toEqual({ near: false, text: '無上限 · 本期預估 30 測試里程' });
   });
 
   it('points: the unit name once, after the cap', () => {

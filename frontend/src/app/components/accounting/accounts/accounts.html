@@ -11,9 +11,9 @@
       <button type="button" class="retry import-retry" (click)="retryImport()">重試</button>
     </p>
   } @else if (latestImport(); as run) {
-    <p class="import-status" [class.import-status--failed]="run.status === 'failed'">
-      最近匯入 {{ run.started_at | date: 'yyyy-MM-dd HH:mm' }} · {{ statusLabel(run) }} · 待確認 {{ reviewCount() }} 筆
-    </p>
+    @if (run.status === 'failed') {
+      <p class="import-status import-status--failed">最近匯入 {{ run.started_at | date: 'yyyy-MM-dd HH:mm' }} · {{ statusLabel(run) }}</p>
+    }
   }
 
   <ng-template #row let-account let-node="node" let-sub="sub" let-master="master">

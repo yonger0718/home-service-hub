@@ -28,7 +28,6 @@ import { SegToggleComponent, SegToggleOption } from '../../ui/seg-toggle/seg-tog
 import { TimelineComponent, TimelineRow } from '../../ui/timeline/timeline';
 import { PageHeaderComponent, PageMenuItem } from '../../shell/page-header/page-header';
 import { FilterBarComponent, FilterChip } from '../../ui/filter-bar/filter-bar';
-import { BentoComponent } from '../../ui/bento/bento';
 import { displayedSign, formatMoney } from '../../ui/format';
 import { allPages } from '../paging';
 import { periodLabel } from '../period';
@@ -56,7 +55,7 @@ const DEFAULT_CURRENCY_BY_MARKET: Record<Exclude<MarketCode, 'TW'>, string> = {
 @Component({
   selector: 'app-portfolio-transactions',
   imports: [
-    PageHeaderComponent, RouterLink, BentoComponent,
+    PageHeaderComponent, RouterLink,
     CommonModule, DialogModule, FormsModule,
     InputTextModule, InputNumberModule, SelectButtonModule, SelectModule,
     DatePickerModule, PaginatorModule, CheckboxModule,
@@ -65,7 +64,7 @@ const DEFAULT_CURRENCY_BY_MARKET: Record<Exclude<MarketCode, 'TW'>, string> = {
   ],
   providers: [ConfirmationService],
   templateUrl: './transaction-list.html',
-  styleUrls: ['./transaction-list.scss', '../kpi-cards.scss'],
+  styleUrls: ['./transaction-list.scss'],
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class PortfolioTransactionListComponent implements OnInit, OnDestroy {
@@ -155,7 +154,10 @@ export class PortfolioTransactionListComponent implements OnInit, OnDestroy {
   readonly marketOptions = MARKET_OPTIONS;
   readonly fxSubmitAttempted = signal(false);
 
-  readonly timelineRows = computed<TimelineRow[]>(() => this.transactions().map(t => transactionRow(t, this.symbolDisplay(t))));
+  /** The rows keep the wide columns but not the symbol square (two digits of the code told the reader nothing). */
+  readonly timelineRows = computed<TimelineRow[]>(() =>
+    this.transactions().map(t => ({ ...transactionRow(t, this.symbolDisplay(t)), square: undefined, rich: true })),
+  );
   /**
    * Month heading text: the month's totals within the active filter (every row the summary loaded), falling back
    * to the list page while that load runs or after it failed. The timeline never sums formatted strings.

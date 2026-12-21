@@ -350,7 +350,22 @@ describe('RewardRulesOverviewComponent', () => {
     expect(text(rows[0].querySelector('.cap-text'))).toBe('$300 / $500 · 剩 $200');
     const b = card(el, '測試卡 B').querySelectorAll('.rr-rule');
     expect([text(b[0].querySelector('.rr-title')), text(b[0].querySelector('.rr-rate'))]).toEqual(['玩數位', '3%']);
-    expect(text(b[0].querySelector('.cap-text'))).toBe('無上限 · 本期 $0 已入帳 + $28 預估');
+    expect(text(b[0].querySelector('.cap-text'))).toBe('無上限 · 本期預估 $28');
+  });
+
+  it('hides the rate chip when the title already states the same percentage and keeps it otherwise', async () => {
+    const sample = account(32, '比率測試卡', {
+      rules: [
+        rule(99, 32, '3%', { rate: '3.0000' }),
+        rule(100, 32, '海外消費', { rate: '2.0000' }),
+      ],
+    });
+    const { el } = await open('/accounting/reward-rules', { ...OVERVIEW, accounts: [sample] });
+    const rows = card(el, '比率測試卡').querySelectorAll('.rr-rule');
+    expect(text(rows[0].querySelector('.rr-title'))).toBe('3%');
+    expect(rows[0].querySelector('.rr-rate')).toBeNull();
+    expect(text(rows[1].querySelector('.rr-title'))).toBe('海外消費');
+    expect(text(rows[1].querySelector('.rr-rate'))).toBe('2%');
   });
 
   it('per_unit rule row uses the card currency symbol', async () => {
