@@ -355,6 +355,15 @@ export function pct1(part: number, whole: number): string {
   return `${(Math.round((part / whole) * 1000) / 10).toFixed(1)}%`;
 }
 
+/**
+ * The 結餘 figure's foot. The rate is printed only when the period has income and the rate is at least −100 %
+ * (`earned - spent >= -earned`): spending more than twice the income gives a figure that says nothing (−500 %),
+ * as does a period without income; both read `儲蓄率 —`.
+ */
+export function savingsRateText(earned: number, spent: number): string {
+  return earned > 0 && earned - spent >= -earned ? `儲蓄率 ${pct1(earned - spent, earned)}` : '儲蓄率 —';
+}
+
 export type ChangeDirection = 'more' | 'less' | 'same';
 
 export interface Change {

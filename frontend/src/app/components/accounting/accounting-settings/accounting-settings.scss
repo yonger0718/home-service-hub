@@ -17,6 +17,27 @@ h2 { font-size: 1.15rem; font-weight: 800; margin: 0 0 4px; }
   > span:first-child > .pi { color: var(--app-text-muted); font-size: 1rem; }
 }
 
+/* The row's native controls (the three preference selects, 自動扣繳 起始日) take the look of the app's inputs. */
+.srow select.r,
+.srow input.autopay-from {
+  background: var(--app-surface-soft);
+  border: 1px solid var(--app-border);
+  border-radius: var(--radius-sm);
+  color: var(--app-text);
+  font: inherit;
+  min-height: 34px;
+  padding: 4px 8px;
+
+  &:focus-visible {
+    box-shadow: 0 0 0 4px var(--app-focus-ring);
+    outline: none;
+  }
+
+  &:disabled {
+    opacity: 0.55;
+  }
+}
+
 summary.srow { list-style: none; }
 a.srow { color: inherit; text-decoration: none; }
 summary.srow::-webkit-details-marker { display: none; }

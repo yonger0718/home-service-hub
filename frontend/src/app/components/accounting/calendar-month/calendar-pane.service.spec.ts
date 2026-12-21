@@ -17,6 +17,7 @@ describe('CalendarPaneService', () => {
     pane.billLines.set([{ key: 'b', accountId: 1, name: 'x', amountText: '$1', paidText: null }]);
     pane.todayCard.set({ date: '2020-01-02', count: 1, names: 'a', netText: '$1', net: 1 });
     pane.merchants.set([{ key: 'm' } as never]);
+    pane.merchantsBlank.set({ key: null } as never);
     pane.merchantsState.set('error');
     pane.invoices.set([{ id: 1 } as never]);
     pane.monthDues.set([{ key: 'k', accountId: 1, name: 'n', date: '2020-01-02', amountText: '$1' }]);
@@ -43,6 +44,7 @@ describe('CalendarPaneService', () => {
     expect(pane.billLines()).toEqual([]);
     expect(pane.todayCard()).toBeNull();
     expect(pane.merchants()).toEqual([]);
+    expect(pane.merchantsBlank()).toBeNull();
     expect(pane.merchantsState()).toBe('loading');
     expect(pane.invoices()).toEqual([]);
     expect(pane.monthDues()).toEqual([]);

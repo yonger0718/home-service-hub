@@ -123,6 +123,7 @@ describe('CalendarDataService', () => {
     expect(data.merchantsState).toBe('ready');
     expect(data.merchants.length).toBe(5);
     expect(data.merchants.every((m) => m.key !== null)).toBe(true);
+    expect(data.merchantsBlank).toEqual(row(null));
     expect(data.invoiceState).toBe('ready');
     expect(data.invoiceDays.get('2026-10-22')).toBe(2);
     expect(data.invoiceDays.has('2026-09-30')).toBe(false);
@@ -138,6 +139,7 @@ describe('CalendarDataService', () => {
     expect(data.dotsState).toBe('error');
     expect(data.dots.size).toBe(0);
     expect(data.merchantsState).toBe('ready');
+    expect(data.merchantsBlank).toBeNull();
     expect(data.invoiceState).toBe('ready');
   });
 
@@ -240,6 +242,31 @@ describe('CalendarDataService', () => {
     expect(data.invoices.map((e) => e.issue_date)).toEqual(['2026-10-03', '2026-10-22']);
     expect(data.invoiceDays.get('2026-10-22')).toBe(1);
     expect(data.invoiceDays.size).toBe(2);
+  });
+
+  it('keeps no blank-merchant row when the null row nets to zero or below, and drops it on a failed read', () => {
+    service.month.set('2026-10');
+    settle();
+    breakdown('day').flush(body([]));
+    breakdown('merchant').flush(body([{ ...row(null), amount: '0' }, row('全聯')]));
+    httpMock.expectOne(INBOX).flush(makeInbox([], {}));
+    expect(service.data().merchants.length).toBe(1);
+    expect(service.data().merchantsBlank).toBeNull();
+
+    service.month.set('2026-11');
+    settle();
+    breakdown('day').flush(body([]));
+    breakdown('merchant').flush(body([{ ...row(null), amount: '-12.5' }]));
+    httpMock.expectOne(INBOX).flush(makeInbox([], {}));
+    expect(service.data().merchantsBlank).toBeNull();
+
+    service.month.set('2026-12');
+    settle();
+    breakdown('day').flush(body([]));
+    breakdown('merchant').flush('boom', { status: 500, statusText: 'Server Error' });
+    httpMock.expectOne(INBOX).flush(makeInbox([], {}));
+    expect(service.data().merchantsState).toBe('error');
+    expect(service.data().merchantsBlank).toBeNull();
   });
 
   it('does not read merchants until wide is set, then reads them once', () => {

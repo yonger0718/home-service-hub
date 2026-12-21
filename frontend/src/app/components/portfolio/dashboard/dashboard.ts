@@ -245,7 +245,7 @@ export class PortfolioDashboardComponent implements OnInit {
     const today = todayChange(summary);
     const parts = composition(summary);
     return {
-      total: this.twdPlain(assetsTotal(summary)),
+      total: this.money(assetsTotal(summary), 'TWD'),
       todayAmount: today.amount,
       todayText: this.money(today.amount, 'TWD', 'change'),
       todaySign: displayedSign(today.amount, this.money(today.amount, 'TWD', 'change')),
@@ -594,11 +594,6 @@ export class PortfolioDashboardComponent implements OnInit {
   /** `YYYY-MM-DD` → `MM/DD` (the 期貨權益 stale mark). */
   protected monthDay(date: string): string {
     return `${date.slice(5, 7)}/${date.slice(8, 10)}`;
-  }
-
-  /** Hero total and legend: grouped TWD without the currency sign (the 總資產 · TWD label names it). */
-  twdPlain(value: Amount): string {
-    return formatMoney(value, { symbol: false });
   }
 
   pct(value: Amount, sign?: 'change'): string {

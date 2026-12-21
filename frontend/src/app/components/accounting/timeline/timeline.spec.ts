@@ -1266,6 +1266,41 @@ describe('LedgerTimelineComponent', () => {
         expect(dots[1].style.background).toBe(FALLBACK_COLOR);
       });
 
+      it('colours a dot as the month distribution shows its category, before the category list is consulted', () => {
+        localStorage.setItem(VIEW_KEY, 'calendar');
+        const { fixture, el } = render('phone', makePreference());
+        const root = (category_id: number, expense: string, color: string | null = null) => ({ category_id, name: `類別${category_id}`, color, expense });
+        flushSummary('2026-10', {
+          expense: '-2700.0000',
+          net: '-2700.0000',
+          by_category: [root(1, '-700'), root(2, '-600', '#d0864a'), root(3, '-500'), root(4, '-400'), root(5, '-300'), root(6, '-200')],
+        });
+        flushDaily('2026-10', OCT);
+        expectNoEntryPage();
+        fixture.detectChanges();
+        for (const req of httpMock!.match(r => r.url === '/api/accounting/categories')) {
+          req.flush(req.request.params.get('kind') === 'expense' ? [makeCategory({ id: 1, color: null }), makeCategory({ id: 7, color: '#abc' })] : []);
+        }
+        httpMock!.expectOne('/api/accounting/projects').flush([]);
+        fakeCalendarData.data.set({
+          ...EMPTY_CALENDAR_DATA,
+          dots: new Map([['2026-10-02', [{ key: '1' }, { key: '2' }, { key: '3' }, { key: '6' }, { key: '7' }, { key: '99' }] as never]]),
+          dotsState: 'ready',
+        });
+        fixture.detectChanges();
+        const dots = [...el.querySelectorAll<HTMLElement>('button.cell[data-date="2026-10-02"] .dot')];
+        // The grid draws at most three dots; the colour list itself carries all six.
+        expect(dots.slice(0, 3).map(dot => dot.style.background)).toEqual(['var(--app-series-1)', 'rgb(208, 134, 74)', 'var(--app-series-3)']);
+        expect(fixture.componentInstance.calendarDots().get('2026-10-02')).toEqual([
+          'var(--app-series-1)',
+          '#d0864a',
+          'var(--app-series-3)',
+          'var(--app-category-other)',
+          '#abc',
+          FALLBACK_COLOR,
+        ]);
+      });
+
       it('passes invoice days to the grid', () => {
         const { fixture, el } = renderCalendar();
         fakeCalendarData.data.set({ ...EMPTY_CALENDAR_DATA, invoiceDays: new Map([['2026-10-22', 1]]), invoiceState: 'ready' });
@@ -3061,7 +3096,7 @@ describe('LedgerTimelineComponent', () => {
       expect(el.querySelector('.sum-expense')).not.toBeNull();
     });
 
-    it('paints a root without a colour with the muted-text fallback in the bar and the legend', () => {
+    it('paints a root without a colour with the series colour of its rank in the bar and the legend', () => {
       const { el } = renderWith('sheet', {
         expense: '-300.0000',
         net: '-300.0000',
@@ -3070,8 +3105,8 @@ describe('LedgerTimelineComponent', () => {
           { category_id: null, name: '未分類', color: null, expense: '-100.0000' },
         ],
       });
-      expect(segments(el).map(s => s.style.background)).toEqual(['rgb(208, 134, 74)', 'var(--app-text-muted)']);
-      expect((el.querySelectorAll('.dist-swatch')[1] as HTMLElement).style.background).toBe('var(--app-text-muted)');
+      expect(segments(el).map(s => s.style.background)).toEqual(['rgb(208, 134, 74)', 'var(--app-series-2)']);
+      expect((el.querySelectorAll('.dist-swatch')[1] as HTMLElement).style.background).toBe('var(--app-series-2)');
     });
 
     it('renders no bar for a month without spending', () => {

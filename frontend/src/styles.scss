@@ -1,4 +1,5 @@
 /* Global Styles - iOS Inspired Theme */
+@use "./app/components/ui/btn/btn-shape" as btn-shape;
 @import "bootstrap/dist/css/bootstrap.min.css";
 @import "bootstrap-icons/font/bootstrap-icons.css";
 @import "primeicons/primeicons.css";
@@ -982,4 +983,12 @@ p-button.hh-busy .p-button {
     top: 50%;
     width: 1em;
   }
+}
+
+/* A router link that sits beside app-btn in a page header and looks like its secondary variant (Bootstrap's own
+   .btn-outline-secondary .btn-sm look does not match the app's buttons). */
+a.hub-link-btn {
+  @include btn-shape.btn-base;
+  @include btn-shape.btn-secondary;
+  text-decoration: none;
 }

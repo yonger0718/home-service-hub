@@ -8,6 +8,7 @@ import {
   barSegments,
   categoryDistribution,
   distributionAriaText,
+  distributionColors,
 } from './category-distribution';
 
 function cat(name: string, expense: string, color: string | null = '#123456', category_id: number | null = 1): CategoryExpense {
@@ -52,13 +53,33 @@ describe('categoryDistribution', () => {
     expect(FALLBACK_COLOR).toBe('var(--app-text-muted)');
   });
 
-  it('paints a root without a colour with FALLBACK_COLOR', () => {
+  it('paints a root without a colour with the series colour of its rank', () => {
     const segments = categoryDistribution(summary('-300', [cat('未分類', '-200', null, null), cat('餐飲', '-100', '#d0864a')]));
 
     expect(segments).toEqual([
-      { name: '未分類', amount: 200, label: '200', color: FALLBACK_COLOR, kind: 'category' },
+      { name: '未分類', amount: 200, label: '200', color: 'var(--app-series-1)', kind: 'category' },
       { name: '餐飲', amount: 100, label: '100', color: '#d0864a', kind: 'category' },
     ]);
+  });
+
+  it('gives five roots without colours five different colours, by rank and not by input order', () => {
+    const roots = [cat('丙', '-300', null, 3), cat('甲', '-500', null, 1), cat('戊', '-100', null, 5), cat('乙', '-400', null, 2), cat('丁', '-200', null, 4)];
+    const segments = categoryDistribution(summary('-1500', roots));
+
+    expect(segments.map(s => [s.name, s.color])).toEqual([
+      ['甲', 'var(--app-series-1)'],
+      ['乙', 'var(--app-series-2)'],
+      ['丙', 'var(--app-series-3)'],
+      ['丁', 'var(--app-series-4)'],
+      ['戊', 'var(--app-series-5)'],
+    ]);
+    expect(new Set(segments.map(s => s.color)).size).toBe(5);
+  });
+
+  it('keeps a root its own colour and its neighbours the colour of their own rank', () => {
+    const segments = categoryDistribution(summary('-600', [cat('甲', '-300', null, 1), cat('乙', '-200', '#d0864a', 2), cat('丙', '-100', null, 3)]));
+
+    expect(segments.map(s => s.color)).toEqual(['var(--app-series-1)', '#d0864a', 'var(--app-series-3)']);
   });
 
   it('ranks negative roots by magnitude regardless of input order', () => {
@@ -187,6 +208,50 @@ describe('categoryDistribution', () => {
     expect(segments.map(s => s.label)).toEqual(['12,346', '1,234', '3', '2', '1', '1']);
     expect(segments[5]).toMatchObject({ name: '其他', kind: 'other' });
     expect(segments[5].amount).toBeCloseTo(0.6001, 6);
+  });
+});
+
+describe('distributionColors', () => {
+  it('maps every spending root to the colour its segment shows, the tail to its own colour or the 其他 tone', () => {
+    const roots = [
+      cat('甲', '-700', null, 1),
+      cat('乙', '-600', '#d0864a', 2),
+      cat('丙', '-500', null, 3),
+      cat('丁', '-400', null, 4),
+      cat('戊', '-300', null, 5),
+      cat('己', '-200', null, 6),
+      cat('庚', '-100', '#4f8f8a', 7),
+    ];
+    const colors = distributionColors(summary('-2800', roots));
+    const segments = categoryDistribution(summary('-2800', roots));
+
+    expect([...colors]).toEqual([
+      [1, 'var(--app-series-1)'],
+      [2, '#d0864a'],
+      [3, 'var(--app-series-3)'],
+      [4, 'var(--app-series-4)'],
+      [5, 'var(--app-series-5)'],
+      [6, OTHER_COLOR],
+      [7, '#4f8f8a'],
+    ]);
+    expect([1, 2, 3, 4, 5].map(id => colors.get(id))).toEqual(segments.slice(0, 5).map(s => s.color));
+  });
+
+  it('leaves out 未分類 and the roots without spending, and is empty without a summary', () => {
+    const colors = distributionColors(summary('-150', [cat('未分類', '-100', null, null), cat('退貨多', '30', null, 8), cat('零', '0', null, 9), cat('餐飲', '-50', null, 1)]));
+
+    expect([...colors]).toEqual([[1, 'var(--app-series-2)']]);
+    expect(distributionColors(null).size).toBe(0);
+    expect(distributionColors(summary('0')).size).toBe(0);
+  });
+
+  it('is empty whenever the month has no bar, even with a spending root (a net-refund month)', () => {
+    const roots = [cat('餐飲', '-100', null, 1), cat('退貨多', '300', null, 2)];
+
+    expect(categoryDistribution(summary('200', roots))).toEqual([]);
+    expect(distributionColors(summary('200', roots)).size).toBe(0);
+    expect(distributionColors(summary('0', roots)).size).toBe(0);
+    expect([...distributionColors(summary('-100', roots))]).toEqual([[1, 'var(--app-series-1)']]);
   });
 });
 

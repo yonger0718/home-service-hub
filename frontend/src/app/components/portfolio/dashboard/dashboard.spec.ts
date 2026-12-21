@@ -245,7 +245,7 @@ describe('PortfolioDashboardComponent', () => {
       const root = createFixture().nativeElement as HTMLElement;
 
       expect(root.querySelector('.empty')).toBeNull();
-      expect(root.querySelector('.hero .hero-total')?.textContent?.trim()).toBe('0');
+      expect(root.querySelector('.hero .hero-total')?.textContent?.trim()).toBe('$0');
       const card = root.querySelectorAll('app-futures-card');
       expect(card.length).toBe(1);
       expect(card[0].querySelector('[data-testid="futures-equity"]')?.textContent?.trim()).toBe('−$100');
@@ -534,6 +534,7 @@ describe('PortfolioDashboardComponent', () => {
       const link = Array.from(header(fixture).querySelectorAll('a')).find(a => a.textContent?.includes('匯入券商'));
 
       expect(link?.getAttribute('href')).toBe('/portfolio/import?type=broker');
+      expect(link?.classList.contains('hub-link-btn')).toBe(true);
     });
 
     it('puts the market toggle in the header with Chinese labels', () => {
@@ -576,7 +577,7 @@ describe('PortfolioDashboardComponent', () => {
       expect(el).not.toBeNull();
       expect(el.compareDocumentPosition(root.querySelector('.kpi-card')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
       expect(el.querySelector('.hero-label')?.textContent?.trim()).toBe('總資產 · TWD');
-      expect(el.querySelector('.hero-total')?.textContent?.trim()).toBe('1,250');
+      expect(el.querySelector('.hero-total')?.textContent?.trim()).toBe('$1,250');
 
       const today = el.querySelector('.hero-today')!;
       expect(today.querySelector('.hero-today-label')?.textContent?.trim()).toBe('今日');
@@ -593,7 +594,7 @@ describe('PortfolioDashboardComponent', () => {
         item.querySelector('.legend-label')?.textContent?.trim(),
         item.querySelector('.legend-value')?.textContent?.trim(),
       ]);
-      expect(legend).toEqual([['股票市值', '1,000'], ['交割戶現金', '250'], ['待收股利', '14,600']]);
+      expect(legend).toEqual([['股票市值', '$1,000'], ['交割戶現金', '$250'], ['待收股利', '$14,600']]);
       expect(el.querySelectorAll('.legend-item')[2].querySelector('.swatch.dashed')).not.toBeNull();
     });
 
@@ -635,7 +636,7 @@ describe('PortfolioDashboardComponent', () => {
 
       expect(bar.getAttribute('aria-label')).toBe('資產組成：股票 100%，現金 0.0%');
       expect(Array.from(bar.querySelectorAll<HTMLElement>('span')).map(s => s.style.flexGrow)).toEqual(['100', '0']);
-      expect(el.querySelectorAll('.legend-value')[1].textContent?.trim()).toBe('−200');
+      expect(el.querySelectorAll('.legend-value')[1].textContent?.trim()).toBe('−$200');
     });
 
     it('shows the zero-futures hero exactly as before: two segments, no futures legend entry', () => {
@@ -648,7 +649,7 @@ describe('PortfolioDashboardComponent', () => {
 
     it('uses a present total for the hero total, even "0"', () => {
       portfolioService.getSummary.mockReturnValue(of(buildSummary({ total_assets_twd: '0', futures_equity_twd: '-1250' })));
-      expect(hero(createFixture())!.querySelector('.hero-total')?.textContent?.trim()).toBe('0');
+      expect(hero(createFixture())!.querySelector('.hero-total')?.textContent?.trim()).toBe('$0');
     });
 
     it('adds a 期貨權益 segment and legend entry when futures equity is not zero', () => {
@@ -661,7 +662,7 @@ describe('PortfolioDashboardComponent', () => {
       expect(bar.getAttribute('aria-label')).toBe('資產組成：股票 60.0%，現金 20.0%，期貨權益 20.0%');
       expect(Array.from(el.querySelectorAll('.legend-label')).map(l => l.textContent?.trim()))
         .toEqual(['股票市值', '交割戶現金', '期貨權益', '待收股利']);
-      expect(el.querySelectorAll('.legend-value')[2].textContent?.trim()).toBe('200');
+      expect(el.querySelectorAll('.legend-value')[2].textContent?.trim()).toBe('$200');
     });
 
     it('keeps a negative futures equity out of the bar but shows it with its sign in the legend', () => {
@@ -671,8 +672,8 @@ describe('PortfolioDashboardComponent', () => {
       const el = hero(createFixture())!;
       const bar = el.querySelector('.composition-bar')!;
       expect(Array.from(bar.querySelectorAll<HTMLElement>('span')).map(s => s.style.flexGrow)).toEqual(['80', '20']);
-      expect(el.querySelector('.hero-total')?.textContent?.trim()).toBe('1,150');
-      expect(el.querySelectorAll('.legend-value')[2].textContent?.trim()).toBe('−100');
+      expect(el.querySelector('.hero-total')?.textContent?.trim()).toBe('$1,150');
+      expect(el.querySelectorAll('.legend-value')[2].textContent?.trim()).toBe('−$100');
     });
 
     describe('期貨權益 stale mark', () => {
@@ -759,7 +760,7 @@ describe('PortfolioDashboardComponent', () => {
       card.textContent?.includes('總資產'),
     );
 
-    expect(totalAssetsCard?.textContent).toContain('500,000');
+    expect(totalAssetsCard?.textContent).toContain('$500,000');
   });
 
   it('builds 帳戶總值 and 持股淨值 datasets', () => {
@@ -887,7 +888,7 @@ describe('PortfolioDashboardComponent', () => {
       const fixture = createFixture();
       const root = pick(fixture, name);
       const labels = Array.from(root.querySelectorAll<HTMLElement>('.kpi-card .label')).map(l => l.textContent?.replace(/\s+/g, ' ').trim());
-      expect(labels[0]).toBe(`總市值 · ${name}`);
+      expect(labels[0]).toBe(`股票市值 · ${name}`);
       expect(labels[1]).toBe(`預估含息損益 · ${name}`);
       expect(labels[3]).toBe(`已記錄股利 · ${name}`);
       expect(root.querySelector('.kpi-row')?.textContent).not.toContain(`· ${code}`);
@@ -1091,7 +1092,7 @@ describe('PortfolioDashboardComponent', () => {
       const fixture = createFixture();
       const root = fixture.nativeElement as HTMLElement;
       const f = fixture.componentInstance;
-      expect(kpi(root).map(label)).toEqual(['總市值', '預估含息損益', '年化報酬率 XIRR', '已記錄股利']);
+      expect(kpi(root).map(label)).toEqual(['股票市值', '預估含息損益', '年化報酬率 XIRR', '已記錄股利']);
       expect(footnote(root, 0)).toBe('總成本 $900');
       expect(footnote(root, 1)).toBe('股票 · 價差 +$100 · 股利 $20 · 待收 —');
       expect(footnote(root, 2)).toBe('1Y · 股票 · 全市場');
@@ -1152,7 +1153,7 @@ describe('PortfolioDashboardComponent', () => {
       const f = fixture.componentInstance;
       f.selectMarketFilter('US');
       fixture.detectChanges();
-      expect(kpi(root).map(label)).toEqual(['總市值 · 美股', '預估含息損益 · 美股', '年化報酬率 XIRR', '已記錄股利 · 美股']);
+      expect(kpi(root).map(label)).toEqual(['股票市值 · 美股', '預估含息損益 · 美股', '年化報酬率 XIRR', '已記錄股利 · 美股']);
       expect(footnote(root, 0)).toBe('總成本 500.00 USD');
       expect(footnote(root, 1)).toBe('股票 · 價差 +20.00 USD · 股利 5.00 USD · 待收 2.00 USD');
       expect(footnote(root, 2)).toBe('1Y · 股票 · 全市場');

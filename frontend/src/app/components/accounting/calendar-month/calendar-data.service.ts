@@ -15,6 +15,8 @@ export interface CalendarMonthData {
   dotsState: CalendarPartState;
   /** Top five merchants of the month (rows with a null key dropped), as the API orders them. */
   merchants: BreakdownRow[];
+  /** The month's spending on entries without a merchant (the null-key row), when it is above zero; else null. */
+  merchantsBlank: BreakdownRow | null;
   merchantsState: CalendarPartState;
   /** `issue_date` → number of inbox e-invoices awaiting a match that day. */
   invoiceDays: ReadonlyMap<string, number>;
@@ -27,6 +29,7 @@ export const EMPTY_CALENDAR_DATA: CalendarMonthData = {
   dots: new Map(),
   dotsState: 'loading',
   merchants: [],
+  merchantsBlank: null,
   merchantsState: 'loading',
   invoiceDays: new Map(),
   invoiceState: 'loading',
@@ -175,10 +178,11 @@ export class CalendarDataService {
         next: (res) => {
           if (!current()) return;
           const merchants = res.rows.filter((r) => r.key !== null).slice(0, 5);
-          this.patch(month, { merchants, merchantsState: 'ready' });
+          const blank = res.rows.find((r) => r.key === null && Number(r.amount) > 0) ?? null;
+          this.patch(month, { merchants, merchantsBlank: blank, merchantsState: 'ready' });
         },
         error: () => {
-          if (current()) this.patch(month, { merchants: [], merchantsState: 'error' });
+          if (current()) this.patch(month, { merchants: [], merchantsBlank: null, merchantsState: 'error' });
         },
       });
   }

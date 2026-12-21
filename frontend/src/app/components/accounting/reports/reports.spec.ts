@@ -161,6 +161,7 @@ describe('AccountingReportsComponent', () => {
 
     expect(texts(el, '.ov-row .ov-name')).toEqual(['居家3 筆', '餐飲46 筆', '交通15 筆', '購物9 筆', '娛樂5 筆', '訂閱5 筆', '其他4 筆']);
     expect(texts(el, '.ov-row .ov-amount')).toEqual(['20,250', '9,860', '4,110', '3,980', '2,050', '1,078', '1,052']);
+    expect(el.querySelector('.ov-donut-label')?.textContent?.trim()).toBe('支出（未扣退款）');
     expect(el.querySelector('.ov-donut-total')?.textContent).toBe('42,380');
     expect(el.querySelector('.ov-refund')?.textContent?.replace(/\s+/g, '')).toBe('退款（購物）−490');
     expect(el.querySelector('.ov-donut')?.getAttribute('aria-label')).toMatch(/^支出類別占比：居家 47\.8%、餐飲 23\.3%/);
@@ -176,6 +177,26 @@ describe('AccountingReportsComponent', () => {
     const drill = el.querySelector<HTMLAnchorElement>('.ov-drill')!;
     expect(drill.textContent?.trim()).toBe('在記帳記錄看這 46 筆 ›');
     expect(drill.getAttribute('href')).toBe('/accounting?month=2026-10&category_id=2');
+  });
+
+  it('labels the expense donut 支出 when the period has no refunds, and prints no savings rate below -100%', async () => {
+    const { harness, el } = await open('/accounting/reports?month=2026-10');
+    const reads = pending();
+    for (const request of reads.breakdowns) {
+      const q = breakdownQuery(request);
+      const base = sampleBreakdown(q);
+      if (q.metric === 'expense') {
+        request.flush({ ...base, totals: { ...base.totals, expense: '25000', refund: '0' }, rows: base.rows.map(row => ({ ...row, refund: '0' })) });
+      } else {
+        request.flush({ ...base, totals: { ...base.totals, income: '10000' } });
+      }
+    }
+    for (const request of reads.trends) request.flush(sampleTrend(trendQuery(request)));
+    harness.detectChanges();
+
+    expect(el.querySelector('.ov-donut-label')?.textContent?.trim()).toBe('支出');
+    expect(el.querySelector('.ov-refund')).toBeNull();
+    expect(texts(el, '.rp-figure-foot')[2]).toBe('儲蓄率 —');
   });
 
   it('points 在記帳記錄看 at the month the timeline opens for a 年 period, without the whole-year count', async () => {

@@ -118,7 +118,8 @@ export class ReportOverviewComponent {
   readonly selectedLine = computed<CategoryLine | null>(() => this.lines()[this.selectedIndex()] ?? null);
 
   readonly arcs = computed(() => donutArcs(this.lines().map(line => ({ value: line.gross, color: line.color }))));
-  readonly donutLabel = computed(() => (this.kind() === 'expense' ? '支出（未扣退款）' : '收入'));
+  /** 支出 names what the centre leaves in only when the period has refunds (the 退款 line under the list). */
+  readonly donutLabel = computed(() => (this.kind() === 'expense' ? (this.refundLine() ? '支出（未扣退款）' : '支出') : '收入'));
   readonly donutTotal = computed(() => n0(this.listTotal()));
   readonly donutAria = computed(() => {
     const lines = this.lines();

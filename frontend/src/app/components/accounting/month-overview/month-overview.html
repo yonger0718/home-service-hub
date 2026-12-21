@@ -59,6 +59,9 @@
       } @else {
         <p class="ov-empty">本月尚無商家支出</p>
       }
+      @if (merchantsBlank(); as blank) {
+        <p class="ov-merchants-blank">另有 {{ blank.count }} 筆沒填商家，共 {{ formatMoney(abs(blank.amount), currency()) }}</p>
+      }
     }
   }
 

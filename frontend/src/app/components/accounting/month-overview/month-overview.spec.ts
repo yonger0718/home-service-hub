@@ -130,7 +130,7 @@ describe('MonthOverviewComponent', () => {
     function row(i: number): BreakdownRow {
       return { key: `m${i}`, label: `商家${i}`, color: null, amount: String(1000 * (6 - i)), refund: '0', count: i } as BreakdownRow;
     }
-    function createCal(inputs: { today?: TodayCard | null; merchants?: BreakdownRow[]; merchantsState?: CalendarPartState; invoices?: InboxEinvoice[]; dues?: MonthDue[] }) {
+    function createCal(inputs: { today?: TodayCard | null; merchants?: BreakdownRow[]; merchantsBlank?: BreakdownRow | null; merchantsState?: CalendarPartState; invoices?: InboxEinvoice[]; dues?: MonthDue[] }) {
       TestBed.configureTestingModule({ providers: [provideRouter([])] });
       const fixture = TestBed.createComponent(MonthOverviewComponent);
       const ref = fixture.componentRef;
@@ -139,6 +139,7 @@ describe('MonthOverviewComponent', () => {
       ref.setInput('calendar', true);
       ref.setInput('today', inputs.today === undefined ? TODAY : inputs.today);
       ref.setInput('merchants', inputs.merchants ?? []);
+      ref.setInput('merchantsBlank', inputs.merchantsBlank ?? null);
       ref.setInput('merchantsState', inputs.merchantsState ?? 'ready');
       ref.setInput('invoices', inputs.invoices ?? []);
       ref.setInput('dues', inputs.dues ?? []);
@@ -226,6 +227,23 @@ describe('MonthOverviewComponent', () => {
     it('shows 本月尚無商家支出 for an empty ready ranking', () => {
       const { el } = createCal({ merchants: [] });
       expect(el.textContent).toContain('本月尚無商家支出');
+      expect(el.querySelector('.ov-merchants-blank')).toBeNull();
+    });
+
+    it('says how much spending has no merchant, under the ranking and under the empty copy; not while loading or failed', () => {
+      const blank = { key: null, label: '無', color: null, amount: '8200.4000', refund: '0', count: 12 } as BreakdownRow;
+      const ranked = createCal({ merchants: [1, 2].map(row), merchantsBlank: blank });
+      const line = ranked.el.querySelector('.ov-merchants-blank')!;
+      expect(line.textContent!.trim()).toBe('另有 12 筆沒填商家，共 $8,200');
+      expect(ranked.el.querySelector('.ov-merchants')!.compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      TestBed.resetTestingModule();
+      const empty = createCal({ merchants: [], merchantsBlank: blank });
+      expect(empty.el.textContent).toContain('本月尚無商家支出');
+      expect(empty.el.querySelector('.ov-merchants-blank')).not.toBeNull();
+      for (const merchantsState of ['loading', 'error'] as const) {
+        TestBed.resetTestingModule();
+        expect(createCal({ merchantsBlank: blank, merchantsState }).el.querySelector('.ov-merchants-blank')).toBeNull();
+      }
     });
 
     it('keeps the 清單 overview unchanged when calendar is false', () => {
