@@ -1,6 +1,5 @@
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
-from types import SimpleNamespace
 from typing import ClassVar
 
 import pandas as pd
@@ -72,6 +71,7 @@ class FakeTicker:
     def splits(self):
         custom = FakeTicker.split_series.get(self.symbol, {})
         return pd.Series([float(v) for v in custom.values()], index=pd.to_datetime(list(custom.keys())), dtype="float64")
+
 
     @property
     def dividends(self):
@@ -550,20 +550,24 @@ def test_day_reads_utc_midnight_and_taipei_midnight_as_the_same_day() -> None:
     assert foreign_dividend_service._day(date(2026, 5, 15)) == date(2026, 5, 15)
 
 
-def test_quantity_held_uses_the_stored_day_of_a_trade() -> None:
-    taipei = timezone(timedelta(hours=8))
+def test_trades_are_read_as_days_and_signed_quantities(db_session) -> None:
+    _seed_tx(db_session, symbol="AAPL", market="US", quantity="10", trade_date=datetime(2026, 5, 14))
+    _seed_tx(db_session, symbol="AAPL", market="US", quantity="4", side=models.TransactionType.SELL, trade_date=datetime(2026, 5, 20))
+    _seed_tx(db_session, symbol="VOD", market="LSE", quantity="7", trade_date=datetime(2026, 5, 1))
+    _seed_tx(db_session, symbol="2330", market="TW", quantity="1000", trade_date=datetime(2026, 5, 1))
+    db_session.commit()
 
-    def trade(when, quantity="10", side=models.TransactionType.BUY):
-        return SimpleNamespace(symbol="AAPL", market="US", trade_date=when, quantity=Decimal(quantity), type=side)
+    trades = foreign_dividend_service._foreign_trades(db_session)
 
-    ex_date = date(2026, 5, 15)
+    assert trades == {
+        ("AAPL", "US"): [(date(2026, 5, 14), Decimal("10")), (date(2026, 5, 20), Decimal("-4"))],
+        ("VOD", "LSE"): [(date(2026, 5, 1), Decimal("7"))],
+    }
     held = foreign_dividend_service._quantity_held_at
-    # entered by hand on the ex-date (midnight Taipei = 16:00 UTC the day before): not entitled
-    assert held([trade(datetime(2026, 5, 15, tzinfo=taipei))], "AAPL", "US", ex_date) == Decimal("0")
-    # imported for the day before (midnight UTC): entitled
-    assert held([trade(datetime(2026, 5, 14, tzinfo=timezone.utc))], "AAPL", "US", ex_date) == Decimal("10")
-    # another symbol or market never counts
-    assert held([trade(datetime(2026, 5, 1, tzinfo=timezone.utc))], "AAPL", "LSE", ex_date) == Decimal("0")
+    assert held(trades[("AAPL", "US")], date(2026, 5, 14)) == Decimal("0")
+    assert held(trades[("AAPL", "US")], date(2026, 5, 15)) == Decimal("10")
+    assert held(trades[("AAPL", "US")], date(2026, 5, 20)) == Decimal("10")
+    assert held(trades[("AAPL", "US")], date(2026, 5, 21)) == Decimal("6")
 
 
 def test_position_sold_before_a_later_split_gets_the_dividend_of_its_own_share_count(db_session, monkeypatch) -> None:
@@ -637,3 +641,123 @@ def test_the_holding_is_read_from_stored_trades_not_the_corporate_action_table(d
 
     row = db_session.query(models.Dividend).one()
     assert (row.quantity_at_record_date, row.amount) == (Decimal("20"), Decimal("2.00"))
+
+
+def test_reverse_split_leaves_no_residue_on_a_sold_position(db_session, monkeypatch) -> None:
+    """11 shares, a 1-for-11 reverse split (the ratio arrives as the float 0.0909…), the one share sold.
+    11 x 0.0909… - 1 is 1E-17, not 0: unrounded it wrote a dividend of a fraction of a cent, failed the
+    amount check and rolled back the ticker's earlier, earned dividend with it."""
+    _reset_fake_ticker()
+    FakeTicker.series = {"AAPL": {"2026-02-13": "0.01", "2026-05-15": "1"}}
+    FakeTicker.split_series = {"AAPL": {"2026-03-02": 1 / 11}}
+    monkeypatch.setattr(foreign_dividend_service.yf, "Ticker", FakeTicker)
+    _seed_tx(db_session, symbol="AAPL", market="US", quantity="11", trade_date=datetime(2026, 1, 5))
+    _seed_tx(db_session, symbol="AAPL", market="US", quantity="1", side=models.TransactionType.SELL, trade_date=datetime(2026, 4, 1))
+    _seed_fx(db_session, date(2026, 2, 13), date(2026, 5, 15))
+
+    result = foreign_dividend_service.refresh_today(db_session)
+
+    assert result["errors"] == [] and result["skipped"] == 0
+    row = db_session.query(models.Dividend).one()
+    assert row.ex_dividend_date.date() == date(2026, 2, 13)
+    assert row.quantity_at_record_date == Decimal("11")
+    held = foreign_dividend_service._quantity_held_at
+    splits = [(date(2026, 3, 2), Decimal(str(1 / 11)))]
+    assert held([(date(2026, 1, 5), Decimal("11"))], date(2026, 5, 15), splits) == Decimal("1")
+    assert held([(date(2026, 1, 5), Decimal("11")), (date(2026, 4, 1), Decimal("-1"))], date(2026, 5, 15), splits) == Decimal("0")
+
+
+def test_a_dividend_below_the_stored_scale_is_skipped_not_fatal(db_session, monkeypatch) -> None:
+    _reset_fake_ticker()
+    FakeTicker.series = {"AAPL": {"2026-02-13": "0.00001", "2026-05-15": "0.25"}}
+    monkeypatch.setattr(foreign_dividend_service.yf, "Ticker", FakeTicker)
+    _seed_tx(db_session, symbol="AAPL", market="US", quantity="1")
+    _seed_fx(db_session, date(2026, 2, 13), date(2026, 5, 15))
+
+    with structlog.testing.capture_logs() as logs:
+        result = foreign_dividend_service.refresh_today(db_session)
+
+    assert (result["inserted"], result["skipped"], result["errors"]) == (1, 1, [])
+    assert db_session.query(models.Dividend).one().ex_dividend_date.date() == date(2026, 5, 15)
+    assert [e["reason"] for e in logs if e["event"] == "quotes.foreign_dividends.skip"] == ["zero_amount"]
+
+
+def test_stored_row_the_feed_no_longer_lists_is_reported(db_session, monkeypatch) -> None:
+    """The stale check walks the stored rows, not the feed: a day the feed dropped is seen too."""
+    _reset_fake_ticker()
+    FakeTicker.series = {"AAPL": {"2026-05-15": "0.25"}}
+    monkeypatch.setattr(foreign_dividend_service.yf, "Ticker", FakeTicker)
+    _seed_tx(db_session, symbol="AAPL", market="US", quantity="10", trade_date=datetime(2026, 3, 1))
+    _seed_fx(db_session, date(2026, 5, 15))
+    for day, source in ((date(2026, 2, 13), "yfinance"), (date(2026, 4, 10), "yfinance"), (date(2026, 4, 20), "manual")):
+        when = datetime(day.year, day.month, day.day, tzinfo=timezone.utc)
+        db_session.add(
+            models.Dividend(
+                symbol="AAPL", market="US", amount=Decimal("1.00"), currency="USD",
+                fx_rate_to_twd=Decimal("31.50000000"), ex_dividend_date=when, received_date=when,
+                fee=Decimal("0"), tax=Decimal("0"), source=source,
+            )
+        )
+    db_session.commit()
+
+    with structlog.testing.capture_logs() as logs:
+        result = foreign_dividend_service.refresh_today(db_session)
+
+    stale = sorted((e["ex_dividend_date"], e["reason"]) for e in logs if e["event"] == "quotes.foreign_dividends.stale")
+    # 02-13: nothing held before it; 04-10: held, but the feed has no such day; the manual row is not the job's
+    assert stale == [("2026-02-13", "no_holding"), ("2026-04-10", "not_in_feed")]
+    assert result["stale"] == 2 and result["inserted"] == 1
+    assert db_session.query(models.Dividend).count() == 4
+    assert {r.amount for r in db_session.query(models.Dividend).filter(models.Dividend.source != "yfinance")} == {Decimal("1.00")}
+
+
+def test_a_hand_edit_takes_a_fetched_row_over(db_session, monkeypatch) -> None:
+    from app.schemas import portfolio as schemas
+    from app.services import portfolio_service
+
+    _reset_fake_ticker()
+    FakeTicker.series = {"AAPL": {"2026-05-15": "0.25"}}
+    monkeypatch.setattr(foreign_dividend_service.yf, "Ticker", FakeTicker)
+    _seed_tx(db_session, symbol="AAPL", market="US", quantity="10")
+    _seed_fx(db_session, date(2026, 5, 15))
+    foreign_dividend_service.refresh_today(db_session)
+    row = db_session.query(models.Dividend).one()
+    assert (row.source, row.amount) == ("yfinance", Decimal("2.50"))
+
+    # the edit form sends the row back with its source, as the API returned it
+    edit = schemas.DividendCreate(
+        symbol="AAPL", market="US", amount=Decimal("1.75"), currency="USD", fx_rate_to_twd=Decimal("31.5"),
+        ex_dividend_date=datetime(2026, 5, 15, tzinfo=timezone.utc), tax=Decimal("0.75"), source="yfinance",
+    )
+    portfolio_service.update_dividend(db_session, row.id, edit)
+    result = foreign_dividend_service.refresh_today(db_session)
+
+    row = db_session.query(models.Dividend).one()
+    assert (row.source, row.amount, row.tax) == ("manual", Decimal("1.75"), Decimal("0.75"))
+    assert (result["kept"], result["updated"], result["inserted"]) == (1, 0, 0)
+
+
+def test_a_dividend_created_by_hand_cannot_claim_the_job_source(db_session, monkeypatch) -> None:
+    from app.schemas import portfolio as schemas
+    from app.services import portfolio_service
+
+    _reset_fake_ticker()
+    FakeTicker.series = {"AAPL": {"2026-05-15": "0.25"}}
+    monkeypatch.setattr(foreign_dividend_service.yf, "Ticker", FakeTicker)
+    _seed_tx(db_session, symbol="AAPL", market="US", quantity="10")
+    _seed_fx(db_session, date(2026, 5, 15))
+    created = portfolio_service.create_dividend(db_session, schemas.DividendCreate(
+        symbol="AAPL", market="US", amount=Decimal("9.99"), currency="USD", fx_rate_to_twd=Decimal("31.5"),
+        ex_dividend_date=datetime(2026, 5, 15, tzinfo=timezone.utc), source="YFinance",
+    ))
+    assert created.source == "manual"
+    kept_source = portfolio_service.create_dividend(db_session, schemas.DividendCreate(
+        symbol="MSFT", market="US", amount=Decimal("1.00"), currency="USD", fx_rate_to_twd=Decimal("31.5"),
+        ex_dividend_date=datetime(2026, 5, 15, tzinfo=timezone.utc), source="csv",
+    ))
+    assert kept_source.source == "csv"
+
+    result = foreign_dividend_service.refresh_today(db_session)
+
+    assert db_session.query(models.Dividend).filter_by(symbol="AAPL").one().amount == Decimal("9.99")
+    assert result["kept"] == 1

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime, time, timedelta, timezone
-from decimal import Decimal, InvalidOperation
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
 import structlog
 import yfinance as yf
@@ -15,6 +15,8 @@ log = structlog.get_logger(__name__)
 
 _FOREIGN_MARKETS = frozenset({"US", "LSE"})
 _FX_LOOKBACK_DAYS = 7
+_JOB_SOURCE = "yfinance"  # rows carrying it are rewritten by this job; portfolio_service keeps hand edits off it
+_QUANTUM = Decimal("0.0001")  # scale of transactions.quantity, dividends.quantity_at_record_date and dividends.amount
 _TW = timezone(timedelta(hours=8))
 
 
@@ -50,30 +52,49 @@ def _split_factor(splits: list[tuple[date, Decimal]], after: date, until: date |
 
 
 def _quantity_held_at(
-    transactions: list, symbol: str, market: str, ex_date: date,
-    splits: list[tuple[date, Decimal]] | None = None,
+    trades: list[tuple[date, Decimal]], ex_date: date, splits: list[tuple[date, Decimal]] | None = None
 ) -> Decimal:
-    """Shares of (symbol, market) held before ex_date, in the share count of ex_date.
+    """Shares held before ex_date, in the share count of ex_date, from one symbol's (day, signed quantity) trades.
 
-    Only trades with ``trade_date < ex_date`` count toward entitlement: a buy
-    on the ex-date earns nothing for that dividend, while a sell on the
-    ex-date still earns it. A trade made before a split is carried through
-    every split up to the ex-date; ``transactions`` are the stored rows, not
-    the corporate-action-adjusted views (that table has no foreign splits).
+    Only trades dated before the ex-date count toward entitlement: a buy on
+    the ex-date earns nothing for that dividend, while a sell on the ex-date
+    still earns it. A trade made before a split is carried through every
+    split up to the ex-date. The result is rounded to the stored share scale:
+    a split ratio arrives as a float (1-for-11 is 0.0909…), and without the
+    rounding a fully sold position keeps a residue of 1E-17 shares, enough to
+    write a dividend that rounds to zero and fails the amount check.
     """
     total = Decimal("0")
-    for txn in transactions:
-        if txn.symbol != symbol or (txn.market or "") != market:
+    for trade_day, quantity in trades:
+        if trade_day < ex_date:
+            total += quantity * _split_factor(splits or [], trade_day, ex_date)
+    return total.quantize(_QUANTUM, rounding=ROUND_HALF_UP)
+
+
+def _foreign_trades(db: Session) -> dict[tuple[str, str], list[tuple[date, Decimal]]]:
+    """Every US / LSE trade as (day, signed quantity), grouped by (symbol, market).
+
+    Stored rows, not the corporate-action-adjusted views: splits come from the
+    ticker itself (that table has no foreign splits). Plain values, not ORM
+    objects: each ticker commits, which would expire the objects and reload
+    them one by one on the next ticker's scan.
+    """
+    grouped: dict[tuple[str, str], list[tuple[date, Decimal]]] = {}
+    rows = db.query(
+        models.Transaction.symbol,
+        models.Transaction.market,
+        models.Transaction.trade_date,
+        models.Transaction.type,
+        models.Transaction.quantity,
+    ).filter(models.Transaction.market.in_(sorted(_FOREIGN_MARKETS)))
+    for symbol, market, trade_date, type_, quantity in rows:
+        signed = Decimal(str(quantity or 0))
+        if type_ == models.TransactionType.SELL:
+            signed = -signed
+        elif type_ != models.TransactionType.BUY:
             continue
-        trade_day = _day(txn.trade_date)
-        if trade_day >= ex_date:
-            continue
-        qty = Decimal(str(txn.quantity or 0)) * _split_factor(splits or [], trade_day, ex_date)
-        if txn.type == models.TransactionType.BUY:
-            total += qty
-        elif txn.type == models.TransactionType.SELL:
-            total -= qty
-    return total
+        grouped.setdefault((symbol, market), []).append((_day(trade_date), signed))
+    return grouped
 
 
 def _splits(ticker: object) -> list[tuple[date, Decimal]]:
@@ -86,17 +107,6 @@ def _splits(ticker: object) -> list[tuple[date, Decimal]]:
         value = _decimal_amount(ratio)
         out.append((index.date() if hasattr(index, "date") else index, value))
     return sorted(out)
-
-
-def _foreign_symbols(transactions: list) -> list[tuple[str, str]]:
-    """Return sorted distinct (symbol, market) pairs for US / LSE transactions."""
-    return sorted(
-        {
-            (txn.symbol, txn.market or "")
-            for txn in transactions
-            if (txn.market or "") in _FOREIGN_MARKETS
-        }
-    )
 
 
 def _fast_info_currency(ticker: object) -> str:
@@ -151,14 +161,10 @@ def refresh_today(db: Session) -> dict[str, object]:
     stale = 0
     skipped = 0
     errors: list[str] = []
-    # Stored rows, not the adjusted views: splits come from the ticker itself (see _quantity_held_at).
-    transactions = (
-        db.query(models.Transaction)
-        .filter(models.Transaction.market.in_(sorted(_FOREIGN_MARKETS)))
-        .all()
-    )
-    positions = _foreign_symbols(transactions)
+    trades_by_symbol = _foreign_trades(db)
+    positions = sorted(trades_by_symbol)
     for symbol, market in positions:
+        trades = trades_by_symbol[(symbol, market)]
         # Counted per ticker and added only after its commit: a failed ticker is rolled back whole.
         t_inserted = t_updated = t_kept = t_stale = t_skipped = 0
         try:
@@ -175,21 +181,33 @@ def refresh_today(db: Session) -> dict[str, object]:
             existing_by_date: dict[date, list[models.Dividend]] = {}
             for row in existing_rows:
                 existing_by_date.setdefault(_day(row.ex_dividend_date), []).append(row)
-            for index, raw_amount in dividends.items():
-                ex_date = index.date() if hasattr(index, "date") else index
-                matches = existing_by_date.get(ex_date, [])
-                quantity = _quantity_held_at(transactions, symbol, market, ex_date, splits)
-                if quantity <= 0:
-                    if any(row.source == "yfinance" for row in matches):
-                        t_stale += 1
-                        log.warning(
-                            "quotes.foreign_dividends.stale",
-                            symbol=symbol,
-                            market=market,
-                            ex_dividend_date=ex_date.isoformat(),
-                        )
+            feed = [(index.date() if hasattr(index, "date") else index, raw) for index, raw in dividends.items()]
+            feed_days = {ex_date for ex_date, _ in feed}
+            # Every stored row of this job is checked, not only the days the feed still lists: a row the
+            # current trades and feed would no longer produce is reported (never deleted).
+            for row_day, rows in sorted(existing_by_date.items()):
+                if not any(row.source == _JOB_SOURCE for row in rows):
                     continue
-                if matches and (len(matches) > 1 or matches[0].source != "yfinance"):
+                if _quantity_held_at(trades, row_day, splits) <= 0:
+                    reason = "no_holding"
+                elif row_day not in feed_days:
+                    reason = "not_in_feed"
+                else:
+                    continue
+                t_stale += 1
+                log.warning(
+                    "quotes.foreign_dividends.stale",
+                    symbol=symbol,
+                    market=market,
+                    ex_dividend_date=row_day.isoformat(),
+                    reason=reason,
+                )
+            for ex_date, raw_amount in feed:
+                matches = existing_by_date.get(ex_date, [])
+                quantity = _quantity_held_at(trades, ex_date, splits)
+                if quantity <= 0:
+                    continue
+                if matches and (len(matches) > 1 or matches[0].source != _JOB_SOURCE):
                     t_kept += 1
                     continue
                 fx_rate = _fx_rate_on_or_before(db, currency, ex_date)
@@ -207,6 +225,17 @@ def refresh_today(db: Session) -> dict[str, object]:
                 # share count of its ex-date so it matches the holding and the broker's statement.
                 per_share = _decimal_amount(raw_amount) * _split_factor(splits, ex_date)
                 amount = per_share * quantity
+                if amount.quantize(_QUANTUM, rounding=ROUND_HALF_UP) <= 0:
+                    # ck_dividends_amount_positive would fail the whole ticker for a fraction of a cent
+                    t_skipped += 1
+                    log.warning(
+                        "quotes.foreign_dividends.skip",
+                        symbol=symbol,
+                        market=market,
+                        ex_dividend_date=ex_date.isoformat(),
+                        reason="zero_amount",
+                    )
+                    continue
                 if not matches:
                     ex_dt = datetime.combine(ex_date, time.min, tzinfo=timezone.utc)
                     new_row = models.Dividend(
@@ -221,7 +250,7 @@ def refresh_today(db: Session) -> dict[str, object]:
                         tax=Decimal("0"),
                         cash_dividend_per_share=per_share,
                         quantity_at_record_date=quantity,
-                        source="yfinance",
+                        source=_JOB_SOURCE,
                     )
                     db.add(new_row)
                     existing_by_date.setdefault(ex_date, []).append(new_row)

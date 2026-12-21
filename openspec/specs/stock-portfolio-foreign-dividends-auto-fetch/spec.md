@@ -78,17 +78,44 @@ yfinance quotes past dividends per share of today's share count. The cron SHALL 
 
 ### Requirement: The cron changes only rows it wrote
 
-The cron SHALL update a `dividends` row only when it is the single row of its `(symbol, market, ex_dividend_date)` and its `source` is `yfinance`. A row with any other source (entered by hand or imported) SHALL be left untouched and no second row SHALL be written for that ex-date. The cron SHALL never delete a row: a `yfinance` row whose ex-date no longer has a holding before it SHALL be left in place and reported.
+The cron SHALL update a `dividends` row only when it is the single row of its `(symbol, market, ex_dividend_date)` and its `source` is `yfinance`. A row with any other source (entered by hand or imported) SHALL be left untouched and no second row SHALL be written for that ex-date. The cron SHALL never delete a row.
 
 #### Scenario: A hand-entered row is kept
 - **GIVEN** a `dividends` row with `source='manual'` for an ex-date of the yfinance series
 - **WHEN** the cron runs
 - **THEN** that row SHALL be unchanged, it SHALL remain the only row of that ex-date, and the run's `kept` count SHALL include it
 
+### Requirement: Rows the cron would no longer write are reported
+
+On every run the cron SHALL check each stored `yfinance` row of the symbol, whether or not the feed still lists its ex-date. A row whose ex-date has no holding before it (reason `no_holding`), or whose ex-date is absent from the feed (reason `not_in_feed`), SHALL be left in place, counted in `stale`, and named in a `quotes.foreign_dividends.stale` log entry carrying `symbol`, `market`, `ex_dividend_date` and `reason`.
+
 #### Scenario: A row without a holding is reported, not removed
 - **GIVEN** a `dividends` row with `source='yfinance'` for an ex-date before which nothing was held
 - **WHEN** the cron runs
-- **THEN** the row SHALL still exist unchanged, the run's `stale` count SHALL include it, and a `quotes.foreign_dividends.stale` log entry SHALL name its symbol and ex-date
+- **THEN** the row SHALL still exist unchanged, the run's `stale` count SHALL include it, and the log entry SHALL carry `reason=no_holding`
+
+#### Scenario: A row the feed dropped is reported
+- **GIVEN** a `dividends` row with `source='yfinance'` for an ex-date the yfinance series no longer lists
+- **WHEN** the cron runs
+- **THEN** the row SHALL still exist unchanged and the log entry SHALL carry `reason=not_in_feed`
+
+### Requirement: A hand edit takes a fetched row over
+
+`yfinance` as a `source` is reserved for the cron. `POST /dividends` and `PUT /dividends/{id}` SHALL store `manual` in place of `yfinance` (any letter case), so a row created or edited through the API is no longer rewritten by the cron. Other source values SHALL be stored as sent.
+
+#### Scenario: An edited amount survives the next run
+- **GIVEN** a row the cron wrote, then edited through `PUT /dividends/{id}` with a different amount
+- **WHEN** the cron runs again
+- **THEN** the row SHALL keep the edited amount, its `source` SHALL be `manual`, and the run's `kept` count SHALL include it
+
+### Requirement: Holdings and amounts are kept at the stored scale
+
+The holding SHALL be rounded to four decimals before it is tested, so a split ratio that is not exact in decimal leaves no residue on a sold position. A dividend whose amount rounds to zero at four decimals SHALL be skipped with a `quotes.foreign_dividends.skip` entry (reason `zero_amount`) and SHALL NOT fail the ticker.
+
+#### Scenario: Reverse split, then sold
+- **GIVEN** 11 shares bought, a 1-for-11 reverse split, the resulting share sold, and a later dividend in the feed
+- **WHEN** the cron runs
+- **THEN** no row SHALL be written for the later dividend, the run SHALL report no error, and the earlier earned dividend SHALL be stored
 
 ### Requirement: The run reports its counts
 
