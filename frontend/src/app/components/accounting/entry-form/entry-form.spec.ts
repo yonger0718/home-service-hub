@@ -2286,6 +2286,18 @@ describe('EntryFormComponent', () => {
       expect(timeInput.value).toBe('10:20:35');
     });
 
+    it('uses step="60" for a stored time whose seconds are zero', async () => {
+      const { el } = await open('/accounting/entries/42/edit');
+      httpMock.expectOne('/api/accounting/entries/42').flush(
+        makeEntryDetail({ id: 42, account_id: 1, category_id: 12, entry_time: '10:20:00', amount: '-150.0000' }),
+      );
+      settle();
+      respond('/api/accounting/categories', [FOOD]);
+      respond('/api/accounting/accounts/1', makeAccountDetail({ id: 1 }));
+
+      expect(el.querySelector<HTMLInputElement>('.time-input')!.getAttribute('step')).toBe('60');
+    });
+
     it('maps 對帳待分類 to 🗂️ and keeps 其他 at 📦', () => {
       expect(defaultCategoryIcon('對帳待分類', 'expense')).toBe('🗂️');
       expect(defaultCategoryIcon('其他', 'expense')).toBe('📦');

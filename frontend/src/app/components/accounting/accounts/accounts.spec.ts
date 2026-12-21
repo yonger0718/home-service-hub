@@ -567,6 +567,12 @@ describe('AccountingAccountsComponent', () => {
       expect(overview.data()).toBeNull();
     });
 
+    it('publishes a failed latest import', () => {
+      const overview = TestBed.inject(AccountsOverviewService);
+      render(ACCOUNTS, { ...LATEST, status: 'failed' } as unknown as ImportRun);
+      expect(overview.data()?.importFailed).toBe(true);
+    });
+
     it('clears AccountsOverviewService on load error', () => {
       const overview = TestBed.inject(AccountsOverviewService);
       const fixture = TestBed.createComponent(AccountingAccountsComponent);

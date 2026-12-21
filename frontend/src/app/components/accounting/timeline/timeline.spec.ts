@@ -4279,6 +4279,35 @@ describe('LedgerTimelineComponent', () => {
       expect(el.querySelector<HTMLElement>('.filter-bar-row .filter-toggle')!.hidden).toBe(false);
     });
 
+    it('marks 搜尋 only for a query and 篩選 only for the other filters', () => {
+      const { fixture, el } = render('phone');
+      flushSummary('2026-10');
+      flushEntries([]);
+      fixture.detectChanges();
+      const active = (selector: string) => el.querySelector(selector)!.classList.contains('has-active');
+
+      fixture.componentInstance.setAccount('7');
+      fixture.detectChanges();
+      flushEntries([]);
+      fixture.detectChanges();
+      expect(active('.list-search-btn')).toBe(false);
+      expect(active('.list-filter-btn')).toBe(true);
+
+      fixture.componentInstance.clearFilters();
+      fixture.detectChanges();
+      flushEntries([]);
+      fixture.detectChanges();
+      expect(active('.list-search-btn')).toBe(false);
+      expect(active('.list-filter-btn')).toBe(false);
+
+      fixture.componentInstance.setQuery('拉麵');
+      fixture.detectChanges();
+      flushEntries([]);
+      fixture.detectChanges();
+      expect(active('.list-search-btn')).toBe(true);
+      expect(active('.list-filter-btn')).toBe(false);
+    });
+
     it('篩選 calls the filter bar toggle with the button', () => {
       const { fixture, el } = render('phone');
       flushSummary('2026-10');
