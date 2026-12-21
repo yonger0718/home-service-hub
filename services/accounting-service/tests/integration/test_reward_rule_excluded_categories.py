@@ -710,3 +710,26 @@ def test_rule_write_listing_a_category_under_delete_is_refused_for_retry_then_as
     db_session.expunge_all()
     assert db_session.get(Category, category_id) is None
     assert db_session.get(RewardRule, rule_id).excluded_category_ids == []
+
+
+def test_two_rule_writes_excluding_the_same_category_do_not_block_each_other(pg_engine, seed, db_session):
+    """The category lock is a shared one (FOR KEY SHARE): rules of different cards may name the same category in
+    writes that overlap, and a rule may be saved again while another write holding the category is still open."""
+    card_a = seed.account("Test Card A", is_credit=True)
+    card_b = seed.account("Test Card B", is_credit=True)
+    insurance = seed.category("Insurance", kind="expense")
+    basic_a = seed.rule(card_a, "Basic 1%", is_basic=True)
+    basic_b = seed.rule(card_b, "Basic 1%", is_basic=True)
+    db_session.commit()
+    factory = sessionmaker(bind=pg_engine, autoflush=False)
+    payload = RewardRuleIn(**_rule_body(excluded_category_ids=[insurance.id]))
+
+    with factory() as first, factory() as second:
+        reward_rule_service.update(first, card_a.id, basic_a.id, payload)
+        reward_rule_service.update(second, card_b.id, basic_b.id, payload)  # first is still open
+        second.commit()
+        first.commit()
+
+    db_session.expire_all()
+    assert db_session.get(RewardRule, basic_a.id).excluded_category_ids == [insurance.id]
+    assert db_session.get(RewardRule, basic_b.id).excluded_category_ids == [insurance.id]

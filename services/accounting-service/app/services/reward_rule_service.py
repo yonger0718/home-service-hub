@@ -137,7 +137,9 @@ def _normalise_excluded_categories(db: Session, payload: RewardRuleIn) -> list[i
     this rule write commits. `settings_service.delete_category` takes its row FOR UPDATE before it counts the rules
     naming it: a delete that started first makes this write answer the retryable 409 `retry` (a rule writer never
     waits), and a delete that comes second waits for this commit and then sees the list. Entry writes (the foreign
-    key's own KEY SHARE) and category renames do not conflict with this lock."""
+    key's own KEY SHARE) and other rule writes naming the same category take the same lock and do not conflict. A
+    category write that changes a key column (a rename or a re-parent: `uq_category_kind_parent_name`) does conflict,
+    like the delete: 409 `retry` here while it is in flight, and it waits for this write the other way round."""
     from . import reward_engine  # reward_engine imports this module
     from .entry_write_service import DEFAULT_BASIC_RULE_KINDS  # lazy: entry_write_service imports reward_engine
 
@@ -145,13 +147,13 @@ def _normalise_excluded_categories(db: Session, payload: RewardRuleIn) -> list[i
     if not raw:
         return []
     ids = sorted(set(raw))
-    with reward_engine.no_wait(db, "a category of this rule is being deleted; try again"):
+    with reward_engine.no_wait(db, "a category of this rule is being written; try again"):
         kinds = dict(
             db.execute(
                 select(Category.id, Category.kind)
                 .where(Category.id.in_(ids))
                 .order_by(Category.id)
-                .with_for_update(key_share=True, nowait=True)
+                .with_for_update(read=True, key_share=True, nowait=True)  # read=True: KEY SHARE, not NO KEY UPDATE
             ).all()
         )
     for cid in ids:
