@@ -2405,6 +2405,38 @@ describe('EntryFormComponent', () => {
       expect(chip(el).getAttribute('aria-pressed')).toBe('true');
       expect(hint(el)).toBeNull();
     });
+
+    it('(h) switching to the card with an excluded category already chosen leaves its basic rule unticked', async () => {
+      const WALLET = makeAccount({ id: 2, name: 'Test Wallet' });
+      const { el } = await open('/accounting/entry', 'phone', [WALLET, TEST_CARD]);
+      respond('/api/accounting/categories', CATEGORIES);
+      respond('/api/accounting/accounts/2', makeAccountDetail({ id: 2, name: 'Test Wallet', reward_rules: [] }));
+      tap(el, '.cat', '稅金');
+      expect(el.querySelector('.rule-chip')).toBeNull();
+      expect(hint(el)).toBeNull();
+
+      pick(el, 1);
+      respond('/api/accounting/accounts/1', CARD_DETAIL);
+      expect(chip(el).getAttribute('aria-pressed')).toBe('false');
+      expect(text(hint(el))).toBe('基本回饋「基本 1%」不適用這個類別，沒有自動勾選');
+    });
+
+    it('(i) a bonus rule on the same card is never named by the hint and never ticked by default', async () => {
+      const BONUS = makeRule({ id: 12, account_id: 1, name: '加碼 3%', rate: '3.0000' });
+      const { el } = await open('/accounting/entry', 'phone', [TEST_CARD]);
+      respond('/api/accounting/categories', CATEGORIES);
+      respond('/api/accounting/accounts/1', makeAccountDetail({ id: 1, name: 'Test Card', is_credit: true, reward_rules: [BASIC, BONUS] }));
+      const pressed = () => Array.from(el.querySelectorAll('.rule-chip')).map(c => c.getAttribute('aria-pressed'));
+
+      tap(el, '.cat', '餐飲');
+      expect(pressed()).toEqual(['true', 'false']);
+      expect(hint(el)).toBeNull();
+
+      reopenCategories(el);
+      tap(el, '.cat', '稅金');
+      expect(pressed()).toEqual(['false', 'false']);
+      expect(text(hint(el))).toBe('基本回饋「基本 1%」不適用這個類別，沒有自動勾選');
+    });
   });
 
 });

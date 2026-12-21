@@ -658,6 +658,47 @@ describe('RewardRuleSheetComponent', () => {
       expect(checkbox(el, 102)!.disabled).toBe(false);
     });
 
+    it('ticking and unticking a sub-category adds and removes its own id, keeping the list sorted', () => {
+      const { fixture, el, click } = render(
+        rule({ id: 1, name: '基本 1%', rate: '1', is_basic: true, excluded_category_ids: [200] }),
+        [],
+        false,
+        'TWD',
+        { expense: EXPENSE_TREE },
+      );
+      click('.rule-excluded-edit');
+
+      toggleBox(fixture, el, 102, true);
+      toggleBox(fixture, el, 101, true);
+      expect(fixture.componentInstance.form().excluded_category_ids).toEqual([101, 102, 200]);
+      expect(checkbox(el, 100)!.checked).toBe(false);
+
+      toggleBox(fixture, el, 102, false);
+      expect(fixture.componentInstance.form().excluded_category_ids).toEqual([101, 200]);
+      expect(checkbox(el, 102)!.checked).toBe(false);
+      expect(checkbox(el, 101)!.checked).toBe(true);
+    });
+
+    it('shows the 代付 heading only when there are receivable categories; turning 基本回饋 off closes the panel', () => {
+      const { el, q, click } = render(
+        rule({ id: 1, name: '基本 1%', rate: '1', is_basic: true, excluded_category_ids: [200] }),
+        [],
+        false,
+        'TWD',
+        { expense: EXPENSE_TREE },
+      );
+      click('.rule-excluded-edit');
+      expect(Array.from(el.querySelectorAll('.rule-excluded-heading')).map(h => h.textContent?.trim())).toEqual(['支出']);
+
+      click('.rule-basic');
+      expect(q('.rule-excluded-row')).toBeNull();
+      expect(q('.rule-excluded-panel')).toBeNull();
+      click('.rule-basic');
+      expect(q('.rule-excluded-row')).not.toBeNull();
+      expect(q('.rule-excluded-panel')).toBeNull();
+      expect(q('.rule-excluded-edit')?.getAttribute('aria-expanded')).toBe('false');
+    });
+
     it('sends the sorted list for a basic rule and [] for a non-basic one while keeping state while open', () => {
       const { fixture, el, q, type, click } = render(null, [], false, 'TWD', {
         expense: EXPENSE_TREE,
@@ -706,6 +747,8 @@ describe('RewardRuleSheetComponent', () => {
       );
       fixture.detectChanges();
       expect(q('small.err[data-field="excluded_category_ids"]')?.textContent?.trim()).toBe('只允許支出或代付類別');
+      // shown once, under its row: not repeated in the sheet's general message line
+      expect(q('.rule-message')).toBeNull();
     });
 
     it('shows 類別載入失敗 on failed category load and still sends the stored list', () => {
