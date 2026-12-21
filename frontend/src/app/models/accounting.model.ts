@@ -905,6 +905,7 @@ export const DEFAULT_CATEGORY_ICONS: Record<string, string> = {
   生活: '🧾',
   學習: '📚',
   其他: '📦',
+  對帳待分類: '🗂️',
   expense: '📦',
   income: '💰',
   transfer_out: '⇄',

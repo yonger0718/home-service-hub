@@ -141,6 +141,15 @@ export const LONG_PRESS_MS = 600;
 const FX_FEE_NAME = '國外交易手續費';
 const FLASH_MS = 1500;
 
+/** True when a time string carries non-zero seconds (e.g. `10:20:35`), so `<input type="time">` keeps `step="1"`. */
+function hasNonZeroSeconds(time: string | null | undefined): boolean {
+  if (!time) {
+    return false;
+  }
+  const match = /^\d{2}:\d{2}:(\d{2}(?:\.\d+)?)$/.exec(time.trim());
+  return match !== null && Number(match[1]) !== 0;
+}
+
 /**
  * The account / kind a child's account detail and category tree were loaded for. FX inputs and the date are not
  * part of it: the handlers that change them (sheet, 重新換算, account move, parent date) invalidate explicitly.
@@ -340,6 +349,7 @@ export class EntryFormComponent implements OnInit, OnDestroy, DirtyAware {
   readonly merchant = this.parentView('merchant');
   readonly entryDate = this.parentView('entryDate');
   readonly entryTime = this.parentView('entryTime');
+  readonly timeStep = computed(() => (hasNonZeroSeconds(this.entryTime()) ? '1' : '60'));
   readonly postedDate = this.parentView('postedDate');
   /** Selected child's kind in child scope (non-editable protected kinds lay out as `system`), else the single tab. */
   readonly kind: ChildView<FormKind> = Object.assign(

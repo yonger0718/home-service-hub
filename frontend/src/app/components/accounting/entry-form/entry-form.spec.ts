@@ -13,7 +13,7 @@ import { RouterTestingHarness } from '@angular/router/testing';
 import { Observable, Subject } from 'rxjs';
 import { MockInstance, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { EntryDetail, Project } from '../../../models/accounting.model';
+import { EntryDetail, Project, defaultCategoryIcon } from '../../../models/accounting.model';
 import { AccountingService } from '../../../services/accounting.service';
 import { LayoutMode, LayoutModeService } from '../../../services/layout-mode.service';
 import { makeAccount, makeAccountDetail, makeCategory, makeEntry, makeEntryDetail, makeGroupMember, makePreference, makeRule } from '../testing/fixtures';
@@ -2234,6 +2234,50 @@ describe('EntryFormComponent', () => {
     layoutMode.set('panes');
     settle();
     expect(el.querySelector('header a.header-bell')).toBeNull();
+  });
+
+  describe('date/time captions, seconds step and default category icon', () => {
+    it('shows visible 日期 and 時間 captions in the non-split form and puts merchant on a wide tile', async () => {
+      const { el } = await open('/accounting/entry');
+      respond('/api/accounting/categories', [FOOD]);
+      respond('/api/accounting/accounts/1', makeAccountDetail({ id: 1 }));
+
+      const merchantTile = el.querySelector('.merchant-input')!.closest('.tile')!;
+      const dateTile = el.querySelector('.date-input')!.closest('.tile')!;
+      const timeTile = el.querySelector('.time-input')!.closest('.tile')!;
+      expect(merchantTile.classList.contains('wide')).toBe(true);
+      expect(dateTile.querySelector('.cap')?.textContent?.trim()).toBe('日期');
+      expect(timeTile.querySelector('.cap')?.textContent?.trim()).toBe('時間');
+    });
+
+    it('uses step="60" and an HH:mm default value on a new entry', async () => {
+      const { el } = await open('/accounting/entry');
+      respond('/api/accounting/categories', [FOOD]);
+      respond('/api/accounting/accounts/1', makeAccountDetail({ id: 1 }));
+
+      const timeInput = el.querySelector<HTMLInputElement>('.time-input')!;
+      expect(timeInput.getAttribute('step')).toBe('60');
+      expect(timeInput.value).toBe('14:42');
+    });
+
+    it('keeps step="1" and the stored value when loading an entry with non-zero seconds', async () => {
+      const { el } = await open('/accounting/entries/42/edit');
+      httpMock.expectOne('/api/accounting/entries/42').flush(
+        makeEntryDetail({ id: 42, account_id: 1, category_id: 12, entry_time: '10:20:35', amount: '-150.0000' }),
+      );
+      settle();
+      respond('/api/accounting/categories', [FOOD]);
+      respond('/api/accounting/accounts/1', makeAccountDetail({ id: 1 }));
+
+      const timeInput = el.querySelector<HTMLInputElement>('.time-input')!;
+      expect(timeInput.getAttribute('step')).toBe('1');
+      expect(timeInput.value).toBe('10:20:35');
+    });
+
+    it('maps 對帳待分類 to 🗂️ and keeps 其他 at 📦', () => {
+      expect(defaultCategoryIcon('對帳待分類', 'expense')).toBe('🗂️');
+      expect(defaultCategoryIcon('其他', 'expense')).toBe('📦');
+    });
   });
 
 });

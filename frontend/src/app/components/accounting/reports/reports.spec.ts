@@ -1654,4 +1654,42 @@ describe('AccountingReportsComponent', () => {
       expect(el.querySelector('button.tr-after')?.textContent?.trim()).toBe('改回截至 11/7');
     });
   });
+
+  describe('phone header and figures order', () => {
+    it('omits the header subtitle on phone and puts .rp-rules and .rp-saved after .rp-figures', async () => {
+      const { harness, el } = await open('/accounting/reports?month=2026-10', 'phone');
+      flushSample();
+      harness.detectChanges();
+
+      expect(el.querySelector('app-page-header .page-subtitle')).toBeNull();
+      const figures = el.querySelector('.rp-figures')!;
+      const rules = el.querySelector<HTMLElement>('.rp-rules')!;
+      const saved = el.querySelector<HTMLElement>('.rp-saved')!;
+      expect(rules).not.toBeNull();
+      expect(rules.textContent?.trim()).toContain('以台幣計');
+      expect(figures.nextElementSibling).toBe(rules);
+      expect(figures.compareDocumentPosition(saved) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(rules.compareDocumentPosition(saved) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    });
+
+    it('keeps .rp-saved once in the error state on phone', async () => {
+      const { harness, el } = await open('/accounting/reports?month=2026-10', 'phone');
+      const reads = pending();
+      reads.breakdowns[0].flush('fail', { status: 500, statusText: 'Server Error' });
+      for (const req of reads.trends) if (!req.cancelled) req.flush('fail', { status: 500, statusText: 'Server Error' });
+      harness.detectChanges();
+
+      expect(el.querySelectorAll('.rp-saved')).toHaveLength(1);
+      expect(el.querySelector('.rp-rules')).toBeNull();
+    });
+
+    it('keeps the subtitle in the header and renders no .rp-rules on desktop', async () => {
+      const { harness, el } = await open('/accounting/reports?month=2026-10', 'panes');
+      flushSample();
+      harness.detectChanges();
+
+      expect(el.querySelector('app-page-header .page-subtitle')?.textContent?.trim()).toContain('以台幣計');
+      expect(el.querySelector('.rp-rules')).toBeNull();
+    });
+  });
 });
