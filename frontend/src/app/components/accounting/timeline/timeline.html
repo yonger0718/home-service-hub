@@ -35,7 +35,7 @@
     @if (phoneList()) {
       <button
         type="button"
-        class="list-search-toggle"
+        class="list-search-btn"
         [class.has-active]="query() !== ''"
         aria-label="搜尋"
         [attr.aria-expanded]="phoneSearchOpen()"
@@ -46,7 +46,7 @@
       <button
         #listFilterBtn
         type="button"
-        class="list-filter-toggle"
+        class="list-filter-btn"
         [class.has-active]="nonQueryFiltersActive()"
         aria-label="篩選"
         aria-haspopup="dialog"
@@ -118,7 +118,7 @@
     }
   </div>
   }
-  <app-filter-bar [rowHidden]="wideCalendar() || (narrowCalendar() && !overview.calendarFiltersOpen()) || (phoneList() && !phoneSearchOpen())" [chipsHidden]="wideCalendar()" [chips]="filterChips()" (remove)="removeFilter($event)" (clearAll)="clearFilters()" (reset)="resetSecondaryFilters()" (openChange)="onFilterPanelOpen($event)">
+  <app-filter-bar [rowHidden]="wideCalendar() || (narrowCalendar() && !overview.calendarFiltersOpen()) || (phoneList() && !phoneSearchOpen())" [toggleHidden]="phoneList()" [chipsHidden]="wideCalendar()" [chips]="filterChips()" (remove)="removeFilter($event)" (clearAll)="clearFilters()" (reset)="resetSecondaryFilters()" (openChange)="onFilterPanelOpen($event)">
     <input
       filterBarSearch
       #queryInput

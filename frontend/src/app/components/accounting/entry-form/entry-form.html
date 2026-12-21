@@ -316,7 +316,7 @@
           }
           @if (!isSplit()) {
             <label class="tile">
-              <span class="cap">日期</span>
+              <span class="cap cap-date">日期@if (entryWeekday(); as weekday) {<span class="cap-weekday">{{ weekday }}</span>}</span>
               <input type="date" class="date-input" [disabled]="dateLocked()" [value]="entryDate()" (change)="setParentDate('entryDate', $any($event.target).value)" />
             </label>
 

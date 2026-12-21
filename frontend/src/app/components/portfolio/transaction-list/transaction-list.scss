@@ -91,9 +91,10 @@
     width: 100%;
   }
 
-  // Without the symbol square a row needs less air: 8 px shorter on the wide layout (the phone row keeps its own padding).
-  .tl-card {
-    padding: 0.6rem 1rem;
+  // Without the symbol square a row needs less air: 8 px shorter from 760 px up. The element selector lifts this over
+  // the timeline's own `.tl-card` rule; the phone row keeps its padding (`.tl-compact .tl-card-rich` is more specific).
+  app-timeline .tl-card {
+    padding-block: 0.6rem;
   }
 }
 

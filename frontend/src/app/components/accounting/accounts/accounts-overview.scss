@@ -29,13 +29,20 @@
   padding: 0;
 }
 
+// One grid for the whole list, so every bar track starts and ends at the same x whatever the amount's width.
+.ao-groups {
+  column-gap: 12px;
+  display: grid;
+  grid-template-columns: minmax(72px, auto) minmax(0, 1fr) auto;
+}
+
 .ao-row {
   align-items: center;
   border-top: 1px solid var(--app-border);
   display: grid;
   font-size: 0.875rem;
-  gap: 12px;
-  grid-template-columns: minmax(72px, auto) minmax(0, 1fr) auto;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
   padding: 8px 0;
 }
 

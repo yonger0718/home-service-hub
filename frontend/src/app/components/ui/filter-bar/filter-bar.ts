@@ -55,6 +55,8 @@ export class FilterBarComponent {
   readonly chips = input<FilterChip[]>([]);
   /** Hides only the search / 篩選 row; the chips and the panel still render (the panel opens through `toggle`). */
   readonly rowHidden = input(false);
+  /** Hides only the bar's own 篩選 button (the host page opens the panel through `toggle` from a button of its own). */
+  readonly toggleHidden = input(false);
   /** Hides only the chips (a pane elsewhere shows them). */
   readonly chipsHidden = input(false);
   readonly remove = output<string>();

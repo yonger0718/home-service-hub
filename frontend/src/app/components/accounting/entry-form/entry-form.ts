@@ -69,6 +69,7 @@ import { evaluateAmount, prettyExpression, roundHalfAway } from '../amount-math'
 import { Bubble, CategoryPickerComponent, categoryColor, categoryIcon } from '../category-picker/category-picker';
 import { FeeSheetComponent } from '../fee-sheet/fee-sheet';
 import { balanceText, valuationHint } from '../account-balance';
+import { weekdayLabel } from '../dates';
 import { currencyDecimals, formatMoney, formatNumber } from '../format';
 import { FxSheetComponent, FxValue } from '../fx-sheet/fx-sheet';
 import { fieldErrors, writeErrorMessage } from '../http-errors';
@@ -350,6 +351,8 @@ export class EntryFormComponent implements OnInit, OnDestroy, DirtyAware {
   readonly entryDate = this.parentView('entryDate');
   readonly entryTime = this.parentView('entryTime');
   readonly timeStep = computed(() => (hasNonZeroSeconds(this.entryTime()) ? '1' : '60'));
+  /** `週三` for the form's date; empty while the date field is blank or half typed. */
+  readonly entryWeekday = computed(() => (/^\d{4}-\d{2}-\d{2}$/.test(this.entryDate() ?? '') ? weekdayLabel(this.entryDate()) : ''));
   readonly postedDate = this.parentView('postedDate');
   /** Selected child's kind in child scope (non-editable protected kinds lay out as `system`), else the single tab. */
   readonly kind: ChildView<FormKind> = Object.assign(

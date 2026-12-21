@@ -2246,6 +2246,18 @@ describe('EntryFormComponent', () => {
       const dateTile = el.querySelector('.date-input')!.closest('.tile')!;
       const timeTile = el.querySelector('.time-input')!.closest('.tile')!;
       expect(merchantTile.classList.contains('wide')).toBe(true);
+      // 2026-10-02 is a Friday: the weekday sits under the caption and follows the date field.
+      expect(dateTile.querySelector('.cap')?.textContent?.trim()).toBe('日期週五');
+      expect(dateTile.querySelector('.cap-weekday')?.textContent?.trim()).toBe('週五');
+      const dateInput = el.querySelector<HTMLInputElement>('.date-input')!;
+      dateInput.value = '2026-10-04';
+      dateInput.dispatchEvent(new Event('change'));
+      settle();
+      expect(dateTile.querySelector('.cap-weekday')?.textContent?.trim()).toBe('週日');
+      dateInput.value = '';
+      dateInput.dispatchEvent(new Event('change'));
+      settle();
+      expect(dateTile.querySelector('.cap-weekday')).toBeNull();
       expect(dateTile.querySelector('.cap')?.textContent?.trim()).toBe('日期');
       expect(timeTile.querySelector('.cap')?.textContent?.trim()).toBe('時間');
     });

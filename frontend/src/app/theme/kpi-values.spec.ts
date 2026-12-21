@@ -7,6 +7,8 @@ const P = 'src/app/components/portfolio';
 const read = (rel: string): string => readFileSync(join(process.cwd(), rel), 'utf8');
 
 const PAGES = ['dashboard/dashboard', 'transaction-list/transaction-list', 'dividend-list/dividend-list', 'realized-pnl/realized-pnl'];
+/** Pages that still show KPI cards (交易紀錄 replaced its four cards with a one-line summary strip). */
+const KPI_PAGES = PAGES.filter(page => page !== 'transaction-list/transaction-list');
 
 describe('KPI and summary values fit their card (polish-layout-v2 D3)', () => {
   const shared = read(`${P}/kpi-cards.scss`);
@@ -38,8 +40,16 @@ describe('KPI and summary values fit their card (polish-layout-v2 D3)', () => {
     expect(css).not.toContain('font-size: 1.35rem');
   });
 
-  it.each(PAGES)('%s.ts loads kpi-cards.scss', (page) => {
+  it.each(KPI_PAGES)('%s.ts loads kpi-cards.scss', (page) => {
     expect(read(`${P}/${page}.ts`)).toMatch(/styleUrls:\s*\[[^\]]*kpi-cards\.scss/);
+  });
+
+  it('交易紀錄 has no KPI cards: its totals are one summary strip', () => {
+    const html = read(`${P}/transaction-list/transaction-list.html`);
+    expect(html).not.toContain('kpi-row');
+    expect(html).not.toContain('app-bento');
+    expect(html).toContain('tx-summary');
+    expect(read(`${P}/transaction-list/transaction-list.ts`)).not.toContain('kpi-cards.scss');
   });
 
   it('現金帳戶 figures clamp too', () => {

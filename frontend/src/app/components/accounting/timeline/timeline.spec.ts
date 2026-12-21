@@ -4182,16 +4182,16 @@ describe('LedgerTimelineComponent', () => {
       flushEntries([]);
       fixture.detectChanges();
 
-      expect(el.querySelector('.monthbar .list-search-toggle')).not.toBeNull();
-      expect(el.querySelector('.monthbar .list-filter-toggle')).not.toBeNull();
+      expect(el.querySelector('.monthbar .list-search-btn')).not.toBeNull();
+      expect(el.querySelector('.monthbar .list-filter-btn')).not.toBeNull();
 
       // Phone + calendar: buttons disappear
       viewButton(el, '日曆').click();
       fixture.detectChanges();
       httpMock!.match(() => true);
       fixture.detectChanges();
-      expect(el.querySelector('.monthbar .list-search-toggle')).toBeNull();
-      expect(el.querySelector('.monthbar .list-filter-toggle')).toBeNull();
+      expect(el.querySelector('.monthbar .list-search-btn')).toBeNull();
+      expect(el.querySelector('.monthbar .list-filter-btn')).toBeNull();
 
       // Desktop (panes) + list: buttons absent
       viewButton(el, '清單').click();
@@ -4199,8 +4199,8 @@ describe('LedgerTimelineComponent', () => {
       fixture.detectChanges();
       httpMock!.match(() => true);
       fixture.detectChanges();
-      expect(el.querySelector('.monthbar .list-search-toggle')).toBeNull();
-      expect(el.querySelector('.monthbar .list-filter-toggle')).toBeNull();
+      expect(el.querySelector('.monthbar .list-search-btn')).toBeNull();
+      expect(el.querySelector('.monthbar .list-filter-btn')).toBeNull();
     });
 
     it('hides the search row until 搜尋 is pressed, focuses the input, and keeps the query when closed again', () => {
@@ -4209,7 +4209,7 @@ describe('LedgerTimelineComponent', () => {
       flushEntries([]);
       fixture.detectChanges();
 
-      const searchBtn = el.querySelector<HTMLButtonElement>('.list-search-toggle')!;
+      const searchBtn = el.querySelector<HTMLButtonElement>('.list-search-btn')!;
       const row = el.querySelector<HTMLElement>('.filter-bar-row')!;
       const input = el.querySelector<HTMLInputElement>('.filter-q')!;
       expect(row.hidden).toBe(true);
@@ -4219,6 +4219,8 @@ describe('LedgerTimelineComponent', () => {
       searchBtn.click();
       fixture.detectChanges();
       expect(row.hidden).toBe(false);
+      // The open row is the search alone: 篩選 lives in the monthbar on the phone list.
+      expect(row.querySelector<HTMLElement>('.filter-toggle')!.hidden).toBe(true);
       expect(searchBtn.getAttribute('aria-expanded')).toBe('true');
       expect(document.activeElement).toBe(input);
 
@@ -4268,12 +4270,13 @@ describe('LedgerTimelineComponent', () => {
       fixture.detectChanges();
       flushEntries([]);
       fixture.detectChanges();
-      expect(el.querySelector('.list-filter-toggle')!.classList.contains('has-active')).toBe(true);
+      expect(el.querySelector('.list-filter-btn')!.classList.contains('has-active')).toBe(true);
       expect(text(el.querySelector('.filter-chip'))).toContain('帳戶：富邦 J卡');
 
       TestBed.inject(LayoutModeService).set('panes');
       fixture.detectChanges();
       expect(el.querySelector('.filter-bar-row .filter-account')).not.toBeNull();
+      expect(el.querySelector<HTMLElement>('.filter-bar-row .filter-toggle')!.hidden).toBe(false);
     });
 
     it('篩選 calls the filter bar toggle with the button', () => {
@@ -4284,7 +4287,7 @@ describe('LedgerTimelineComponent', () => {
 
       const bar = fixture.debugElement.query(By.directive(FilterBarComponent)).componentInstance as FilterBarComponent;
       const toggleSpy = vi.spyOn(bar, 'toggle');
-      const filterBtn = el.querySelector<HTMLButtonElement>('.list-filter-toggle')!;
+      const filterBtn = el.querySelector<HTMLButtonElement>('.list-filter-btn')!;
       filterBtn.click();
       fixture.detectChanges();
       httpMock!.match(r => r.url === '/api/accounting/categories' || r.url === '/api/accounting/projects');
@@ -4321,7 +4324,7 @@ describe('LedgerTimelineComponent', () => {
       flushEntries([]);
       fixture.detectChanges();
 
-      el.querySelector<HTMLButtonElement>('.list-search-toggle')!.click();
+      el.querySelector<HTMLButtonElement>('.list-search-btn')!.click();
       fixture.detectChanges();
       expect(fixture.componentInstance.phoneSearchOpen()).toBe(true);
 
