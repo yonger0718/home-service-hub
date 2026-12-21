@@ -657,7 +657,7 @@ def _pence_divisor(currency: Optional[str]) -> Decimal:
     valuation of a dividend (#115).
 
     Unit asymmetry — dividends ONLY: GBp dividend rows store
-    ``fx_rate_to_twd`` per POUND (``foreign_dividend_service._exact_fx_rate``
+    ``fx_rate_to_twd`` per POUND (``foreign_dividend_service._fx_rate_on_or_before``
     looks up the GBP rate), so their pence amount must be ÷100 first. GBp
     transactions instead store ``fx_rate_to_twd`` per PENNY (the fx lookup
     router divides the GBP rate by 100), so ``_row_price_twd``, transaction
