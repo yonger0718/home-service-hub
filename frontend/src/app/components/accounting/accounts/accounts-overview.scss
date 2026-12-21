@@ -99,6 +99,12 @@
   font-size: 0.75rem;
 }
 
+// A group that has a subtotal but left some accounts out of it: the hint sits under the name, so the bar keeps its track.
+.ao-hint--partial {
+  display: block;
+  font-weight: 400;
+}
+
 .ao-todo-list {
   margin-top: 8px;
 }

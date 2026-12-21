@@ -71,6 +71,24 @@ describe('AccountsOverviewComponent', () => {
     expect(el.querySelector('.ao-closing')?.textContent?.trim()).toBe('選左邊的帳戶看明細，或按 ＋ 新增');
   });
 
+  it('marks a group whose subtotal leaves some accounts out, once per row', () => {
+    const fixture = render({
+      groups: [
+        { name: '甲組', subtotal: 1000, partial: true },
+        { name: '乙組', subtotal: 500, partial: false },
+        { name: '丙組', subtotal: null, partial: true },
+      ],
+    });
+    const rows = Array.from((fixture.nativeElement as HTMLElement).querySelectorAll('.ao-row'));
+    const hints = (row: Element) => Array.from(row.querySelectorAll('.ao-hint')).map(hint => hint.textContent?.trim());
+    expect(hints(rows[0])).toEqual(['部分帳戶未換算']);
+    expect(rows[0].querySelector('.ao-bar')).not.toBeNull();
+    expect(rows[0].querySelector('.ao-amt')?.textContent?.trim()).toBe('+$1,000');
+    expect(hints(rows[1])).toEqual([]);
+    expect(hints(rows[2])).toEqual(['部分帳戶未換算']);
+    expect(rows[2].querySelector('.ao-bar')).toBeNull();
+  });
+
   it('keeps ties in list order and floors tiny non-zero bars at 2%', () => {
     const fixture = render({
       groups: [

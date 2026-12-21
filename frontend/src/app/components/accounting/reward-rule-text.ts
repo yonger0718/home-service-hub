@@ -123,7 +123,11 @@ export function rateChip(
   return methodSummary(rule, currency);
 }
 
-/** True when `chip` is a plain percentage (`3%`, `0.88%`) and `title` already contains that number as a whole token. */
+/**
+ * True when `chip` is a plain percentage (`3%`, `0.88%`) and `title` already states that rate: the same number as a
+ * whole token followed by `%`, or, for a number with decimals, standing alone (`0.88無上限`). A bare integer is not
+ * taken for the rate (`3倍`, `滿3000`), nor is a multiplier (`1.5倍`, `2.5X`).
+ */
 export function rateChipRedundant(title: string, chip: string): boolean {
   const match = /^(\d+(?:\.\d+)?)%$/.exec(chip.trim());
   if (!match) {
@@ -131,7 +135,8 @@ export function rateChipRedundant(title: string, chip: string): boolean {
   }
   const normalized = title.replace(/％/g, '%');
   const escaped = match[1].replace('.', '\\.');
-  return new RegExp(`(?<![\\d.])${escaped}(?!\\d|\\.\\d)`).test(normalized);
+  const after = match[1].includes('.') ? '(?:\\s*%|(?![\\d.]|\\s*[倍xX]))' : '\\s*%';
+  return new RegExp(`(?<![\\d.])${escaped}${after}`).test(normalized);
 }
 
 /** The rule's name without a trailing copy of its rate (`玩數位 3%` → `玩數位`), so the chip never repeats it. */

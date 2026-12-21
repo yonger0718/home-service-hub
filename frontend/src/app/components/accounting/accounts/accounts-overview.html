@@ -5,7 +5,7 @@
     <ul class="ao-groups">
       @for (row of rows(); track row.name) {
         <li class="ao-row">
-          <span class="ao-name">{{ row.name }}</span>
+          <span class="ao-name">{{ row.name }}@if (row.partial && row.barPct !== null) {<small class="ao-hint ao-hint--partial">部分帳戶未換算</small>}</span>
           @if (row.barPct !== null) {
             <span class="ao-bar-track" aria-hidden="true">
               <span class="ao-bar" [class.neg]="row.negative" [style.width.%]="row.barPct"></span>

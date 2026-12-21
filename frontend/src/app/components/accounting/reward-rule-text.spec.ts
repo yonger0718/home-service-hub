@@ -151,6 +151,16 @@ describe('overview text helpers', () => {
     ['3.5% 回饋', '5%', false],
     ['海外消費', '2%', false],
     ['點數加碼 3X', '每 US$1 給 3 單位', false],
+    ['3 %', '3%', true],
+    ['點數 3倍', '3%', false],
+    ['加碼3X', '3%', false],
+    ['滿3000', '3000%', false],
+    ['1.5倍送', '1.5%', false],
+    ['2.5X 回饋', '2.5%', false],
+    ['1.25', '1.25%', true],
+    ['1.25%起', '1.2%', false],
+    ['11.2無上限', '1.2%', false],
+    ['1.2.3', '1.2%', false],
   ] as const)('rateChipRedundant(%s, %s) → %s', (title, chip, expected) => {
     expect(rateChipRedundant(title, chip)).toBe(expected);
   });
