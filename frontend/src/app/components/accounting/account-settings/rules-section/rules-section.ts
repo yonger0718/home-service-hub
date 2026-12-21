@@ -34,6 +34,8 @@ export interface RuleRowView {
   /** 基本 on an active basic rule only — one tag per row, the state wins. */
   basic: boolean;
   posting: string;
+  /** `排除 N 類` when the rule excludes categories; null otherwise. */
+  excluded: string | null;
   /** `至 12/31` on an active rule with an end date — the only place the row shows a date for a running rule. */
   until: string | null;
   /** The usage row behind the cap bar — active rules only. */
@@ -135,6 +137,7 @@ export class AccountRulesComponent {
         tag: active ? null : RULE_STATE_LABELS[state],
         basic: active && rule.is_basic,
         posting: postingSummary(rule),
+        excluded: rule.excluded_category_ids.length > 0 ? `排除 ${rule.excluded_category_ids.length} 類` : null,
         until: untilText({ state, ends_on: rule.ends_on }, today),
         usage: use,
         unit: use ? usageUnit(use) : null,

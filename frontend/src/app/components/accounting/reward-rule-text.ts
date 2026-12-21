@@ -211,6 +211,7 @@ export function ruleToInput(rule: RewardRule): RewardRuleInput {
     total_rounding: rule.total_rounding,
     total_cap: decimal(rule.total_cap),
     is_basic: rule.is_basic,
+    excluded_category_ids: [...rule.excluded_category_ids],
     reward_account_id: rule.reward_account_id,
     reward_project_id: rule.reward_project_id,
     starts_on: rule.starts_on,

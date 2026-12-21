@@ -169,6 +169,28 @@ export function rulesForDate(rules: RewardRule[], date: string): RewardRule[] {
   );
 }
 
+/** True when `category` (or its parent main category) is in `rule.excluded_category_ids`. */
+export function ruleExcludesCategory(
+  rule: RewardRule,
+  category: { id: number; parent_id: number | null } | null,
+): boolean {
+  if (category === null || rule.excluded_category_ids.length === 0) {
+    return false;
+  }
+  return (
+    rule.excluded_category_ids.includes(category.id) ||
+    (category.parent_id !== null && rule.excluded_category_ids.includes(category.parent_id))
+  );
+}
+
+/** Default rule ids for an untouched child: eligible basic rules that do not exclude `category`. */
+export function defaultRuleIds(
+  eligible: RewardRule[],
+  category: { id: number; parent_id: number | null } | null,
+): number[] {
+  return eligible.filter(rule => rule.is_basic && !ruleExcludesCategory(rule, category)).map(rule => rule.id);
+}
+
 export function ruleLabel(rule: RewardRule, currency: string): string {
   if (rule.method === 'percent' && rule.rate !== null) {
     return `${rule.name} (${Number(rule.rate)}%)`;

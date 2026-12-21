@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { makeCategory, makeRule } from '../testing/fixtures';
 import {
   categoryKindFor,
+  defaultRuleIds,
   evalOrNull,
   findCategory,
   parseTags,
@@ -10,6 +11,7 @@ import {
   readLastUse,
   recordAmount,
   resetLegacyHistoryCleanup,
+  ruleExcludesCategory,
   ruleLabel,
   rulesForDate,
   todayIso,
@@ -101,5 +103,24 @@ describe('entry draft helpers', () => {
     expect(evalOrNull('', 0)).toBeNull();
     expect(evalOrNull('1÷0', 0)).toBeNull();
     expect(todayIso(new Date(2026, 9, 2, 23, 59))).toBe('2026-10-02');
+  });
+
+  it('checks excluded categories by id or parent_id and computes defaultRuleIds', () => {
+    const basicExcluded = makeRule({ id: 1, name: '基本 1%', is_basic: true, excluded_category_ids: [10, 20] });
+    const basicAll = makeRule({ id: 2, name: '基本 0.5%', is_basic: true, excluded_category_ids: [] });
+    const bonus = makeRule({ id: 3, name: '加碼 3%', is_basic: false, excluded_category_ids: [] });
+
+    expect(ruleExcludesCategory(basicExcluded, { id: 10, parent_id: null })).toBe(true);
+    expect(ruleExcludesCategory(basicExcluded, { id: 11, parent_id: 10 })).toBe(true);
+    expect(ruleExcludesCategory(basicExcluded, { id: 30, parent_id: null })).toBe(false);
+    expect(ruleExcludesCategory(basicExcluded, { id: 31, parent_id: 30 })).toBe(false);
+    expect(ruleExcludesCategory(basicExcluded, null)).toBe(false);
+    expect(ruleExcludesCategory(basicAll, { id: 10, parent_id: null })).toBe(false);
+
+    const eligible = [basicExcluded, basicAll, bonus];
+    expect(defaultRuleIds(eligible, null)).toEqual([1, 2]);
+    expect(defaultRuleIds(eligible, { id: 30, parent_id: null })).toEqual([1, 2]);
+    expect(defaultRuleIds(eligible, { id: 10, parent_id: null })).toEqual([2]);
+    expect(defaultRuleIds(eligible, { id: 11, parent_id: 10 })).toEqual([2]);
   });
 });

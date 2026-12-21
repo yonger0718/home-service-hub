@@ -3,7 +3,8 @@ import { HttpTestingController, provideHttpClientTesting } from '@angular/common
 import { TestBed } from '@angular/core/testing';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { LedgerAccount, Project, RewardRule } from '../../../models/accounting.model';
+import { CategoryNode, LedgerAccount, Project, RewardRule } from '../../../models/accounting.model';
+import { makeCategory } from '../testing/fixtures';
 import { pullGrab } from '../sheet-pull.testing';
 import { RewardRuleSheetComponent } from './reward-rule-sheet';
 
@@ -13,7 +14,7 @@ function rule(fields: Partial<RewardRule>): RewardRule {
   return {
     id: 0, account_id: 11, name: '', method: 'percent', rate: null, fixed_amount: null, unit_spend: null, unit_reward: null, window: 'statement_cycle',
     posting: 'after_window', delay_days: 0, post_month_offset: 0, post_day: 1, spend_rounding: 'keep', txn_rounding: 'keep',
-    total_rounding: 'keep', total_cap: null, shared_cap_id: null, is_basic: false, reward_account_id: null,
+    total_rounding: 'keep', total_cap: null, shared_cap_id: null, is_basic: false, excluded_category_ids: [], reward_account_id: null,
     reward_project_id: null, starts_on: null, ends_on: null, is_enabled: true, description: null, sort_order: 0,
     moze_id: null, ...fields,
   };
@@ -42,7 +43,13 @@ describe('RewardRuleSheetComponent', () => {
     document.body.innerHTML = '';
   });
 
-  function render(current: RewardRule | null, siblings: RewardRule[] = [], startDelete = false, currency = 'TWD') {
+  function render(
+    current: RewardRule | null,
+    siblings: RewardRule[] = [],
+    startDelete = false,
+    currency = 'TWD',
+    categories: { expense?: CategoryNode[]; receivable?: CategoryNode[]; fail?: boolean } = {},
+  ) {
     TestBed.configureTestingModule({
       imports: [RewardRuleSheetComponent],
       providers: [provideHttpClient(), provideHttpClientTesting()],
@@ -59,6 +66,17 @@ describe('RewardRuleSheetComponent', () => {
     fixture.componentRef.setInput('accounts', ACCOUNTS);
     fixture.componentRef.setInput('projects', PROJECTS);
     document.body.appendChild(fixture.nativeElement);
+    fixture.detectChanges();
+    const expReq = http.expectOne(r => r.url === '/api/accounting/categories' && r.params.get('kind') === 'expense');
+    const recReq = http.expectOne(r => r.url === '/api/accounting/categories' && r.params.get('kind') === 'receivable');
+    if (categories.fail) {
+      // The two reads are one forkJoin: the first failure cancels the other request.
+      expReq.flush({ detail: 'boom' }, { status: 500, statusText: 'Server Error' });
+      expect(recReq.cancelled).toBe(true);
+    } else {
+      expReq.flush(categories.expense ?? []);
+      recReq.flush(categories.receivable ?? []);
+    }
     fixture.detectChanges();
     const el = fixture.nativeElement as HTMLElement;
     const q = <T extends HTMLElement>(selector: string) => el.querySelector(selector) as T | null;
@@ -110,7 +128,7 @@ describe('RewardRuleSheetComponent', () => {
     expect(req.request.body).toEqual({
       name: '一般', method: 'percent', rate: '1.5', fixed_amount: null, unit_spend: null, unit_reward: null, window: 'statement_cycle', posting: 'after_window', delay_days: 0,
       post_month_offset: 0, post_day: 1, spend_rounding: 'keep', txn_rounding: 'keep', total_rounding: 'keep', total_cap: null,
-      is_basic: false, reward_account_id: 11, reward_project_id: null, starts_on: null, ends_on: null,
+      is_basic: false, excluded_category_ids: [], reward_account_id: 11, reward_project_id: null, starts_on: null, ends_on: null,
       is_enabled: true, description: null,
     });
     expect('share_cap_with' in req.request.body).toBe(false);
@@ -279,7 +297,7 @@ describe('RewardRuleSheetComponent', () => {
     expect(put.request.body).toEqual({
       name: '一般', method: 'percent', rate: '1', fixed_amount: null, unit_spend: null, unit_reward: null, window: 'statement_cycle', posting: 'after_window', delay_days: 0,
       post_month_offset: 1, post_day: 15, spend_rounding: 'keep', txn_rounding: 'floor', total_rounding: 'keep', total_cap: '300',
-      is_basic: true, reward_account_id: null, reward_project_id: null, starts_on: '2026-01-01', ends_on: null,
+      is_basic: true, excluded_category_ids: [], reward_account_id: null, reward_project_id: null, starts_on: '2026-01-01', ends_on: null,
       is_enabled: false, description: null,
     });
     const disabled = { ...BASIC, is_enabled: false };
@@ -536,5 +554,174 @@ describe('RewardRuleSheetComponent', () => {
     buttons[buttons.length - 1].dispatchEvent(tab);
     expect(tab.defaultPrevented).toBe(true);
     expect(document.activeElement).toBe(q('.rule-name'));
+  });
+
+  describe('excluded categories', () => {
+    const LIFE = makeCategory({ id: 101, parent_id: 100, name: '壽險' });
+    const CAR = makeCategory({ id: 102, parent_id: 100, name: '車險' });
+    const HIDDEN_SUB = makeCategory({ id: 103, parent_id: 100, name: '隱藏子類', is_hidden: true });
+    const INSURANCE = makeCategory({ id: 100, name: '保險', children: [LIFE, CAR, HIDDEN_SUB] });
+    const TAX = makeCategory({ id: 200, name: '稅金' });
+    const DINING_CAT = makeCategory({ id: 300, name: '餐飲' });
+    const TRAVEL = makeCategory({ id: 400, name: '交通' });
+    const OTHER = makeCategory({ id: 500, name: '其他' });
+    const HIDDEN_MAIN = makeCategory({ id: 600, name: '隱藏主類', is_hidden: true });
+    const EXPENSE_TREE = [INSURANCE, TAX, DINING_CAT, TRAVEL, OTHER, HIDDEN_MAIN];
+    const RECEIVABLE_TREE = [makeCategory({ id: 700, kind: 'receivable', name: '代墊' })];
+
+    const checkbox = (el: HTMLElement, id: number) =>
+      el.querySelector<HTMLInputElement>(`.rule-excluded-panel input[type="checkbox"][value="${id}"]`);
+
+    const toggleBox = (fixture: { detectChanges(): void }, el: HTMLElement, id: number, checked: boolean) => {
+      const box = checkbox(el, id)!;
+      box.checked = checked;
+      box.dispatchEvent(new Event('change'));
+      fixture.detectChanges();
+    };
+
+    it('hides the row for a non-basic rule and shows it after turning 基本回饋 on', () => {
+      const { q, click } = render(null, [], false, 'TWD', { expense: EXPENSE_TREE });
+      expect(q('.rule-excluded-row')).toBeNull();
+      click('.rule-basic');
+      expect(q('.rule-excluded-row')).not.toBeNull();
+      expect(q('.rule-excluded-summary')?.textContent?.trim()).toBe('無');
+      expect(q('.rule-excluded-edit')?.getAttribute('aria-expanded')).toBe('false');
+      expect(q('.rule-excluded-panel')).toBeNull();
+    });
+
+    it('formats the summary text for 0, 2, 5 chosen categories and missing ids', () => {
+      const zero = render(rule({ id: 1, name: '基本 1%', rate: '1', is_basic: true, excluded_category_ids: [] }), [], false, 'TWD', {
+        expense: EXPENSE_TREE,
+      });
+      expect(zero.q('.rule-excluded-summary')?.textContent?.trim()).toBe('無');
+      TestBed.resetTestingModule();
+      document.body.innerHTML = '';
+
+      const two = render(rule({ id: 1, name: '基本 1%', rate: '1', is_basic: true, excluded_category_ids: [100, 200] }), [], false, 'TWD', {
+        expense: EXPENSE_TREE,
+      });
+      expect(two.q('.rule-excluded-summary')?.textContent?.trim()).toBe('保險、稅金');
+      TestBed.resetTestingModule();
+      document.body.innerHTML = '';
+
+      const five = render(
+        rule({ id: 1, name: '基本 1%', rate: '1', is_basic: true, excluded_category_ids: [100, 200, 300, 400, 999] }),
+        [],
+        false,
+        'TWD',
+        { expense: EXPENSE_TREE },
+      );
+      expect(five.q('.rule-excluded-summary')?.textContent?.trim()).toBe('保險、稅金、餐飲 等 5 個');
+      TestBed.resetTestingModule();
+      document.body.innerHTML = '';
+
+      const deleted = render(rule({ id: 1, name: '基本 1%', rate: '1', is_basic: true, excluded_category_ids: [999] }), [], false, 'TWD', {
+        expense: EXPENSE_TREE,
+      });
+      expect(deleted.q('.rule-excluded-summary')?.textContent?.trim()).toBe('（已刪除的類別）');
+    });
+
+    it('ticking a main category disables and checks its sub-categories, drops their ids, and unticking frees them', () => {
+      const { fixture, el, q, click } = render(
+        rule({ id: 1, name: '基本 1%', rate: '1', is_basic: true, excluded_category_ids: [101] }),
+        [],
+        false,
+        'TWD',
+        { expense: EXPENSE_TREE, receivable: RECEIVABLE_TREE },
+      );
+      click('.rule-excluded-edit');
+      expect(q('.rule-excluded-edit')?.getAttribute('aria-expanded')).toBe('true');
+      expect(Array.from(el.querySelectorAll('.rule-excluded-heading')).map(h => h.textContent?.trim())).toEqual(['支出', '代付']);
+      // Hidden categories are omitted when not chosen.
+      expect(checkbox(el, 600)).toBeNull();
+      expect(checkbox(el, 103)).toBeNull();
+
+      expect(checkbox(el, 100)!.checked).toBe(false);
+      expect(checkbox(el, 101)!.checked).toBe(true);
+      expect(checkbox(el, 101)!.disabled).toBe(false);
+
+      // Ticking main category 保險 drops sub-category 壽險's id and disables/checks both sub-categories.
+      toggleBox(fixture, el, 100, true);
+      expect(fixture.componentInstance.form().excluded_category_ids).toEqual([100]);
+      expect(checkbox(el, 101)!.checked).toBe(true);
+      expect(checkbox(el, 101)!.disabled).toBe(true);
+      expect(checkbox(el, 102)!.checked).toBe(true);
+      expect(checkbox(el, 102)!.disabled).toBe(true);
+      expect(fixture.componentInstance.isDirty()).toBe(true);
+
+      // Unticking main category frees sub-categories (unchecked and enabled).
+      toggleBox(fixture, el, 100, false);
+      expect(fixture.componentInstance.form().excluded_category_ids).toEqual([]);
+      expect(checkbox(el, 101)!.checked).toBe(false);
+      expect(checkbox(el, 101)!.disabled).toBe(false);
+      expect(checkbox(el, 102)!.checked).toBe(false);
+      expect(checkbox(el, 102)!.disabled).toBe(false);
+    });
+
+    it('sends the sorted list for a basic rule and [] for a non-basic one while keeping state while open', () => {
+      const { fixture, el, q, type, click } = render(null, [], false, 'TWD', {
+        expense: EXPENSE_TREE,
+        receivable: RECEIVABLE_TREE,
+      });
+      type('.rule-name', '基本 1%');
+      type('.rule-rate', '1');
+      click('.rule-basic');
+      click('.rule-excluded-edit');
+      toggleBox(fixture, el, 700, true);
+      toggleBox(fixture, el, 200, true);
+      expect(fixture.componentInstance.form().excluded_category_ids).toEqual([200, 700]);
+
+      // Turning 基本回饋 off hides row and panel, keeps state if turned back on, and sends [] when saved off.
+      click('.rule-basic');
+      expect(q('.rule-excluded-row')).toBeNull();
+      expect(q('.rule-excluded-panel')).toBeNull();
+      click('.rule-basic');
+      expect(q('.rule-excluded-summary')?.textContent?.trim()).toBe('稅金、代墊');
+
+      click('.sheet-confirm');
+      const basicReq = http.expectOne(BASE);
+      expect(basicReq.request.body.excluded_category_ids).toEqual([200, 700]);
+      basicReq.flush(rule({ id: 9, name: '基本 1%', rate: '1', is_basic: true, excluded_category_ids: [200, 700] }));
+
+      // Saving as non-basic sends [].
+      click('.rule-basic');
+      click('.sheet-confirm');
+      const nonBasicReq = http.expectOne(BASE);
+      expect(nonBasicReq.request.body.excluded_category_ids).toEqual([]);
+      nonBasicReq.flush(rule({ id: 10, name: '基本 1%', rate: '1', is_basic: false, excluded_category_ids: [] }));
+    });
+
+    it('renders a 422 message on excluded_category_ids under the row', () => {
+      const { fixture, q, click } = render(
+        rule({ id: 1, name: '基本 1%', rate: '1', is_basic: true, excluded_category_ids: [200] }),
+        [],
+        false,
+        'TWD',
+        { expense: EXPENSE_TREE },
+      );
+      click('.sheet-confirm');
+      http.expectOne(`${BASE}/1`).flush(
+        { detail: [{ loc: ['body', 'excluded_category_ids'], msg: '只允許支出或代付類別', type: 'value_error' }] },
+        { status: 422, statusText: 'Unprocessable Entity' },
+      );
+      fixture.detectChanges();
+      expect(q('small.err[data-field="excluded_category_ids"]')?.textContent?.trim()).toBe('只允許支出或代付類別');
+    });
+
+    it('shows 類別載入失敗 on failed category load and still sends the stored list', () => {
+      const { q, click } = render(
+        rule({ id: 1, name: '基本 1%', rate: '1', is_basic: true, excluded_category_ids: [100, 200] }),
+        [],
+        false,
+        'TWD',
+        { fail: true },
+      );
+      click('.rule-excluded-edit');
+      expect(q('.rule-excluded-error')?.textContent?.trim()).toBe('類別載入失敗');
+      click('.sheet-confirm');
+      const req = http.expectOne(`${BASE}/1`);
+      expect(req.request.body.excluded_category_ids).toEqual([100, 200]);
+      req.flush(rule({ id: 1, name: '基本 1%', rate: '1', is_basic: true, excluded_category_ids: [100, 200] }));
+    });
   });
 });

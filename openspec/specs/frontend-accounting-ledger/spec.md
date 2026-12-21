@@ -126,7 +126,7 @@ The SPA SHALL provide `/accounting` as the accounting home, replacing the redire
 
 ### Requirement: Entry page
 
-The SPA SHALL provide `/accounting/entry` (new) and `/accounting/entries/:id/edit`. The form SHALL follow MOZE's layout top to bottom: ✕ and ✓ in the header; kind tabs 支出 / 收入 / 轉帳 / 應收款項 / 應付款項 / 系統 (系統 offers 餘額調整 only in 2a); a category grid of icon bubbles (main categories; choosing one with sub-categories shows them; the grid collapses into a strip showing the chosen category and amount, with a "+" that adds a split line); the amount tile with a currency pill (opens the FX sheet) and a "+" (opens the fee / discount sheet); the name tile with a ☆ reserved for templates (disabled in 2a); tiles for 帳戶 | 專案, 商家 (對象 for receivables and payables) | 日期, 時間 | 發票號碼, 隨機碼; a chips field for #tags and reward rules (rules offered are the account's enabled rules covering the date; `is_basic` rules pre-selected); a 備註 box; an 進階 section with 入帳日 (posting date); and a footer line for context (fee total, FX conversion, 2b's expected reward).
+The SPA SHALL provide `/accounting/entry` (new) and `/accounting/entries/:id/edit`. The form SHALL follow MOZE's layout top to bottom: ✕ and ✓ in the header; kind tabs 支出 / 收入 / 轉帳 / 應收款項 / 應付款項 / 系統 (系統 offers 餘額調整 only in 2a); a category grid of icon bubbles (main categories; choosing one with sub-categories shows them; the grid collapses into a strip showing the chosen category and amount, with a "+" that adds a split line); the amount tile with a currency pill (opens the FX sheet) and a "+" (opens the fee / discount sheet); the name tile with a ☆ reserved for templates (disabled in 2a); tiles for 帳戶 | 專案, 商家 (對象 for receivables and payables) | 日期, 時間 | 發票號碼, 隨機碼; a chips field for #tags and reward rules (rules offered are the account's enabled rules covering the date; `is_basic` rules pre-selected unless the record's category or that category's parent is in `excluded_category_ids`, in which case the chip stays offered unticked with a one-line hint `基本回饋「<rule name>」不適用這個類別，沒有自動勾選`; changing the category on an untouched record re-evaluates the default, while a touched or loaded record is left alone); a 備註 box; an 進階 section with 入帳日 (posting date); and a footer line for context (fee total, FX conversion, 2b's expected reward).
 
 Choosing a category SHALL pre-fill account and project from the category's defaults (server values, overridden by the device's last use). Switching to 轉帳 SHALL show from / to account tiles with ⇄, two amount tiles (轉出 / 轉入), each with its own fee / discount "+", and a rate tile for cross-currency transfers. Saving SHALL call the matching write endpoint and return to the previous page; ✓ long-press or ⇧⏎ SHALL save and start a new record with the same kind, account and date (連續記帳). Editing a locked (imported) entry SHALL show the fields read-only with a banner explaining the lock. Copying (複製) SHALL open the form pre-filled with today's date.
 
@@ -143,6 +143,22 @@ Choosing a category SHALL pre-fill account and project from the category's defau
 - **GIVEN** an entry with `source = 'moze_backup'` and the import not locked
 - **WHEN** the owner opens its edit page
 - **THEN** every field SHALL be read-only and a banner SHALL say the record becomes editable after cutover
+
+#### Scenario: Basic rule skipped for an excluded category and its sub-category
+- **GIVEN** a new expense on Test Card whose basic rule 基本 1% excludes main category 保險
+- **WHEN** the owner picks 保險 or a sub-category of 保險
+- **THEN** 基本 1% SHALL stay offered unticked and the hint `基本回饋「基本 1%」不適用這個類別，沒有自動勾選` SHALL appear under the chips
+- **AND** saving SHALL send `reward_rule_ids: []`
+
+#### Scenario: Category change on an untouched record re-evaluates the basic rule
+- **GIVEN** the new expense above with 保險 chosen and 基本 1% unticked
+- **WHEN** the owner changes the category to 餐飲 (not excluded)
+- **THEN** 基本 1% SHALL be ticked automatically and the hint SHALL disappear
+
+#### Scenario: Touched or loaded record keeps its rule choice across category changes
+- **GIVEN** the owner manually ticked 基本 1% under 保險, or opened an existing entry in 保險 with 基本 1% attached
+- **WHEN** the category changes to 餐飲 and back to 保險
+- **THEN** 基本 1% SHALL stay as left and no excluded-category hint SHALL appear
 
 ### Requirement: Amount input
 
@@ -981,7 +997,7 @@ Each rule row on an overview card SHALL show:
 
 - the name and a rate chip, never the rate repeated in the label;
 - a state tag only when the rule is not active, or is 基本;
-- the posting summary, in plain 「… 入帳」 wording;
+- the posting summary, in plain 「… 入帳」 wording, followed by `· 排除 N 類` when `excluded_category_ids` is non-empty;
 - for an active rule with a cap, the cap bar;
 - for an active rule without a cap, 「無上限 · 本期 … 已入帳 + … 預估」; for any other rule, one muted line instead of the bar: 「停用中，不估算回饋」 (disabled), 「已結束，不再估算」 (expired) or 「Y/M/D 起才估算」 (upcoming, the start date without zero padding).
 
@@ -1033,7 +1049,7 @@ In account settings each rule SHALL be one row:
 
 - a drag handle;
 - the name and a rate chip, and a state tag only when the rule is not active or is 基本;
-- the posting summary, in the same wording as the overview;
+- the posting summary, in the same wording as the overview, followed by `· 排除 N 類` when `excluded_category_ids` is non-empty;
 - the cap bar for an active capped rule;
 - an enable switch;
 - a ⋯ menu with 編輯, 刪除, 上移 and 下移.
@@ -1048,6 +1064,21 @@ Tapping the row SHALL open the rule sheet. Dropping a dragged row SHALL save the
 #### Scenario: Disabled rule row
 - **GIVEN** 海外消費 2.5% is disabled
 - **THEN** its row SHALL be dimmed, show 已停用 and 「停用中，不估算回饋」, and show no cap bar
+
+### Requirement: Reward rule excluded categories
+
+In the reward rule sheet, directly under the 基本回饋 switch and only while 基本回饋 is on, a row `不適用類別` SHALL show `無` or the chosen category names joined with `、` (first three plus ` 等 N 個` when more than three; missing ids as `（已刪除的類別）`) and a `選擇` button opening an inline checklist of expense (`支出`) and, when present, receivable (`代付`) categories. Hidden categories SHALL be listed only when already chosen. Ticking a main category SHALL store only the main category's id, remove any of its sub-category ids from the list, and render its sub-categories checked and disabled; unticking it SHALL free them. The stored list SHALL stay sorted ascending. Turning 基本回饋 off SHALL hide the row and panel while keeping the list in form state until saved, and saving a non-basic rule SHALL send `excluded_category_ids: []`.
+
+#### Scenario: Excluded categories row shown only for basic rules
+- **GIVEN** the reward rule sheet opened for a non-basic rule
+- **WHEN** 基本回饋 is off, and then switched on
+- **THEN** the `不適用類別` row SHALL be hidden while 基本回饋 is off and SHALL appear once 基本回饋 is switched on
+
+#### Scenario: Main category covers its sub-categories
+- **GIVEN** the inline checklist is open with sub-category 保險/壽險 already ticked
+- **WHEN** the owner ticks main category 保險
+- **THEN** `excluded_category_ids` SHALL contain only 保險's id (壽險's id dropped) and 壽險 SHALL render checked and disabled
+- **AND** unticking 保險 SHALL remove its id and leave 壽險 unchecked and enabled
 
 ### Requirement: Entry reward section
 

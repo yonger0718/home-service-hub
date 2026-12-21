@@ -2304,4 +2304,107 @@ describe('EntryFormComponent', () => {
     });
   });
 
+  describe('excluded categories on basic reward rules', () => {
+    const TEST_CARD = makeAccount({ id: 1, name: 'Test Card', is_credit: true });
+    const LIFE = makeCategory({ id: 51, parent_id: 50, name: '壽險' });
+    const INSURANCE = makeCategory({ id: 50, name: '保險', children: [LIFE] });
+    const TAX = makeCategory({ id: 60, name: '稅金' });
+    const DINING = makeCategory({ id: 70, name: '餐飲' });
+    const CATEGORIES = [INSURANCE, TAX, DINING];
+    const BASIC = makeRule({ id: 11, account_id: 1, name: '基本 1%', rate: '1.0000', is_basic: true, excluded_category_ids: [50, 60] });
+    const CARD_DETAIL = makeAccountDetail({ id: 1, name: 'Test Card', is_credit: true, reward_rules: [BASIC] });
+
+    async function openWithCard() {
+      const { el } = await open('/accounting/entry', 'phone', [TEST_CARD]);
+      respond('/api/accounting/categories', CATEGORIES);
+      respond('/api/accounting/accounts/1', CARD_DETAIL);
+      return el;
+    }
+
+    const chip = (el: HTMLElement) => el.querySelector<HTMLButtonElement>('.rule-chip')!;
+    const hint = (el: HTMLElement) => el.querySelector<HTMLElement>('.rule-excluded-hint');
+    const reopenCategories = (el: HTMLElement) => {
+      el.querySelector<HTMLElement>('.strip .sel')!.click();
+      settle();
+    };
+
+    it('(a) picking an excluded category leaves the basic rule unticked and shows the hint', async () => {
+      const el = await openWithCard();
+      expect(chip(el).getAttribute('aria-pressed')).toBe('true');
+
+      tap(el, '.cat', '稅金');
+      expect(chip(el).getAttribute('aria-pressed')).toBe('false');
+      expect(text(hint(el))).toBe('基本回饋「基本 1%」不適用這個類別，沒有自動勾選');
+    });
+
+    it('(b) picking a sub-category of an excluded main category leaves it unticked and shows the hint', async () => {
+      const el = await openWithCard();
+      tap(el, '.cat', '保險');
+      tap(el, '.cat', '壽險');
+      expect(chip(el).getAttribute('aria-pressed')).toBe('false');
+      expect(text(hint(el))).toBe('基本回饋「基本 1%」不適用這個類別，沒有自動勾選');
+    });
+
+    it('(c) picking a non-excluded category keeps it ticked with no hint', async () => {
+      const el = await openWithCard();
+      tap(el, '.cat', '餐飲');
+      expect(chip(el).getAttribute('aria-pressed')).toBe('true');
+      expect(hint(el)).toBeNull();
+    });
+
+    it('(d) changing from an excluded category to a non-excluded one ticks the basic rule again', async () => {
+      const el = await openWithCard();
+      tap(el, '.cat', '稅金');
+      expect(chip(el).getAttribute('aria-pressed')).toBe('false');
+      expect(hint(el)).not.toBeNull();
+
+      reopenCategories(el);
+      tap(el, '.cat', '餐飲');
+      expect(chip(el).getAttribute('aria-pressed')).toBe('true');
+      expect(hint(el)).toBeNull();
+    });
+
+    it('(e) ticking by hand under an excluded category preserves the owner choice across category changes', async () => {
+      const el = await openWithCard();
+      tap(el, '.cat', '稅金');
+      chip(el).click();
+      settle();
+      expect(chip(el).getAttribute('aria-pressed')).toBe('true');
+      expect(hint(el)).toBeNull();
+
+      reopenCategories(el);
+      tap(el, '.cat', '餐飲');
+      expect(chip(el).getAttribute('aria-pressed')).toBe('true');
+      expect(hint(el)).toBeNull();
+
+      reopenCategories(el);
+      tap(el, '.cat', '稅金');
+      expect(chip(el).getAttribute('aria-pressed')).toBe('true');
+      expect(hint(el)).toBeNull();
+    });
+
+    it('(f) saving under an excluded category sends reward_rule_ids: []', async () => {
+      const el = await openWithCard();
+      tap(el, '.cat', '稅金');
+      keys(el, '5', '0', '0', '✓');
+      const req = httpMock.expectOne(r => r.method === 'POST' && r.url === '/api/accounting/entries');
+      expect(req.request.body.reward_rule_ids).toEqual([]);
+      req.flush(makeEntryDetail({ id: 90, account_id: 1, category_id: 60, amount: '-500.0000' }));
+      settle();
+    });
+
+    it('(g) a loaded entry in an excluded category keeps its stored rule and shows no hint', async () => {
+      const { el } = await open('/accounting/entries/88/edit', 'phone', [TEST_CARD]);
+      httpMock.expectOne('/api/accounting/entries/88').flush(
+        makeEntryDetail({ id: 88, account_id: 1, category_id: 60, amount: '-500.0000', rules: [BASIC] }),
+      );
+      settle();
+      respond('/api/accounting/categories', CATEGORIES);
+      respond('/api/accounting/accounts/1', CARD_DETAIL);
+
+      expect(chip(el).getAttribute('aria-pressed')).toBe('true');
+      expect(hint(el)).toBeNull();
+    });
+  });
+
 });

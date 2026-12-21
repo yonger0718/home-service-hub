@@ -30,7 +30,7 @@ function rule(id: number, account_id: number, name: string, over: Partial<Reward
     id, account_id, name, method: 'percent', rate: '1.0000', fixed_amount: null, unit_spend: null, unit_reward: null,
     window: 'statement_cycle', posting: 'after_window', delay_days: 0, post_month_offset: 1, post_day: 15,
     spend_rounding: 'keep', txn_rounding: 'keep', total_rounding: 'round', total_cap: null, shared_cap_id: null, is_basic: false,
-    reward_account_id: null, reward_project_id: null, starts_on: null, ends_on: null, is_enabled: true,
+    excluded_category_ids: [], reward_account_id: null, reward_project_id: null, starts_on: null, ends_on: null, is_enabled: true,
     description: null, sort_order: 0, moze_id: null, state: 'active', stats: NO_STATS, ...over,
   };
 }
@@ -405,6 +405,21 @@ describe('RewardRulesOverviewComponent', () => {
     const { el } = await open('/accounting/reward-rules', { ...OVERVIEW, accounts: [basic] });
     expect(text(el.querySelector('.rr-rule .rr-state'))).toBe('基本');
     expect(el.querySelector('.rr-rule .rr-state')?.getAttribute('data-state')).toBe('basic');
+  });
+
+  it('shows · 排除 N 類 only when excluded_category_ids is non-empty', async () => {
+    const testCard = account(35, 'Test Card', {
+      rules: [
+        rule(101, 35, '基本 1%', { is_basic: true, excluded_category_ids: [10, 20] }),
+        rule(102, 35, '加碼 3%', { is_basic: false, excluded_category_ids: [] }),
+        rule(103, 35, '舊基本', { is_basic: true, is_enabled: false, state: 'disabled', excluded_category_ids: [10] }),
+      ],
+    });
+    const { el } = await open('/accounting/reward-rules', { ...OVERVIEW, accounts: [testCard] });
+    const rows = card(el, 'Test Card').querySelectorAll('.rr-rule');
+    expect(text(rows[0].querySelector('.rr-excluded'))).toBe('· 排除 2 類');
+    expect(rows[1].querySelector('.rr-excluded')).toBeNull();
+    expect(text(rows[2].querySelector('.rr-excluded'))).toBe('· 排除 1 類');
   });
 
   it('inactive rows: dimmed, the muted line instead of a bar', async () => {

@@ -35,7 +35,7 @@ function rewardRule(fields: Partial<RewardRule>): RewardRule {
   return {
     id: 0, account_id: 11, name: '', method: 'percent', rate: null, fixed_amount: null, unit_spend: null, unit_reward: null, window: 'statement_cycle',
     posting: 'after_window', delay_days: 0, post_month_offset: 1, post_day: 15, spend_rounding: 'keep', txn_rounding: 'round',
-    total_rounding: 'keep', total_cap: null, shared_cap_id: null, is_basic: false, reward_account_id: null,
+    total_rounding: 'keep', total_cap: null, shared_cap_id: null, is_basic: false, excluded_category_ids: [], reward_account_id: null,
     reward_project_id: null, starts_on: null, ends_on: null, is_enabled: true, description: null, sort_order: 0,
     moze_id: null,
     ...fields,
@@ -106,11 +106,16 @@ describe('AccountSettingsComponent', () => {
   }
 
   afterEach(() => {
-    // The usage lines are secondary to what these specs assert; settle any still-open usage request.
+    // The usage lines and rule-sheet category lists are secondary to what these specs assert; settle any still-open ones.
     const stray = http.match(r => r.url.endsWith('/reward-usage'));
     expect(stray.length).toBeLessThanOrEqual(1);
     for (const req of stray) {
       req.flush([]);
+    }
+    for (const req of http.match(r => r.url === '/api/accounting/categories')) {
+      if (!req.cancelled) {  // a closed sheet has already dropped its two reads
+        req.flush([]);
+      }
     }
     http.verify();
     vi.useRealTimers();
@@ -1115,7 +1120,7 @@ describe('AccountSettingsComponent', () => {
     expect(put.request.body).toEqual({
       name: '一般', method: 'percent', rate: '1', fixed_amount: null, unit_spend: null, unit_reward: null, window: 'statement_cycle', posting: 'after_window', delay_days: 0,
       post_month_offset: 1, post_day: 15, spend_rounding: 'keep', txn_rounding: 'round', total_rounding: 'keep', total_cap: null,
-      is_basic: true, reward_account_id: null, reward_project_id: null, starts_on: null, ends_on: null,
+      is_basic: true, excluded_category_ids: [], reward_account_id: null, reward_project_id: null, starts_on: null, ends_on: null,
       is_enabled: false, description: null,
     });
     put.flush({ ...DETAIL.reward_rules[0], is_enabled: false });

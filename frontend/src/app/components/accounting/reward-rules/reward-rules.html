@@ -75,6 +75,9 @@
                 <span class="rr-state" [attr.data-state]="tag.state">{{ tag.label }}</span>
               }
               <small class="rr-posting">{{ row.posting }}</small>
+              @if (row.excluded; as excluded) {
+                <small class="rr-excluded">· {{ excluded }}</small>
+              }
             </span>
             @if (row.usage; as usage) {
               <app-cap-bar [used]="usage.used" [estimated]="usage.estimated" [cap]="usage.cap" [unit]="row.unit!" />

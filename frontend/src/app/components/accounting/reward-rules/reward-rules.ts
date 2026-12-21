@@ -40,6 +40,8 @@ export interface OverviewRow {
   rate: string;
   rateShown: boolean;
   posting: string;
+  /** `排除 N 類` when the rule excludes categories; null otherwise. */
+  excluded: string | null;
   /** The state tag, or 基本; null on a plain active rule. */
   tag: { label: string; state: RewardRuleState | 'basic' } | null;
   /** The usage row behind the cap bar — active rules only. */
@@ -136,6 +138,7 @@ export function buildCard(account: RewardRuleOverviewAccount): OverviewCard {
       rate,
       rateShown: !rateChipRedundant(title, rate),
       posting: postingSummary(rule),
+      excluded: rule.excluded_category_ids.length > 0 ? `排除 ${rule.excluded_category_ids.length} 類` : null,
       tag: !active
         ? { label: RULE_STATE_LABELS[rule.state], state: rule.state }
         : rule.is_basic ? { label: '基本', state: 'basic' } : null,

@@ -50,6 +50,7 @@ export interface RewardRule {
   total_cap: string | null;
   shared_cap_id: string | null;
   is_basic: boolean;
+  excluded_category_ids: number[];
   reward_account_id: number | null;
   reward_project_id: number | null;
   starts_on: string | null;
@@ -136,6 +137,7 @@ export interface RewardRuleInput {
   total_rounding: RoundingMode;
   total_cap: string | null;
   is_basic: boolean;
+  excluded_category_ids: number[];
   reward_account_id: number | null;
   reward_project_id: number | null;
   starts_on: string | null;

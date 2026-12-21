@@ -84,6 +84,7 @@ import {
   FORM_KINDS,
   FormKind,
   categoryKindFor,
+  defaultRuleIds,
   evalOrNull,
   findCategory,
   isFormKind,
@@ -92,6 +93,7 @@ import {
   parseTags,
   quickAmounts,
   readLastUse,
+  ruleExcludesCategory,
   ruleLabel,
   rulesForDate,
   signFor,
@@ -658,6 +660,23 @@ export class EntryFormComponent implements OnInit, OnDestroy, DirtyAware {
           )
         : [];
     return [...own, ...attached];
+  });
+  /** Untouched child whose category skipped at least one eligible basic rule: explain why it was not auto-ticked. */
+  readonly excludedBasicRuleHint = computed((): string | null => {
+    const child = this.current();
+    if (!child || child.rulesTouched) {
+      return null;
+    }
+    const category = this.category();
+    if (!category) {
+      return null;
+    }
+    const eligible = rulesForDate(child.availableRules.filter(rule => rule.account_id === child.accountId), this.childDate());
+    const skipped = eligible.filter(rule => rule.is_basic && ruleExcludesCategory(rule, category));
+    if (skipped.length === 0) {
+      return null;
+    }
+    return `基本回饋「${skipped.map(rule => rule.name).join('、')}」不適用這個類別，沒有自動勾選`;
   });
   readonly quick = computed(() => {
     const category = this.category();
@@ -1232,7 +1251,8 @@ export class EntryFormComponent implements OnInit, OnDestroy, DirtyAware {
             : [];
           const availableRules = [...new Map([...attached, ...accountRules].map(rule => [rule.id, rule])).values()];
           const eligible = rulesForDate(accountRules, date);
-          const chosen = current.rulesTouched ? current.ruleIds : eligible.filter(rule => rule.is_basic).map(rule => rule.id);
+          const category = findCategory(this.categoryLists().get(current.kind) ?? result.categories, current.categoryId);
+          const chosen = current.rulesTouched ? current.ruleIds : defaultRuleIds(eligible, category);
           const allowed = new Set(eligible.map(rule => rule.id));
           if (unchangedAccount) {
             for (const id of current.loaded!.attachedRuleIds) {
@@ -1399,8 +1419,17 @@ export class EntryFormComponent implements OnInit, OnDestroy, DirtyAware {
   /** The picker's selection: the selected child's category (never a protected child's). */
   setCategory(node: CategoryNode | null): void {
     const owner = this.drafts.capture();
-    if (owner && !this.drafts.current()?.protected) {
-      this.drafts.accept(owner, { categoryId: node?.id ?? null, pendingCategoryId: null });
+    const child = this.drafts.current();
+    if (owner && child && !child.protected) {
+      const patch: Partial<ChildDraft> = { categoryId: node?.id ?? null, pendingCategoryId: null };
+      if (!child.rulesTouched) {
+        const eligible = rulesForDate(
+          child.availableRules.filter(rule => rule.account_id === child.accountId),
+          this.childDate(),
+        );
+        patch.ruleIds = defaultRuleIds(eligible, node);
+      }
+      this.drafts.accept(owner, patch);
     }
   }
 

@@ -384,6 +384,9 @@
           }
           <input class="chip-input" placeholder="#標籤 / 紅利回饋" aria-label="新增標籤" (keydown.enter)="onTagEnter($event)" (blur)="onTagBlur($event)" />
         </div>
+        @if ((kind() !== 'transfer' || childScope()) && !scheduling() && excludedBasicRuleHint(); as hint) {
+          <small class="rule-excluded-hint">{{ hint }}</small>
+        }
 
         <textarea class="note" placeholder="備註" aria-label="備註" [value]="description()" (input)="description.set($any($event.target).value)"></textarea>
         @if (childMerchant(); as shop) {
