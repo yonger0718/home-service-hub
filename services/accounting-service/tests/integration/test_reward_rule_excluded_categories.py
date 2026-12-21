@@ -124,6 +124,8 @@ def test_rule_api_refuses_invalid_excluded_category_ids(client, seed, db_session
 
     too_many = client.post(url, json=_rule_body(excluded_category_ids=list(range(1, 202))))
     assert too_many.status_code == 422 and "excluded_category_ids" in _fields(too_many), too_many.text
+    # refused for its length (the schema's cap), before any id is looked up
+    assert [e["type"] for e in too_many.json()["detail"]] == ["too_long"]
 
 
 # --- 3. PUT carry / clear semantics -----------------------------------------------------------------
@@ -428,6 +430,43 @@ def test_splits_apply_exclusions_per_member_and_report_default_rules_skipped(cli
     ]
 
 
+def test_converting_an_entry_into_a_split_reports_the_skipped_default_of_a_new_member(client, seed, db_session):
+    card = seed.account("Test Card", is_credit=True, closing_day=15)
+    insurance = seed.category("Insurance", kind="expense")
+    food = seed.category("Food", kind="expense")
+    basic = seed.rule(card, "Basic 1%", is_basic=True, excluded_category_ids=[insurance.id])
+    db_session.commit()
+    anchor = client.post(
+        "/entries",
+        json={"account_id": card.id, "kind": "expense", "amount": "700", "entry_date": DAY.isoformat(),
+              "category_id": food.id},
+    )
+    assert anchor.status_code == 201, anchor.text
+    anchor_id = anchor.json()["id"]
+    assert _links(db_session, anchor_id) == {basic.id}
+
+    converted = client.put(
+        f"/entries/{anchor_id}/split",
+        json={
+            "entry_date": DAY.isoformat(),
+            "members": [
+                {"id": anchor_id, "account_id": card.id, "kind": "expense", "amount": "700", "category_id": food.id,
+                 "reward_rule_ids": [basic.id]},
+                {"account_id": card.id, "kind": "expense", "amount": "300", "category_id": insurance.id},
+            ],
+        },
+    )
+
+    assert converted.status_code == 200, converted.text
+    body = converted.json()
+    assert body["member_ids"][0] == anchor_id
+    assert _links(db_session, body["member_ids"][1]) == set()
+    assert body["default_rules_skipped"] == [
+        {"index": 1, "rule_id": basic.id, "rule_name": "Basic 1%", "category_id": insurance.id,
+         "reason": "category_excluded"}
+    ]
+
+
 # --- 12. Ambiguity before exclusions ----------------------------------------------------------------
 
 
@@ -502,6 +541,38 @@ def test_exclusion_removed_after_default_skipped_is_refused_for_retry(client, se
         return entry_id
 
     monkeypatch.setattr(entry_write_service, "create_entry", create_then_unexclude)
+    response = client.post(
+        "/entries",
+        json={
+            "account_id": card.id,
+            "kind": "expense",
+            "amount": "1000",
+            "entry_date": DAY.isoformat(),
+            "category_id": insurance.id,
+        },
+    )
+
+    assert response.status_code == 409, response.text
+    assert response.json()["message"].startswith("retry")
+    assert _entries_of(db_session, card.id) == []
+
+
+def test_skipped_rule_disabled_during_the_write_is_refused_for_retry(client, seed, db_session, monkeypatch):
+    """The skip itself moved (the rule stopped being the card's basic rule that day) though no rule is attached
+    either way: the answer would name a rule that no longer applies, so the write is retried."""
+    card = seed.account("Test Card", is_credit=True, closing_day=15)
+    insurance = seed.category("Insurance", kind="expense")
+    basic = seed.rule(card, "Basic 1%", is_basic=True, excluded_category_ids=[insurance.id])
+    db_session.commit()
+    real = entry_write_service.create_entry
+
+    def create_then_disable(db, payload):
+        entry_id = real(db, payload)
+        db.get(RewardRule, basic.id).is_enabled = False
+        db.flush()
+        return entry_id
+
+    monkeypatch.setattr(entry_write_service, "create_entry", create_then_disable)
     response = client.post(
         "/entries",
         json={

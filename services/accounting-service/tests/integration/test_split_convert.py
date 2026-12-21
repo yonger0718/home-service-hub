@@ -54,7 +54,8 @@ def test_convert_keeps_the_anchor_id(client, db_session, seed):
     body = response.json()
     new_id = body["member_ids"][1]
     assert body == {"group_id": body["group_id"], "member_ids": [anchor_id, new_id],
-                    "members": [{"id": anchor_id, "client_key": "a"}, {"id": new_id, "client_key": "b"}]}
+                    "members": [{"id": anchor_id, "client_key": "a"}, {"id": new_id, "client_key": "b"}],
+                    "default_rules_skipped": []}
     db_session.expire_all()
     group = db_session.get(EntryGroup, body["group_id"])
     anchor, other = db_session.get(LedgerEntry, anchor_id), db_session.get(LedgerEntry, new_id)

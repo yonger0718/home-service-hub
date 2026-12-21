@@ -52,4 +52,5 @@ def test_null_and_empty_list_count_as_sent_on_a_keep_member():
 def test_split_out_allows_a_dissolved_group():
     out = SplitOut(group_id=None, member_ids=[5], members=[{"id": 5, "client_key": None}])
 
-    assert out.model_dump() == {"group_id": None, "member_ids": [5], "members": [{"id": 5, "client_key": None}]}
+    assert out.model_dump() == {"group_id": None, "member_ids": [5], "members": [{"id": 5, "client_key": None}],
+                                "default_rules_skipped": []}
