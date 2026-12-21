@@ -207,7 +207,7 @@
             </label>
             <label class="tile">
               <span class="cap">時間</span>
-              <input type="time" step="1" aria-label="整筆時間" [disabled]="dateLocked()" [value]="parent().entryTime ?? ''" (change)="setParentDate('entryTime', $any($event.target).value)" />
+              <input type="time" [attr.step]="timeStep()" aria-label="整筆時間" [disabled]="dateLocked()" [value]="parent().entryTime ?? ''" (change)="setParentDate('entryTime', $any($event.target).value)" />
             </label>
             <label class="tile wide">
               <span class="cap">入帳日</span>
@@ -309,20 +309,20 @@
               }
             </datalist>
           } @else if (!isSplit()) {
-            <label class="tile">
+            <label class="tile wide">
               <span class="sr-only">商家</span>
               <input class="merchant-input" placeholder="商家" [value]="merchant()" (input)="merchant.set($any($event.target).value)" />
             </label>
           }
           @if (!isSplit()) {
             <label class="tile">
-              <span class="sr-only">日期</span>
+              <span class="cap cap-date">日期@if (entryWeekday(); as weekday) {<span class="cap-weekday">{{ weekday }}</span>}</span>
               <input type="date" class="date-input" [disabled]="dateLocked()" [value]="entryDate()" (change)="setParentDate('entryDate', $any($event.target).value)" />
             </label>
 
             <label class="tile">
-              <span class="sr-only">時間</span>
-              <input type="time" step="1" class="time-input" [disabled]="dateLocked()" [value]="entryTime() ?? ''" (change)="setParentDate('entryTime', $any($event.target).value)" />
+              <span class="cap">時間</span>
+              <input type="time" [attr.step]="timeStep()" class="time-input" [disabled]="dateLocked()" [value]="entryTime() ?? ''" (change)="setParentDate('entryTime', $any($event.target).value)" />
             </label>
             <ng-container *ngTemplateOutlet="eventType" />
             <div class="schedule-block">

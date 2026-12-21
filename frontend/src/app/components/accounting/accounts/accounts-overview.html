@@ -1,0 +1,40 @@
+<div class="ao">
+  <section class="ao-section">
+    <h2 class="ao-heading">資產與負債</h2>
+    <p class="ao-sub">各分組合計，換算成 {{ data().currency }}</p>
+    <ul class="ao-groups">
+      @for (row of rows(); track row.name) {
+        <li class="ao-row">
+          <span class="ao-name">{{ row.name }}@if (row.partial && row.barPct !== null) {<small class="ao-hint ao-hint--partial">部分帳戶未換算</small>}</span>
+          @if (row.barPct !== null) {
+            <span class="ao-bar-track" aria-hidden="true">
+              <span class="ao-bar" [class.neg]="row.negative" [style.width.%]="row.barPct"></span>
+            </span>
+            <span class="ao-amt" [class.neg]="row.negative">{{ row.amountText }}</span>
+          } @else {
+            <span class="ao-null">
+              <small class="ao-hint">部分帳戶未換算</small>
+              <span class="ao-amt">—</span>
+            </span>
+          }
+        </li>
+      }
+    </ul>
+  </section>
+
+  @if (hasTodos()) {
+    <section class="ao-section ao-todos">
+      <h2 class="ao-heading">需要處理</h2>
+      <ul class="ao-todo-list">
+        @if (data().importFailed) {
+          <li class="ao-todo">最近一次匯入失敗</li>
+        }
+        @if (data().excludedCount > 0) {
+          <li class="ao-todo">{{ data().excludedCount }} 個帳戶未換算，未計入淨值</li>
+        }
+      </ul>
+    </section>
+  }
+
+  <p class="ao-closing">選左邊的帳戶看明細，或按 ＋ 新增</p>
+</div>

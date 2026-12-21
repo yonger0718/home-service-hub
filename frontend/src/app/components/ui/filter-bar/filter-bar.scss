@@ -43,6 +43,10 @@
   min-width: 0;
 }
 
+.filter-toggle[hidden] {
+  display: none;
+}
+
 .filter-toggle {
   min-height: 36px;
   padding: 0 14px;

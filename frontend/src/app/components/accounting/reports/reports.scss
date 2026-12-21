@@ -37,7 +37,11 @@
   justify-content: flex-end;
 
   @media (max-width: 759.98px) {
-    > * { flex: 1 1 100%; }
+    justify-content: space-between;
+
+    app-seg-toggle { flex: 0 0 auto; }
+    .rp-stepper { flex: 1 1 0; min-width: 0; }
+    .rp-range { flex: 1 1 100%; }
   }
 }
 
@@ -73,7 +77,7 @@
     border-radius: 14px;
     justify-content: space-between;
 
-    button { height: 44px; width: 48px; }
+    button { height: 40px; width: 40px; }
   }
 }
 
@@ -84,7 +88,9 @@
   text-align: center;
 
   @media (max-width: 759.98px) {
+    flex: 1;
     font-size: 1rem;
+    min-width: 0;
   }
 }
 
@@ -254,6 +260,12 @@
   @media (max-width: 759.98px) {
     font-size: var(--fs-micro);
   }
+}
+
+.rp-rules {
+  color: var(--app-text-muted);
+  font-size: var(--fs-micro);
+  margin: -4px 0 0;
 }
 
 .rp-loading,

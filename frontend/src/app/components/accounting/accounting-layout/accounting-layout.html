@@ -162,7 +162,11 @@
         @if (showOverview()) {
           <app-month-overview [month]="overview.month()" [summary]="overview.summary()" [dueItems]="overview.dueItems()" [summaryState]="overview.summaryState()" [dueState]="overview.dueState()" />
         } @else if (!paneOpen() && !calendarMode()) {
-          <p class="pane-empty">{{ emptyCopy() }}</p>
+          @if (listKey() === 'accounts' && accountsOverview.data(); as accountsData) {
+            <app-accounts-overview [data]="accountsData" />
+          } @else {
+            <p class="pane-empty">{{ emptyCopy() }}</p>
+          }
         }
       </section>
 

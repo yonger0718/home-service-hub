@@ -18,6 +18,7 @@ import { makeEntry, makeEntryDetail, makeGroupMember, makePreference } from '../
 import { PaneStateService } from '../../../services/pane-state.service';
 import { DirtyFormRegistry } from '../dirty-form.service';
 import { AccountingOverviewService } from '../month-overview/overview.service';
+import { AccountsOverviewService } from '../accounts/accounts-overview.service';
 import { CalendarPaneService } from '../calendar-month/calendar-pane.service';
 import { focusables } from '../accounting-ui';
 import { ToastService } from '../../../services/toast.service';
@@ -2204,6 +2205,41 @@ describe('AccountingLayoutComponent', () => {
     await vi.waitFor(() => expect(router.url).toBe('/accounting'));
   });
 
+  describe('accounts overview pane', () => {
+    const SAMPLE_OVERVIEW = {
+      currency: 'TWD',
+      groups: [{ name: '現金', subtotal: 5000, partial: false }],
+      importFailed: false,
+      excludedCount: 0,
+    };
+
+    it('renders app-accounts-overview on /accounting/accounts when data is set and pane-empty when null', async () => {
+      const harness = await start('panes', '/accounting/accounts');
+      await find(harness, '.list-pane > *');
+      const root = harness.routeNativeElement!;
+      const overview = TestBed.inject(AccountsOverviewService);
+
+      overview.data.set(null);
+      harness.detectChanges();
+      expect(root.querySelector('app-accounts-overview')).toBeNull();
+      expect(root.querySelector('.pane-empty')?.textContent?.trim()).toBe('選擇帳戶查看明細，或按 ＋ 新增');
+
+      overview.data.set(SAMPLE_OVERVIEW);
+      harness.detectChanges();
+      expect(root.querySelector('app-accounts-overview')).not.toBeNull();
+      expect(root.querySelector('.pane-empty')).toBeNull();
+    });
+
+    it('keeps pane-empty on non-accounts lists even if AccountsOverviewService has data', async () => {
+      const harness = await start('panes', '/accounting', 1100);
+      const root = harness.routeNativeElement!;
+      await find(harness, '.pane-empty');
+      TestBed.inject(AccountsOverviewService).data.set(SAMPLE_OVERVIEW);
+      harness.detectChanges();
+      expect(root.querySelector('app-accounts-overview')).toBeNull();
+      expect(root.querySelector('.pane-empty')?.textContent).toContain('選擇一筆記錄查看明細');
+    });
+  });
 
   describe('page title on the page background', () => {
     it('renders the page title above the list card', async () => {

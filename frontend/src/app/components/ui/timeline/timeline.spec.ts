@@ -175,6 +175,30 @@ describe('Timeline month mode', () => {
     expect(fixture.nativeElement.querySelector('app-tag')).toBeNull();
   });
 
+  it('lays a rich row without a square out in the same columns, the SideTag after the name', () => {
+    const fixture = TestBed.createComponent(TimelineComponent);
+    fixture.componentRef.setInput('rows', [{ ...rich, square: undefined, rich: true }]);
+    fixture.componentRef.setInput('groupBy', 'month');
+    fixture.detectChanges();
+    const card = fixture.nativeElement.querySelector('[data-row-id="7"]') as HTMLElement;
+    expect(card.classList).toContain('tl-card-rich');
+    expect(card.querySelector('.tl-square')).toBeNull();
+    expect(card.querySelectorAll('app-side-tag')).toHaveLength(1);
+    expect(card.querySelector('.tl-name app-side-tag')?.textContent?.trim()).toBe('買');
+    expect(card.querySelector('.tl-primary')?.textContent?.trim()).toBe('國泰永續高股息 00878');
+    expect(card.querySelector('.tl-qty-main')?.textContent?.trim()).toBe('5,000 股 @ 22.05');
+    expect(card.querySelector('.tl-sub')?.textContent?.trim()).toBe('手續費 157');
+    expect(card.querySelector('.tl-broker')?.textContent?.trim()).toBe('元大');
+    expect(card.querySelector('.tl-meta')).toBeNull();
+
+    fixture.componentRef.setInput('compact', true);
+    fixture.detectChanges();
+    const compact = fixture.nativeElement.querySelector('[data-row-id="7"]') as HTMLElement;
+    expect(compact.querySelector('.tl-square')).toBeNull();
+    expect(compact.querySelectorAll('app-side-tag')).toHaveLength(1);
+    expect(compact.querySelector('.tl-meta')?.textContent?.trim()).toBe('5,000 股 @ 22.05 · 元大');
+  });
+
   it('collapses rows in compact mode: no date column, quantity · broker, the date beneath the amount', () => {
     const el = render({ compact: true });
     expect(el.querySelector('.timeline')?.classList).toContain('tl-compact');

@@ -83,7 +83,7 @@ export function postingSummary(
         ? `結帳當月 ${rule.post_day} 號入帳`
         : `${rule.post_month_offset === 1 ? '下期' : '下下期'} ${rule.post_day} 號入帳`;
     case 'after_transaction':
-      return `交易後 ${rule.delay_days} 天入帳`;
+      return rule.delay_days === 0 ? '交易當天入帳' : `交易後 ${rule.delay_days} 天入帳`;
     default:
       return '手動入帳';
   }
@@ -121,6 +121,22 @@ export function rateChip(
   currency: string,
 ): string {
   return methodSummary(rule, currency);
+}
+
+/**
+ * True when `chip` is a plain percentage (`3%`, `0.88%`) and `title` already states that rate: the same number as a
+ * whole token followed by `%`, or, for a number with decimals, standing alone (`0.88無上限`). A bare integer is not
+ * taken for the rate (`3倍`, `滿3000`), nor is a multiplier (`1.5倍`, `2.5X`).
+ */
+export function rateChipRedundant(title: string, chip: string): boolean {
+  const match = /^(\d+(?:\.\d+)?)%$/.exec(chip.trim());
+  if (!match) {
+    return false;
+  }
+  const normalized = title.replace(/％/g, '%');
+  const escaped = match[1].replace('.', '\\.');
+  const after = match[1].includes('.') ? '(?:\\s*%|(?![\\d.]|\\s*[倍xX]))' : '\\s*%';
+  return new RegExp(`(?<![\\d.])${escaped}${after}`).test(normalized);
 }
 
 /** The rule's name without a trailing copy of its rate (`玩數位 3%` → `玩數位`), so the chip never repeats it. */

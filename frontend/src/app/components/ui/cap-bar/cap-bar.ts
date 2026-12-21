@@ -36,6 +36,15 @@ export function capBarView(used: string | number, estimated: string | number, ca
   const estN = Number(estimated);
   const fig = (value: number): string => rewardFigure(value, unit);
   if (cap === null || Number(cap) <= 0) {
+    if (usedN === 0 && estN === 0) {
+      return { near: false, text: '無上限 · 本期尚無回饋' };
+    }
+    if (usedN > 0 && estN === 0) {
+      return { near: false, text: `無上限 · 本期已入帳 ${fig(usedN)}` };
+    }
+    if (usedN === 0 && estN > 0) {
+      return { near: false, text: `無上限 · 本期預估 ${fig(estN)}` };
+    }
     return { near: false, text: `無上限 · 本期 ${fig(usedN)} 已入帳 + ${fig(estN)} 預估` };
   }
   const capN = Number(cap);

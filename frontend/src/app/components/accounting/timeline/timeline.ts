@@ -471,9 +471,13 @@ export class LedgerTimelineComponent implements OnInit {
   private queryTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly queryInput = viewChild<ElementRef<HTMLInputElement>>('queryInput');
   private readonly calendarGrid = viewChild(CalendarMonthComponent);
-  private readonly filterBar = viewChild(FilterBarComponent);
+  protected readonly filterBar = viewChild(FilterBarComponent);
   /** Set when `calendarFiltersOpen` was written by the timeline itself (no focus move). */
   private skipFilterFocus = false;
+  /** Phone list view: whether the search row is expanded. */
+  readonly phoneSearchOpen = signal(false);
+  /** Set when `phoneSearchOpen` was written by the timeline itself (no focus move). */
+  private skipPhoneSearchFocus = false;
   private readonly injector = inject(Injector);
 
   private readonly bills = inject(BillingService);
@@ -528,8 +532,10 @@ export class LedgerTimelineComponent implements OnInit {
   readonly view = computed<TimelineView>(() => (this.urlDay() !== null ? 'calendar' : this.chosenView()));
   /** 日曆 at ≥ 1024 px: the month figures sit in the monthbar and the day's rows live in the right pane. */
   readonly wideCalendar = computed(() => this.view() === 'calendar' && this.layoutMode.mode() === 'panes');
-  /** In 日曆 the account filter lives inside the filter panel (and gets a chip); in 清單 it stays inline. */
-  readonly accountInPanel = computed(() => this.view() === 'calendar');
+  /** Phone + list view: search and filter controls live behind two icon buttons in the monthbar. */
+  readonly phoneList = computed(() => this.view() === 'list' && this.layoutMode.mode() === 'phone');
+  /** In 日曆 and phone list the account filter lives inside the filter panel (and gets a chip); otherwise it stays inline. */
+  readonly accountInPanel = computed(() => this.view() === 'calendar' || this.phoneList());
   /** 日曆 below 1024 px (phone and sheet): one-line figures, week strip, 今天 bar. */
   readonly narrowCalendar = computed(() => this.view() === 'calendar' && this.layoutMode.mode() !== 'panes');
   /** True when the shown month is today's month. */
@@ -555,12 +561,16 @@ export class LedgerTimelineComponent implements OnInit {
   readonly batchCutting = computed(
     () => this.query() !== '' || this.extraKey() !== '|||||' || (this.kindFilter() !== null && this.kindFilter() !== 'reward'),
   );
-  readonly filtersActive = computed(
+  readonly nonQueryFiltersActive = computed(
     () =>
       this.accountFilter() !== null ||
       this.kindFilter() !== null ||
-      this.query() !== '' ||
       this.extraKey() !== '|||||',
+  );
+  readonly filtersActive = computed(
+    () =>
+      this.nonQueryFiltersActive() ||
+      this.query() !== '',
   );
   readonly isPhone = computed(() => this.layoutMode.mode() === 'phone');
   readonly mainCurrency = computed(() => this.preference()?.main_currency ?? DEFAULT_PREFERENCE.main_currency);
@@ -954,6 +964,32 @@ export class LedgerTimelineComponent implements OnInit {
         }
         viewBefore = view;
       });
+    });
+    // Entering phone list starts with the search row open only when a query is set (no focus move); leaving collapses it
+    // and closes any open filter panel so nothing hangs open across a layout rotation or view switch.
+    let phoneListBefore = false;
+    effect(() => {
+      const phoneList = this.phoneList();
+      untracked(() => {
+        const open = phoneList && this.query() !== '';
+        if (open !== this.phoneSearchOpen()) {
+          this.skipPhoneSearchFocus = true;
+          this.phoneSearchOpen.set(open);
+        }
+        if (phoneListBefore && !phoneList) {
+          this.filterBar()?.close(false);
+        }
+        phoneListBefore = phoneList;
+      });
+    });
+    // Opening the search row from the monthbar button moves focus into the search input; automatic opens do not.
+    effect(() => {
+      const open = this.phoneSearchOpen();
+      const skip = this.skipPhoneSearchFocus;
+      this.skipPhoneSearchFocus = false;
+      if (open && !skip && this.phoneList()) {
+        afterNextRender(() => this.queryInput()?.nativeElement.focus({ preventScroll: true }), { injector: this.injector });
+      }
     });
     effect(() => pane.month.set(this.month()));
     effect(() => pane.today.set(this.today()));
@@ -1757,6 +1793,14 @@ export class LedgerTimelineComponent implements OnInit {
     for (const key of ['kind', 'category', 'project', 'tag', 'merchant', 'amount']) {
       this.removeFilter(key);
     }
+  }
+
+  togglePhoneSearch(): void {
+    this.phoneSearchOpen.set(!this.phoneSearchOpen());
+  }
+
+  togglePhoneFilter(anchor: HTMLElement): void {
+    this.filterBar()?.toggle(anchor);
   }
 
   /** Category / project choices load the first time the filter panel opens. */

@@ -28,6 +28,8 @@ import { PaneStateService } from '../../../services/pane-state.service';
 import { ACCOUNTING_PAGES, AccountingListKey } from '../accounting-pages';
 import { DirtyFormRegistry } from '../dirty-form.service';
 import { MonthOverviewComponent } from '../month-overview/month-overview';
+import { AccountsOverviewComponent } from '../accounts/accounts-overview';
+import { AccountsOverviewService } from '../accounts/accounts-overview.service';
 import { CalendarDayPanelComponent } from '../calendar-day-panel/calendar-day-panel';
 import { CalendarPaneService } from '../calendar-month/calendar-pane.service';
 import { addDays } from '../dates';
@@ -92,6 +94,7 @@ const PAGE_CLOSE = '.close[aria-label="關閉"], [data-pane-close]';
     RouterOutlet,
     NgComponentOutlet,
     MonthOverviewComponent,
+    AccountsOverviewComponent,
     CalendarDayPanelComponent,
     PageHeaderComponent,
     BtnComponent,
@@ -141,6 +144,7 @@ export class AccountingLayoutComponent {
   readonly listKey = computed(() => this.routeState().list);
   readonly paneOpen = computed(() => this.routeState().pane);
   protected readonly overview = inject(AccountingOverviewService);
+  protected readonly accountsOverview = inject(AccountsOverviewService);
   /** D7: nothing selected on the timeline at ≥ 1280 px → the month overview instead of the one-line empty state. */
   readonly showOverview = computed(
     () =>

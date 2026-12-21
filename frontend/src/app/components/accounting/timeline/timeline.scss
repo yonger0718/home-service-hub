@@ -66,6 +66,44 @@ app-split-folder {
     font-size: 1.1rem;
     padding: 4px 10px;
   }
+
+  .list-search-btn,
+  .list-filter-btn {
+    align-items: center;
+    background: var(--app-surface);
+    border: 1px solid var(--app-border);
+    border-radius: 50%;
+    color: var(--app-text);
+    cursor: pointer;
+    display: inline-flex;
+    flex: none;
+    font-size: 0.9rem;
+    height: 36px;
+    justify-content: center;
+    padding: 0;
+    position: relative;
+    width: 36px;
+
+    &:focus-visible {
+      box-shadow: 0 0 0 3px var(--app-focus-ring);
+      outline: none;
+    }
+
+    &[aria-expanded='true'] {
+      border-color: var(--app-primary);
+    }
+
+    &.has-active::after {
+      background: var(--app-primary);
+      border-radius: 50%;
+      content: '';
+      height: 6px;
+      position: absolute;
+      right: 5px;
+      top: 5px;
+      width: 6px;
+    }
+  }
 }
 
 .monthbar-figures {
@@ -201,6 +239,29 @@ app-split-folder {
   }
 
   @include distribution.distribution;
+
+  .bill-line {
+    align-items: center;
+    background: none;
+    border: 0;
+    border-top: 1px solid var(--app-border);
+    color: var(--app-primary);
+    cursor: pointer;
+    display: flex;
+    flex: 1 1 100%;
+    font: inherit;
+    font-size: var(--fs-label, 0.75rem);
+    font-weight: 700;
+    margin-top: 4px;
+    min-height: 32px;
+    padding: 6px 0 0;
+    text-align: left;
+
+    &:focus-visible {
+      outline: 2px solid var(--app-primary);
+      outline-offset: 1px;
+    }
+  }
 }
 
 .day {

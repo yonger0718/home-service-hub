@@ -32,6 +32,31 @@
         }
       </dl>
     }
+    @if (phoneList()) {
+      <button
+        type="button"
+        class="list-search-btn"
+        [class.has-active]="query() !== ''"
+        aria-label="搜尋"
+        [attr.aria-expanded]="phoneSearchOpen()"
+        (click)="togglePhoneSearch()"
+      >
+        <i class="pi pi-search" aria-hidden="true"></i>
+      </button>
+      <button
+        #listFilterBtn
+        type="button"
+        class="list-filter-btn"
+        [class.has-active]="nonQueryFiltersActive()"
+        aria-label="篩選"
+        aria-haspopup="dialog"
+        [attr.aria-expanded]="filterBar()?.open() ?? false"
+        [attr.aria-controls]="filterBar()?.open() ? filterBar()?.panelId : null"
+        (click)="togglePhoneFilter(listFilterBtn)"
+      >
+        <i class="pi pi-filter" aria-hidden="true"></i>
+      </button>
+    }
     <div class="view-toggle" role="radiogroup" aria-label="檢視模式">
       <button type="button" role="radio" [attr.aria-checked]="view() === 'list'" (click)="setView('list')">清單</button>
       <button type="button" role="radio" [attr.aria-checked]="view() === 'calendar'" (click)="setView('calendar')">日曆</button>
@@ -88,9 +113,12 @@
         </div>
       }
     }
+    @if (phoneList() && upcomingBills().length > 0) {
+      <button type="button" class="bill-line" (click)="openUpcoming()">{{ upcomingBills().length }} 筆繳費 7 天內到期 ›</button>
+    }
   </div>
   }
-  <app-filter-bar [rowHidden]="wideCalendar() || (narrowCalendar() && !overview.calendarFiltersOpen())" [chipsHidden]="wideCalendar()" [chips]="filterChips()" (remove)="removeFilter($event)" (clearAll)="clearFilters()" (reset)="resetSecondaryFilters()" (openChange)="onFilterPanelOpen($event)">
+  <app-filter-bar [rowHidden]="wideCalendar() || (narrowCalendar() && !overview.calendarFiltersOpen()) || (phoneList() && !phoneSearchOpen())" [toggleHidden]="phoneList()" [chipsHidden]="wideCalendar()" [chips]="filterChips()" (remove)="removeFilter($event)" (clearAll)="clearFilters()" (reset)="resetSecondaryFilters()" (openChange)="onFilterPanelOpen($event)">
     <input
       filterBarSearch
       #queryInput
@@ -181,7 +209,7 @@
       </div>
     }
   }
-  @if (view() === 'list' && upcomingBills().length > 0) {
+  @if (view() === 'list' && !phoneList() && upcomingBills().length > 0) {
     <button type="button" class="bill-banner" (click)="openUpcoming()">近 7 天有 {{ upcomingBills().length }} 筆繳費到期</button>
   }
   @if (missingRates().length > 0) {

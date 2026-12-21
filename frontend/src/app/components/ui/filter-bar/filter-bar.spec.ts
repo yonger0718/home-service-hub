@@ -16,6 +16,7 @@ import { FilterBarComponent, FilterChip } from './filter-bar';
     <app-filter-bar
       [chips]="chips()"
       [rowHidden]="rowHidden()"
+      [toggleHidden]="toggleHidden()"
       [chipsHidden]="chipsHidden()"
       (remove)="removed.push($event)"
       (clearAll)="cleared = cleared + 1"
@@ -35,6 +36,7 @@ class Host {
   bar = viewChild.required(FilterBarComponent);
   chips = signal<FilterChip[]>([]);
   rowHidden = signal(false);
+  toggleHidden = signal(false);
   chipsHidden = signal(false);
   removed: string[] = [];
   cleared = 0;
@@ -285,6 +287,23 @@ describe('FilterBarComponent', () => {
       await flush();
       expect(q('.filter-bar-row')!.hasAttribute('hidden')).toBe(true);
       expect(q('.filter-chips')).not.toBeNull();
+    });
+
+    it('toggleHidden hides only the 篩選 button; the search stays and toggle(anchor) still opens the panel', async () => {
+      host.toggleHidden.set(true);
+      await flush();
+      expect(q('.filter-toggle')!.hasAttribute('hidden')).toBe(true);
+      expect(q('.filter-bar-row')!.hasAttribute('hidden')).toBe(false);
+      expect(q('input[aria-label="搜尋"]')).not.toBeNull();
+      host.bar().toggle(anchor());
+      await flush();
+      expect(q('.filter-panel')).not.toBeNull();
+      host.bar().close();
+      await flush();
+      expect(document.activeElement).toBe(anchor());
+      host.toggleHidden.set(false);
+      await flush();
+      expect(q('.filter-toggle')!.hasAttribute('hidden')).toBe(false);
     });
 
     it('chipsHidden hides only the chips; the row renders', async () => {

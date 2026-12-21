@@ -4,7 +4,7 @@ import { makeRule } from './testing/fixtures';
 import { RewardUsage } from '../../models/accounting.model';
 import {
   REWARD_WINDOW_LABELS, RULE_STATE_LABELS, basicOverlapRuleId, fullDate, methodSummary, monthDay, parseReferenced, periodText,
-  rateChip, referencedText, rewardFigure, postingSummary, ruleState, ruleTitle, ruleToInput, unitSpendSymbol, usageUnit, windowText,
+  rateChip, rateChipRedundant, referencedText, rewardFigure, postingSummary, ruleState, ruleTitle, ruleToInput, unitSpendSymbol, usageUnit, windowText,
 } from './reward-rule-text';
 
 describe('ruleState', () => {
@@ -25,6 +25,7 @@ describe('text', () => {
     expect(after(1, 15)).toBe('下期 15 號入帳');
     expect(after(2, 15)).toBe('下下期 15 號入帳');
     expect(after(1, 5)).toBe('下期 5 號入帳');
+    expect(postingSummary(makeRule({ posting: 'after_transaction', delay_days: 0 }))).toBe('交易當天入帳');
     expect(postingSummary(makeRule({ posting: 'after_transaction', delay_days: 3 }))).toBe('交易後 3 天入帳');
     expect(postingSummary(makeRule({ posting: 'manual' }))).toBe('手動入帳');
   });
@@ -138,5 +139,29 @@ describe('overview text helpers', () => {
 
   it('state labels use the spec words', () => {
     expect(RULE_STATE_LABELS).toEqual({ active: '生效中', disabled: '已停用', expired: '已過期', upcoming: '未開始' });
+  });
+
+  it.each([
+    ['3%', '3%', true],
+    ['3％', '3%', true],
+    ['1.2無上限', '1.2%', true],
+    ['餐飲8%', '10%', false],
+    ['13% 加碼', '3%', false],
+    ['3.5% 回饋', '3%', false],
+    ['3.5% 回饋', '5%', false],
+    ['海外消費', '2%', false],
+    ['點數加碼 3X', '每 US$1 給 3 單位', false],
+    ['3 %', '3%', true],
+    ['點數 3倍', '3%', false],
+    ['加碼3X', '3%', false],
+    ['滿3000', '3000%', false],
+    ['1.5倍送', '1.5%', false],
+    ['2.5X 回饋', '2.5%', false],
+    ['1.25', '1.25%', true],
+    ['1.25%起', '1.2%', false],
+    ['11.2無上限', '1.2%', false],
+    ['1.2.3', '1.2%', false],
+  ] as const)('rateChipRedundant(%s, %s) → %s', (title, chip, expected) => {
+    expect(rateChipRedundant(title, chip)).toBe(expected);
   });
 });

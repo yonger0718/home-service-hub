@@ -10,6 +10,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AccountInput, ImportRun, LedgerAccount } from '../../../models/accounting.model';
 import { ACCOUNT_LOGOS } from '../../../theme/account-logos';
 import { AccountingService } from '../../../services/accounting.service';
+import { LayoutModeService } from '../../../services/layout-mode.service';
+import { AccountsOverviewService } from './accounts-overview.service';
 import { AccountingAccountsComponent, buildAccountGroups } from './accounts';
 
 function account(fields: Record<string, unknown>): LedgerAccount {
@@ -55,6 +57,7 @@ describe('AccountingAccountsComponent', () => {
   });
 
   afterEach(() => {
+    TestBed.inject(LayoutModeService).set(null);
     // Tests that do not care about the open-payables read leave it unanswered (it never gates the page).
     for (const req of http.match('/api/accounting/accounts/debts')) {
       req.flush({ detail: 'boom' }, { status: 500, statusText: 'Server Error' });
@@ -523,11 +526,64 @@ describe('AccountingAccountsComponent', () => {
     expect(el.querySelector('.archived .muted')?.textContent?.trim()).toBe('沒有封存的帳戶');
   });
 
-  it('keeps the latest import line with the review count', () => {
-    const el = render(ACCOUNTS, LATEST).nativeElement as HTMLElement;
-    const status = el.querySelector('.import-status')?.textContent ?? '';
-    expect(status).toContain('成功');
-    expect(status).toContain('待確認 2 筆');
+  describe('import status line', () => {
+    it('shows the latest import only when it failed, without the stored review count', () => {
+      const failed = { ...LATEST, status: 'failed' } as unknown as ImportRun;
+      const el = render(ACCOUNTS, failed).nativeElement as HTMLElement;
+      const status = el.querySelector('.import-status')!;
+      expect(status.classList.contains('import-status--failed')).toBe(true);
+      expect(status.textContent).toContain('失敗');
+      expect(status.textContent).not.toContain('待確認');
+    });
+
+    for (const mode of ['phone', 'sheet', 'panes'] as const) {
+      it(`shows nothing after a successful import (${mode})`, () => {
+        TestBed.inject(LayoutModeService).set(mode);
+        const el = render(ACCOUNTS, LATEST).nativeElement as HTMLElement;
+        expect(el.querySelector('.import-status')).toBeNull();
+        expect(el.textContent).not.toContain('待確認 2 筆');
+      });
+    }
+  });
+
+  describe('accounts overview service', () => {
+    it('fills AccountsOverviewService after load and clears it on destroy', () => {
+      const overview = TestBed.inject(AccountsOverviewService);
+      expect(overview.data()).toBeNull();
+
+      const fixture = render(ACCOUNTS, LATEST);
+      expect(overview.data()).toEqual({
+        currency: 'TWD',
+        groups: [
+          { name: '現金', subtotal: 14226, partial: false },
+          { name: '信用卡', subtotal: -44362, partial: false },
+          { name: '紅利點數', subtotal: 2500, partial: false },
+        ],
+        importFailed: false,
+        excludedCount: 0,
+      });
+
+      fixture.destroy();
+      expect(overview.data()).toBeNull();
+    });
+
+    it('publishes a failed latest import', () => {
+      const overview = TestBed.inject(AccountsOverviewService);
+      render(ACCOUNTS, { ...LATEST, status: 'failed' } as unknown as ImportRun);
+      expect(overview.data()?.importFailed).toBe(true);
+    });
+
+    it('clears AccountsOverviewService on load error', () => {
+      const overview = TestBed.inject(AccountsOverviewService);
+      const fixture = TestBed.createComponent(AccountingAccountsComponent);
+      fixture.detectChanges();
+      http.expectOne(r => r.url === '/api/accounting/accounts' && r.urlWithParams.includes('include_archived=true'))
+        .flush('boom', { status: 500, statusText: 'Server Error' });
+      for (const req of http.match('/api/accounting/imports/latest')) if (!req.cancelled) req.flush(LATEST);
+      for (const req of http.match('/api/accounting/preference')) if (!req.cancelled) req.flush(PREFERENCE_BODY);
+      fixture.detectChanges();
+      expect(overview.data()).toBeNull();
+    });
   });
 
   it('offers 新增帳戶 and 前往記帳設定 when there are no accounts', () => {
@@ -866,7 +922,8 @@ describe('AccountingAccountsComponent', () => {
     fixture.detectChanges();
 
     expect(el.querySelector('.import-error')).toBeNull();
-    expect(el.querySelector('.import-status')?.textContent).toContain('成功');
+    expect(el.querySelector('.import-status')).toBeNull();
+    expect(TestBed.inject(AccountsOverviewService).data()?.importFailed).toBe(false);
     expect(rows(el)[0].querySelector('.bal')?.textContent?.trim()).toBe('$9,999');
   });
 

@@ -4,6 +4,7 @@ import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, TestRequest, provideHttpClientTesting } from '@angular/common/http/testing';
 import { Provider, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
+import { By } from '@angular/platform-browser';
 import { Location } from '@angular/common';
 import { Router, provideRouter } from '@angular/router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -19,6 +20,7 @@ import { makeAccount, makeCategory, makeEntry, makeInstance, makePreference } fr
 import { FALLBACK_COLOR } from './category-distribution';
 import { CalendarPaneService } from '../calendar-month/calendar-pane.service';
 import { EinvoiceTarget, InboxEinvoice } from '../inbox/einvoice.model';
+import { FilterBarComponent } from '../../ui/filter-bar/filter-bar';
 import { LedgerTimelineComponent, buildDays, schedulePills } from './timeline';
 
 const VIEW_KEY = 'hh.accounting.timelineView';
@@ -494,8 +496,8 @@ describe('LedgerTimelineComponent', () => {
     expect(el.querySelector('button.more')).toBeNull();
   });
 
-  it('renders the filter bar with search and 帳戶 inline at phone width, no ⌕ toggle', () => {
-    const { fixture, el } = render('phone');
+  it('renders the filter bar with search and 帳戶 inline at sheet width, no ⌕ toggle', () => {
+    const { fixture, el } = render('sheet');
     flushSummary('2026-10');
     flushEntries([]);
     fixture.detectChanges();
@@ -506,7 +508,7 @@ describe('LedgerTimelineComponent', () => {
 
     (el.querySelector('.filter-toggle') as HTMLButtonElement).click();
     fixture.detectChanges();
-    expect(el.querySelector('.filter-panel.sheet .filter-kind')).not.toBeNull();
+    expect(el.querySelector('.filter-panel .filter-kind')).not.toBeNull();
     httpMock!.match(r => r.url === '/api/accounting/categories' || r.url === '/api/accounting/projects');
 
     const select = el.querySelector('.filter-account') as HTMLSelectElement;
@@ -2340,8 +2342,8 @@ describe('LedgerTimelineComponent', () => {
         expect(fixture.componentInstance.merchantFilter()).toBe('');
       });
 
-      it('清單 has no toggle and always shows the row', async () => {
-        const { fixture, el } = await openNarrow('/accounting?month=2026-10');
+      it('清單 has no toggle and always shows the row on sheet width', async () => {
+        const { fixture, el } = await openNarrow('/accounting?month=2026-10', 'sheet');
         viewButton(el, '清單').click();
         fixture.detectChanges();
         httpMock!.match(() => true);
@@ -2506,8 +2508,8 @@ describe('LedgerTimelineComponent', () => {
       return rendered;
     }
 
-    function renderListWith(accounts = [...ACCOUNTS, CARD]) {
-      const rendered = render('phone', makePreference(), [], accounts);
+    function renderListWith(accounts = [...ACCOUNTS, CARD], mode: LayoutMode = 'sheet') {
+      const rendered = render(mode, makePreference(), [], accounts);
       flushSummary('2026-10');
       flushEntries([]);
       rendered.fixture.detectChanges();
@@ -4168,6 +4170,198 @@ describe('LedgerTimelineComponent', () => {
       expect(pane().dayRows()).toEqual([]);
       expect(pane().commands()).toBeNull();
       expect(TestBed.inject(AccountingOverviewService).calendar()).toBe(false);
+    });
+  });
+
+  describe('phone list view', () => {
+    const DUE_CARD = makeAccount({ id: 9, name: '測試卡', is_credit: true, closing_day: 15, due_rule: 'days_after_closing', due_value: 20 });
+
+    it('shows the search and filter icon buttons only on phone + list', () => {
+      const { fixture, el } = render('phone');
+      flushSummary('2026-10');
+      flushEntries([]);
+      fixture.detectChanges();
+
+      expect(el.querySelector('.monthbar .list-search-btn')).not.toBeNull();
+      expect(el.querySelector('.monthbar .list-filter-btn')).not.toBeNull();
+
+      // Phone + calendar: buttons disappear
+      viewButton(el, '日曆').click();
+      fixture.detectChanges();
+      httpMock!.match(() => true);
+      fixture.detectChanges();
+      expect(el.querySelector('.monthbar .list-search-btn')).toBeNull();
+      expect(el.querySelector('.monthbar .list-filter-btn')).toBeNull();
+
+      // Desktop (panes) + list: buttons absent
+      viewButton(el, '清單').click();
+      TestBed.inject(LayoutModeService).set('panes');
+      fixture.detectChanges();
+      httpMock!.match(() => true);
+      fixture.detectChanges();
+      expect(el.querySelector('.monthbar .list-search-btn')).toBeNull();
+      expect(el.querySelector('.monthbar .list-filter-btn')).toBeNull();
+    });
+
+    it('hides the search row until 搜尋 is pressed, focuses the input, and keeps the query when closed again', () => {
+      const { fixture, el } = render('phone');
+      flushSummary('2026-10');
+      flushEntries([]);
+      fixture.detectChanges();
+
+      const searchBtn = el.querySelector<HTMLButtonElement>('.list-search-btn')!;
+      const row = el.querySelector<HTMLElement>('.filter-bar-row')!;
+      const input = el.querySelector<HTMLInputElement>('.filter-q')!;
+      expect(row.hidden).toBe(true);
+      expect(searchBtn.getAttribute('aria-expanded')).toBe('false');
+      expect(searchBtn.classList.contains('has-active')).toBe(false);
+
+      searchBtn.click();
+      fixture.detectChanges();
+      expect(row.hidden).toBe(false);
+      // The open row is the search alone: 篩選 lives in the monthbar on the phone list.
+      expect(row.querySelector<HTMLElement>('.filter-toggle')!.hidden).toBe(true);
+      expect(searchBtn.getAttribute('aria-expanded')).toBe('true');
+      expect(document.activeElement).toBe(input);
+
+      fixture.componentInstance.setQuery('拉麵');
+      fixture.detectChanges();
+      flushEntries([]);
+      fixture.detectChanges();
+      expect(searchBtn.classList.contains('has-active')).toBe(true);
+
+      searchBtn.click();
+      fixture.detectChanges();
+      expect(row.hidden).toBe(true);
+      expect(searchBtn.getAttribute('aria-expanded')).toBe('false');
+      expect(fixture.componentInstance.query()).toBe('拉麵');
+      expect(searchBtn.classList.contains('has-active')).toBe(true);
+    });
+
+    it('starts with the search row open (without moving focus) when entering phone list with a non-empty query', () => {
+      localStorage.setItem(VIEW_KEY, 'list');
+      const { fixture, el } = render('panes');
+      flushSummary('2026-10');
+      flushEntries([]);
+      fixture.detectChanges();
+
+      fixture.componentInstance.setQuery('超商');
+      fixture.detectChanges();
+      flushEntries([]);
+      fixture.detectChanges();
+
+      const input = el.querySelector<HTMLInputElement>('.filter-q')!;
+      const focusSpy = vi.spyOn(input, 'focus');
+      TestBed.inject(LayoutModeService).set('phone');
+      fixture.detectChanges();
+
+      expect(el.querySelector<HTMLElement>('.filter-bar-row')!.hidden).toBe(false);
+      expect(focusSpy).not.toHaveBeenCalled();
+    });
+
+    it('moves the account select into the panel on phone list and keeps it in the row on desktop list', () => {
+      const { fixture, el } = render('phone');
+      flushSummary('2026-10');
+      flushEntries([]);
+      fixture.detectChanges();
+
+      expect(el.querySelector('.filter-bar-row .filter-account')).toBeNull();
+      fixture.componentInstance.setAccount('7');
+      fixture.detectChanges();
+      flushEntries([]);
+      fixture.detectChanges();
+      expect(el.querySelector('.list-filter-btn')!.classList.contains('has-active')).toBe(true);
+      expect(text(el.querySelector('.filter-chip'))).toContain('帳戶：富邦 J卡');
+
+      TestBed.inject(LayoutModeService).set('panes');
+      fixture.detectChanges();
+      expect(el.querySelector('.filter-bar-row .filter-account')).not.toBeNull();
+      expect(el.querySelector<HTMLElement>('.filter-bar-row .filter-toggle')!.hidden).toBe(false);
+    });
+
+    it('marks 搜尋 only for a query and 篩選 only for the other filters', () => {
+      const { fixture, el } = render('phone');
+      flushSummary('2026-10');
+      flushEntries([]);
+      fixture.detectChanges();
+      const active = (selector: string) => el.querySelector(selector)!.classList.contains('has-active');
+
+      fixture.componentInstance.setAccount('7');
+      fixture.detectChanges();
+      flushEntries([]);
+      fixture.detectChanges();
+      expect(active('.list-search-btn')).toBe(false);
+      expect(active('.list-filter-btn')).toBe(true);
+
+      fixture.componentInstance.clearFilters();
+      fixture.detectChanges();
+      flushEntries([]);
+      fixture.detectChanges();
+      expect(active('.list-search-btn')).toBe(false);
+      expect(active('.list-filter-btn')).toBe(false);
+
+      fixture.componentInstance.setQuery('拉麵');
+      fixture.detectChanges();
+      flushEntries([]);
+      fixture.detectChanges();
+      expect(active('.list-search-btn')).toBe(true);
+      expect(active('.list-filter-btn')).toBe(false);
+    });
+
+    it('篩選 calls the filter bar toggle with the button', () => {
+      const { fixture, el } = render('phone');
+      flushSummary('2026-10');
+      flushEntries([]);
+      fixture.detectChanges();
+
+      const bar = fixture.debugElement.query(By.directive(FilterBarComponent)).componentInstance as FilterBarComponent;
+      const toggleSpy = vi.spyOn(bar, 'toggle');
+      const filterBtn = el.querySelector<HTMLButtonElement>('.list-filter-btn')!;
+      filterBtn.click();
+      fixture.detectChanges();
+      httpMock!.match(r => r.url === '/api/accounting/categories' || r.url === '/api/accounting/projects');
+
+      expect(toggleSpy).toHaveBeenCalledWith(filterBtn);
+      expect(filterBtn.getAttribute('aria-expanded')).toBe('true');
+      expect(filterBtn.getAttribute('aria-controls')).toBe(bar.panelId);
+    });
+
+    it('replaces .bill-banner with .bill-line inside .sum on phone list and keeps .bill-banner on desktop list', () => {
+      const { fixture, el } = render('phone', makePreference(), [], [...ACCOUNTS, DUE_CARD]);
+      flushSummary('2026-10');
+      flushEntries([]);
+      httpMock!.expectOne(r => r.url === '/api/accounting/accounts/9/summary').flush({
+        account_id: 9, currency: 'TWD', date_from: '', date_to: '', spend: '-4500.0000', income: '0', rewards: '0', net: '-4500.0000', end_balance: '-4500.0000', count: 2,
+      });
+      httpMock!.expectOne(r => r.url === '/api/accounting/accounts/9/entries').flush({ items: [], total: 0, limit: 100, offset: 0 });
+      fixture.detectChanges();
+
+      expect(el.querySelector('.bill-banner')).toBeNull();
+      const line = el.querySelector<HTMLButtonElement>('.sum .bill-line')!;
+      expect(line).not.toBeNull();
+      expect(text(line)).toBe('1 筆繳費 7 天內到期 ›');
+
+      TestBed.inject(LayoutModeService).set('panes');
+      fixture.detectChanges();
+      expect(el.querySelector('.sum .bill-line')).toBeNull();
+      expect(text(el.querySelector('.bill-banner'))).toBe('近 7 天有 1 筆繳費到期');
+    });
+
+    it('resets phoneSearchOpen when switching to 日曆', () => {
+      const { fixture, el } = render('phone');
+      flushSummary('2026-10');
+      flushEntries([]);
+      fixture.detectChanges();
+
+      el.querySelector<HTMLButtonElement>('.list-search-btn')!.click();
+      fixture.detectChanges();
+      expect(fixture.componentInstance.phoneSearchOpen()).toBe(true);
+
+      viewButton(el, '日曆').click();
+      fixture.detectChanges();
+      httpMock!.match(() => true);
+      fixture.detectChanges();
+      expect(fixture.componentInstance.phoneSearchOpen()).toBe(false);
     });
   });
 });

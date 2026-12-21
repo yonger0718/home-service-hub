@@ -68,7 +68,9 @@
           >
             <span class="rr-rule-head">
               <b class="rr-title">{{ row.title }}</b>
-              <span class="rr-rate">{{ row.rate }}</span>
+              @if (row.rateShown) {
+                <span class="rr-rate">{{ row.rate }}</span>
+              }
               @if (row.tag; as tag) {
                 <span class="rr-state" [attr.data-state]="tag.state">{{ tag.label }}</span>
               }

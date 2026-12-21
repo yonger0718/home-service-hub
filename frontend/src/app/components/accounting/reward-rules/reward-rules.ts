@@ -17,7 +17,7 @@ import { leavePage } from '../accounting-ui';
 import { formatMoney } from '../format';
 import { writeErrorMessage } from '../http-errors';
 import {
-  RULE_STATE_LABELS, RewardUnit, mutedLine, postingSummary, rateChip, rewardFigure, ruleTitle, usageUnit, windowText,
+  RULE_STATE_LABELS, RewardUnit, mutedLine, postingSummary, rateChip, rateChipRedundant, rewardFigure, ruleTitle, usageUnit, windowText,
 } from '../reward-rule-text';
 import { HeaderBellComponent } from '../../shell/header-bell/header-bell';
 import { BannerComponent } from '../../ui/banner/banner';
@@ -38,6 +38,7 @@ export interface OverviewRow {
   rule: RewardRuleOverviewRule;
   title: string;
   rate: string;
+  rateShown: boolean;
   posting: string;
   /** The state tag, or 基本; null on a plain active rule. */
   tag: { label: string; state: RewardRuleState | 'basic' } | null;
@@ -127,10 +128,13 @@ export function buildCard(account: RewardRuleOverviewAccount): OverviewCard {
   const rows = account.rules.map((rule): OverviewRow => {
     const usage = account.usage.find(row => row.rule_ids.includes(rule.id)) ?? null;
     const active = rule.state === 'active';
+    const title = ruleTitle(rule, account.currency);
+    const rate = rateChip(rule, account.currency);
     return {
       rule,
-      title: ruleTitle(rule, account.currency),
-      rate: rateChip(rule, account.currency),
+      title,
+      rate,
+      rateShown: !rateChipRedundant(title, rate),
       posting: postingSummary(rule),
       tag: !active
         ? { label: RULE_STATE_LABELS[rule.state], state: rule.state }

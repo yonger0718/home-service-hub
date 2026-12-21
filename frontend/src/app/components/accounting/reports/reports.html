@@ -17,8 +17,19 @@
   </div>
 </ng-template>
 
+<ng-template #savedReportsNav>
+  @if (isPhone() && pinnedReports().length) {
+    <nav class="rp-saved" aria-label="我的報表">
+      <small>我的報表</small>
+      @for (saved of pinnedReports(); track saved.id) {
+        <a class="rp-saved-chip" [routerLink]="['/accounting/reports/custom', saved.id]">{{ saved.name }}</a>
+      }
+    </nav>
+  }
+</ng-template>
+
 <section class="rp" tabindex="-1">
-  <app-page-header [subtitle]="rules()">
+  <app-page-header [subtitle]="isPhone() ? null : rules()">
     @if (!isPhone()) { <ng-container [ngTemplateOutlet]="periodControl" /> }
   </app-page-header>
   @if (isPhone()) { <ng-container [ngTemplateOutlet]="periodControl" /> }
@@ -39,16 +50,9 @@
       <a class="rp-tab rp-tab--new" routerLink="/accounting/reports/custom/new">＋ 自訂報表</a>
     }
   </nav>
-  @if (isPhone() && pinnedReports().length) {
-    <nav class="rp-saved" aria-label="我的報表">
-      <small>我的報表</small>
-      @for (saved of pinnedReports(); track saved.id) {
-        <a class="rp-saved-chip" [routerLink]="['/accounting/reports/custom', saved.id]">{{ saved.name }}</a>
-      }
-    </nav>
-  }
 
   @if (state() === 'error') {
+    <ng-container [ngTemplateOutlet]="savedReportsNav" />
     <app-banner class="page-load-error" tone="error" heading="報表讀取失敗" actionLabel="重試" [actionDisabled]="retrying()" (action)="retry()" />
   } @else {
     <div class="rp-figures" [attr.aria-busy]="state() === 'loading'">
@@ -60,6 +64,10 @@
         </div>
       }
     </div>
+    @if (isPhone()) {
+      <p class="rp-rules">{{ rules() }}</p>
+    }
+    <ng-container [ngTemplateOutlet]="savedReportsNav" />
 
     @switch (tab()) {
       @case ('overview') {

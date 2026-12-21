@@ -90,6 +90,12 @@
   .portfolio-form-content .p-inputnumber-input {
     width: 100%;
   }
+
+  // Without the symbol square a row needs less air: 8 px shorter from 760 px up. The element selector lifts this over
+  // the timeline's own `.tl-card` rule; the phone row keeps its padding (`.tl-compact .tl-card-rich` is more specific).
+  app-timeline .tl-card {
+    padding-block: 0.6rem;
+  }
 }
 
 .short-badge {
@@ -105,18 +111,70 @@
   vertical-align: middle;
 }
 
-.kpi-row {
-  margin-bottom: 1.25rem;
+.tx-summary {
+  align-items: baseline;
+  background: var(--app-surface);
+  border: 1px solid var(--app-border);
+  border-radius: var(--radius-lg, 16px);
+  color: var(--app-text-muted);
+  display: flex;
+  flex-wrap: wrap;
+  font-size: 0.875rem;
+  gap: 8px 22px;
+  margin-bottom: 1rem;
+  padding: 0.75rem 1rem;
 }
 
-.kpi-link {
-  border-radius: var(--radius-xl);
-  color: inherit;
-  display: block;
+.tx-summary--phone {
+  flex-wrap: nowrap;
+  gap: 12px;
+  justify-content: space-between;
+}
+
+.tx-summary-item {
+  align-items: baseline;
+  display: inline-flex;
+  gap: 6px;
+  white-space: nowrap;
+
+  b {
+    color: var(--app-text);
+    font-variant-numeric: tabular-nums;
+    font-weight: 700;
+
+    &.up {
+      color: var(--app-trend-positive);
+    }
+
+    &.down {
+      color: var(--app-trend-negative);
+    }
+  }
+
+  .meta {
+    color: var(--app-text-muted);
+    font-size: 0.8rem;
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.tx-summary-realized {
+  margin-left: auto;
+}
+
+.tx-summary-link {
+  color: var(--app-primary);
+  font-weight: 600;
+  margin-left: 4px;
   text-decoration: none;
 
+  &:hover {
+    text-decoration: underline;
+  }
+
   &:focus-visible {
-    box-shadow: 0 0 0 4px var(--app-focus-ring);
+    border-radius: 4px;
+    box-shadow: 0 0 0 3px var(--app-focus-ring);
     outline: none;
   }
 }
@@ -124,7 +182,7 @@
 .summary-note {
   color: var(--app-text-muted);
   font-size: 0.8rem;
-  margin: -0.5rem 0 1.25rem;
+  margin: -0.5rem 0 1rem;
 }
 
 .points-checkbox {

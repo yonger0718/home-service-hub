@@ -183,6 +183,17 @@
     font-weight: 700;
   }
 
+  // 日期 with the weekday under it: the native date field cannot show one, and a second line costs no width.
+  .cap-date {
+    display: flex;
+    flex-direction: column;
+    line-height: 1.2;
+  }
+
+  .cap-weekday {
+    font-weight: 600;
+  }
+
   &:focus-within {
     border-color: var(--app-primary);
   }

@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, computed, effect, inject, input, signal, untracked, ElementRef, Injector } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, computed, effect, inject, input, signal, untracked, ElementRef, Injector } from '@angular/core';
 import { DatePipe, NgTemplateOutlet } from '@angular/common';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { NavigationEnd, Router, RouterLink } from '@angular/router';
@@ -12,6 +12,7 @@ import { DebtsSummary, ImportRun, LedgerAccount } from '../../../models/accounti
 import { AccountIconComponent } from '../account-icon/account-icon';
 import { AccountingService } from '../../../services/accounting.service';
 import { BusinessCalendarService } from '../../../services/business-calendar.service';
+import { AccountsOverviewService } from './accounts-overview.service';
 import { AutoPayRow, AutoPaySwitch, autoPaidSince, autoPayPending, autoPayRowsSince } from '../billing/auto-pay';
 import { currentDues, duePillText } from '../billing/billing-math';
 import { BillState, BillingService, estimateMark } from '../billing/billing.service';
@@ -19,7 +20,6 @@ import { dueDate, statementPeriod } from '../cycle';
 import { daysBetween, shortDate, todayIso } from '../dates';
 import { balanceNegative, balanceText, valuationHint } from '../account-balance';
 import { formatMoney } from '../format';
-import { importReviewCount } from '../import-review-count';
 import { PageHeaderComponent } from '../../shell/page-header/page-header';
 import { BtnComponent } from '../../ui/btn/btn';
 import { BannerComponent } from '../../ui/banner/banner';
@@ -173,6 +173,7 @@ export class AccountingAccountsComponent {
   private readonly bills = inject(BillingService);
   private readonly calendar = inject(BusinessCalendarService);
   private readonly router = inject(Router);
+  private readonly accountsOverview = inject(AccountsOverviewService);
   /** Guards the page load (accounts + preference). */
   private accountsRequestId = 0;
   /** Guards the import lookup; an import 重試 bumps only this one (spec §1.3). */
@@ -254,7 +255,6 @@ export class AccountingAccountsComponent {
   readonly excludedCount = computed(
     () => this.included().filter(account => account.balance_main === null || account.balance_main === undefined).length,
   );
-  readonly reviewCount = computed(() => importReviewCount(this.latestImport()));
   readonly formatMoney = formatMoney;
   readonly balanceText = balanceText;
   readonly balanceNegative = balanceNegative;
@@ -290,6 +290,21 @@ export class AccountingAccountsComponent {
       this.bills.generation();
       untracked(() => this.bills.ensure(dues, this.today()));
     });
+
+    effect(() => {
+      if (!this.loaded() || this.loadError() || this.accounts().length === 0) {
+        this.accountsOverview.data.set(null);
+        return;
+      }
+      this.accountsOverview.data.set({
+        currency: this.mainCurrency(),
+        groups: this.groups().map(({ name, subtotal, partial }) => ({ name, subtotal, partial })),
+        importFailed: this.latestImport()?.status === 'failed',
+        excludedCount: this.excludedCount(),
+      });
+    });
+
+    inject(DestroyRef).onDestroy(() => this.accountsOverview.data.set(null));
   }
 
   private load(): void {
