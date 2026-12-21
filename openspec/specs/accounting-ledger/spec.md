@@ -303,6 +303,12 @@ The system SHALL persist attachments in `entry_reward_rule (entry_id, rule_id)` 
 - **WHEN** `DELETE /api/accounting/categories/{id}` is called for `Insurance`
 - **THEN** the response SHALL be HTTP 409 naming the count of rules that exclude it
 
+#### Scenario: A category delete and a rule write naming it never both succeed
+- **GIVEN** an `expense` category `Insurance` that no rule excludes yet
+- **WHEN** a reward rule write listing `Insurance` in `excluded_category_ids` and `DELETE /api/accounting/categories/{id}` for `Insurance` run at the same time
+- **THEN** either the delete SHALL wait for the rule write and answer HTTP 409, or the rule write SHALL answer the retryable HTTP 409 `retry` at once and, after the delete has committed, HTTP 422 naming `excluded_category_ids`
+- **AND** no stored `excluded_category_ids` SHALL name a deleted category
+
 ### Requirement: Preference model and endpoint
 
 The system SHALL persist one `preference` row with `expense_income_colors` (enum `red_green`, `green_red`), `keypad_layout` (enum `calculator`, `phone`), `week_start` (SMALLINT 0–6, 0 = Sunday), `main_currency` (VARCHAR(8)), `hide_rewards_on_timeline` (BOOLEAN) and `abbreviate_totals` (BOOLEAN). `GET /api/accounting/preference` SHALL return it (creating defaults `red_green`, `calculator`, `0`, `TWD`, `false`, `true` if absent) and `PUT /api/accounting/preference` SHALL update it.

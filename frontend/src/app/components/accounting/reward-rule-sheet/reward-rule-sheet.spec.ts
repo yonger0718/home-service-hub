@@ -48,7 +48,7 @@ describe('RewardRuleSheetComponent', () => {
     siblings: RewardRule[] = [],
     startDelete = false,
     currency = 'TWD',
-    categories: { expense?: CategoryNode[]; receivable?: CategoryNode[]; fail?: boolean } = {},
+    categories: { expense?: CategoryNode[]; receivable?: CategoryNode[]; fail?: boolean; hold?: boolean } = {},
   ) {
     TestBed.configureTestingModule({
       imports: [RewardRuleSheetComponent],
@@ -73,6 +73,8 @@ describe('RewardRuleSheetComponent', () => {
       // The two reads are one forkJoin: the first failure cancels the other request.
       expReq.flush({ detail: 'boom' }, { status: 500, statusText: 'Server Error' });
       expect(recReq.cancelled).toBe(true);
+    } else if (categories.hold) {
+      // left unanswered: the test answers them itself
     } else {
       expReq.flush(categories.expense ?? []);
       recReq.flush(categories.receivable ?? []);
@@ -102,7 +104,7 @@ describe('RewardRuleSheetComponent', () => {
     fixture.componentInstance.saved.subscribe(saved);
     fixture.componentInstance.deleted.subscribe(deleted);
     fixture.componentInstance.closed.subscribe(closed);
-    return { fixture, el, q, type, pick, click, saved, deleted, closed };
+    return { expReq, recReq, fixture, el, q, type, pick, click, saved, deleted, closed };
   }
 
   it('(a) creates a rule without share_cap_with or sort_order and emits saved', () => {
@@ -751,6 +753,22 @@ describe('RewardRuleSheetComponent', () => {
       expect(q('.rule-message')).toBeNull();
     });
 
+    it('summarises the stored list as a count until the category names have arrived', () => {
+      const { fixture, q, expReq, recReq } = render(
+        rule({ id: 1, name: '基本 1%', rate: '1', is_basic: true, excluded_category_ids: [200, 999] }),
+        [],
+        false,
+        'TWD',
+        { hold: true },
+      );
+      expect(q('.rule-excluded-summary')?.textContent?.trim()).toBe('2 個類別');
+
+      expReq.flush(EXPENSE_TREE);
+      recReq.flush([]);
+      fixture.detectChanges();
+      expect(q('.rule-excluded-summary')?.textContent?.trim()).toBe('稅金、（已刪除的類別）');
+    });
+
     it('shows 類別載入失敗 on failed category load and still sends the stored list', () => {
       const { q, click } = render(
         rule({ id: 1, name: '基本 1%', rate: '1', is_basic: true, excluded_category_ids: [100, 200] }),
@@ -759,6 +777,8 @@ describe('RewardRuleSheetComponent', () => {
         'TWD',
         { fail: true },
       );
+      // No name could be read: a neutral count, never 已刪除的類別.
+      expect(q('.rule-excluded-summary')?.textContent?.trim()).toBe('2 個類別');
       click('.rule-excluded-edit');
       expect(q('.rule-excluded-error')?.textContent?.trim()).toBe('類別載入失敗');
       click('.sheet-confirm');

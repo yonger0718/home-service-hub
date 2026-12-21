@@ -131,19 +131,33 @@ def _carry_excluded_categories(payload: RewardRuleIn, rule: RewardRule) -> Rewar
 
 def _normalise_excluded_categories(db: Session, payload: RewardRuleIn) -> list[int]:
     """Validate and sort `excluded_category_ids` without duplicates: every id must exist and be an expense or
-    receivable category (`DEFAULT_BASIC_RULE_KINDS`)."""
+    receivable category (`DEFAULT_BASIC_RULE_KINDS`).
+
+    The list has no foreign key, so the categories are read FOR KEY SHARE NOWAIT in id order and stay locked until
+    this rule write commits. `settings_service.delete_category` takes its row FOR UPDATE before it counts the rules
+    naming it: a delete that started first makes this write answer the retryable 409 `retry` (a rule writer never
+    waits), and a delete that comes second waits for this commit and then sees the list. Entry writes (the foreign
+    key's own KEY SHARE) and category renames do not conflict with this lock."""
+    from . import reward_engine  # reward_engine imports this module
     from .entry_write_service import DEFAULT_BASIC_RULE_KINDS  # lazy: entry_write_service imports reward_engine
 
     raw = payload.excluded_category_ids
     if not raw:
         return []
     ids = sorted(set(raw))
-    found = {c.id: c for c in db.scalars(select(Category).where(Category.id.in_(ids)))}
+    with reward_engine.no_wait(db, "a category of this rule is being deleted; try again"):
+        kinds = dict(
+            db.execute(
+                select(Category.id, Category.kind)
+                .where(Category.id.in_(ids))
+                .order_by(Category.id)
+                .with_for_update(key_share=True, nowait=True)
+            ).all()
+        )
     for cid in ids:
-        category = found.get(cid)
-        if category is None:
+        if cid not in kinds:
             raise ValidationError("excluded_category_ids", f"category {cid} does not exist")
-        if category.kind not in DEFAULT_BASIC_RULE_KINDS:
+        if kinds[cid] not in DEFAULT_BASIC_RULE_KINDS:
             raise ValidationError("excluded_category_ids", f"category {cid} is not an expense or receivable category")
     return ids
 
@@ -212,11 +226,12 @@ def _check_group_window(db: Session, rule: RewardRule, payload: RewardRuleIn) ->
 
 
 def _save(db: Session, rule: RewardRule, payload: RewardRuleIn, *, is_new: bool) -> None:
-    """Shared tail of create and update: refs → excluded categories → write fields → overlap → share cap → flush."""
+    """Shared tail of create and update: refs → write fields → excluded categories → overlap → share cap → flush.
+    The category locks open a savepoint, which flushes the session: the fields are written first so that a new rule
+    is flushed whole."""
     _check_refs(db, payload, rule.account_id, None if is_new else rule)
-    excluded = _normalise_excluded_categories(db, payload)
     _write_fields(rule, payload)
-    rule.excluded_category_ids = excluded
+    rule.excluded_category_ids = _normalise_excluded_categories(db, payload)
     db.flush()  # a new rule needs its id so the overlap query can exclude it
     _check_basic_overlap(db, rule.account_id, rule)
     _apply_share_cap(db, rule, payload.share_cap_with)

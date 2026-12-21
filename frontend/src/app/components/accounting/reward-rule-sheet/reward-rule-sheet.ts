@@ -109,6 +109,8 @@ export class RewardRuleSheetComponent implements OnInit {
   readonly expenseCategories = signal<CategoryNode[]>([]);
   readonly receivableCategories = signal<CategoryNode[]>([]);
   readonly categoriesError = signal(false);
+  /** False while the category names are on their way and after a failed read: no id can be named yet. */
+  readonly categoriesLoaded = signal(false);
   readonly excludedPanelOpen = signal(false);
 
   readonly roundingModes = ROUNDING_ORDER;
@@ -150,6 +152,10 @@ export class RewardRuleSheetComponent implements OnInit {
     const ids = this.form().excluded_category_ids;
     if (ids.length === 0) {
       return '無';
+    }
+    if (!this.categoriesLoaded()) {
+      // Only a successful read can tell a deleted category from one whose name has not arrived.
+      return `${ids.length} 個類別`;
     }
     const names = this.categoryNames();
     const labels = ids.map(id => names.get(id) ?? '（已刪除的類別）');
@@ -222,6 +228,7 @@ export class RewardRuleSheetComponent implements OnInit {
           this.expenseCategories.set(expense);
           this.receivableCategories.set(receivable);
           this.categoriesError.set(false);
+          this.categoriesLoaded.set(true);
         },
         error: () => {
           this.categoriesError.set(true);

@@ -260,7 +260,11 @@ def confirm_default_rules(db: Session, chosen: DefaultRules) -> None:
     categories changed). Take every inferred rule and every skipped rule FOR SHARE (`reward_engine.share_rules`;
     the accrual path usually holds inferred ones already, and from here to the commit no rule write can change any
     of them), resolve the same keys again and refuse the write with the retryable 409 `retry` when anything moved
-    (the chosen rule or the skipped rule of any key). Nothing inferred (every caller sent the field) is a no-op."""
+    (the chosen rule or the skipped rule of any key). Nothing inferred (every caller sent the field) is a no-op.
+
+    A key that resolved to no rule at all has nothing to hold: a basic rule created or enabled for the card after
+    this final read and before the commit is not attached. That read is the cutoff. The result is the one of this
+    entry having been written just before that rule write, and a rule write never revisits existing entries."""
     if not chosen:
         return
     watched = sorted(

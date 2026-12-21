@@ -3,13 +3,17 @@
 from datetime import date
 from decimal import Decimal
 
+import threading
+import time
+
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.orm import sessionmaker
 
-from app.models import EntryRewardRule, LedgerEntry, RewardAccrual, RewardRule
-from app.services import entry_write_service, reward_engine
-from app.services.errors import RETRY, CodedConflictError
+from app.models import Category, EntryRewardRule, LedgerEntry, RewardAccrual, RewardRule
+from app.schemas.writes import RewardRuleIn
+from app.services import entry_write_service, reward_engine, reward_rule_service, settings_service
+from app.services.errors import RETRY, CodedConflictError, ConflictError, ValidationError
 
 DAY = date(2026, 9, 15)
 
@@ -632,3 +636,77 @@ def test_delete_category_refused_while_excluded_by_reward_rule_then_succeeds(cli
 
     deleted = client.delete(f"/categories/{insurance.id}")
     assert deleted.status_code == 204, deleted.text
+
+
+# --- 15. Category delete against a rule write in flight ---------------------------------------------
+# The list has no foreign key: the two writes are kept apart by row locks on the category.
+
+
+def test_category_delete_waits_for_a_rule_write_listing_it_and_is_then_refused(pg_engine, seed, db_session):
+    card = seed.account("Test Card", is_credit=True)
+    insurance = seed.category("Insurance", kind="expense")
+    basic = seed.rule(card, "Basic 1%", is_basic=True)
+    db_session.commit()
+    factory = sessionmaker(bind=pg_engine, autoflush=False)
+    outcome: dict = {}
+
+    with factory() as rule_writer, factory() as deleter:
+        deleter.execute(text("SET lock_timeout = '10s'"))  # a regression that deadlocks fails instead of hanging
+
+        def delete():
+            try:
+                settings_service.delete_category(deleter, insurance.id)
+                outcome["deleted"] = True
+            except Exception as exc:  # surfaced by the assertions below
+                outcome["error"] = exc
+
+        reward_rule_service.update(
+            rule_writer, card.id, basic.id, RewardRuleIn(**_rule_body(excluded_category_ids=[insurance.id]))
+        )
+        worker = threading.Thread(target=delete)
+        worker.start()
+        worker.join(0.5)
+        assert worker.is_alive()  # the delete waits for the rule write, whose list it cannot see yet
+        rule_writer.commit()
+        worker.join(10)
+        assert not worker.is_alive()
+        assert "deleted" not in outcome
+        assert isinstance(outcome.get("error"), ConflictError), outcome
+        assert str(outcome["error"]) == "category is excluded by 1 reward rules; remove it from them first"
+        deleter.rollback()
+
+    db_session.expire_all()
+    assert db_session.get(Category, insurance.id) is not None
+    assert db_session.get(RewardRule, basic.id).excluded_category_ids == [insurance.id]
+
+
+def test_rule_write_listing_a_category_under_delete_is_refused_for_retry_then_as_unknown(pg_engine, seed, db_session):
+    card = seed.account("Test Card", is_credit=True)
+    insurance = seed.category("Insurance", kind="expense")
+    basic = seed.rule(card, "Basic 1%", is_basic=True)
+    db_session.commit()
+    card_id, rule_id, category_id = card.id, basic.id, insurance.id  # the category row is gone by the end
+    factory = sessionmaker(bind=pg_engine, autoflush=False)
+    payload = RewardRuleIn(**_rule_body(excluded_category_ids=[category_id]))
+
+    with factory() as deleter, factory() as rule_writer:
+        rule_writer.execute(text("SET lock_timeout = '10s'"))  # a regression that waits fails instead of hanging
+        rule_writer.commit()
+        settings_service.delete_category(deleter, category_id)  # not committed yet
+
+        started = time.monotonic()
+        with pytest.raises(CodedConflictError) as busy:  # a rule writer never waits
+            reward_rule_service.update(rule_writer, card_id, rule_id, payload)
+        assert busy.value.code == RETRY
+        assert time.monotonic() - started < 5  # refused at once, not after the lock timeout
+        rule_writer.rollback()
+
+        deleter.commit()
+        with pytest.raises(ValidationError) as unknown:
+            reward_rule_service.update(rule_writer, card_id, rule_id, payload)
+        assert unknown.value.field == "excluded_category_ids"
+        rule_writer.rollback()
+
+    db_session.expunge_all()
+    assert db_session.get(Category, category_id) is None
+    assert db_session.get(RewardRule, rule_id).excluded_category_ids == []
