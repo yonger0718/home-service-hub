@@ -29,6 +29,7 @@ from app.models.broker_sync import (
 )
 from app.models.portfolio import BrokerCashFlow, Dividend, Transaction
 from app.services.broker_sync.connections import (
+    ConnectionBusy,
     EnvironmentMismatch,
     consent_reminder_due,
     preflight,
@@ -2273,3 +2274,61 @@ def test_what_counts_as_a_complete_history_for_one_account(db_session, runs, cov
                                  requested_accounts=json.dumps(["acct-other"])))   # holdings runs never count
     db_session.commit()
     assert account_history_covered(db_session, conn.id, "acct-inv-1") is covered
+
+
+def test_an_account_cannot_be_enabled_while_a_sync_of_its_connection_is_running(db_session):
+    """Accounts A and B confirmed; B disabled; while the sync for A alone is under way, B is enabled."""
+    cipher = _make_cipher()
+    conn = _confirmed(db_session, cipher, enabled_accounts=("acct-inv-1", "acct-inv-2"))
+    set_account_enabled(db_session, conn, "acct-inv-2", False)
+    other = sessionmaker(bind=db_session.get_bind())()
+    attempts: list[str] = []
+    base = _default_sync_handler([_raw_tx(3)])
+
+    def handler(path, body):
+        if path == "/investments/transactions/get":
+            # the request for A alone is out; someone enables B before the sync has finished
+            try:
+                set_account_enabled(other, other.get(BrokerConnection, conn.id), "acct-inv-2", True)
+                attempts.append("enabled")
+            except ConnectionBusy:
+                attempts.append("refused")
+                other.rollback()
+        return base(path, body)
+
+    res = sync_connection(db_session, _make_source(FakeTransport(handler)), cipher, conn, today=TODAY)
+
+    assert attempts == ["refused"] and res.result == "ok"
+    other.close()
+    db_session.expire_all()
+    account = db_session.query(BrokerConnectionAccount).filter_by(source_account_id="acct-inv-2").one()
+    assert account.enabled is False                       # nothing was changed by the refused command
+    assert conn.history_status == "complete"              # true: every enabled account is covered
+
+    # afterwards the command works, and now it sees the complete run that left B out
+    set_account_enabled(db_session, conn, "acct-inv-2", True)
+    db_session.refresh(conn)
+    assert conn.history_status == "partial"
+
+
+def test_disabling_is_refused_during_a_sync_too_and_the_row_is_read_again_under_the_lock(db_session):
+    cipher = _make_cipher()
+    conn = _confirmed(db_session, cipher, disabled_accounts=("acct-inv-9",))
+    with connection_sync_lock(db_session, conn.id) as held:
+        assert held
+        with pytest.raises(ConnectionBusy):
+            set_account_enabled(db_session, conn, "acct-inv-1", False)
+    assert db_session.query(BrokerConnectionAccount).filter_by(source_account_id="acct-inv-1").one().enabled is True
+
+    # this command's picture of the connection is old: the history was confirmed by another command since
+    conn.history_status = "partial"
+    db_session.commit()
+    assert conn.history_status == "partial"
+    other = sessionmaker(bind=db_session.get_bind())()
+    other.query(BrokerConnection).filter_by(id=conn.id).update({"history_status": "complete"})
+    other.commit()
+    other.close()
+    set_account_enabled(db_session, conn, "acct-inv-9", True)           # an account no full fetch covered
+    db_session.refresh(conn)
+    assert conn.history_status == "partial"
+    assert db_session.query(BrokerConnection).filter_by(id=conn.id).one().history_status == "partial"

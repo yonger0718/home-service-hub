@@ -110,40 +110,88 @@ def _reject_constant(name: str) -> None:
 
 
 _SAFE_TOKEN = re.compile(r"[A-Za-z0-9_.-]{1,64}")
+# Error types and codes are documented as upper-case words joined by underscores.
+_SAFE_CODE = re.compile(r"[A-Z][A-Z0-9_]{1,63}")
 # The shape of the secrets this API hands out (access-sandbox-..., public-production-..., ...).
 _TOKEN_SHAPED = re.compile(r"(access|public|link|processor|item)-[A-Za-z]+-", re.IGNORECASE)
+# The public part of such a token; what follows it is the secret part.
+_TOKEN_PREFIX = re.compile(r"^(access|public|link|processor)-[a-z]+-")
+# Body fields whose values are secrets, whatever they look like.
+_SECRET_KEYS = frozenset(
+    {"access_token", "public_token", "link_token", "processor_token", "secret", "client_id"}
+)
 _MIN_ECHO_LENGTH = 6
 
-
-def _sent_strings(value: object, found: set[str]) -> set[str]:
-    """Every string that went out in a request body, at any depth."""
-    if isinstance(value, str):
-        if len(value) >= _MIN_ECHO_LENGTH:
-            found.add(value)
-    elif isinstance(value, dict):
-        for item in value.values():
-            _sent_strings(item, found)
-    elif isinstance(value, (list, tuple)):
-        for item in value:
-            _sent_strings(item, found)
-    return found
+Sent = tuple[frozenset[str], frozenset[str]]
+_NOTHING_SENT: Sent = (frozenset(), frozenset())
 
 
-def _safe_token(value: object, sent: frozenset[str] = frozenset()) -> str | None:
-    """A request id or error code as the API documents them, or None.
+def _sent_values(body: object, credentials: tuple[str, ...]) -> Sent:
+    """What went out in a request, lower-cased: (secrets, every other string of the body).
+
+    Secrets are the credentials and the values of the token fields. Walks the body without
+    recursion, so an odd body cannot exhaust the stack.
+    """
+    secrets = {c.lower() for c in credentials if c}
+    others: set[str] = set()
+    stack: list[tuple[object, object]] = [(None, body)]
+    while stack:
+        key, value = stack.pop()
+        if isinstance(value, str):
+            if len(value) >= _MIN_ECHO_LENGTH:
+                (secrets if key in _SECRET_KEYS else others).add(value.lower())
+        elif isinstance(value, dict):
+            stack.extend((k, v) for k, v in value.items())
+        elif isinstance(value, (list, tuple)):
+            stack.extend((key, v) for v in value)
+    return frozenset(secrets), frozenset(others)
+
+
+def _shares_a_piece(value: str, secret: str) -> bool:
+    """Whether `value` holds any run of 6 characters of the secret part of `secret`."""
+    core = _TOKEN_PREFIX.sub("", secret)
+    if len(core) < _MIN_ECHO_LENGTH:
+        core = secret
+    return any(
+        value[i : i + _MIN_ECHO_LENGTH] in core for i in range(len(value) - _MIN_ECHO_LENGTH + 1)
+    )
+
+
+def _echoes_something_sent(value: str, sent: Sent) -> bool:
+    """Compared without regard to case, in both directions.
+
+    A secret is matched by any 6 characters of it, so a piece of it, a piece inside something
+    longer, and a re-cased copy are all caught. Other strings of the request (account ids and
+    the like) are matched whole: the value holds one, or is a part of one.
+    """
+    low = value.lower()
+    secrets, others = sent
+    for secret in secrets:
+        if secret in low or low in secret or _shares_a_piece(low, secret):
+            return True
+    for other in others:
+        if other in low or (len(low) >= _MIN_ECHO_LENGTH and low in other):
+            return True
+    return False
+
+
+def _safe_token(value: object, sent: Sent = _NOTHING_SENT, *, code: bool = False) -> str | None:
+    """A request id (or, with `code`, an error type / code) as the API documents them, or None.
 
     These values go into log lines and exception text, so an answer must not be able to carry a
-    secret there. Dropped, not logged: anything that is not a short identifier; anything shaped
-    like one of the API's tokens; and anything that contains, or is contained in, a value that
-    was sent in the request (the credentials and every string of the body).
+    secret there. Dropped, not logged: anything that is not a short identifier of the documented
+    form; anything shaped like one of the API's tokens; and anything that echoes something that
+    was sent in the request (see `_echoes_something_sent`).
+
+    What this cannot rule out is a run of fewer than 6 characters of a secret: too short to be
+    told from chance, and too short to be of use.
     """
-    if not isinstance(value, str) or not _SAFE_TOKEN.fullmatch(value):
+    if not isinstance(value, str):
         return None
-    if _TOKEN_SHAPED.match(value):
+    if not (_SAFE_CODE if code else _SAFE_TOKEN).fullmatch(value):
         return None
-    for secret in sent:
-        if secret in value or (len(value) >= _MIN_ECHO_LENGTH and value in secret):
-            return None
+    if _TOKEN_SHAPED.match(value) or _echoes_something_sent(value, sent):
+        return None
     return value
 
 
@@ -210,7 +258,7 @@ class PlaidClient:
             self._log_call(path, status, None, kind)
             raise PlaidTransportError(path, kind)
 
-        sent = frozenset(_sent_strings(body, {self._client_id, self._secret}))
+        sent = _sent_values(body, (self._client_id, self._secret))
         request_id = _safe_token(parsed.get("request_id"), sent)
 
         if status == 200:
@@ -227,8 +275,8 @@ class PlaidClient:
         if (
             isinstance(error_type, str)
             and isinstance(error_code, str)
-            and _safe_token(error_type, sent) is not None
-            and _safe_token(error_code, sent) is not None
+            and _safe_token(error_type, sent, code=True) is not None
+            and _safe_token(error_code, sent, code=True) is not None
         ):
             self._log_call(path, status, request_id, error_code)
             raise PlaidApiError(

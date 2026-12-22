@@ -236,8 +236,12 @@ hang on that.
 - One command at a time per link session: `complete` and `choose` take the connection's lock, read the row
   again under it and refuse (`LinkBusy`) when another command holds it.
 - A request id or error code from an answer goes into log lines and exception text only if it is a short
-  identifier, is not shaped like one of the API's tokens, and neither contains nor is part of anything that was
-  sent in the request (the credentials and every string of the body). Otherwise it is dropped.
+  identifier (an error type or code: upper-case words joined by underscores), is not shaped like one of the
+  API's tokens, and does not echo anything that was sent in the request. The comparison ignores case and works
+  in both directions. A secret (the credentials, and the token fields of the body) is matched by any 6
+  characters of its secret part, so a piece, a piece inside something longer and a re-cased copy are all
+  caught; every other string of the body is matched whole. Otherwise the value is dropped. Fewer than 6
+  characters of a secret cannot be ruled out and are of no use to anyone.
 - The login address is shown on a terminal only. `link` and `relink` check that their output is a terminal
   before anything is created and refuse otherwise, so the address cannot end up in a file or a log by
   redirection.
@@ -375,6 +379,9 @@ hang on that.
     owner's confirmation sets `complete` again.
   - Disabling an account changes nothing. Switching one off and on again with no fetch in between changes
     nothing either.
+  - Enabling and disabling take the same lock as the sync and read the rows again under it. While a sync of
+    the connection is running the command is refused and nothing changes: a sync that started without the
+    account must not finish as a complete run beside an account that was enabled in the meantime.
   - The same rule is applied by the sync itself for an account that became enabled any other way: it reads
     the whole window, and sets the connection back to `partial` when that fetch succeeded (a failed fetch
     changes nothing).

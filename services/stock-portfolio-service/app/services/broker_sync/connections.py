@@ -70,6 +70,10 @@ class StoredTokenUnreadable(BrokerSyncError):
     """Raised when a token already in the table cannot be read with the key now in use."""
 
 
+class ConnectionBusy(BrokerSyncError):
+    """A sync of the connection is running; its accounts cannot be changed right now."""
+
+
 class LinkBusy(BrokerSyncError):
     """Another command is working on the same link session right now."""
 
@@ -851,7 +855,29 @@ def set_account_enabled(
     source_account_id: str,
     enabled: bool,
 ) -> BrokerConnectionAccount:
-    """Enable or disable a stored source account on a connection."""
+    """Enable or disable a stored source account on a connection.
+
+    Not while a sync of this connection is running: a sync that started before an account was
+    enabled would finish as a complete run without it, and the rule that sets the history back
+    (below, and in the sync) would be decided on a picture that is already out of date. The
+    change takes the same lock as the sync and reads the rows again under it; when the lock is
+    held it is refused and nothing changes.
+    """
+    with connection_sync_lock(db, connection.id) as acquired:
+        if not acquired:
+            raise ConnectionBusy(
+                f"a sync of connection {connection.id} is running; change its accounts when it has finished"
+            )
+        db.refresh(connection)
+        return _set_account_enabled_locked(db, connection, source_account_id, enabled)
+
+
+def _set_account_enabled_locked(
+    db: Session,
+    connection: BrokerConnection,
+    source_account_id: str,
+    enabled: bool,
+) -> BrokerConnectionAccount:
     account = (
         db.query(BrokerConnectionAccount)
         .filter(

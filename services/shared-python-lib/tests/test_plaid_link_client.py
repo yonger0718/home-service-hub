@@ -53,7 +53,7 @@ def test_every_allowed_path_reaches_transport(path):
 
     def fake_transport(url, headers, body_bytes, timeout):
         calls.append((url, headers, body_bytes, timeout))
-        return 200, json.dumps({"request_id": "req-test-0001"})
+        return 200, json.dumps({"request_id": "rq7Kd2mXw9Pa"})
 
     client = PlaidClient(
         env="sandbox",
@@ -64,7 +64,7 @@ def test_every_allowed_path_reaches_transport(path):
 
     resp = client.post(path, {"example": 1})
     assert resp.status == 200
-    assert resp.request_id == "req-test-0001"
+    assert resp.request_id == "rq7Kd2mXw9Pa"
     assert len(calls) == 1
     url, headers, body_bytes, _ = calls[0]
     assert url == f"https://sandbox.plaid.com{path}"
@@ -213,7 +213,7 @@ def test_default_transport_never_follows_a_redirect(monkeypatch):
 
     class _Resp:
         status_code = 200
-        text = '{"request_id": "req-test-0001"}'
+        text = '{"request_id": "rq7Kd2mXw9Pa"}'
 
     def fake_post(url, **kwargs):
         seen.update(kwargs, url=url)
@@ -295,10 +295,21 @@ def _everything_logged_or_raised(caplog, exc=None):
         "x.access-sandbox-test-9001.y",        # the sent value inside something longer
         "sandbox-test-9001",                   # a piece of the sent value
         "acct-inv-777001",                     # any other string of the request body
+        "SECRET-TEST-0001",                    # the client secret in another case
+        "Client-Test-0001",
+        "ACCESS-SANDBOX-TEST-9001",
+        "ACCT-INV-777001",
+        "x.test-0001",                         # a piece of the secret inside something else
+        "t-9001",                              # six characters of the token's secret part
+        "SECRET_TEST",                         # reads like an error code, is a piece of the secret
+        "x.test-9001.y",                       # a piece of the token from the body inside something else
+        "ref-main-42",                         # a body string that was sent with capitals, echoed without
+        "REF-MAIN-42",
     ],
 )
 def test_a_value_that_was_sent_never_comes_back_as_a_request_id_or_error_code(caplog, echoed):
-    request = {"access_token": "access-sandbox-test-9001", "options": {"account_ids": ["acct-inv-777001"]}}
+    request = {"access_token": "access-sandbox-test-9001", "options": {"account_ids": ["acct-inv-777001"]},
+               "client_user_id": "Ref-Main-42"}
 
     with caplog.at_level("INFO"):
         ok = _client_answering(200, {"request_id": echoed, "item": {}}).post("/item/get", request)
@@ -328,3 +339,31 @@ def test_ordinary_request_ids_and_error_codes_still_come_through(caplog):
         _client_answering(400, {"error_type": "ITEM_ERROR", "error_code": "ITEM_LOGIN_REQUIRED",
                                 "request_id": "req-err-0001"}).post("/item/get", request)
     assert (exc_info.value.error_code, exc_info.value.request_id) == ("ITEM_LOGIN_REQUIRED", "req-err-0001")
+    # codes that only share the public words of a token's name with what was sent are not echoes
+    for code in ("INVALID_ACCESS_TOKEN", "INVALID_PUBLIC_TOKEN", "NO_INVESTMENT_ACCOUNTS", "PRODUCT_NOT_READY"):
+        with pytest.raises(PlaidApiError) as exc_info:
+            _client_answering(400, {"error_type": "INVALID_INPUT", "error_code": code,
+                                    "request_id": "req-err-0002"}).post(
+                "/item/get", {**request, "public_token": "public-sandbox-test-7001", "products": ["investments"]})
+        assert exc_info.value.error_code == code
+
+
+@pytest.mark.parametrize("code", ["item_login_required", "Item_Login", "ITEM-LOGIN", "1ITEM", "X", "ITEM LOGIN"])
+def test_an_error_code_that_is_not_in_the_documented_form_is_an_unreadable_answer(code):
+    with pytest.raises(PlaidTransportError) as exc_info:
+        _client_answering(400, {"error_type": "ITEM_ERROR", "error_code": code, "request_id": "req-1"}).post(
+            "/item/get", {"access_token": "access-sandbox-test-9001"})
+    assert exc_info.value.kind == "bad_response"
+
+
+def test_a_deeply_nested_request_body_does_not_break_the_echo_check():
+    body: dict = {"access_token": "access-sandbox-test-9001"}
+    node = body
+    for _ in range(5000):
+        node["next"] = {}
+        node = node["next"]
+    node["account_id"] = "acct-inv-777001"
+    from shared_lib.plaid_link.client import _sent_values
+
+    secrets, others = _sent_values(body, ("client-test-0001", "secret-test-0001"))
+    assert "access-sandbox-test-9001" in secrets and "acct-inv-777001" in others
