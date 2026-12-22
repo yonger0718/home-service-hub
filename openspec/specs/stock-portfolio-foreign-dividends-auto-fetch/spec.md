@@ -52,9 +52,9 @@ The quantity a dividend is computed on SHALL be the sum of buys minus sells with
 yfinance quotes past dividends per share of today's share count. The cron SHALL read the ticker's split history and store each dividend on the share count of its own ex-date: the per-share figure is multiplied by every split ratio dated after the ex-date, and each earlier trade is carried through every split dated after the trade and on or before the ex-date. The holding SHALL come from the stored trades; the `corporate_actions` table is not applied.
 
 #### Scenario: Sold before a later split
-- **GIVEN** 2 shares bought on 2025-07-22 and sold on 2025-10-10, a 3-for-1 split on 2026-11-05, and a quoted dividend of 0.18 with ex-date 2025-09-16
+- **GIVEN** 5 shares bought on 2026-01-12 and sold on 2026-03-20, a 4-for-1 split on 2026-06-01, and a quoted dividend of 0.05 with ex-date 2026-02-13
 - **WHEN** the cron runs
-- **THEN** the row SHALL carry `quantity_at_record_date=2`, `cash_dividend_per_share=0.54` and `amount=1.08`
+- **THEN** the row SHALL carry `quantity_at_record_date=5`, `cash_dividend_per_share=0.20` and `amount=1.00`
 
 #### Scenario: Held across a split
 - **GIVEN** 10 shares bought before a 2-for-1 split and a quoted dividend of 0.12 with an ex-date after the split

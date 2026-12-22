@@ -571,23 +571,23 @@ def test_trades_are_read_as_days_and_signed_quantities(db_session) -> None:
 
 
 def test_position_sold_before_a_later_split_gets_the_dividend_of_its_own_share_count(db_session, monkeypatch) -> None:
-    """yfinance quotes past dividends per share of today's share count. Two shares held over an ex-date
-    and sold before a 3-for-1 split earned three times the quoted figure per share."""
+    """yfinance quotes past dividends per share of today's share count. Five shares held over an ex-date
+    and sold before a 4-for-1 split earned four times the quoted figure per share."""
     _reset_fake_ticker()
-    FakeTicker.series = {"AAPL": {"2025-09-16": "0.18"}}
-    FakeTicker.split_series = {"AAPL": {"2026-11-05": "3"}}
+    FakeTicker.series = {"AAPL": {"2026-02-13": "0.05"}}
+    FakeTicker.split_series = {"AAPL": {"2026-06-01": "4"}}
     monkeypatch.setattr(foreign_dividend_service.yf, "Ticker", FakeTicker)
-    _seed_tx(db_session, symbol="AAPL", market="US", quantity="2", trade_date=datetime(2025, 7, 22))
-    _seed_tx(db_session, symbol="AAPL", market="US", quantity="2", side=models.TransactionType.SELL, trade_date=datetime(2025, 10, 10))
-    _seed_fx(db_session, date(2025, 9, 16))
+    _seed_tx(db_session, symbol="AAPL", market="US", quantity="5", trade_date=datetime(2026, 1, 12))
+    _seed_tx(db_session, symbol="AAPL", market="US", quantity="5", side=models.TransactionType.SELL, trade_date=datetime(2026, 3, 20))
+    _seed_fx(db_session, date(2026, 2, 13))
 
     result = foreign_dividend_service.refresh_today(db_session)
 
     assert result["inserted"] == 1
     row = db_session.query(models.Dividend).one()
-    assert row.quantity_at_record_date == Decimal("2")
-    assert row.cash_dividend_per_share == Decimal("0.54")
-    assert row.amount == Decimal("1.08")
+    assert row.quantity_at_record_date == Decimal("5")
+    assert row.cash_dividend_per_share == Decimal("0.20")
+    assert row.amount == Decimal("1.00")
 
 
 def test_position_held_across_a_split_counts_the_split_shares(db_session, monkeypatch) -> None:
