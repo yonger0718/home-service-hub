@@ -133,6 +133,9 @@ def backfill_transactions(db: Session, *, dry_run: bool = False) -> dict:
     original Chinese-named CSV continue to dedupe against the rewritten row.
     ``collisions`` is reserved for future use (always empty under the current
     preserve-fingerprint contract).
+
+    A symbol with a rounding adjustment row is left as it is and reported as unresolved: that row may not be
+    changed here, and renaming only the trades around it would open the position again.
     """
     updated = 0
     unresolved: list[str] = []
@@ -140,11 +143,12 @@ def backfill_transactions(db: Session, *, dry_run: bool = False) -> dict:
     unresolved_set: set[str] = set()
 
     rows = db.query(portfolio_models.Transaction).all()
+    adjusted = {tx.symbol for tx in rows if tx.adjustment_kind is not None}
     for tx in rows:
         if _looks_like_ticker(tx.symbol):
             continue
 
-        ticker = resolve_name(db, tx.symbol)
+        ticker = None if tx.symbol in adjusted else resolve_name(db, tx.symbol)
         if ticker is None:
             if tx.symbol not in unresolved_set:
                 unresolved.append(tx.symbol)

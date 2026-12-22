@@ -313,3 +313,18 @@ def test_names_endpoint_falls_back_to_symbol_map_when_only_placeholder_tx(
     assert response.status_code == 200
     body = response.json()
     assert body["00675L"] == "富邦臺灣加權正2"
+
+
+def test_backfill_leaves_a_symbol_with_an_adjustment_row_alone(db_session):
+    """Renaming the trades without their adjustment would open the position again."""
+    db_session.add(SymbolMap(name="範例甲", symbol="9991", market="TWSE"))
+    trade, adjustment = _make_tx("範例甲"), _make_tx("範例甲", fp="adjustment-fp")
+    adjustment.adjustment_kind = "rounding_residue"
+    db_session.add_all([trade, adjustment])
+    db_session.commit()
+
+    result = svc.backfill_transactions(db_session, dry_run=False)
+
+    assert (result["updated"], result["unresolved"]) == (0, ["範例甲"])
+    db_session.expire_all()
+    assert (trade.symbol, adjustment.symbol) == ("範例甲", "範例甲")

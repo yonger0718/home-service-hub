@@ -39,7 +39,10 @@ def update_transaction(transaction_id: int, transaction: schemas.TransactionCrea
 
 @router.delete("/transactions/{transaction_id}")
 def delete_transaction(transaction_id: int, db: Session = Depends(get_db)):
-    success = portfolio_service.delete_transaction(db, transaction_id)
+    try:
+        success = portfolio_service.delete_transaction(db, transaction_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     if not success:
         raise HTTPException(status_code=404, detail="Transaction not found")
     return {"message": "Transaction deleted"}

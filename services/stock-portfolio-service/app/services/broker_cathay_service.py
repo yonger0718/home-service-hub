@@ -303,6 +303,7 @@ def _build_business_key_index(
                 models.Transaction.import_fingerprint,
             )
             .filter(func.date(models.Transaction.trade_date) == trade_date_only)
+            .filter(models.Transaction.adjustment_kind.is_(None))  # an adjustment is no trade
             .order_by(models.Transaction.id)
             .all()
         )
@@ -376,6 +377,7 @@ def _business_key_match(
             models.Transaction.fee == payload["fee"],
             models.Transaction.tax == payload["tax"],
             func.date(models.Transaction.trade_date) == date_only,
+            models.Transaction.adjustment_kind.is_(None),  # an adjustment is no trade
         )
         .order_by(models.Transaction.id)
         .all()
@@ -509,7 +511,12 @@ def _dry_run_rehash(db: Session, parsed: ParseResult) -> ImportResult:
         .filter(models.Transaction.import_fingerprint.is_not(None))
         .all()
     }
-    available_legacy = set(existing)
+    adjustments = {
+        fingerprint
+        for (fingerprint,) in db.query(models.Transaction.import_fingerprint)
+        .filter(models.Transaction.adjustment_kind.is_not(None))
+    }
+    available_legacy = existing - adjustments
     simulated_fingerprints = set(existing)
     # Build a business-key index once so the dry-run mirrors the commit-path
     # `_business_key_match` fallback for rows whose legacy fingerprint never
@@ -635,7 +642,7 @@ def _commit_rehash(
                 legacy_fp = _legacy_fingerprint(row)
                 existing = (
                     db.query(models.Transaction)
-                    .filter_by(import_fingerprint=legacy_fp)
+                    .filter_by(import_fingerprint=legacy_fp, adjustment_kind=None)
                     .one_or_none()
                 )
                 if existing is not None:

@@ -28,9 +28,13 @@ from app.services.broker_sync.history_confirm import acknowledge_residue, review
 from app.services.broker_sync.locks import LedgerBusy, connection_sync_lock, lock_ledger_for_write
 from app.services.broker_sync.residue import ResiduePlan, adjustment_values, build_adjustment_row
 from app.services.broker_sync.residue_confirm import (
+    AdjustmentNotRemovable,
     ResidueNotConfirmable,
     confirm_residue,
     confirmation_value,
+    removal_value,
+    remove_adjustment,
+    review_removal,
     review_residues,
     write_adjustment_with_rows,
 )
@@ -670,6 +674,130 @@ def test_rows_with_an_adjustment_are_refused_on_a_sandbox_connection_and_for_ano
     assert _ledger(db_session) == before
 
 
+# ---- the ordinary API and the removal ----
+
+
+def _adjusted(db, conn) -> Transaction:
+    _negative(db)
+    return confirm_residue(db, conn, symbol="ZZZT", confirm=_value(db, conn))
+
+
+def _payload(**over) -> dict:
+    return {
+        "symbol": "ZZZT", "market": "US", "type": "BUY", "quantity": "2", "price": "15", "currency": "USD",
+        "fx_rate_to_twd": "30", "trade_date": "2026-03-12T00:00:00Z", "broker": "SCHWAB", **over,
+    }
+
+
+def test_the_api_neither_changes_nor_deletes_an_adjustment_row(client, db_session):
+    adjustment = _adjusted(db_session, _connection(db_session))
+    row_id, before = adjustment.id, _ledger(db_session)
+    url = f"/api/portfolio/transactions/{row_id}"
+
+    for response in (client.put(url, json=_payload()), client.delete(url)):
+        assert response.status_code == 400
+        assert "rounding adjustment" in response.json()["message"]
+        assert "0.00004" not in response.text and "ZZZT" not in response.text
+
+    db_session.expire_all()
+    assert _ledger(db_session) == before
+
+
+def test_the_api_still_changes_and_deletes_ordinary_rows_and_cannot_mark_one(client, db_session):
+    created = client.post("/api/portfolio/transactions", json=_payload(adjustment_kind="rounding_residue"))
+    assert created.status_code == 200
+    row_id = created.json()["id"]
+    url = f"/api/portfolio/transactions/{row_id}"
+    assert db_session.get(Transaction, row_id).adjustment_kind is None
+
+    assert client.put(url, json=_payload(quantity="3", adjustment_kind="rounding_residue")).status_code == 200
+    db_session.expire_all()
+    stored = db_session.get(Transaction, row_id)
+    assert (stored.quantity, stored.adjustment_kind) == (Decimal("3"), None)
+    assert client.delete(url).status_code == 200
+    db_session.expire_all()
+    assert _ledger(db_session) == []
+
+
+def test_removing_an_adjustment_deletes_exactly_that_row(db_session, caplog):
+    conn = _connection(db_session)
+    _positive(db_session, "QQQX")
+    confirm_residue(db_session, conn, symbol="QQQX", confirm=_value(db_session, conn, "QQQX"))
+    row_id = _adjusted(db_session, conn).id
+    before, connection_before = _ledger(db_session), _stored(conn)
+    value = removal_value(review_removal(db_session, conn, row_id=row_id))
+    assert len(value) == 12 and _ledger(db_session) == before
+
+    with caplog.at_level(logging.DEBUG):
+        remove_adjustment(db_session, conn, row_id=row_id, confirm=f" {value.upper()} ")
+
+    db_session.expire_all()
+    assert _ledger(db_session) == [row for row in before if row[0] != row_id]
+    assert _stored(conn) == connection_before
+    assert [r.line.symbol for r in review_residues(db_session, conn).residues] == ["ZZZT"]
+    assert f"ledger row {row_id}, removed" in caplog.text
+    assert "ZZZT" not in caplog.text and "0.00004" not in caplog.text and ACCOUNT not in caplog.text
+
+
+def _not_removed(db, conn, row_id, confirm, match):
+    before = _ledger(db)
+    with pytest.raises(AdjustmentNotRemovable, match=match):
+        remove_adjustment(db, conn, row_id=row_id, confirm=confirm)
+    db.commit()
+    assert _ledger(db) == before
+
+
+def test_a_removal_needs_the_value_of_the_row_as_it_is(db_session):
+    conn = _connection(db_session)
+    row = _adjusted(db_session, conn)
+    value = removal_value(row)
+    for wrong in ("", "0" * 12, value[:11], value + "0"):
+        _not_removed(db_session, conn, row.id, wrong, "read the report again")
+    row.quantity = Decimal("0.00005")
+    db_session.commit()
+    _not_removed(db_session, conn, row.id, value, "read the report again")
+
+
+def test_only_an_adjustment_row_of_the_connections_broker_is_removed(db_session):
+    conn = _connection(db_session)
+    trade = _adjusted(db_session, conn).id - 1
+    [other] = _store(
+        db_session, _row(BUY, "0.00001", _at(1), broker="FIRSTRADE", adjustment_kind="rounding_residue")
+    )
+    for row_id in (trade, other.id, 987654):
+        with pytest.raises(AdjustmentNotRemovable, match="not the id of an adjustment row"):
+            review_removal(db_session, conn, row_id=row_id)
+        _not_removed(db_session, conn, row_id, "0" * 12, "not the id of an adjustment row")
+    _not_removed(db_session, conn, other.id, removal_value(other), "not the id of an adjustment row")
+
+
+def test_no_removal_through_a_sandbox_or_inactive_connection(db_session):
+    conn = _connection(db_session)
+    row = _adjusted(db_session, conn)
+    row_id, value = row.id, removal_value(row)
+    sandbox = _connection(db_session, environment="sandbox")
+    _not_removed(db_session, sandbox, row_id, value, "only a production connection")
+    conn.status = "disabled"
+    db_session.commit()
+    _not_removed(db_session, conn, row_id, value, "not active")
+
+
+def test_no_removal_while_a_lock_is_held(db_session, monkeypatch):
+    conn = _connection(db_session)
+    row = _adjusted(db_session, conn)
+    row_id, value, before = row.id, removal_value(row), _ledger(db_session)
+    with connection_sync_lock(db_session, conn.id):
+        with pytest.raises(ConnectionBusy):
+            remove_adjustment(db_session, conn, row_id=row_id, confirm=value)
+    assert _ledger(db_session) == before
+
+    def busy(_db):
+        raise LedgerBusy("the ledger is being written by something else")
+
+    monkeypatch.setattr(residue_confirm, "lock_ledger_for_write", busy)
+    _not_removed(db_session, conn, row_id, value, "something else; nothing was deleted")
+
+
 # ---- command line ----
 
 
@@ -678,8 +806,8 @@ def cli(db_session, capsys):
     factory = sessionmaker(autocommit=False, autoflush=False, bind=db_session.get_bind())
     printed = []
 
-    def run(conn, *extra):
-        code = cli_main(["confirm-residue", "--connection", str(conn.id), *extra], db_factory=factory)
+    def run(conn, *extra, command="confirm-residue"):
+        code = cli_main([command, "--connection", str(conn.id), *extra], db_factory=factory)
         captured = capsys.readouterr()
         printed.append(captured.out + captured.err)
         return code, captured.out, captured.err
@@ -756,3 +884,31 @@ def test_cli_report_with_nothing_to_show(db_session, cli):
     assert code == 1 and "problem: no complete holdings fetch" in out
     code, out, _err = cli(_connection(db_session))
     assert code == 0 and "no open rounding residue" in out
+
+
+def test_cli_remove_residue_adjustment(db_session, cli):
+    conn = _connection(db_session)
+    row_id = _adjusted(db_session, conn).id
+    before, command = _ledger(db_session), "remove-residue-adjustment"
+    value = removal_value(db_session.get(Transaction, row_id))
+
+    code, out, err = cli(conn, "--id", str(row_id), command=command)
+
+    assert (code, err) == (0, "")
+    assert out == (
+        f"ledger row {row_id}: ZZZT BUY 0.00004 at price 0 on 2026-03-09 confirm={value}\n"
+        f"  to delete it: remove-residue-adjustment --connection {conn.id} --id {row_id} --confirm {value}\n"
+    )
+    code, out, err = cli(conn, "--id", str(row_id), "--confirm", "0" * 12, command=command)
+    assert (code, out) == (1, "") and "read the report again" in err
+    code, out, err = cli(conn, "--id", str(row_id - 1), command=command)
+    assert (code, out) == (1, "") and "not the id of an adjustment row" in err
+    with connection_sync_lock(db_session, conn.id):
+        assert cli(conn, "--id", str(row_id), "--confirm", value, command=command)[0] == 3
+    assert _ledger(db_session) == before
+
+    code, out, err = cli(conn, "--id", str(row_id), "--confirm", value, command=command)
+
+    assert (code, err) == (0, "") and f"ledger row {row_id} deleted" in out
+    db_session.expire_all()
+    assert _ledger(db_session) == before[:-1]

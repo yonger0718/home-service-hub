@@ -1,4 +1,4 @@
-"""Report a connection's rounding residues, and write the one adjustment row the owner confirmed.
+"""Report a connection's rounding residues, write the one adjustment row the owner confirmed, or remove it.
 
 Nothing is written without a report first: the write takes the confirmation value the report printed for
 exactly one symbol, and only on a production connection.
@@ -51,6 +51,10 @@ _CONFIRMATION_LENGTH = 12
 
 class ResidueNotConfirmable(BrokerSyncError):
     """Raised when a rounding residue cannot be closed with an adjustment row; nothing was written."""
+
+
+class AdjustmentNotRemovable(BrokerSyncError):
+    """Raised when an adjustment row cannot be removed; nothing was deleted."""
 
 
 @dataclass(frozen=True)
@@ -297,3 +301,56 @@ def confirm_residue(
             raise
         logger.info("connection %s: rounding adjustment stored as ledger row %s", connection.id, row.id)
         return row
+
+
+def removal_value(row: Transaction) -> str:
+    """What the owner repeats to have exactly this adjustment row deleted."""
+    values = ("remove", row.id, row.import_fingerprint, row.type, row.quantity, row.trade_date)
+    text = json.dumps([_confirmed_text(value) for value in values])
+    return sha256(text.encode("utf-8")).hexdigest()[:_CONFIRMATION_LENGTH]
+
+
+def review_removal(db: Session, connection: BrokerConnection, *, row_id: int) -> Transaction:
+    """Read-only: the adjustment row ``remove_adjustment`` would delete, or why it would not."""
+    problem = _write_problem(connection)
+    if problem:
+        raise AdjustmentNotRemovable(problem)
+    row = db.get(Transaction, row_id)
+    if row is None or row.adjustment_kind is None or row.broker != connection.broker:
+        raise AdjustmentNotRemovable("that is not the id of an adjustment row of this connection's broker")
+    return row
+
+
+def remove_adjustment(db: Session, connection: BrokerConnection, *, row_id: int, confirm: str) -> None:
+    """Delete the one adjustment row the report showed.
+
+    The ledger is not validated afterwards: it returns to what it was before the adjustment, so the residue is
+    open again, and a sell the adjustment covered is oversold again. The connection does not change, also when
+    its history was confirmed complete meanwhile.
+
+    The call owns the session's transaction: whatever was pending in it is rolled back first.
+    """
+    with connection_sync_lock(db, connection.id) as acquired:
+        if not acquired:
+            raise ConnectionBusy(
+                f"a sync of connection {connection.id} is running; "
+                "remove the adjustment when it has finished"
+            )
+        db.rollback()  # also expires every row read before the lock was taken
+        try:
+            db.refresh(connection)
+            lock_ledger_for_write(db)
+            row = review_removal(db, connection, row_id=row_id)
+            if (confirm or "").strip().lower() != removal_value(row):
+                raise AdjustmentNotRemovable(
+                    "the confirmation value does not match that row; read the report again"
+                )
+            db.delete(row)
+            db.commit()
+        except LedgerBusy as exc:
+            db.rollback()
+            raise AdjustmentNotRemovable(f"{exc}; nothing was deleted") from None
+        except BaseException:
+            db.rollback()
+            raise
+        logger.info("connection %s: rounding adjustment, ledger row %s, removed", connection.id, row_id)

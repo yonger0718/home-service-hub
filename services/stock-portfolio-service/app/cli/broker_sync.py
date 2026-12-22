@@ -41,8 +41,12 @@ from app.services.broker_sync.history_confirm import (
 from app.services.broker_sync.plaid_source import PlaidSource
 from app.services.broker_sync.positions import PositionReport, compare_positions
 from app.services.broker_sync.residue_confirm import (
+    AdjustmentNotRemovable,
     ResidueNotConfirmable,
     confirm_residue,
+    removal_value,
+    remove_adjustment,
+    review_removal,
     review_residues,
 )
 from app.services.broker_sync.settings import (
@@ -191,6 +195,16 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     p_confirm_residue.add_argument(
         "--confirm", default=None, metavar="VALUE", help="The confirmation value the report shows for that symbol"
+    )
+
+    p_remove = sub.add_parser(
+        "remove-residue-adjustment",
+        help="Show one stored adjustment row, or delete it (its rounding residue is open again afterwards)",
+    )
+    p_remove.add_argument("--connection", type=int, required=True, help="Connection id")
+    p_remove.add_argument("--id", dest="row_id", type=int, required=True, help="Ledger row id of the adjustment")
+    p_remove.add_argument(
+        "--confirm", default=None, metavar="VALUE", help="Delete the row; the confirmation value the report shows"
     )
 
     return parser
@@ -819,6 +833,31 @@ def _cmd_confirm_residue(db: Session, args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_remove_residue_adjustment(db: Session, args: argparse.Namespace) -> int:
+    conn = _get_connection(db, args.connection)
+    try:
+        if args.confirm is not None:
+            remove_adjustment(db, conn, row_id=args.row_id, confirm=args.confirm)
+            print(f"connection {conn.id}: ledger row {args.row_id} deleted; its rounding residue is open again")
+            return 0
+        row = review_removal(db, conn, row_id=args.row_id)
+    except ConnectionBusy as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 3
+    except AdjustmentNotRemovable as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    value = removal_value(row)
+    print(
+        f"ledger row {row.id}: {row.symbol} {row.type.value} {_fmt_qty(row.quantity)} at price 0 on "
+        f"{row.trade_date.date().isoformat()} confirm={value}"
+    )
+    print(
+        f"  to delete it: remove-residue-adjustment --connection {conn.id} --id {row.id} --confirm {value}"
+    )
+    return 0
+
+
 def main(
     argv: Sequence[str] | None = None,
     *,
@@ -862,6 +901,8 @@ def main(
             return _cmd_confirm_history(db, args)
         if args.command == "confirm-residue":
             return _cmd_confirm_residue(db, args)
+        if args.command == "remove-residue-adjustment":
+            return _cmd_remove_residue_adjustment(db, args)
         parser.error(f"unknown command: {args.command}")
         return 2
     except PlaidApiError as exc:

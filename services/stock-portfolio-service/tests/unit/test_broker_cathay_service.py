@@ -366,6 +366,26 @@ def test_dry_run_rehash_reports_counts_writes_nothing(db_session):
     assert tx.import_fingerprint == _legacy_fp()
 
 
+@pytest.mark.parametrize("fingerprint", ["legacy", "other"], ids=["legacy fingerprint", "business key"])
+@pytest.mark.parametrize("marked", [True, False])
+def test_the_rehash_never_takes_an_adjustment_row(db_session, marked, fingerprint):
+    """The marked row gets the trade's own content here, so that only the mark can keep it out."""
+    tx = _seed_legacy_transaction(db_session)
+    if fingerprint == "other":
+        tx.import_fingerprint = "f" * 64
+    tx.adjustment_kind = "rounding_residue" if marked else None
+    db_session.commit()
+    before = [getattr(tx, c) for c in models.Transaction.__table__.columns.keys()]
+
+    preview = broker_cathay_service.parse_cathay_transactions_csv(_cathay_csv(_row()), dry_run=True, db=db_session)
+    result = broker_cathay_service.parse_cathay_transactions_csv(_cathay_csv(_row()), dry_run=False, db=db_session)
+
+    assert (preview.would_rehash, preview.would_insert) == ((0, 1) if marked else (1, 0))
+    assert (result.rehashed, result.created) == ((0, 1) if marked else (1, 0))
+    db_session.refresh(tx)
+    assert ([getattr(tx, c) for c in models.Transaction.__table__.columns.keys()] == before) is marked
+
+
 # ---------- Manual name overrides + unresolved-name reporting ----------
 
 
