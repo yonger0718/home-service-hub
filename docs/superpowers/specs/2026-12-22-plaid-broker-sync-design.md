@@ -257,6 +257,11 @@ hang on that.
   (`broker_sync.consent_expiring`: connection, broker, days left, date) for the existing alert path. One per
   threshold per date: the connection remembers the smallest threshold already sent. If the job missed days, the
   threshold now reached is sent once and the larger ones are not sent late. A changed date starts over.
+  Every `active` connection is covered, also one that is not the automatic source.
+- The three warning lines of this feature (`broker_sync.consent_expiring`, `broker_sync.login_required`,
+  `broker_sync.history_gap`) reach the owner only through alert rules that match them, and the first one is
+  written only by the daily job. Adding the three rules and turning the job on are deploy steps; until both
+  are done nothing is sent.
 
 **A connection that needs a login.**
 - Going to `login_required` logs the one warning line for the alert path. It is logged at that moment only.
@@ -513,9 +518,9 @@ a review brief or a fixture; those get counts and invented examples only.
 ### Daily job and failures
 
 - A scheduler job (off unless `BROKER_SYNC_ENABLED=true`) runs once a day, for connections of its own
-  environment only: first the look at `login_required` connections, then, for each `automatic` and `active`
-  connection, the consent date and the fetch of transactions and holdings (see "Authorization and token
-  lifecycle" for the window).
+  environment only: first the look at `login_required` connections; then the consent date of every `active`
+  connection, automatic or not; then the fetch of transactions and holdings, for `automatic` connections only
+  (see "Authorization and token lifecycle" for the window).
 - `ITEM_LOGIN_REQUIRED` and similar set `status = login_required`, log one warning line for the existing alert
   path, and stop. Repair is `relink` (update mode).
 - One attempt per run; the next scheduled run is the retry.

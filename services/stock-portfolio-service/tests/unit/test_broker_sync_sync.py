@@ -1538,6 +1538,24 @@ def test_daily_job_looks_again_at_login_required_and_restores_only_through_verif
     assert conn.status == "active" and cipher.decrypt(conn.access_token_enc) == ACCESS_TOKEN
 
 
+def test_an_active_connection_that_is_not_automatic_gets_reminders_but_no_fetch(db_session, caplog):
+    cipher = _make_cipher()
+    manual = _prod(db_session, cipher, automatic=False)
+    transport = FakeTransport(_default_sync_handler([_raw_tx(1)], consent="2027-03-01T00:00:00Z"))
+    source = _make_source(transport, env="production")
+
+    with caplog.at_level(logging.INFO):
+        first = sync_all(db_session, source, cipher, today=date(2027, 2, 22))
+        second = sync_all(db_session, source, cipher, today=date(2027, 2, 22))
+
+    assert (first.total, first.reminders_sent, second.reminders_sent) == (0, 1, 0)
+    assert {c[0] for c in transport.calls} == {"/item/get"}            # the date is read, no data is fetched
+    assert [r.connection_id for r in _warnings(caplog, "broker_sync.consent_expiring")] == [manual.id]
+    db_session.refresh(manual)
+    assert manual.consent_expires_at.date() == date(2027, 3, 1) and manual.last_sync_at is None
+    assert db_session.query(BrokerSyncRun).count() == 0
+
+
 def test_recheck_leaves_the_connection_alone_when_the_source_cannot_be_asked(db_session, caplog):
     cipher = _make_cipher()
     conn = _prod(db_session, cipher, status="login_required")

@@ -1072,8 +1072,9 @@ def sync_all(
     1. every `login_required` connection is looked at again (`recheck_login_required`): it comes
        back to `active` only through a `verify` that passes; otherwise nothing is fetched for it
        and no further warning is logged;
-    2. every `automatic` + `active` connection: /item/get is read for the consent date (a
-       reminder is logged 30, 7 and 1 days before it, once each), then the sync runs, `wait=False`.
+    2. every `active` connection, automatic or not: /item/get is read for the consent date (a
+       reminder is logged 30, 7 and 1 days before it, once each);
+    3. only the `automatic` ones are then synced, `wait=False`. Nothing is fetched for the others.
     One connection failing never stops the next.
     """
     src = _as_source(source)
@@ -1108,7 +1109,6 @@ def sync_all(
     connections = (
         db.query(BrokerConnection)
         .filter(
-            BrokerConnection.automatic.is_(True),
             BrokerConnection.status == "active",
             BrokerConnection.environment == src.env,
         )
@@ -1119,9 +1119,12 @@ def sync_all(
     reminders = 0
     for conn in connections:
         conn_id = conn.id
+        automatic = bool(conn.automatic)
         try:
             usable, sent = _refresh_item_state(db, src, cipher, conn, today)
             reminders += 1 if sent else 0
+            if not automatic:
+                continue
             if not usable:
                 results.append(
                     SyncResult(connection_id=conn_id, result="error", error_code=conn.last_error_code)
@@ -1138,7 +1141,8 @@ def sync_all(
                 code,
                 extra={"connection_id": conn_id, "error": code},
             )
-            results.append(SyncResult(connection_id=conn_id, result="error", error_code=code))
+            if automatic:
+                results.append(SyncResult(connection_id=conn_id, result="error", error_code=code))
     return SyncAllResult(
         results=tuple(results), login_rechecks=tuple(rechecks), reminders_sent=reminders
     )
