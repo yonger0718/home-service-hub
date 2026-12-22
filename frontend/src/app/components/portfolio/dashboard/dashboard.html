@@ -336,7 +336,7 @@
               </div>
             </div>
             <span class="stock-meta">
-              <span class="stock-qty">{{ stock.total_quantity | number }}</span>
+              <span class="stock-qty">{{ stock.total_quantity | number: '1.0-8' }}</span>
               <span class="stock-price">
                 @if (stock.market !== 'TW' && stock.native_close != null) {
                   {{ stock.native_close | nativeAmount: stock.native_currency }}

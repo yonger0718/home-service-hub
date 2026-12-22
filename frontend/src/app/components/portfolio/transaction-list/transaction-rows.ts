@@ -14,7 +14,7 @@ export function nativeTotal(t: Transaction): string {
 
 /** `5,000 股 @ 22.05` (TWD price 2–4 decimals, grouped); foreign `10 股 @ 238.40 USD`. */
 export function quantityLine(t: Transaction): string {
-  const qty = Number(t.quantity).toLocaleString('en-US');
+  const qty = Number(t.quantity).toLocaleString('en-US', { maximumFractionDigits: 8 });
   const price = isTwdCurrency(t.currency)
     ? Number(t.price).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 4 })
     : formatNativeAmount(t.price, t.currency);
