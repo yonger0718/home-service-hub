@@ -202,7 +202,10 @@ hang on that.
   A network error, a timeout, a 5xx or a rate limit at step 2 leaves the stored token in place with status
   `unverified`; `verify` repeats step 2 later. A token is never dropped because a later call failed.
   If the exchange call itself times out, the same public token is exchanged again while it is valid; no new Link
-  session is opened. (Whether a repeated exchange returns the same Item is to be checked in Sandbox.)
+  session is opened. (Checked in Sandbox on 2026-12-22: exchanging one public token twice returned the same Item
+  and the same access token both times.)
+- `complete` never replaces a stored access token: asked again for a connection that already holds one, it
+  refuses before any call.
 - `verify` also checks that the Item really has `investments` among its products and that no product outside
   the purpose was billed. Otherwise the connection stays `unverified` and the command reports what it found.
 - `relink` creates an update-mode link token from the stored access token. It never creates an Item.
