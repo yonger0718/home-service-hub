@@ -363,6 +363,38 @@ def test_a_residue_after_a_dip_that_recovered_is_reported_without_a_plan_and_can
     assert (residue.plannable, residue.blocks) == (False, False)
 
 
+def _rounded_away(db):
+    """Oversold by 0.00002 before a ten-for-one split and by 0.00000005 after it: 0.000020005 of the first day's
+    shares would close it, the column holds 0.00002000, and 0.00000005 of today's shares would stay."""
+    rows = _store(
+        db,
+        _row(BUY, "1", _at(2)), _row(SELL, "1.00002", _at(3)),
+        _row(BUY, "2", _at(8)), _row(SELL, "2.00000005", _at(9)),
+    )
+    _split(db, "10", date(2026, 3, 5))
+    return rows
+
+
+def test_a_residue_the_rounded_row_would_not_close_counts_as_one_row_cannot_close_it(db_session):
+    conn = _connection(db_session)
+    _rounded_away(db_session)
+
+    [reported] = review_residues(db_session, conn).residues
+
+    assert reported.line.ledger_quantity == Decimal("-0.00020005")
+    assert (reported.plan, reported.confirmation) == (None, None)
+    assert reported.problem == "one adjustment row would not bring it to zero"
+    _refused(db_session, conn, "no single adjustment row can close that residue")
+    [residue] = review_history(db_session, conn).residues
+    assert (residue.plannable, residue.blocks) == (False, True)
+
+    before = _ledger(db_session)
+    acknowledge_residue(db_session, conn, symbol="ZZZT", reason="invented reason")
+    review = review_history(db_session, conn)
+    assert review.residues[0].blocks is False and not any("residue" in b for b in review.blockers)
+    assert _ledger(db_session) == before
+
+
 @pytest.mark.parametrize(
     "bought, held, kind", [("10", "4", "difference"), ("10", "10.00003", "rounding"), ("10", "10", "equal")]
 )

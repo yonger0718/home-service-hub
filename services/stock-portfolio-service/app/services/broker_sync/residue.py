@@ -38,6 +38,7 @@ class ResiduePlan:
     quantity: Decimal        # in the share units of the anchor's own day
     trade_date: datetime     # the anchor's timestamp
     fingerprint: str
+    position_change: Decimal  # what the row adds to the position, in today's share units
 
 
 def _is_buy(row: Transaction) -> bool:
@@ -100,7 +101,9 @@ def plan_residue_adjustment(
     (``positions.compare_positions`` does that).
 
     A residue finer than the quantity column (possible after an odd split ratio) is rounded so that what
-    is left is negative and under one storage step: neither reader reports such a position as held.
+    is left is negative and under one storage step: neither reader reports such a position as held. When the
+    anchor lies before a split, that step is multiplied by the split; the caller compares ``position_change``
+    with the position and rejects a plan that leaves too much.
     """
     if not rows:
         return None
@@ -145,7 +148,8 @@ def plan_residue_adjustment(
 
     # The readers place a buy before every sell of the anchor's timestamp, so at the latest here; a sell
     # follows all of them, and the anchor is the last one that is a trade.
-    changes.insert(insert_at, sign * quantity * factor)
+    position_change = sign * quantity * factor
+    changes.insert(insert_at, position_change)
     pool = _ZERO
     for change in changes:
         pool = max(pool + change, _ZERO)
@@ -159,6 +163,7 @@ def plan_residue_adjustment(
         quantity=quantity,
         trade_date=anchor.trade_date,
         fingerprint=adjustment_fingerprint(anchor),
+        position_change=position_change,
     )
 
 

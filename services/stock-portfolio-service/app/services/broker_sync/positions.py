@@ -65,6 +65,15 @@ def _parse_requested_accounts(raw: str | None) -> set[str] | None:
     return set(parsed)
 
 
+def _nothing_held(ledger: Decimal, source: Decimal) -> bool:
+    return abs(ledger) <= QUANTITY_EQUAL and abs(source) <= QUANTITY_EQUAL
+
+
+def is_equal_position(ledger: Decimal, source: Decimal) -> bool:
+    """Whether ``compare_positions`` finds nothing to report: an ``equal`` line, or no line because neither holds any."""
+    return _nothing_held(ledger, source) or abs(ledger - source) <= QUANTITY_EQUAL
+
+
 def _classify(
     ledger: Decimal,
     source: Decimal,
@@ -72,7 +81,7 @@ def _classify(
     ledger_rows: int,
 ) -> str:
     diff = ledger - source
-    if abs(diff) <= QUANTITY_EQUAL:
+    if is_equal_position(ledger, source):
         return "equal"
     if abs(source) <= QUANTITY_EQUAL and abs(ledger) > QUANTITY_EQUAL and abs(ledger) <= bound:
         return "residue"
@@ -203,7 +212,7 @@ def compare_positions(
     for sym in all_symbols:
         l_qty = ledger_qty.get(sym, _ZERO)
         s_qty = source_qty.get(sym, _ZERO)
-        if abs(l_qty) <= QUANTITY_EQUAL and abs(s_qty) <= QUANTITY_EQUAL:
+        if _nothing_held(l_qty, s_qty):
             continue
         b_val = ledger_bound.get(sym, _ZERO)
         rows_n = ledger_rows_count.get(sym, 0)

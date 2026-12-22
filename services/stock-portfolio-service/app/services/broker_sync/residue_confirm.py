@@ -32,7 +32,7 @@ from app.services.portfolio_service import (
 
 from .connections import BrokerSyncError, ConnectionBusy
 from .locks import LedgerBusy, connection_sync_lock, lock_ledger_for_write
-from .positions import PositionLine, PositionReport, compare_positions
+from .positions import PositionLine, PositionReport, compare_positions, is_equal_position
 from .residue import (
     ResidueNotPlannable,
     ResiduePlan,
@@ -122,6 +122,9 @@ def propose_adjustments(
                 plan = plan_residue_adjustment(rows, actions)
                 if plan is None:
                     problem = "it is less than one storage step in the share units of the anchor's day"
+                elif not is_equal_position(line.ledger_quantity + plan.position_change, line.source_quantity):
+                    # The quantity is rounded in the anchor's shares; a later split multiplies what that leaves.
+                    plan, problem = None, "one adjustment row would not bring it to zero"
             except ResidueNotPlannable as exc:
                 problem = str(exc)
         proposals.append(

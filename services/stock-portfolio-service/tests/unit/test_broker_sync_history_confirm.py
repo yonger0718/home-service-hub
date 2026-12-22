@@ -724,6 +724,20 @@ def test_a_residue_under_one_storage_step_of_the_anchors_day_can_be_acknowledged
     assert confirm_history(db_session, conn, confirm_run_id=run.id).confirmed is True
 
 
+def test_history_can_be_confirmed_after_a_residue_no_stored_row_closes_exactly_is_acknowledged(db_session):
+    conn, run = _ready_connection(db_session)
+    _trade(db_session, BUY, "1", 2)
+    _trade(db_session, SELL, "1.00002", 3)
+    _split(db_session, "10")
+    _trade(db_session, BUY, "2", 8)
+    _trade(db_session, SELL, "2.00000005", 9)
+    with pytest.raises(HistoryNotConfirmable, match="that one adjustment row cannot close"):
+        confirm_history(db_session, conn, confirm_run_id=run.id)
+
+    acknowledge_residue(db_session, conn, symbol="ZZZT", reason="invented reason")
+    assert confirm_history(db_session, conn, confirm_run_id=run.id).confirmed is True
+
+
 def test_an_acknowledgement_covers_a_quantity_finer_than_its_column(db_session):
     """A reverse split can leave more decimals than are stored; the quantity is not what is compared."""
     conn, run = _ready_connection(db_session)
