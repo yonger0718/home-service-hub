@@ -28,25 +28,31 @@ class TokenCipher:
     def from_key_file(cls, path: str | os.PathLike[str]) -> "TokenCipher":
         key_path = Path(path)
         try:
-            st = os.stat(key_path)
+            fd = os.open(key_path, os.O_RDONLY)
         except FileNotFoundError:
             raise KeyFileError(f"{key_path}: key file does not exist") from None
         except OSError as exc:
-            raise KeyFileError(f"{key_path}: cannot stat key file ({exc.strerror})") from None
+            raise KeyFileError(f"{key_path}: cannot open key file ({exc.strerror})") from None
 
-        if not stat.S_ISREG(st.st_mode):
-            raise KeyFileError(f"{key_path}: key path is not a regular file")
-
-        mode = stat.S_IMODE(st.st_mode)
-        if mode & 0o077 != 0:
-            raise KeyFileError(
-                f"{key_path}: key file permissions {oct(mode)} are too open; must not be readable by group or others"
-            )
-
+        # Check and read through one descriptor, so the file checked is the file read.
         try:
-            raw = key_path.read_bytes().strip()
-        except OSError as exc:
-            raise KeyFileError(f"{key_path}: cannot read key file ({exc.strerror})") from None
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode):
+                raise KeyFileError(f"{key_path}: key path is not a regular file")
+            if st.st_uid != os.geteuid():
+                raise KeyFileError(f"{key_path}: key file is not owned by the current user")
+            mode = stat.S_IMODE(st.st_mode)
+            if mode & 0o077 != 0:
+                raise KeyFileError(
+                    f"{key_path}: key file permissions {oct(mode)} are too open; "
+                    "must not be readable by group or others"
+                )
+            try:
+                raw = os.read(fd, 4096).strip()
+            except OSError as exc:
+                raise KeyFileError(f"{key_path}: cannot read key file ({exc.strerror})") from None
+        finally:
+            os.close(fd)
 
         try:
             return cls(raw)

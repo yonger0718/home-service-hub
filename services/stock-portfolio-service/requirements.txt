@@ -3,6 +3,7 @@ fastapi==0.134.0
 uvicorn==0.41.0
 python-multipart==0.0.28
 requests>=2.33.0
+cryptography==51.0.1
 truststore==0.10.4
 alembic==1.18.4
 pyxirr==0.10.8

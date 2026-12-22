@@ -1,0 +1,67 @@
+"""Broker sync service package: source interface, settings, Plaid adapter, and connection lifecycle."""
+
+from .connections import (
+    BrokerSyncError,
+    CompleteResult,
+    EnvironmentMismatch,
+    MissingTokenError,
+    ProductionItemNotConfirmed,
+    TokenVerificationError,
+    VerifyResult,
+    complete_link,
+    list_connections,
+    preflight,
+    set_account_enabled,
+    start_link,
+    start_relink,
+    verify,
+)
+from .plaid_source import PlaidSource
+from .settings import (
+    BrokerSyncConfigError,
+    build_cipher,
+    build_client,
+    get_key_file_path,
+    get_plaid_env,
+    is_broker_sync_enabled,
+)
+from .source import (
+    BrokerSource,
+    HoldingsSnapshot,
+    LinkedItem,
+    LinkMode,
+    LinkSession,
+    NotReady,
+    TransactionsPage,
+)
+
+__all__ = [
+    "BrokerSource",
+    "BrokerSyncConfigError",
+    "BrokerSyncError",
+    "CompleteResult",
+    "EnvironmentMismatch",
+    "HoldingsSnapshot",
+    "LinkMode",
+    "LinkSession",
+    "LinkedItem",
+    "MissingTokenError",
+    "NotReady",
+    "PlaidSource",
+    "ProductionItemNotConfirmed",
+    "TokenVerificationError",
+    "TransactionsPage",
+    "VerifyResult",
+    "build_cipher",
+    "build_client",
+    "complete_link",
+    "get_key_file_path",
+    "get_plaid_env",
+    "is_broker_sync_enabled",
+    "list_connections",
+    "preflight",
+    "set_account_enabled",
+    "start_link",
+    "start_relink",
+    "verify",
+]

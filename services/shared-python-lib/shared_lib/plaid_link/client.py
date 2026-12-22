@@ -98,8 +98,14 @@ def _default_transport(
     body_bytes: bytes,
     timeout: float,
 ) -> tuple[int, str]:
-    resp = requests.post(url, data=body_bytes, headers=headers, timeout=timeout)
+    # Never follow a redirect: the credential headers would be sent on to the redirect target.
+    resp = requests.post(url, data=body_bytes, headers=headers, timeout=timeout, allow_redirects=False)
     return resp.status_code, resp.text
+
+
+def _reject_constant(name: str) -> None:
+    """NaN / Infinity are not JSON and would arrive as float; treat the body as unreadable."""
+    raise ValueError(f"non-finite JSON constant: {name}")
 
 
 class PlaidClient:
@@ -116,15 +122,19 @@ class PlaidClient:
     ) -> None:
         if env not in HOSTS:
             raise ValueError(f"unsupported Plaid environment: {env!r}")
-        self.env = env
+        self._env = env
         self._base_url = HOSTS[env]
         self._client_id = client_id
         self._secret = secret
         self._transport = transport or _default_transport
         self._timeout = timeout
 
+    @property
+    def env(self) -> str:
+        return self._env
+
     def __repr__(self) -> str:
-        return f"PlaidClient(env={self.env!r})"
+        return f"PlaidClient(env={self._env!r})"
 
     def post(self, path: str, body: dict[str, Any]) -> PlaidResponse:
         if path not in ALLOWED_PATHS:
@@ -150,8 +160,8 @@ class PlaidClient:
             raise PlaidTransportError(path, "connection") from None
 
         try:
-            parsed = json.loads(text, parse_float=Decimal)
-        except (json.JSONDecodeError, TypeError):
+            parsed = json.loads(text, parse_float=Decimal, parse_constant=_reject_constant)
+        except (ValueError, TypeError):
             kind = "server" if (status == 429 or status >= 500) else "bad_response"
             self._log_call(path, status, None, kind)
             raise PlaidTransportError(path, kind) from None

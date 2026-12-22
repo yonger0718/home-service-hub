@@ -1,0 +1,343 @@
+"""Unit tests for the broker_sync CLI commands, key guards, URL handling, and log hygiene."""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+from typing import Any
+
+import pytest
+from cryptography.fernet import Fernet
+from sqlalchemy.orm import sessionmaker
+
+from shared_lib.plaid_link.cipher import TokenCipher, generate_key_file
+from shared_lib.plaid_link.client import PlaidClient
+
+from app.cli.broker_sync import LOGIN_REMINDER, main
+from app.models.broker_sync import BrokerConnection, BrokerConnectionAccount
+from app.services.broker_sync.connections import preflight
+from app.services.broker_sync.plaid_source import PlaidSource
+
+LINK_TOKEN = "link-sandbox-test-0001"
+PUBLIC_TOKEN = "public-sandbox-test-0001"
+ACCESS_TOKEN = "access-sandbox-test-0001"
+ITEM_ID = "item-test-0001"
+HOSTED_URL = "https://hosted.plaid.com/link/test-session-cli-0001"
+
+
+class RecordingTransport:
+    def __init__(self, *, fail_path: str | None = None):
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+        self.fail_path = fail_path
+
+    def __call__(
+        self,
+        url: str,
+        headers: dict[str, str],
+        body_bytes: bytes,
+        timeout: float,
+    ) -> tuple[int, str]:
+        path = "/" + url.split(".com/", 1)[1]
+        body = json.loads(body_bytes.decode("utf-8"))
+        self.calls.append((path, body))
+        if self.fail_path == path:
+            return 400, json.dumps(
+                {
+                    "error_type": "INVALID_INPUT",
+                    "error_code": "INVALID_PRODUCT",
+                    "error_message": f"secret echo {ACCESS_TOKEN}",
+                    "request_id": "req-err-0001",
+                }
+            )
+        if path == "/link/token/create":
+            return 200, json.dumps(
+                {
+                    "link_token": LINK_TOKEN,
+                    "hosted_link_url": HOSTED_URL,
+                    "expiration": "2026-12-22T12:00:00Z",
+                    "request_id": "req-1",
+                }
+            )
+        if path == "/link/token/get":
+            return 200, json.dumps(
+                {
+                    "link_sessions": [
+                        {
+                            "finished_at": "2026-12-22T11:05:00Z",
+                            "results": {
+                                "item_add_results": [{"public_token": PUBLIC_TOKEN}]
+                            },
+                        }
+                    ],
+                    "request_id": "req-2",
+                }
+            )
+        if path == "/item/public_token/exchange":
+            return 200, json.dumps(
+                {
+                    "access_token": ACCESS_TOKEN,
+                    "item_id": ITEM_ID,
+                    "request_id": "req-3",
+                }
+            )
+        if path == "/item/get":
+            return 200, json.dumps(
+                {
+                    "item": {
+                        "item_id": ITEM_ID,
+                        "institution_id": "ins_test_001",
+                        "products": ["investments"],
+                        "billed_products": ["investments"],
+                        "consented_products": ["investments", "identity"],
+                        "error": None,
+                    },
+                    "request_id": "req-4",
+                }
+            )
+        if path == "/accounts/get":
+            return 200, json.dumps(
+                {
+                    "accounts": [
+                        {
+                            "account_id": "acct-inv-0001",
+                            "mask": "1111",
+                            "name": "Brokerage",
+                            "type": "investment",
+                            "subtype": "brokerage",
+                        },
+                        {
+                            "account_id": "acct-chk-0002",
+                            "mask": "2222",
+                            "name": "Checking",
+                            "type": "depository",
+                            "subtype": "checking",
+                        },
+                    ],
+                    "request_id": "req-5",
+                }
+            )
+        raise AssertionError(f"unexpected path: {path}")
+
+
+def _session_factory(db_session):
+    return sessionmaker(autocommit=False, autoflush=False, bind=db_session.get_bind())
+
+
+def _make_source(transport: RecordingTransport, *, env: str = "sandbox") -> PlaidSource:
+    return PlaidSource(
+        PlaidClient(
+            env=env,
+            client_id="client-id-test-0001",
+            secret="secret-test-0001",
+            transport=transport,
+        )
+    )
+
+
+def test_cli_link_complete_verify_status_accounts_and_log_hygiene(
+    db_session, capsys, caplog
+):
+    cipher = TokenCipher(Fernet.generate_key())
+    transport = RecordingTransport()
+    source = _make_source(transport)
+    factory = _session_factory(db_session)
+
+    with caplog.at_level(logging.DEBUG):
+        rc = main(
+            ["link", "--broker", "SCHWAB"],
+            db_factory=factory,
+            source=source,
+            cipher=cipher,
+        )
+        assert rc == 0
+        out = capsys.readouterr().out
+        assert HOSTED_URL in out
+        assert LOGIN_REMINDER in out
+        assert LINK_TOKEN not in out
+
+        conn = db_session.query(BrokerConnection).one()
+        # Hosted URL must not be stored in clear text in the DB
+        for col in (conn.link_token_enc, conn.access_token_enc, conn.item_id_enc):
+            assert col is None or HOSTED_URL not in col
+
+        rc = main(
+            ["complete", "--connection", str(conn.id)],
+            db_factory=factory,
+            source=source,
+            cipher=cipher,
+        )
+        assert rc == 0
+        capsys.readouterr()
+
+        rc = main(
+            ["verify", "--connection", str(conn.id)],
+            db_factory=factory,
+            source=source,
+            cipher=cipher,
+        )
+        assert rc == 0
+        capsys.readouterr()
+
+        rc = main(
+            ["relink", "--connection", str(conn.id)],
+            db_factory=factory,
+            source=source,
+            cipher=cipher,
+        )
+        assert rc == 0
+        relink_out = capsys.readouterr().out
+        assert HOSTED_URL in relink_out
+
+    # Logs at DEBUG must not contain any token, item id, or hosted link URL
+    all_logs = "\n".join(rec.getMessage() for rec in caplog.records)
+    for forbidden in (ACCESS_TOKEN, PUBLIC_TOKEN, LINK_TOKEN, ITEM_ID, HOSTED_URL):
+        assert forbidden not in all_logs
+
+    # status output shows environment and hides tokens, ciphertext, and item id
+    db_session.expire_all()
+    conn = db_session.query(BrokerConnection).one()
+    rc = main(["status"], db_factory=factory)
+    assert rc == 0
+    status_out = capsys.readouterr().out
+    assert "environment=sandbox" in status_out
+    assert "accounts=1/2" in status_out
+    for secret in (
+        ACCESS_TOKEN,
+        PUBLIC_TOKEN,
+        LINK_TOKEN,
+        ITEM_ID,
+        conn.access_token_enc,
+        conn.item_id_enc,
+        conn.link_token_enc,
+    ):
+        assert secret and secret not in status_out
+
+    # accounts list and toggle
+    rc = main(["accounts", "--connection", str(conn.id)], db_factory=factory)
+    assert rc == 0
+    accounts_out = capsys.readouterr().out
+    assert "mask=1111" in accounts_out
+    assert "acct-inv-0001" not in accounts_out  # the source's account id is never printed
+    inv_row = db_session.query(BrokerConnectionAccount).filter_by(source_account_id="acct-inv-0001").one()
+
+    rc = main(
+        ["accounts", "--connection", str(conn.id), "--disable", str(inv_row.id)],
+        db_factory=factory,
+    )
+    assert rc == 0
+    assert "enabled=False" in capsys.readouterr().out
+
+
+def test_cli_production_link_prints_counts_and_requires_flag(db_session, capsys):
+    cipher = TokenCipher(Fernet.generate_key())
+    preflight(db_session, cipher, broker="SCHWAB", environment="sandbox")
+
+    transport = RecordingTransport()
+    source = _make_source(transport, env="production")
+    factory = _session_factory(db_session)
+
+    rc = main(
+        ["link", "--broker", "SCHWAB"],
+        db_factory=factory,
+        source=source,
+        cipher=cipher,
+    )
+    assert rc == 2
+    assert transport.calls == []
+    captured = capsys.readouterr()
+    assert "--new-production-item" in captured.err
+    # refused before the preflight: no pending production row is left behind
+    assert db_session.query(BrokerConnection).filter_by(environment="production").count() == 0
+
+    rc = main(
+        ["link", "--broker", "SCHWAB", "--new-production-item"],
+        db_factory=factory,
+        source=source,
+        cipher=cipher,
+    )
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "total=1" in out
+    assert "sandbox=1" in out
+    assert "production=0" in out
+    assert HOSTED_URL in out
+    assert LOGIN_REMINDER in out
+
+
+def test_cli_plaid_error_exits_2_with_code(db_session, capsys):
+    cipher = TokenCipher(Fernet.generate_key())
+    transport = RecordingTransport(fail_path="/link/token/create")
+    source = _make_source(transport)
+    factory = _session_factory(db_session)
+
+    rc = main(
+        ["link", "--broker", "SCHWAB"],
+        db_factory=factory,
+        source=source,
+        cipher=cipher,
+    )
+    assert rc == 2
+    err = capsys.readouterr().err
+    assert "error: /link/token/create INVALID_INPUT INVALID_PRODUCT (request_id req-err-0001)" in err
+    assert ACCESS_TOKEN not in err
+
+
+@pytest.mark.parametrize("command", ["link", "complete", "verify", "relink"])
+@pytest.mark.parametrize("problem", ["missing_key", "bad_permissions", "wrong_key"])
+def test_key_problems_stop_before_plaid_is_called(
+    db_session, tmp_path, monkeypatch, capsys, command, problem
+):
+    good_key_path = generate_key_file(tmp_path / "good.key")
+    good_cipher = TokenCipher.from_key_file(good_key_path)
+
+    conn = preflight(db_session, good_cipher, broker="SCHWAB", environment="sandbox")
+    orig_link_enc = good_cipher.encrypt(LINK_TOKEN)
+    orig_access_enc = good_cipher.encrypt(ACCESS_TOKEN)
+    orig_item_enc = good_cipher.encrypt(ITEM_ID)
+    conn.link_token_enc = orig_link_enc
+    conn.access_token_enc = orig_access_enc
+    conn.item_id_enc = orig_item_enc
+    conn.status = "unverified"
+    db_session.commit()
+
+    if problem == "missing_key":
+        monkeypatch.setenv("BROKER_TOKEN_KEY_FILE", str(tmp_path / "does_not_exist.key"))
+    elif problem == "bad_permissions":
+        open_key = tmp_path / "open.key"
+        open_key.write_bytes(Fernet.generate_key())
+        os.chmod(open_key, 0o644)
+        monkeypatch.setenv("BROKER_TOKEN_KEY_FILE", str(open_key))
+    elif problem == "wrong_key":
+        if command == "link":
+            # For link there is no stored token yet; an invalid key file stops before Plaid.
+            bad_key = tmp_path / "corrupt.key"
+            bad_key.write_bytes(b"not-a-valid-fernet-key\n")
+            os.chmod(bad_key, 0o600)
+            monkeypatch.setenv("BROKER_TOKEN_KEY_FILE", str(bad_key))
+        else:
+            other_key = generate_key_file(tmp_path / "other.key")
+            monkeypatch.setenv("BROKER_TOKEN_KEY_FILE", str(other_key))
+
+    transport = RecordingTransport()
+    source = _make_source(transport)
+    factory = _session_factory(db_session)
+
+    argv = (
+        ["link", "--broker", "SCHWAB"]
+        if command == "link"
+        else [command, "--connection", str(conn.id)]
+    )
+    rc = main(argv, db_factory=factory, source=source)
+
+    assert rc == 2
+    assert transport.calls == []
+    err = capsys.readouterr().err
+    assert "error:" in err
+
+    # Stored ciphertext must remain byte-for-byte unchanged
+    db_session.expire_all()
+    reloaded = db_session.query(BrokerConnection).filter_by(id=conn.id).one()
+    assert reloaded.link_token_enc == orig_link_enc
+    assert reloaded.access_token_enc == orig_access_enc
+    assert reloaded.item_id_enc == orig_item_enc

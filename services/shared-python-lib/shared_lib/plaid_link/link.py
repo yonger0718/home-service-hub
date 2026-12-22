@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from .client import PlaidClient
+from .client import PlaidClient, PlaidTransportError
 
 PRODUCTS_BY_PURPOSE: dict[str, tuple[str, ...]] = {
     "brokerage": ("investments",),
@@ -25,10 +25,8 @@ class HostedLink:
     expiration: str
 
     def __repr__(self) -> str:
-        return (
-            f"HostedLink(hosted_link_url={self.hosted_link_url!r}, "
-            f"expiration={self.expiration!r})"
-        )
+        # The URL lets its holder open the login session, so it stays out of logs and tracebacks too.
+        return f"HostedLink(<redacted>, expiration={self.expiration!r})"
 
 
 @dataclass(frozen=True)
@@ -56,6 +54,14 @@ class LinkedAccount:
     name: str
     type: str
     subtype: str | None
+
+
+def _required(data: dict[str, Any], key: str, path: str) -> str:
+    """A 200 answer without a field we depend on is an unreadable answer, not a KeyError."""
+    value = data.get(key)
+    if not isinstance(value, str) or not value:
+        raise PlaidTransportError(path, "bad_response")
+    return value
 
 
 def products_for(purpose: str) -> tuple[str, ...]:
@@ -90,9 +96,9 @@ def create_hosted_link(
     resp = client.post("/link/token/create", body)
     data = resp.data
     return HostedLink(
-        link_token=str(data["link_token"]),
-        hosted_link_url=str(data["hosted_link_url"]),
-        expiration=str(data["expiration"]),
+        link_token=_required(data, "link_token", "/link/token/create"),
+        hosted_link_url=_required(data, "hosted_link_url", "/link/token/create"),
+        expiration=str(data.get("expiration") or ""),
     )
 
 
@@ -115,8 +121,8 @@ def exchange_public_token(client: PlaidClient, public_token: str) -> ExchangedIt
     resp = client.post("/item/public_token/exchange", {"public_token": public_token})
     data = resp.data
     return ExchangedItem(
-        access_token=str(data["access_token"]),
-        item_id=str(data["item_id"]),
+        access_token=_required(data, "access_token", "/item/public_token/exchange"),
+        item_id=_required(data, "item_id", "/item/public_token/exchange"),
     )
 
 
@@ -140,7 +146,7 @@ def list_accounts(client: PlaidClient, access_token: str) -> list[LinkedAccount]
     for acc in resp.data.get("accounts") or []:
         accounts.append(
             LinkedAccount(
-                account_id=str(acc["account_id"]),
+                account_id=_required(acc, "account_id", "/accounts/get"),
                 mask=acc.get("mask"),
                 name=str(acc.get("name") or ""),
                 type=str(acc.get("type") or ""),

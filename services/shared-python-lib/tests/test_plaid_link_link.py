@@ -236,3 +236,33 @@ def test_check_purpose():
     )
     problems = check_purpose("brokerage", billed_extra)
     assert any("transactions" in p for p in problems)
+
+
+# --- added in review ---
+
+from shared_lib.plaid_link.client import PlaidTransportError  # noqa: E402
+
+
+def test_hosted_link_repr_hides_the_url_as_well():
+    link = HostedLink(link_token="link-sandbox-test-0001", hosted_link_url="https://hosted.example/test-0001",
+                      expiration="2026-12-22T12:00:00Z")
+    assert "hosted.example" not in repr(link)
+    assert "link-sandbox-test-0001" not in repr(link)
+
+
+@pytest.mark.parametrize(
+    "call, answer",
+    [
+        (lambda c: create_hosted_link(c, purpose="brokerage", client_user_id="u"), {"hosted_link_url": "https://x"}),
+        (lambda c: create_hosted_link(c, purpose="brokerage", client_user_id="u"), {"link_token": "link-test-1"}),
+        (lambda c: exchange_public_token(c, "public-sandbox-test-0001"), {"item_id": "item-test-0001"}),
+        (lambda c: exchange_public_token(c, "public-sandbox-test-0001"), {"access_token": ""}),
+        (lambda c: list_accounts(c, "access-sandbox-test-0001"), {"accounts": [{"name": "Brokerage"}]}),
+    ],
+)
+def test_a_200_answer_missing_a_field_is_an_unreadable_answer(call, answer):
+    client = _client_with(lambda url, headers, body, timeout: (200, json.dumps(answer)))
+    with pytest.raises(PlaidTransportError) as excinfo:
+        call(client)
+    assert excinfo.value.kind == "bad_response"
+    assert "access-sandbox-test-0001" not in str(excinfo.value)

@@ -97,3 +97,27 @@ def test_decrypt_with_wrong_key_and_no_secret_leaks(tmp_path):
     assert plaintext not in msg
     assert key_a.decode("ascii") not in msg
     assert key_b.decode("ascii") not in msg
+
+
+# --- added in review ---
+
+
+def test_key_file_owned_by_someone_else_is_refused(tmp_path, monkeypatch):
+    path = generate_key_file(tmp_path / "k.key")
+    monkeypatch.setattr(os, "geteuid", lambda: os.stat(path).st_uid + 1)
+    with pytest.raises(KeyFileError, match="not owned"):
+        TokenCipher.from_key_file(path)
+
+
+def test_key_file_is_checked_and_read_through_one_descriptor(tmp_path, monkeypatch):
+    path = generate_key_file(tmp_path / "k.key")
+    opened = []
+    real_open = os.open
+
+    def counting_open(p, flags, *a, **k):
+        opened.append(str(p))
+        return real_open(p, flags, *a, **k)
+
+    monkeypatch.setattr(os, "open", counting_open)
+    TokenCipher.from_key_file(path).self_test()
+    assert opened == [str(path)]

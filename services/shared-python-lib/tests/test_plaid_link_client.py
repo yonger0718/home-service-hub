@@ -203,3 +203,34 @@ def test_repr_and_logging_never_leak_tokens_or_credentials(caplog):
     assert token not in rendered
     assert "client-secret-id-999" not in rendered
     assert "super-secret-value-999" not in rendered
+
+
+# --- added in review ---
+
+
+def test_default_transport_never_follows_a_redirect(monkeypatch):
+    seen = {}
+
+    class _Resp:
+        status_code = 200
+        text = '{"request_id": "req-test-0001"}'
+
+    def fake_post(url, **kwargs):
+        seen.update(kwargs, url=url)
+        return _Resp()
+
+    monkeypatch.setattr(requests, "post", fake_post)
+    client = PlaidClient(env="sandbox", client_id="client-test-0001", secret="secret-test-0001")
+    client.post("/item/get", {"access_token": "access-sandbox-test-0001"})
+
+    # the credential headers must not travel to wherever a 3xx points
+    assert seen["allow_redirects"] is False
+    assert seen["url"] == "https://sandbox.plaid.com/item/get"
+
+
+@pytest.mark.parametrize("text", ['{"quantity": NaN}', '{"amount": Infinity}', '{"amount": -Infinity}'])
+def test_non_finite_numbers_are_an_unreadable_answer(text):
+    client = PlaidClient(env="sandbox", client_id="c", secret="s", transport=lambda *a: (200, text))
+    with pytest.raises(PlaidTransportError) as excinfo:
+        client.post("/investments/holdings/get", {})
+    assert excinfo.value.kind == "bad_response"
