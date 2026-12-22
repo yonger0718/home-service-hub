@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timezone
-from decimal import Decimal
 
 from sqlalchemy import func
 from sqlalchemy.orm import Session
@@ -23,8 +22,6 @@ from .locks import connection_sync_lock
 from .positions import PositionLine, PositionReport, compare_positions
 from .residue_confirm import propose_adjustments
 
-_ACKNOWLEDGED_STEP = Decimal("0.00000001")  # broker_residue_acknowledgement.ledger_quantity is Numeric(24, 8)
-
 
 class HistoryNotConfirmable(BrokerSyncError):
     """Raised when a connection's history cannot be confirmed complete."""
@@ -38,8 +35,9 @@ class ResidueNotAcknowledgeable(HistoryNotConfirmable):
 class ResidueReview:
     line: PositionLine
     plannable: bool                     # one adjustment row can close it
-    acknowledged_at: datetime | None    # of the acknowledgement that covers the line's current quantity
+    acknowledged_at: datetime | None    # of the acknowledgement that covers the symbol's ledger as it is now
     acknowledged_reason: str | None
+    ledger_digest: str                  # of the symbol's rows and corporate actions
 
     @property
     def blocks(self) -> bool:
@@ -62,11 +60,6 @@ class HistoryReview:
     blockers: tuple[str, ...]           # why it cannot be confirmed; empty when it can
 
 
-def _acknowledged_quantity(line: PositionLine) -> Decimal:
-    """The line's ledger quantity as the acknowledgement table stores it (a split can leave more decimals)."""
-    return line.ledger_quantity.quantize(_ACKNOWLEDGED_STEP)
-
-
 def _review_residues(
     db: Session, connection: BrokerConnection, positions: PositionReport
 ) -> tuple[ResidueReview, ...]:
@@ -76,7 +69,7 @@ def _review_residues(
         return ()
 
     acknowledgements = {
-        (row.symbol, row.ledger_quantity): row  # the newest one wins
+        row.symbol: row  # the newest one only: an older one says nothing about the ledger since
         for row in db.query(BrokerResidueAcknowledgement)
         .filter(BrokerResidueAcknowledgement.connection_id == connection.id)
         .order_by(BrokerResidueAcknowledgement.id)
@@ -86,13 +79,16 @@ def _review_residues(
     for proposal in proposals:
         line = proposal.line
         plannable = proposal.plan is not None
-        found = None if plannable else acknowledgements.get((line.symbol, _acknowledged_quantity(line)))
+        found = None if plannable else acknowledgements.get(line.symbol)
+        if found is not None and found.ledger_digest != proposal.ledger_digest:
+            found = None
         reviews.append(
             ResidueReview(
                 line=line,
                 plannable=plannable,
                 acknowledged_at=found.created_at if found is not None else None,
                 acknowledged_reason=found.reason if found is not None else None,
+                ledger_digest=proposal.ledger_digest,
             )
         )
     return tuple(reviews)
@@ -293,14 +289,15 @@ def acknowledge_residue(
                 "one adjustment row can close that residue; it cannot be acknowledged"
             )
         if residue.acknowledged_at is not None:
-            raise ResidueNotAcknowledgeable("that residue is already acknowledged at its current quantity")
+            raise ResidueNotAcknowledgeable("that residue is already acknowledged for the ledger as it is now")
 
         acknowledged_at = now if now is not None else datetime.now(timezone.utc)
         db.add(
             BrokerResidueAcknowledgement(
                 connection_id=connection.id,
                 symbol=residue.line.symbol,
-                ledger_quantity=_acknowledged_quantity(residue.line),
+                ledger_quantity=residue.line.ledger_quantity,
+                ledger_digest=residue.ledger_digest,
                 holdings_run_id=positions.holdings_run_id,
                 reason=reason,
                 created_at=acknowledged_at,

@@ -21,13 +21,13 @@ def _load():
     return migration
 
 
-def _insert(conn, reason):
+def _insert(conn, reason, digest="0" * 64):
     conn.execute(
         sa.text(
-            f"INSERT INTO {TABLE} (connection_id, symbol, ledger_quantity, holdings_run_id, reason) "
-            "VALUES (1, 'ZZZT', 0.00003, 1, :reason)"
+            f"INSERT INTO {TABLE} (connection_id, symbol, ledger_quantity, ledger_digest, holdings_run_id, reason) "
+            "VALUES (1, 'ZZZT', 0.00003, :digest, 1, :reason)"
         ),
-        {"reason": reason},
+        {"digest": digest, "reason": reason},
     )
 
 
@@ -70,6 +70,12 @@ def test_the_constraint_refuses_a_missing_or_blank_reason(migrated, reason):
     _insert(conn, "invented reason")
     with pytest.raises(sa.exc.IntegrityError):
         _insert(conn, reason)
+
+
+def test_an_acknowledgement_without_a_ledger_digest_is_refused(migrated):
+    _migration, conn = migrated
+    with pytest.raises(sa.exc.IntegrityError, match="ledger_digest"):
+        _insert(conn, "invented reason", digest=None)
 
 
 def test_downgrade_refuses_while_an_acknowledgement_exists(migrated):

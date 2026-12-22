@@ -579,6 +579,7 @@ def test_a_plannable_residue_cannot_be_acknowledged_and_still_blocks(db_session)
     db_session.add(
         BrokerResidueAcknowledgement(
             connection_id=conn.id, symbol="ZZZT", ledger_quantity=residue.line.ledger_quantity,
+            ledger_digest=residue.ledger_digest,
             holdings_run_id=review_history(db_session, conn).positions.holdings_run_id, reason="invented reason",
         )
     )
@@ -724,7 +725,7 @@ def test_a_residue_under_one_storage_step_of_the_anchors_day_can_be_acknowledged
 
 
 def test_an_acknowledgement_covers_a_quantity_finer_than_its_column(db_session):
-    """A reverse split can leave more decimals than are stored; the comparison is made on the stored eight."""
+    """A reverse split can leave more decimals than are stored; the quantity is not what is compared."""
     conn, run = _ready_connection(db_session)
     _trade(db_session, BUY, "0.00010001", 2)
     db_session.add(
@@ -745,6 +746,123 @@ def test_an_acknowledgement_covers_a_quantity_finer_than_its_column(db_session):
     with pytest.raises(ResidueNotAcknowledgeable, match="already acknowledged"):
         acknowledge_residue(db_session, conn, symbol="ZZZT", reason="invented reason")
     assert confirm_history(db_session, conn, confirm_run_id=run.id).confirmed is True
+
+
+def _split(db, ratio, *, day=6, key="invented-split") -> None:
+    db.add(
+        CorporateAction(
+            symbol="ZZZT", market="US", action_type="split", ratio=Decimal(ratio),
+            effective_date=date(2026, 4, day), source="test", source_event_key=key,
+        )
+    )
+    db.commit()
+
+
+def _blocks(db, conn) -> bool:
+    [residue] = review_history(db, conn).residues
+    assert residue.plannable is False
+    return residue.blocks
+
+
+def test_going_back_to_an_older_ledger_needs_a_new_acknowledgement(db_session):
+    conn, run = _ready_connection(db_session)
+    _trade(db_session, BUY, "0.00002", 2)  # never sold: no row closes it
+    row = db_session.query(Transaction).one()
+    acknowledge_residue(db_session, conn, symbol="ZZZT", reason="first")
+    row.quantity = Decimal("0.00003")
+    db_session.commit()
+    acknowledge_residue(db_session, conn, symbol="ZZZT", reason="second")
+    assert _blocks(db_session, conn) is False
+
+    row.quantity = Decimal("0.00002")
+    db_session.commit()
+
+    assert _blocks(db_session, conn) is True
+    with pytest.raises(HistoryNotConfirmable, match="that one adjustment row cannot close"):
+        confirm_history(db_session, conn, confirm_run_id=run.id)
+    acknowledge_residue(db_session, conn, symbol="ZZZT", reason="third")
+    assert [a.reason for a in _acknowledgements(db_session)] == ["first", "second", "third"]
+    assert _blocks(db_session, conn) is False
+
+
+def test_two_ledgers_whose_quantities_store_alike_are_told_apart(db_session):
+    conn, _run = _ready_connection(db_session)
+    _split(db_session, "0.125")
+    _trade(db_session, BUY, "0.00010001", 2)
+    _trade(db_session, SELL, "1", 7)
+    _trade(db_session, BUY, "1", 8)
+    acknowledge_residue(db_session, conn, symbol="ZZZT", reason="first")
+    db_session.query(Transaction).order_by(Transaction.id).first().quantity = Decimal("0.00010002")
+    db_session.commit()
+    assert _blocks(db_session, conn) is True
+    acknowledge_residue(db_session, conn, symbol="ZZZT", reason="second")
+    first, second = _acknowledgements(db_session)
+    assert first.ledger_quantity == second.ledger_quantity
+    assert first.ledger_digest != second.ledger_digest
+
+
+def _set(**values):
+    def change(db):
+        row = db.query(Transaction).order_by(Transaction.id.desc()).first()
+        for name, value in values.items():
+            setattr(row, name, value)
+    return change
+
+
+def _swap_types(db):
+    """Two rows of equal size trade places: the net quantity stays."""
+    sell, buy = db.query(Transaction).order_by(Transaction.id)[1:3]
+    sell.type, buy.type = BUY, SELL
+
+
+def _remove_a_round_trip(db):
+    for row in db.query(Transaction).order_by(Transaction.id)[1:3]:
+        db.delete(row)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        _set(quantity=Decimal("0.00004")),
+        _set(trade_date=datetime(2026, 4, 9, 15, tzinfo=timezone.utc)),
+        _swap_types,
+        _remove_a_round_trip,
+        lambda db: _trade(db, BUY, "0.00001", 10),
+        lambda db: _split(db, "1.5", day=1),   # before every trade: no quantity changes
+    ],
+    ids=["quantity", "time", "type", "row removed", "row added", "split added"],
+)
+def test_an_acknowledgement_stops_covering_when_the_ledger_changes(db_session, change):
+    conn, _run = _ready_connection(db_session)
+    for type_, quantity, day in ((BUY, "0.00001", 2), (SELL, "1", 3), (BUY, "1", 6), (BUY, "0.00002", 9)):
+        _trade(db_session, type_, quantity, day)
+    acknowledge_residue(db_session, conn, symbol="ZZZT", reason="invented reason")
+    assert _blocks(db_session, conn) is False
+
+    change(db_session)
+    db_session.commit()
+
+    assert _blocks(db_session, conn) is True
+
+
+def test_an_acknowledgement_keeps_covering_when_other_things_change(db_session):
+    conn, _run = _ready_connection(db_session)
+    _split(db_session, "2", day=1)
+    _unplannable(db_session)
+    acknowledge_residue(db_session, conn, symbol="ZZZT", reason="invented reason")
+
+    _trade(db_session, BUY, "3", 9, symbol="QQQX")                          # another symbol
+    db_session.query(Transaction).filter_by(symbol="ZZZT").first().name = "Invented Co"
+    db_session.add(                                                         # another broker's row of the symbol
+        Transaction(
+            broker="FIRSTRADE", symbol="ZZZT", market="US", type=BUY, quantity=Decimal("4"), price=Decimal("10"),
+            currency="USD", trade_date=datetime(2026, 4, 9, 14, tzinfo=timezone.utc),
+        )
+    )
+    db_session.commit()
+    _add_holdings_run(db_session, conn)                                     # and a later fetch
+
+    assert _blocks(db_session, conn) is False
 
 
 def test_cli_accept_residue_and_the_three_report_states(db_session, capsys):

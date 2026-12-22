@@ -33,6 +33,7 @@ from .residue import (
     ResidueNotPlannable,
     ResiduePlan,
     build_adjustment_row,
+    ledger_digest,
     plan_residue_adjustment,
 )
 from .tolerances import QUANTITY_EQUAL
@@ -51,6 +52,7 @@ class ResidueProposal:
     line: PositionLine
     plan: ResiduePlan | None    # None: no single adjustment row can close it
     problem: str | None         # why there is no plan
+    ledger_digest: str          # of the stored rows and corporate actions the plan was made from
 
     @property
     def confirmation(self) -> str | None:
@@ -99,17 +101,20 @@ def propose_adjustments(
     for line in lines:
         rows = rows_by_symbol[line.symbol]
         keys = {_symbol_market_key(row) for row in rows}
+        actions = [action for key in keys for action in actions_by_key.get(key, [])]
         plan = problem = None
         if len(keys) > 1:
             problem = "its rows are not all of one market and symbol"
         else:
             try:
-                plan = plan_residue_adjustment(rows, actions_by_key.get(keys.pop(), []))
+                plan = plan_residue_adjustment(rows, actions)
                 if plan is None:
                     problem = "it is less than one storage step in the share units of the anchor's day"
             except ResidueNotPlannable as exc:
                 problem = str(exc)
-        proposals.append(ResidueProposal(line=line, plan=plan, problem=problem))
+        proposals.append(
+            ResidueProposal(line=line, plan=plan, problem=problem, ledger_digest=ledger_digest(rows, actions))
+        )
     return tuple(proposals)
 
 

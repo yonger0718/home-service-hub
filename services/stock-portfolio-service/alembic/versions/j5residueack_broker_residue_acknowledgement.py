@@ -23,6 +23,7 @@ def upgrade():
         sa.Column("connection_id", sa.Integer(), sa.ForeignKey("broker_connection.id"), nullable=False),
         sa.Column("symbol", sa.String(length=32), nullable=False),
         sa.Column("ledger_quantity", sa.Numeric(24, 8), nullable=False),
+        sa.Column("ledger_digest", sa.String(length=64), nullable=False),
         sa.Column("holdings_run_id", sa.Integer(), sa.ForeignKey("broker_sync_run.id"), nullable=False),
         sa.Column("reason", sa.Text(), nullable=False),
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),

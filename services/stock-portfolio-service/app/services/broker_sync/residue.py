@@ -66,6 +66,29 @@ def adjustment_fingerprint(anchor: Transaction) -> str:
     return sha256(canonical.encode("utf-8")).hexdigest()
 
 
+def _number(value: Decimal) -> str:
+    return format(Decimal(value).normalize(), "f")
+
+
+def ledger_digest(rows: Sequence[Transaction], actions: Sequence[CorporateAction]) -> str:
+    """What the planner reads, as one value: it changes when a row or a corporate action of the symbol does.
+
+    ``rows`` and ``actions`` are the ones ``plan_residue_adjustment`` takes, in any order.
+    """
+    parts = [
+        "|".join((
+            "row", str(row.id), row.type.value, _number(row.quantity),
+            _resolve_sort_trade_date(row.trade_date).isoformat(), row.adjustment_kind or "",
+        ))
+        for row in sorted(rows, key=lambda row: row.id)
+    ]
+    parts += sorted(
+        "|".join(("action", action.effective_date.isoformat(), action.action_type, _number(action.ratio)))
+        for action in actions
+    )
+    return sha256("\n".join(parts).encode("utf-8")).hexdigest()
+
+
 def plan_residue_adjustment(
     rows: Sequence[Transaction], actions: Sequence[CorporateAction]
 ) -> ResiduePlan | None:
