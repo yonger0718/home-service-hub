@@ -729,7 +729,7 @@ def test_removing_an_adjustment_deletes_exactly_that_row(db_session, caplog):
     assert len(value) == 12 and _ledger(db_session) == before
 
     with caplog.at_level(logging.DEBUG):
-        remove_adjustment(db_session, conn, row_id=row_id, confirm=f" {value.upper()} ")
+        assert remove_adjustment(db_session, conn, row_id=row_id, confirm=f" {value.upper()} ") is False
 
     db_session.expire_all()
     assert _ledger(db_session) == [row for row in before if row[0] != row_id]
@@ -884,6 +884,50 @@ def test_cli_report_with_nothing_to_show(db_session, cli):
     assert code == 1 and "problem: no complete holdings fetch" in out
     code, out, _err = cli(_connection(db_session))
     assert code == 0 and "no open rounding residue" in out
+
+
+def test_removing_an_adjustment_makes_a_complete_history_partial_again(db_session, caplog):
+    conn = _connection(db_session)
+    _positive(db_session)
+    confirm_residue(db_session, conn, symbol="ZZZT", confirm=_value(db_session, conn))
+    row_id = _adjusted(db_session, conn).id
+    conn.history_status, conn.history_confirmed_at = "complete", datetime(2026, 4, 1, tzinfo=timezone.utc)
+    db_session.commit()
+    connection_before = _stored(conn)
+    value = removal_value(review_removal(db_session, conn, row_id=row_id))
+
+    with pytest.raises(AdjustmentNotRemovable):
+        remove_adjustment(db_session, conn, row_id=row_id, confirm="0" * 12)
+    db_session.refresh(conn)
+    assert _stored(conn) == connection_before  # a refused removal changes nothing
+
+    seen = []
+    event.listen(db_session, "before_commit", lambda session: seen.append(
+        (session.get(Transaction, row_id) in session.deleted, conn.history_status)
+    ))
+    with caplog.at_level(logging.INFO):
+        assert remove_adjustment(db_session, conn, row_id=row_id, confirm=value) is True
+
+    assert seen == [(True, "partial")]  # one commit carries the deletion and the status
+    db_session.refresh(conn)
+    assert db_session.get(Transaction, row_id) is None
+    changed = {k for k, v in _stored(conn).items() if v != connection_before[k]}
+    assert changed == {"history_status"} and conn.history_status == "partial"
+    assert "history is partial again" in caplog.text
+
+
+def test_cli_remove_residue_adjustment_says_when_history_is_partial_again(db_session, cli):
+    conn = _connection(db_session)
+    row_id = _adjusted(db_session, conn).id
+    conn.history_status = "complete"
+    db_session.commit()
+    value = removal_value(db_session.get(Transaction, row_id))
+
+    code, out, err = cli(conn, "--id", str(row_id), "--confirm", value, command="remove-residue-adjustment")
+
+    assert (code, err) == (0, "")
+    assert f"ledger row {row_id} deleted" in out
+    assert f"connection {conn.id}: history was complete and is partial again" in out and "confirm-history" in out
 
 
 def test_cli_remove_residue_adjustment(db_session, cli):

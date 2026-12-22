@@ -8,6 +8,7 @@ from decimal import Decimal
 
 import pytest
 from cryptography.fernet import Fernet
+from sqlalchemy import event
 from sqlalchemy.orm import sessionmaker
 
 from shared_lib.plaid_link.cipher import TokenCipher
@@ -24,6 +25,7 @@ from app.models.broker_sync import (
 from app.models.corporate_action import CorporateAction
 from app.models.portfolio import Transaction, TransactionType
 from app.services.broker_sync.connections import ConnectionBusy, preflight
+from app.services.broker_sync import history_confirm
 from app.services.broker_sync.history import FULL_WINDOW_DAYS
 from app.services.broker_sync.history_confirm import (
     HistoryNotConfirmable,
@@ -32,7 +34,7 @@ from app.services.broker_sync.history_confirm import (
     confirm_history,
     review_history,
 )
-from app.services.broker_sync.locks import connection_sync_lock
+from app.services.broker_sync.locks import LedgerBusy, connection_sync_lock
 
 TODAY = date(2026, 12, 22)
 FULL_START = TODAY - timedelta(days=FULL_WINDOW_DAYS)
@@ -933,3 +935,99 @@ def test_cli_accept_residue_and_the_three_report_states(db_session, capsys):
     db_session.refresh(conn)
     assert conn.history_status == "partial"
     assert secret not in "".join(printed)
+
+
+# ---- one ledger state for the quantity and the digest; the market in the digest ----
+
+
+def test_a_split_moved_to_the_other_market_ends_the_acknowledgement(db_session):
+    """Same date, type and ratio, another market: it now applies to other rows."""
+    conn, _run = _ready_connection(db_session)
+    _trade(db_session, BUY, "0.00001", 2, market="TW")
+    _trade(db_session, BUY, "0.00002", 3)
+    db_session.add(
+        CorporateAction(
+            symbol="ZZZT", market="TW", action_type="split", ratio=Decimal("2"),
+            effective_date=date(2026, 4, 6), source="test", source_event_key="invented-market-split",
+        )
+    )
+    db_session.commit()
+    [before] = review_history(db_session, conn).residues
+    assert (before.line.ledger_quantity, before.plannable) == (Decimal("0.00004"), False)
+    acknowledge_residue(db_session, conn, symbol="ZZZT", reason="invented reason")
+    assert _blocks(db_session, conn) is False
+
+    db_session.query(CorporateAction).one().market = "US"
+    db_session.commit()
+
+    [after] = review_history(db_session, conn).residues
+    assert after.line.ledger_quantity == Decimal("0.00005")
+    assert after.ledger_digest != before.ledger_digest and after.blocks is True
+
+
+def test_a_row_moved_to_the_other_market_ends_the_acknowledgement(db_session):
+    conn, _run = _ready_connection(db_session)
+    _trade(db_session, BUY, "0.00001", 2, market="TW")
+    _trade(db_session, BUY, "0.00002", 3)
+    acknowledge_residue(db_session, conn, symbol="ZZZT", reason="invented reason")
+    assert _blocks(db_session, conn) is False
+
+    db_session.query(Transaction).order_by(Transaction.id).first().market = "US"
+    db_session.commit()
+    assert review_history(db_session, conn).residues[0].blocks is True
+
+
+@pytest.mark.parametrize("call", ["acknowledge", "confirm"])
+def test_the_ledger_is_locked_before_the_position_and_the_digest_are_read(db_session, monkeypatch, call):
+    """Quantity and digest come from separate queries: nothing may be committed between them."""
+    conn, run = _ready_connection(db_session)
+    _trade(db_session, BUY, "0.00002", 2)
+    if call == "confirm":
+        acknowledge_residue(db_session, conn, symbol="ZZZT", reason="invented reason")
+    order = []
+    locked = history_confirm.lock_ledger_and_read_again
+    compared = history_confirm.compare_positions
+    monkeypatch.setattr(history_confirm, "lock_ledger_and_read_again", lambda db: (order.append("lock"), locked(db))[1])
+    monkeypatch.setattr(
+        history_confirm, "compare_positions", lambda *a, **kw: (order.append("read"), compared(*a, **kw))[1]
+    )
+
+    if call == "acknowledge":
+        acknowledge_residue(db_session, conn, symbol="ZZZT", reason="invented reason")
+    else:
+        assert confirm_history(db_session, conn, confirm_run_id=run.id).confirmed is True
+    assert order[0] == "lock" and "read" in order[1:]
+
+
+@pytest.mark.parametrize("call", ["acknowledge", "confirm"])
+def test_a_busy_ledger_records_nothing(db_session, monkeypatch, call):
+    conn, run = _ready_connection(db_session)
+    _trade(db_session, BUY, "0.00002", 2)
+    if call == "confirm":
+        acknowledge_residue(db_session, conn, symbol="ZZZT", reason="invented reason")
+    stored = len(_acknowledgements(db_session))
+
+    def busy(_db):
+        raise LedgerBusy("the ledger is being written by something else")
+
+    monkeypatch.setattr(history_confirm, "lock_ledger_and_read_again", busy)
+    refusal = ResidueNotAcknowledgeable if call == "acknowledge" else HistoryNotConfirmable
+    with pytest.raises(refusal, match="being written by something else; nothing was recorded"):
+        if call == "acknowledge":
+            acknowledge_residue(db_session, conn, symbol="ZZZT", reason="again")
+        else:
+            confirm_history(db_session, conn, confirm_run_id=run.id)
+    db_session.commit()
+    db_session.refresh(conn)
+    assert len(_acknowledgements(db_session)) == stored and conn.history_status == "partial"
+
+
+def test_a_refused_confirmation_ends_its_transaction(db_session):
+    """Otherwise the ledger lock would be held until the caller closes the session."""
+    conn, run = _ready_connection(db_session)
+    _trade(db_session, BUY, "0.00002", 2)  # an open residue blocks
+    rolled_back = []
+    event.listen(db_session, "after_rollback", lambda _session: rolled_back.append(True))
+    with pytest.raises(HistoryNotConfirmable):
+        confirm_history(db_session, conn, confirm_run_id=run.id)
+    assert rolled_back

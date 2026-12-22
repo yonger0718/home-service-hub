@@ -75,17 +75,22 @@ def number_text(value: Decimal) -> str:
 def ledger_digest(rows: Sequence[Transaction], actions: Sequence[CorporateAction]) -> str:
     """What the planner reads, as one value: it changes when a row or a corporate action of the symbol does.
 
-    ``rows`` and ``actions`` are the ones ``plan_residue_adjustment`` takes, in any order.
+    ``rows`` and ``actions`` are the ones ``plan_residue_adjustment`` takes, in any order. Each carries the
+    (symbol, market) key by which the readers pair trades with corporate actions: a split moved to another market
+    applies to other rows although its date, type and ratio stay.
     """
     parts = [
         "|".join((
-            "row", str(row.id), row.type.value, number_text(row.quantity),
+            "row", *_symbol_market_key(row), str(row.id), row.type.value, number_text(row.quantity),
             _resolve_sort_trade_date(row.trade_date).isoformat(), row.adjustment_kind or "",
         ))
         for row in sorted(rows, key=lambda row: row.id)
     ]
     parts += sorted(
-        "|".join(("action", action.effective_date.isoformat(), action.action_type, number_text(action.ratio)))
+        "|".join((
+            "action", *_symbol_market_key(action), action.effective_date.isoformat(), action.action_type,
+            number_text(action.ratio),
+        ))
         for action in actions
     )
     return sha256("\n".join(parts).encode("utf-8")).hexdigest()

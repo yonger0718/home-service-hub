@@ -837,8 +837,13 @@ def _cmd_remove_residue_adjustment(db: Session, args: argparse.Namespace) -> int
     conn = _get_connection(db, args.connection)
     try:
         if args.confirm is not None:
-            remove_adjustment(db, conn, row_id=args.row_id, confirm=args.confirm)
+            reopened = remove_adjustment(db, conn, row_id=args.row_id, confirm=args.confirm)
             print(f"connection {conn.id}: ledger row {args.row_id} deleted; its rounding residue is open again")
+            if reopened:
+                print(
+                    f"connection {conn.id}: history was complete and is partial again; close or acknowledge the "
+                    "residue, then run confirm-history"
+                )
             return 0
         row = review_removal(db, conn, row_id=args.row_id)
     except ConnectionBusy as exc:

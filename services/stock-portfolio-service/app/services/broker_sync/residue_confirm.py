@@ -137,6 +137,18 @@ def propose_adjustments(
     return tuple(proposals)
 
 
+def lock_ledger_and_read_again(db: Session) -> None:
+    """Lock the ledger tables for this transaction; what the session loaded from them before is read again.
+
+    Everything read after this call is one state of the ledger: no trade and no corporate action can be
+    committed in between. Raises ``LedgerBusy`` when the lock cannot be had.
+    """
+    lock_ledger_for_write(db)
+    for loaded in list(db.identity_map.values()):
+        if isinstance(loaded, (Transaction, CorporateAction)) and not db.is_modified(loaded):
+            db.expire(loaded)
+
+
 def _write_problem(connection: BrokerConnection) -> str | None:
     if connection.environment != "production":
         return f"only a production connection may write to the ledger (environment={connection.environment})"
@@ -205,10 +217,7 @@ def write_adjustment_with_rows(
     On any failure the session's whole transaction is rolled back, so no part of it can be committed later.
     """
     try:
-        lock_ledger_for_write(db)
-        for loaded in db.identity_map.values():
-            if isinstance(loaded, (Transaction, CorporateAction)) and not db.is_modified(loaded):
-                db.expire(loaded)
+        lock_ledger_and_read_again(db)
         problem = _write_problem(connection)
         if problem:
             raise ResidueNotConfirmable(problem)
@@ -321,12 +330,13 @@ def review_removal(db: Session, connection: BrokerConnection, *, row_id: int) ->
     return row
 
 
-def remove_adjustment(db: Session, connection: BrokerConnection, *, row_id: int, confirm: str) -> None:
-    """Delete the one adjustment row the report showed.
+def remove_adjustment(db: Session, connection: BrokerConnection, *, row_id: int, confirm: str) -> bool:
+    """Delete the one adjustment row the report showed. Returns whether the history went back to ``partial``.
 
     The ledger is not validated afterwards: it returns to what it was before the adjustment, so the residue is
-    open again, and a sell the adjustment covered is oversold again. The connection does not change, also when
-    its history was confirmed complete meanwhile.
+    open again, and a sell the adjustment covered is oversold again. A history that was confirmed ``complete``
+    rested on that residue being closed: in the same transaction it becomes ``partial`` again, and only the
+    owner confirms it again. Nothing else of the connection changes.
 
     The call owns the session's transaction: whatever was pending in it is rolled back first.
     """
@@ -346,6 +356,9 @@ def remove_adjustment(db: Session, connection: BrokerConnection, *, row_id: int,
                     "the confirmation value does not match that row; read the report again"
                 )
             db.delete(row)
+            reopened = connection.history_status == "complete"
+            if reopened:
+                connection.history_status = "partial"
             db.commit()
         except LedgerBusy as exc:
             db.rollback()
@@ -353,4 +366,8 @@ def remove_adjustment(db: Session, connection: BrokerConnection, *, row_id: int,
         except BaseException:
             db.rollback()
             raise
-        logger.info("connection %s: rounding adjustment, ledger row %s, removed", connection.id, row_id)
+        logger.info(
+            "connection %s: rounding adjustment, ledger row %s, removed%s",
+            connection.id, row_id, "; history is partial again" if reopened else "",
+        )
+        return reopened

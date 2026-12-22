@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timezone
 
@@ -18,9 +19,9 @@ from app.models.broker_sync import (
 
 from .connections import BrokerSyncError, ConnectionBusy
 from .history import accounts_without_full_history, is_full_window
-from .locks import connection_sync_lock
+from .locks import LedgerBusy, connection_sync_lock
 from .positions import PositionLine, PositionReport, compare_positions
-from .residue_confirm import propose_adjustments
+from .residue_confirm import lock_ledger_and_read_again, propose_adjustments
 
 
 class HistoryNotConfirmable(BrokerSyncError):
@@ -217,6 +218,26 @@ def review_history(db: Session, connection: BrokerConnection) -> HistoryReview:
     )
 
 
+@contextmanager
+def _one_ledger_state(db: Session, refusal: type[BrokerSyncError]):
+    """Everything read inside is one state of the ledger: the tables are locked until the transaction ends.
+
+    The position line, the residue plan and the digest come from separate queries; a trade committed between
+    them would let an acknowledgement name one quantity and cover another ledger. On any failure inside, the
+    transaction is rolled back, which also lets the lock go.
+    """
+    try:
+        lock_ledger_and_read_again(db)
+    except LedgerBusy as exc:
+        db.rollback()
+        raise refusal(f"{exc}; nothing was recorded") from None
+    try:
+        yield
+    except BaseException:
+        db.rollback()
+        raise
+
+
 def confirm_history(
     db: Session,
     connection: BrokerConnection,
@@ -232,25 +253,27 @@ def confirm_history(
                 "confirm history when it has finished"
             )
         db.refresh(connection)
-        review = review_history(db, connection)
-        if connection.history_status == "complete":
-            return review
-        if review.basis_run_id is not None and confirm_run_id != review.basis_run_id:
-            raise HistoryNotConfirmable(
-                f"the latest complete 24-month fetch is run {review.basis_run_id}, "
-                f"not {confirm_run_id}; read the report again"
-            )
-        if review.blockers:
-            raise HistoryNotConfirmable("; ".join(review.blockers))
+        with _one_ledger_state(db, HistoryNotConfirmable):
+            review = review_history(db, connection)
+            if connection.history_status == "complete":
+                db.rollback()  # nothing was changed; lets the ledger lock go
+                return review
+            if review.basis_run_id is not None and confirm_run_id != review.basis_run_id:
+                raise HistoryNotConfirmable(
+                    f"the latest complete 24-month fetch is run {review.basis_run_id}, "
+                    f"not {confirm_run_id}; read the report again"
+                )
+            if review.blockers:
+                raise HistoryNotConfirmable("; ".join(review.blockers))
 
-        connection.history_status = "complete"
-        connection.history_confirmed_at = now if now is not None else datetime.now(timezone.utc)
-        db.commit()
-        return replace(
-            review,
-            history_status=connection.history_status,
-            confirmed=True,
-        )
+            connection.history_status = "complete"
+            connection.history_confirmed_at = now if now is not None else datetime.now(timezone.utc)
+            db.commit()
+            return replace(
+                review,
+                history_status=connection.history_status,
+                confirmed=True,
+            )
 
 
 def acknowledge_residue(
@@ -275,33 +298,34 @@ def acknowledge_residue(
                 "acknowledge the residue when it has finished"
             )
         db.refresh(connection)
-        positions = compare_positions(db, connection)
-        if positions.problem:
-            raise ResidueNotAcknowledgeable(positions.problem)
-        wanted = symbol.strip().upper()
-        residue = next(
-            (r for r in _review_residues(db, connection, positions) if r.line.symbol == wanted), None
-        )
-        if residue is None:
-            raise ResidueNotAcknowledgeable("that symbol has no open rounding residue")
-        if residue.plannable:
-            raise ResidueNotAcknowledgeable(
-                "one adjustment row can close that residue; it cannot be acknowledged"
+        with _one_ledger_state(db, ResidueNotAcknowledgeable):
+            positions = compare_positions(db, connection)
+            if positions.problem:
+                raise ResidueNotAcknowledgeable(positions.problem)
+            wanted = symbol.strip().upper()
+            residue = next(
+                (r for r in _review_residues(db, connection, positions) if r.line.symbol == wanted), None
             )
-        if residue.acknowledged_at is not None:
-            raise ResidueNotAcknowledgeable("that residue is already acknowledged for the ledger as it is now")
+            if residue is None:
+                raise ResidueNotAcknowledgeable("that symbol has no open rounding residue")
+            if residue.plannable:
+                raise ResidueNotAcknowledgeable(
+                    "one adjustment row can close that residue; it cannot be acknowledged"
+                )
+            if residue.acknowledged_at is not None:
+                raise ResidueNotAcknowledgeable("that residue is already acknowledged for the ledger as it is now")
 
-        acknowledged_at = now if now is not None else datetime.now(timezone.utc)
-        db.add(
-            BrokerResidueAcknowledgement(
-                connection_id=connection.id,
-                symbol=residue.line.symbol,
-                ledger_quantity=residue.line.ledger_quantity,
-                ledger_digest=residue.ledger_digest,
-                holdings_run_id=positions.holdings_run_id,
-                reason=reason,
-                created_at=acknowledged_at,
+            acknowledged_at = now if now is not None else datetime.now(timezone.utc)
+            db.add(
+                BrokerResidueAcknowledgement(
+                    connection_id=connection.id,
+                    symbol=residue.line.symbol,
+                    ledger_quantity=residue.line.ledger_quantity,
+                    ledger_digest=residue.ledger_digest,
+                    holdings_run_id=positions.holdings_run_id,
+                    reason=reason,
+                    created_at=acknowledged_at,
+                )
             )
-        )
-        db.commit()
-        return replace(residue, acknowledged_at=acknowledged_at, acknowledged_reason=reason)
+            db.commit()
+            return replace(residue, acknowledged_at=acknowledged_at, acknowledged_reason=reason)

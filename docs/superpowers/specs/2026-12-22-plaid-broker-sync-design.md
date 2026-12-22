@@ -610,8 +610,10 @@ that one row.
   else is refused, the report included.
 - It takes the sync lock and the table lock described above and deletes in one transaction.
 - The ledger is not validated afterwards. It returns to what it was before the adjustment: the residue is open
-  again, and a sell the adjustment had covered is oversold again. The connection does not change, so a history
-  that was confirmed `complete` meanwhile stays so.
+  again, and a sell the adjustment had covered is oversold again.
+- A history that was confirmed `complete` rested on that residue being closed. In the same transaction it becomes
+  `partial` again and the command says so; only the owner confirms it again. Nothing else of the connection
+  changes.
 
 **A residue one row cannot close.** Two closings with opposite residues are an example: no single row brings
 both readers to zero. The same holds when the residue is less than one storage step in the share units of the
@@ -629,6 +631,11 @@ The owner acknowledges it with `confirm-history --connection N --accept-residue 
 - Only the newest acknowledgement of a connection and symbol counts. If the ledger goes back to a state that was
   acknowledged earlier, with another acknowledgement in between, it has to be acknowledged again.
 - A residue that one row can close cannot be acknowledged.
+- The digest names each row and each corporate action with the (symbol, market) key the readers pair them by: a
+  split moved to another market applies to other rows although its date, type and ratio stay.
+- The position line and the digest come from separate queries. The acknowledgement and `confirm-history` therefore
+  take the table lock described under "Confirming a residue" before they read, so both describe one state of the
+  ledger; a busy ledger means nothing is recorded, and a refusal ends the transaction.
 
 ### Rows that disappear
 
@@ -763,8 +770,12 @@ The first production connection is decided by the owner and needs an explicit go
 - API: changing and deleting a marked row are refused and it stays as it was; ordinary rows still can be changed
   and deleted; a request cannot set the marker; the symbol-name backfill leaves a symbol with a marked row alone.
 - `remove-residue-adjustment`: the report writes nothing; a wrong value, an unmarked row, a row of another broker,
-  a Sandbox or inactive connection and a held lock are refused; the right value deletes exactly that row.
+  a Sandbox or inactive connection and a held lock are refused; the right value deletes exactly that row; a
+  `complete` history becomes `partial` in the same transaction, a `partial` one stays, and a refused removal
+  changes neither.
 - An oversold sell and its zero-price buy: both are stored or neither; the new sell does not widen the bound.
+- Acknowledgement and history confirmation lock the ledger before the position and the digest are read; a busy
+  ledger records nothing; a split or a row moved to another market ends an acknowledgement.
 - Acknowledgement: refused without a reason, for more than one symbol, and for a residue one row can close; it
   stops covering when a row's quantity, type or time changes, when a row is added or removed and when a split is
   added, and keeps covering when other symbols, other brokers or the holdings fetch change; two ledgers whose
