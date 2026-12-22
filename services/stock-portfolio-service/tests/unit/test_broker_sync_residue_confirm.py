@@ -6,6 +6,7 @@ Every number is invented.
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 from datetime import date, datetime, timezone
 from decimal import Decimal
 
@@ -26,6 +27,7 @@ from app.services.broker_sync.residue import build_adjustment_row
 from app.services.broker_sync.residue_confirm import (
     ResidueNotConfirmable,
     confirm_residue,
+    confirmation_value,
     review_residues,
     write_adjustment_with_rows,
 )
@@ -241,6 +243,20 @@ def test_a_wrong_confirmation_value_is_refused(db_session, wrong):
     assert len(value) == 12
     wrong = {"short": value[:11], "long": value + "0"}.get(wrong, wrong)
     _refused(db_session, conn, "read the report again", confirm=wrong)
+
+
+def test_the_value_names_the_planned_type_quantity_and_time(db_session):
+    conn = _connection(db_session)
+    _positive(db_session)
+    plan = review_residues(db_session, conn).residues[0].plan
+    assert plan.type is SELL
+    values = {
+        confirmation_value(plan),
+        confirmation_value(replace(plan, type=BUY)),
+        confirmation_value(replace(plan, quantity=plan.quantity + Decimal("0.00000001"))),
+        confirmation_value(replace(plan, trade_date=_at(10))),
+    }
+    assert len(values) == 4
 
 
 def test_a_value_from_before_a_later_trade_is_refused(db_session):
