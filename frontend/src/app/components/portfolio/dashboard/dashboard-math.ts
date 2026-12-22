@@ -197,7 +197,7 @@ export function pendingRows(dividends: readonly Dividend[], nameFor: (d: Dividen
         parts.push(`每股 ${perShare}`);
       }
       if (present(d.quantity_at_record_date)) {
-        parts.push(`${Number(d.quantity_at_record_date).toLocaleString('zh-TW')} 股`);
+        parts.push(`${Number(d.quantity_at_record_date).toLocaleString('zh-TW', { maximumFractionDigits: 8 })} 股`);
       }
       if (!paid) parts.push('除息');
       return { id: d.id, month: `${Number(month)}月`, day: day ?? '', name: nameFor(d), note: parts.join(' · '), amount: num(d.amount), currency: d.currency || 'TWD' };

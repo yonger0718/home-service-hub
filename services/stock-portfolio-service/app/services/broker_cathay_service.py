@@ -24,6 +24,7 @@ from .import_service import (
     ParsedRow,
     UnresolvedName,
     _transaction_fingerprint,
+    file_import_quantity,
 )
 
 if TYPE_CHECKING:
@@ -428,7 +429,7 @@ def _insert_transaction(
         name=payload["name"],
         type=payload["type"],
         position_side=payload["position_side"],
-        quantity=payload["quantity"],
+        quantity=file_import_quantity(payload["quantity"]),
         price=payload["price"],
         currency="TWD",
         fx_rate_to_twd=None,

@@ -16,7 +16,8 @@ log = structlog.get_logger(__name__)
 _FOREIGN_MARKETS = frozenset({"US", "LSE"})
 _FX_LOOKBACK_DAYS = 7
 _JOB_SOURCE = "yfinance"  # rows carrying it are rewritten by this job; portfolio_service keeps hand edits off it
-_QUANTUM = Decimal("0.0001")  # scale of transactions.quantity, dividends.quantity_at_record_date and dividends.amount
+_QUANTITY_QUANTUM = Decimal("0.00000001")  # scale of transactions.quantity and dividends.quantity_at_record_date
+_AMOUNT_QUANTUM = Decimal("0.0001")  # scale of dividends.amount
 _TW = timezone(timedelta(hours=8))
 
 
@@ -68,7 +69,7 @@ def _quantity_held_at(
     for trade_day, quantity in trades:
         if trade_day < ex_date:
             total += quantity * _split_factor(splits or [], trade_day, ex_date)
-    return total.quantize(_QUANTUM, rounding=ROUND_HALF_UP)
+    return total.quantize(_QUANTITY_QUANTUM, rounding=ROUND_HALF_UP)
 
 
 def _foreign_trades(db: Session) -> dict[tuple[str, str], list[tuple[date, Decimal]]]:
@@ -226,7 +227,7 @@ def refresh_today(db: Session) -> dict[str, object]:
                 # share count of its ex-date so it matches the holding and the broker's statement.
                 per_share = _decimal_amount(raw_amount) * _split_factor(splits, ex_date)
                 amount = per_share * quantity
-                if amount.quantize(_QUANTUM, rounding=ROUND_HALF_UP) <= 0:
+                if amount.quantize(_AMOUNT_QUANTUM, rounding=ROUND_HALF_UP) <= 0:
                     # ck_dividends_amount_positive would fail the whole ticker for a fraction of a cent
                     t_skipped += 1
                     log.warning(

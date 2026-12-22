@@ -113,7 +113,7 @@ function tradeLine(t: CashTransaction): string | null {
   const parts: string[] = [];
   if (t.related_quantity != null && t.related_quantity !== '') {
     const qty = Number(t.related_quantity);
-    if (Number.isFinite(qty)) parts.push(`${qty.toLocaleString('en-US', { maximumFractionDigits: 4 })} 股`);
+    if (Number.isFinite(qty)) parts.push(`${qty.toLocaleString('en-US', { maximumFractionDigits: 8 })} 股`);
   }
   if (t.related_trade_date) parts.push(`${monthDay(t.related_trade_date)} 成交`);
   return parts.length ? parts.join(' · ') : null;

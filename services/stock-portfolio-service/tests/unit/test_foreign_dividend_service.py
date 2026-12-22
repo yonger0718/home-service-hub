@@ -779,3 +779,57 @@ def test_an_empty_feed_reports_no_row_as_dropped(db_session, monkeypatch) -> Non
     assert result["stale"] == 0 and result["errors"] == []
     assert [e for e in logs if e["event"] == "quotes.foreign_dividends.stale"] == []
     assert db_session.query(models.Dividend).count() == 1
+
+
+def test_eight_decimal_quantity_kept_in_holding_and_dividend_record(
+    db_session, monkeypatch
+) -> None:
+    _reset_fake_ticker()
+    FakeTicker.series = {"ACME": {"2025-09-15": "1.00"}}
+    monkeypatch.setattr(foreign_dividend_service.yf, "Ticker", FakeTicker)
+    _seed_tx(
+        db_session,
+        symbol="ACME",
+        market="US",
+        quantity="1.12345678",
+        trade_date=datetime(2025, 6, 1, tzinfo=timezone.utc),
+    )
+    _seed_tx(
+        db_session,
+        symbol="ACME",
+        market="US",
+        quantity="0.00000011",
+        trade_date=datetime(2025, 7, 1, tzinfo=timezone.utc),
+    )
+    _seed_fx(db_session, date(2025, 9, 15))
+
+    expected_qty = Decimal("1.12345689")
+    held = foreign_dividend_service._quantity_held_at(
+        [
+            (date(2025, 6, 1), Decimal("1.12345678")),
+            (date(2025, 7, 1), Decimal("0.00000011")),
+        ],
+        date(2025, 9, 15),
+    )
+    assert held == expected_qty
+
+    result = foreign_dividend_service.refresh_today(db_session)
+
+    assert result["inserted"] == 1
+    row = db_session.query(models.Dividend).filter_by(symbol="ACME").one()
+    assert row.quantity_at_record_date == expected_qty
+
+
+def test_split_residue_on_sold_out_position_is_still_exact_zero() -> None:
+    # 1-for-11 reverse split arrives as a float; buying 11 pre-split and selling 1 post-split
+    # leaves a ~1E-17 Decimal residue before quantization, which must round to exact 0.
+    ratio = Decimal(str(1 / 11))
+    held = foreign_dividend_service._quantity_held_at(
+        [
+            (date(2025, 1, 10), Decimal("11")),
+            (date(2025, 3, 10), Decimal("-1")),
+        ],
+        date(2025, 5, 1),
+        splits=[(date(2025, 2, 1), ratio)],
+    )
+    assert held == Decimal("0")

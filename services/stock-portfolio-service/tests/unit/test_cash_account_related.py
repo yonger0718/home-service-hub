@@ -230,7 +230,7 @@ def test_dividend_cash_leg_and_manual_deposit_through_router(client, db_session)
     assert div["amount"] == "9590.0000"
     assert div["related_symbol"] == "00878"
     assert div["related_per_share"] == "0.4800"
-    assert div["related_quantity"] == "20000.0000"
+    assert div["related_quantity"] == "20000.00000000"
     assert div["related_fee"] == "10.00"
     assert div["related_tax"] == "0.00"
     assert div["related_trade_date"] is None
@@ -259,7 +259,7 @@ def test_trade_leg_json_shape_through_router(client, db_session) -> None:
     assert response.status_code == 200
     for item in response.json()["items"]:
         assert item["related_symbol"] == "2330"
-        assert item["related_quantity"] == "1000.0000"
+        assert item["related_quantity"] == "1000.00000000"
         assert item["related_trade_date"] == "2026-10-02"
         assert item["related_per_share"] is None
         assert item["related_fee"] is None

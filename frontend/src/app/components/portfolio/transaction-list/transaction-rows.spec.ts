@@ -12,6 +12,7 @@ describe('transaction rows', () => {
     expect(rowAmount(tx({ type: TransactionType.SELL, currency: 'USD', price: 1000, quantity: 2, fee: 1 }))).toEqual({ amount: '+1,999.00 USD', amountNote: '—' });
     expect(nativeTotal(tx({ currency: 'GBp', price: 1234.5, quantity: 1 }))).toBe('1,234.5000 GBp');
     expect(quantityLine(tx({ currency: 'GBp', price: 1234.5, quantity: 3 }))).toBe('3 股 @ 1,234.5000 GBp');
+    expect(quantityLine(tx({ currency: 'USD', price: 10, quantity: 0.12345678 }))).toMatch(/^0\.12345678 股 @ /);
   });
 
   it('treats an unusable fx like a missing one', () => {

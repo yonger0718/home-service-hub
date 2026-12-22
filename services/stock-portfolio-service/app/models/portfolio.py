@@ -81,7 +81,7 @@ class Transaction(Base, TimestampMixin):
         default=PositionSide.LONG,
         server_default=PositionSide.LONG.value,
     )
-    quantity = Column(Numeric(18, 4), nullable=False)         # 股數
+    quantity = Column(Numeric(24, 8), nullable=False)         # 股數
     price = Column(Numeric(18, 4), nullable=False)              # 成交單價
     currency = Column(String(3), nullable=False, default="TWD", server_default="TWD")
     fx_rate_to_twd = Column(Numeric(20, 8), nullable=True)
@@ -142,7 +142,7 @@ class Dividend(Base, TimestampMixin):
     cash_dividend_per_share = Column(Numeric(12, 4), nullable=True)                  # 每股現金股利
     stock_dividend_shares = Column(Integer, nullable=False, default=0)               # 配股股數 (floor(qty * per_thousand / 1000))
     source = Column(String(32), nullable=True)                                       # 'auto:TWT49U' / 'manual' / 'csv'
-    quantity_at_record_date = Column(Numeric(18, 4), nullable=True)                  # 計算 amount 所用的持股數
+    quantity_at_record_date = Column(Numeric(24, 8), nullable=True)                  # 計算 amount 所用的持股數
 
 
 class BrokerCashFlow(Base):
