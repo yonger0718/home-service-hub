@@ -1,6 +1,6 @@
 # Broker sync through Plaid — design
 
-Date: 2026-12-22 (rev 2). Status: draft for owner review. Service: `stock-portfolio-service`.
+Date: 2026-12-22 (rev 3). Status: draft for owner review. Service: `stock-portfolio-service`.
 
 ## Intent
 
@@ -22,7 +22,9 @@ against the ledger, and written only after the check passes.
 - No SPA screens. Linking and review run from an ops command line in this version.
 - No public webhook endpoint.
 - No SnapTrade / Schwab API adapter code yet, only the interface they will implement.
-- The Plaid `transactions` product is required at Link (see below) but its data is neither fetched nor stored.
+- No credit-card connection. That belongs to `accounting-service` and has its own design document; this one
+  only keeps the extension point (see "Connection purpose").
+- No call to any Plaid product other than Investments. See "Endpoints the adapter may call".
 
 ## Anti-goals
 
@@ -45,6 +47,14 @@ Production `/institutions/search` (no Item created) and Sandbox runs:
 - Link with `products=["transactions"]`, `optional_products=["investments"]` completed for a login with bank and
   investment accounts, and for a login whose only account is a brokerage account (credential-form institution).
   Both Items had `investments` enabled afterwards.
+- Consent is granted per data scope, not per product. The Items above came back with twelve consented products
+  (assets, income verification, cash-flow reports and more), `transactions` was fetched and billed, and every
+  account of the login was on the Item.
+- Link with `products=["investments"]` alone (Sandbox, OAuth-style institution, only the investment accounts
+  selected, both "additional information" boxes left unchecked) gave three consented products: `investments`,
+  `identity`, `identity_match`. Only `investments` was fetched and billed, and only the selected accounts were on
+  the Item. `identity` stays in the consented list even with the boxes unchecked; it cannot be removed from our
+  side.
 - 1,169 Sandbox transactions came back over three pages (`count=500`), ids unique.
 - `PRODUCT_NOT_READY` was never observed in Sandbox, even six seconds after Link. The wait path is therefore
   covered by unit tests only until a production Item exists.
@@ -60,11 +70,12 @@ Production `/institutions/search` (no Item created) and Sandbox runs:
    Rejected by the owner.
 2. **Add `investments` after Link** by calling the endpoint on an Item linked for another product. Rejected by the
    owner: the product should be requested at Link.
-3. **`transactions` required, `investments` optional, then poll** (chosen). The endpoint answers
-   `PRODUCT_NOT_READY` until Plaid's background pull has produced something, which tells us when to start
-   reading without a webhook. It does not prove the history is whole; see "History status".
-4. **Fallback: `investments` required.** Used only when Link refuses approach 3 for an investment-only login.
-   Everything after Link is the same.
+3. **`transactions` required, `investments` optional, then poll.** Gives a `PRODUCT_NOT_READY` wait signal
+   without a webhook. Rejected after the consent check above: it widens what the user consents to, makes Plaid
+   pull bank transactions nobody uses, and the signal stopped mattering once history completeness became the
+   owner's call.
+4. **`investments` only** (chosen). The narrowest consent that still delivers holdings and investment
+   transactions. The first answer may hold only a recent slice; "History status" deals with that.
 
 ## Design
 
@@ -85,10 +96,39 @@ Returned rows are plain dataclasses with `Decimal` fields, the source's own tran
 account id and a pointer to the stored raw page. Source-specific vocabulary (Plaid `type` / `subtype`) is mapped
 to a small internal set inside the adapter; an unmapped value becomes `unknown` and is never guessed.
 
+### Connection purpose
+
+The products requested at Link follow from what the connection is for; they are not written into the link code.
+
+| Purpose | Products | Status |
+|---|---|---|
+| `brokerage` | `["investments"]` | this design |
+| `credit_card` | `["transactions"]` | extension point only; asking for it is refused as not implemented |
+
+No purpose requests optional or additional products.
+
+### What is shared with other services
+
+Token encryption, the Plaid HTTP helper, the link / preflight / verify steps and the connection bookkeeping are
+written so that `accounting-service` can reuse them (they live in the shared Python library; each service keeps
+its connection table in its own database). Everything that decides what becomes a ledger row — staging shape,
+matching, mapping, posting — is specific to this service and is not shared.
+
+### Endpoints the adapter may call
+
+The HTTP helper carries an allow-list and refuses any other path before a request is made:
+`/link/token/create`, `/link/token/get`, `/item/public_token/exchange`, `/item/get`, `/accounts/get`,
+`/investments/holdings/get`, `/investments/transactions/get`, `/institutions/get_by_id`.
+
+`identity` is in the consented list of every Item (see the facts above), so the consent alone would allow a call.
+The code must never make one: no `/identity/*`, no `/auth/*`, no `/transactions/*`, no asset or income
+endpoint. `/item/remove` is not on the list either, because a removed production Item does not give its slot
+back.
+
 ### Tables (one migration)
 
-- `broker_connection` — one per linked Item: ledger broker value, source name, encrypted access token, encrypted
-  item id, institution id, `status` (`pending` / `unverified` / `active` / `login_required` / `disabled`),
+- `broker_connection` — one per linked Item: purpose, ledger broker value, source name, encrypted access token,
+  encrypted item id, institution id, `status` (`pending` / `unverified` / `active` / `login_required` / `disabled`),
   `automatic` flag, `history_status` (`partial` / `complete`), `history_ready_at`, `earliest_trade_date`,
   `total_transactions`, `history_confirmed_at`, last sync time, last error code.
   A partial unique index allows one `automatic` connection per ledger broker.
@@ -123,8 +163,11 @@ Raw bodies and staged rows hold real account data. They live in the database onl
 - **Preflight, before any link token is created**: the key file is readable with the right mode; a value
   encrypts and decrypts back to itself; the database accepts a write (the `pending` connection row that will
   carry this link session is inserted and committed). Any failure stops the command before Plaid is called.
-- Link config: `products=["transactions"]`, `optional_products=["investments"]`, Hosted Link. The command prints
-  the URL; a person opens it and logs in. `--investments-required` switches to approach 4.
+- Link config: the products of the connection's purpose (`["investments"]` for a brokerage), Hosted Link. The
+  command prints the URL; a person opens it and logs in.
+- At the login page the operator selects the brokerage account(s) only and leaves every "additional
+  information" box (account holder name and role, account and routing number) unchecked. The command prints
+  this reminder next to the URL.
 - Environment comes from `PLAID_ENV` (`sandbox` by default). A production link additionally needs an explicit
   `--new-production-item` flag, and the command prints how many connections already exist before it proceeds.
 - `complete` reads the public token from `/link/token/get` and exchanges it. The order after the exchange is
@@ -136,17 +179,18 @@ Raw bodies and staged rows hold real account data. They live in the database onl
   `unverified`; `verify` repeats step 2 later. A token is never dropped because a later call failed.
   If the exchange call itself times out, the same public token is exchanged again while it is valid; no new Link
   session is opened. (Whether a repeated exchange returns the same Item is to be checked in Sandbox.)
-- `verify` also checks that the Item really has `investments` among its products. With `optional_products` Plaid
-  may create the Item without it; in that case the connection stays `unverified` and the command reports it.
+- `verify` also checks that the Item really has `investments` among its products and that no product outside
+  the purpose was billed. Otherwise the connection stays `unverified` and the command reports what it found.
 - `relink` creates an update-mode link token from the stored access token. It never creates an Item.
-- A Link failure is reported with Plaid's error code and the command exits. Nothing retries on its own.
+- A Link failure is reported with Plaid's error code and the command exits. Nothing retries on its own, and no
+  other product set is tried in its place.
 
 ### History status
 
 - After `verify`, poll `/investments/transactions/get` with growing gaps and a total time limit.
   `PRODUCT_NOT_READY` is the only wait state; any other error stops the run and is stored with its code.
 - The first successful fetch reads every page and writes `history_ready_at`, `earliest_trade_date` and
-  `total_transactions`. `history_status` is **always `partial`** at this point, whichever Link approach was used.
+  `total_transactions`. `history_status` is **always `partial`** at this point.
 - While `partial`, the full 24-month window is fetched again every day and upserted by source transaction id.
   Each run records count and earliest date.
 - `confirm-history` prints, for the last runs, the earliest date, the total count and the holdings differences
@@ -299,14 +343,19 @@ The first production connection is decided by the owner and needs an explicit go
   for an incomplete run, another account, or a date outside the overlap.
 - Linking: each preflight failure stops before Plaid is called; a transient `/item/get` failure keeps the stored
   token; an Item without `investments` stays `unverified`; bank accounts are stored disabled.
+- Purpose: a brokerage link token asks for `["investments"]` and nothing optional; a `credit_card` purpose is
+  refused as not implemented.
+- Endpoint allow-list: a call to an identity, auth, transactions, asset or income path, or to `/item/remove`,
+  raises before any request leaves the process; the test also asserts that no such path appears in the adapter.
 - Encryption: round trip, wrong key, missing key file.
 - The one-automatic-connection rule and the production-Item flag are tested as refusals.
 - Sandbox runs are manual and reported with counts; they are not part of CI.
 
 ## Open points
 
-- Whether an OAuth institution accepts an investment-only login under approach 3 can only be seen in production;
-  approach 4 is the answer if it does not.
+- A real OAuth institution with `investments` as the only product is unverified (Sandbox simulates the consent
+  page). If production Link is refused, the command stops and reports the error code; the next step is the
+  owner's decision.
 - Two Items at the same broker are not supported in this version (one automatic connection per ledger broker).
 - How a real broker reports withholding tax (separate row or netted), corporate actions and transfers waits for
   real rows; until mapped they are reported and not booked.
