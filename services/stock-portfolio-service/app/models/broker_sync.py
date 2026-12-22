@@ -237,6 +237,7 @@ class BrokerSyncRun(Base):
     rows_seen = Column(Integer, nullable=False, default=0, server_default="0")
     rows_new = Column(Integer, nullable=False, default=0, server_default="0")
     rows_changed = Column(Integer, nullable=False, default=0, server_default="0")
+    rows_error = Column(Integer, nullable=False, default=0, server_default="0")
     earliest_date_seen = Column(Date, nullable=True)
     complete_fetch = Column(
         Boolean,
@@ -277,6 +278,11 @@ class BrokerSourceTransaction(Base, TimestampMixin):
             _in_sql("state", STAGED_TX_STATES),
             name="ck_broker_source_transaction_state",
         ),
+        # Only a row in state error may lack an amount, a currency or a date.
+        CheckConstraint(
+            "state = 'error' OR (amount IS NOT NULL AND currency IS NOT NULL AND posting_date IS NOT NULL)",
+            name="ck_broker_source_transaction_complete",
+        ),
     )
 
     id = Column(Integer, primary_key=True, autoincrement=True)
@@ -288,12 +294,12 @@ class BrokerSourceTransaction(Base, TimestampMixin):
     kind = Column(String(16), nullable=False)
     symbol = Column(String(32), nullable=True)
     security_name = Column(Text, nullable=True)
-    quantity = Column(Numeric(28, 10), nullable=True)
-    price = Column(Numeric(28, 10), nullable=True)
-    amount = Column(Numeric(28, 10), nullable=False)
-    fees = Column(Numeric(28, 10), nullable=True)
-    currency = Column(String(8), nullable=False)
-    posting_date = Column(Date, nullable=False)
+    quantity = Column(Numeric(38, 18), nullable=True)
+    price = Column(Numeric(38, 18), nullable=True)
+    amount = Column(Numeric(38, 18), nullable=True)
+    fees = Column(Numeric(38, 18), nullable=True)
+    currency = Column(String(8), nullable=True)
+    posting_date = Column(Date, nullable=True)
     transaction_datetime = Column(String(40), nullable=True)
     trade_date = Column(Date, nullable=True)
     trade_date_source = Column(String(24), nullable=True)
@@ -301,6 +307,8 @@ class BrokerSourceTransaction(Base, TimestampMixin):
     last_seen_run_id = Column(Integer, ForeignKey("broker_sync_run.id"), nullable=False)
     state = Column(String(24), nullable=False, default="staged", server_default="staged")
     reason = Column(Text, nullable=True)
+    # The source's own row, as received, kept when the row could not be stored as it is (state error).
+    raw_json = Column(Text, nullable=True)
     ledger_transaction_id = Column(Integer, nullable=True)
     ledger_cash_flow_id = Column(Integer, nullable=True)
 
@@ -318,9 +326,9 @@ class BrokerSourceHolding(Base):
     source_account_id = Column(String(128), nullable=False)
     symbol = Column(String(32), nullable=True)
     security_name = Column(Text, nullable=True)
-    quantity = Column(Numeric(28, 10), nullable=False)
-    cost_basis = Column(Numeric(28, 10), nullable=True)
-    institution_price = Column(Numeric(28, 10), nullable=True)
-    institution_value = Column(Numeric(28, 10), nullable=True)
+    quantity = Column(Numeric(38, 18), nullable=False)
+    cost_basis = Column(Numeric(38, 18), nullable=True)
+    institution_price = Column(Numeric(38, 18), nullable=True)
+    institution_value = Column(Numeric(38, 18), nullable=True)
     institution_price_as_of = Column(Date, nullable=True)
     currency = Column(String(8), nullable=True)

@@ -227,7 +227,9 @@ hang on that.
 
 - Responses are parsed with `json.loads(..., parse_float=Decimal)`; integers are converted with `Decimal(int)`.
   No value passes through `float`.
-- Staging keeps full precision (`Numeric(28, 10)`); raw text keeps the original digits.
+- Staging keeps full precision (`Numeric(38, 18)`, wide enough for every digit a JSON float can carry in a
+  money or share value); raw text keeps the original digits. A value that still does not fit is never rounded:
+  the row is staged in state `error` with the source's own row kept beside it, and the rest of the batch goes on.
 - The ledger stores share quantity at four decimals today. A separate change widens
   `transactions.quantity` and `dividends.quantity_at_record_date` to `Numeric(24, 8)`. Code that assumes four
   decimals and must be revisited there: `TransactionCreate.quantity`, `import_service._as_stored` and the content
