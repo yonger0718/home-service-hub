@@ -394,11 +394,18 @@ def _cmd_accounts(db: Session, args: argparse.Namespace) -> int:
         )
         if row is None:
             raise LookupError(f"account {row_id} not found on connection {conn.id}")
+        history_before = conn.history_status
         acc = set_account_enabled(db, conn, row.source_account_id, args.enable_id is not None)
         print(
             f"connection {conn.id} account {acc.id} mask={acc.mask or '-'} "
             f"name={acc.name} type={acc.type} enabled={acc.enabled}"
         )
+        if history_before == "complete" and conn.history_status == "partial":
+            print(
+                f"connection {conn.id}: history is set back to partial. This account has no complete "
+                "24-month fetch behind it; the next sync reads the whole window, and the history "
+                "has to be confirmed again after that."
+            )
         return 0
 
     accounts = (

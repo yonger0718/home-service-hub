@@ -38,6 +38,11 @@ from .connections import (
     record_consent,
     send_consent_reminder,
 )
+from .history import (  # noqa: F401 - re-exported
+    FULL_WINDOW_DAYS,
+    accounts_without_full_history,
+    run_requested_account,
+)
 from .locks import _PG_LOCK_NAMESPACE, connection_sync_lock  # noqa: F401 - re-exported
 from .source import (
     BrokerSource,
@@ -51,7 +56,6 @@ from .source import (
 logger = logging.getLogger(__name__)
 
 WAIT_STEPS = (5, 10, 20, 30, 60, 60, 120, 120, 180)
-FULL_WINDOW_DAYS = 730  # the source keeps about 24 months; nothing older can be fetched
 RECENT_WINDOW_DAYS = 90
 CATCH_UP_OVERLAP_DAYS = 14  # how far before the last successful sync a fetch starts again
 # "Today" and "the day of the last successful sync" are both days of this zone, for the scheduled
@@ -258,15 +262,6 @@ def fetch_window(
         if last_ok < limit:
             gap = (last_ok, limit - timedelta(days=1))
     return max(start, limit), today, gap
-
-
-def run_requested_account(run: BrokerSyncRun, source_account_id: str) -> bool:
-    """Whether a run asked the source for this account at all."""
-    try:
-        requested = json.loads(run.requested_accounts or "[]")
-    except ValueError:
-        return False
-    return isinstance(requested, list) and source_account_id in requested
 
 
 def runs_usable_for_absence(
@@ -927,8 +922,20 @@ def sync_connection(
         access_token = cipher.decrypt(connection.access_token_enc)
 
         enabled_account_ids = [acc.source_account_id for acc in enabled_accounts]
+        # A confirmed history holds for the accounts it was confirmed with. An enabled account
+        # that no complete 24-month fetch has covered (see history.account_history_covered) makes
+        # this run read the whole window; the connection itself is set back only if the fetch
+        # works (below). `set_account_enabled` already does this when the owner enables an
+        # account; this is the same rule for any other way an account became enabled.
+        uncovered_accounts = (
+            accounts_without_full_history(db, connection.id, enabled_account_ids)
+            if connection.history_status == "complete"
+            else []
+        )
         window_start, window_end, gap = fetch_window(
-            today, connection.history_status, connection.last_sync_at
+            today,
+            "partial" if uncovered_accounts else connection.history_status,
+            connection.last_sync_at,
         )
 
         tx_run = BrokerSyncRun(
@@ -1009,10 +1016,16 @@ def sync_connection(
                 now = _utcnow()
                 tx_run.result = "ok"
                 tx_run.error_code = None
-                if connection.history_ready_at is None:
-                    connection.history_ready_at = now
-                connection.earliest_trade_date = earliest_date_seen
-                connection.total_transactions = rows_seen
+                if (window_end - window_start).days >= FULL_WINDOW_DAYS:
+                    # Only a complete fetch of the whole 24 months says anything about how far
+                    # the history goes and how much there is. A recent-window fetch (history
+                    # confirmed) must not replace these with what the last 90 days hold.
+                    if connection.history_ready_at is None:
+                        connection.history_ready_at = now
+                    connection.earliest_trade_date = earliest_date_seen
+                    connection.total_transactions = rows_seen
+                if uncovered_accounts:
+                    connection.history_status = "partial"
                 connection.last_sync_at = now
                 connection.last_error_code = None
                 connection.login_alerted_at = None

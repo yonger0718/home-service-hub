@@ -21,6 +21,7 @@ from app.models.broker_sync import (
 from app.models.portfolio import Broker
 
 from .plaid_source import PlaidSource
+from .history import account_history_covered
 from .locks import connection_sync_lock
 from .source import BrokerSource, LinkedItem, LinkMode
 
@@ -869,6 +870,15 @@ def set_account_enabled(
             "(relink --select-accounts, then verify) before enabling it"
         )
     account.enabled = bool(enabled)
+    if (
+        enabled
+        and connection.history_status == "complete"
+        and not account_history_covered(db, connection.id, source_account_id)
+    ):
+        # The history was confirmed without this account, or the account was left out of
+        # fetches since: the connection's history is not complete any more. The next sync reads
+        # the whole 24 months, and only the owner confirms again. Disabling changes nothing.
+        connection.history_status = "partial"
     db.commit()
     return account
 

@@ -37,6 +37,7 @@ from app.services.broker_sync.connections import (
     set_account_enabled,
     verify,
 )
+from app.services.broker_sync.history import account_history_covered
 from app.services.broker_sync.plaid_source import PAGINATION_INCONSISTENT, PlaidSource
 from app.services.broker_sync.source import HoldingsSnapshot, NotReady, RawPage, SourceHolding, TransactionsPage
 import app.services.broker_sync.sync as sync_module
@@ -2088,3 +2089,187 @@ def test_two_jobs_reaching_the_login_warning_together_send_one(db_session, caplo
     db_session.refresh(conn)
     assert conn.status == "login_required" and conn.login_alerted_at is not None
     other.close()
+
+
+# --- history fields and per-account history ---
+
+
+def _tx_call(transport):
+    return [c for c in transport.calls if c[0] == "/investments/transactions/get"][-1][1]
+
+
+def _confirmed(db_session, cipher, **kw):
+    """A connection whose one enabled account has a complete 24-month fetch, history confirmed."""
+    conn = _make_connection(db_session, cipher, **kw)
+    old_rows = [_raw_tx(1, tx_date="2025-03-10"), _raw_tx(2), _raw_tx(3)]
+    first = sync_connection(db_session, _make_source(FakeTransport(_default_sync_handler(old_rows))),
+                            cipher, conn, today=TODAY)
+    assert first.result == "ok" and first.window_start == TODAY - timedelta(days=730)
+    conn.history_status = "complete"
+    db_session.commit()
+    return conn
+
+
+def test_a_recent_window_sync_leaves_earliest_date_and_total_alone(db_session):
+    cipher = _make_cipher()
+    conn = _confirmed(db_session, cipher)
+    assert (conn.earliest_trade_date, conn.total_transactions) == (date(2025, 3, 10), 3)
+    ready_at, synced_at = conn.history_ready_at, conn.last_sync_at
+    transport = FakeTransport(_default_sync_handler([_raw_tx(3), _raw_tx(4, tx_date="2026-12-01")]))
+
+    res = sync_connection(db_session, _make_source(transport), cipher, conn, today=TODAY)
+
+    assert res.result == "ok" and res.window_start == TODAY - timedelta(days=90)
+    assert (res.rows_seen, res.rows_new, res.earliest_date_seen) == (2, 1, date(2026, 11, 3))
+    db_session.refresh(conn)
+    # what the last 90 days hold says nothing about how far the history goes or how much there is
+    assert (conn.earliest_trade_date, conn.total_transactions) == (date(2025, 3, 10), 3)
+    assert conn.history_ready_at == ready_at and conn.history_status == "complete"
+    assert conn.last_sync_at != synced_at                               # the sync itself did count
+    run = db_session.query(BrokerSyncRun).filter_by(id=res.tx_run_id).one()
+    assert (run.rows_seen, run.earliest_date_seen) == (2, date(2026, 11, 3))   # the run keeps its own numbers
+
+
+def test_a_full_window_fetch_does_update_earliest_date_and_total(db_session):
+    cipher = _make_cipher()
+    conn = _confirmed(db_session, cipher)
+    conn.history_status = "partial"                                      # e.g. set back by the owner
+    db_session.commit()
+    rows = [_raw_tx(1, tx_date="2025-01-15"), _raw_tx(2), _raw_tx(3), _raw_tx(4)]
+    res = sync_connection(db_session, _make_source(FakeTransport(_default_sync_handler(rows))), cipher, conn, today=TODAY)
+    db_session.refresh(conn)
+    assert res.window_start == TODAY - timedelta(days=730)
+    assert (conn.earliest_trade_date, conn.total_transactions) == (date(2025, 1, 15), 4)
+
+
+def test_enabling_an_account_that_has_no_full_fetch_sets_the_history_back(db_session, capsys):
+    cipher = _make_cipher()
+    conn = _confirmed(db_session, cipher, disabled_accounts=("acct-inv-9",))
+    late = db_session.query(BrokerConnectionAccount).filter_by(source_account_id="acct-inv-9").one()
+    factory = sessionmaker(autocommit=False, autoflush=False, bind=db_session.get_bind())
+
+    assert cli_main(["accounts", "--connection", str(conn.id), "--enable", str(late.id)], db_factory=factory) == 0
+
+    assert "history is set back to partial" in capsys.readouterr().out
+    db_session.refresh(conn)
+    assert conn.history_status == "partial"
+    # the next sync reads the whole 24 months for both accounts
+    transport = FakeTransport(_default_sync_handler([_raw_tx(1, tx_date="2025-03-10"), _raw_tx(2), _raw_tx(3),
+                                                     _raw_tx(7, account_id="acct-inv-9", tx_date="2025-06-01")]))
+    res = sync_connection(db_session, _make_source(transport), cipher, conn, today=TODAY)
+    body = _tx_call(transport)
+    assert body["start_date"] == (TODAY - timedelta(days=730)).isoformat()
+    assert body["options"]["account_ids"] == ["acct-inv-1", "acct-inv-9"]
+    db_session.refresh(conn)
+    assert res.result == "ok" and conn.history_status == "partial"      # only the owner confirms again
+    assert conn.total_transactions == 4
+
+
+def test_only_disabling_an_account_leaves_a_confirmed_history_alone(db_session, capsys):
+    cipher = _make_cipher()
+    conn = _confirmed(db_session, cipher, enabled_accounts=("acct-inv-1", "acct-inv-2"))
+    set_account_enabled(db_session, conn, "acct-inv-2", False)
+    db_session.refresh(conn)
+    assert conn.history_status == "complete"
+    transport = FakeTransport(_default_sync_handler([_raw_tx(3)]))
+    res = sync_connection(db_session, _make_source(transport), cipher, conn, today=TODAY)
+    db_session.refresh(conn)
+    assert res.window_start == TODAY - timedelta(days=90) and conn.history_status == "complete"
+
+
+def test_disabling_an_account_that_never_had_a_full_fetch_changes_nothing_either(db_session):
+    cipher = _make_cipher()
+    conn = _confirmed(db_session, cipher, disabled_accounts=("acct-inv-9",))
+    late = db_session.query(BrokerConnectionAccount).filter_by(source_account_id="acct-inv-9").one()
+    late.enabled = True                                # enabled some other way, never fetched
+    db_session.commit()
+
+    set_account_enabled(db_session, conn, "acct-inv-9", False)
+
+    db_session.refresh(conn)
+    assert conn.history_status == "complete"
+    res = sync_connection(db_session, _make_source(FakeTransport(_default_sync_handler([_raw_tx(3)]))),
+                          cipher, conn, today=TODAY)
+    db_session.refresh(conn)
+    assert res.window_start == TODAY - timedelta(days=90) and conn.history_status == "complete"
+
+
+def test_switching_an_account_off_and_on_between_two_syncs_changes_nothing(db_session):
+    cipher = _make_cipher()
+    conn = _confirmed(db_session, cipher)
+    set_account_enabled(db_session, conn, "acct-inv-1", False)
+    set_account_enabled(db_session, conn, "acct-inv-1", True)            # no fetch left it out in between
+    db_session.refresh(conn)
+    assert conn.history_status == "complete"
+
+
+def test_re_enabling_an_account_that_a_complete_fetch_left_out_sets_the_history_back(db_session):
+    cipher = _make_cipher()
+    conn = _confirmed(db_session, cipher, enabled_accounts=("acct-inv-1", "acct-inv-2"))
+    set_account_enabled(db_session, conn, "acct-inv-2", False)
+    skipped = sync_connection(db_session, _make_source(FakeTransport(_default_sync_handler([_raw_tx(3)]))),
+                              cipher, conn, today=TODAY)                 # a complete fetch without account 2
+    assert skipped.result == "ok" and json.loads(
+        db_session.query(BrokerSyncRun).filter_by(id=skipped.tx_run_id).one().requested_accounts) == ["acct-inv-1"]
+
+    set_account_enabled(db_session, conn, "acct-inv-2", True)
+
+    db_session.refresh(conn)
+    assert conn.history_status == "partial"      # the days it was not asked for are a hole
+    # a failed or incomplete fetch that left it out would not have counted
+    assert account_history_covered(db_session, conn.id, "acct-inv-1") is True
+    assert account_history_covered(db_session, conn.id, "acct-inv-2") is False
+
+
+def test_an_account_enabled_past_the_command_still_gets_the_full_window_and_sets_the_history_back(db_session):
+    cipher = _make_cipher()
+    conn = _confirmed(db_session, cipher, disabled_accounts=("acct-inv-9",))
+    late = db_session.query(BrokerConnectionAccount).filter_by(source_account_id="acct-inv-9").one()
+    late.enabled = True                                                   # not through set_account_enabled
+    db_session.commit()
+    assert conn.history_status == "complete"
+
+    failing = FakeTransport(lambda p, b: (500, json.dumps(
+        {"error_type": "API_ERROR", "error_code": "INTERNAL_SERVER_ERROR", "request_id": "r-9"})))
+    failed = sync_connection(db_session, _make_source(failing), cipher, conn, today=TODAY)
+    db_session.refresh(conn)
+    assert failed.result == "error" and failed.window_start == TODAY - timedelta(days=730)
+    assert conn.history_status == "complete"                              # a failed fetch changes nothing
+
+    ok = sync_connection(db_session, _make_source(FakeTransport(_default_sync_handler([_raw_tx(1), _raw_tx(2)]))),
+                         cipher, conn, today=TODAY)
+    db_session.refresh(conn)
+    assert ok.result == "ok" and ok.window_start == TODAY - timedelta(days=730)
+    assert conn.history_status == "partial"
+
+
+@pytest.mark.parametrize(
+    "runs, covered",
+    [
+        ([], False),
+        ([("ok", True, 730, True)], True),
+        ([("ok", True, 729, True)], False),                              # one day short of the whole window
+        ([("ok", True, 730, True), ("ok", True, 90, True)], True),
+        ([("ok", True, 730, True), ("ok", True, 90, False)], False),     # left out of a later complete fetch
+        ([("ok", True, 730, True), ("ok", True, 90, False), ("ok", True, 90, True)], False),
+        ([("ok", True, 730, True), ("ok", True, 90, False), ("ok", True, 730, True)], True),   # healed by a full fetch
+        ([("ok", True, 730, True), ("error", False, 90, False)], True),  # a failed run is not a hole
+        ([("ok", True, 730, True), ("ok", False, 90, False)], True),     # nor an incomplete one
+        ([("ok", False, 730, True)], False),                             # an incomplete full fetch covers nothing
+        ([("error", True, 730, True)], False),
+        ([("ok", True, 730, False), ("ok", True, 90, True)], False),     # the full fetch was without this account
+    ],
+)
+def test_what_counts_as_a_complete_history_for_one_account(db_session, runs, covered):
+    cipher = _make_cipher()
+    conn = _make_connection(db_session, cipher)
+    for result, complete, days, asked in runs:
+        db_session.add(BrokerSyncRun(
+            connection_id=conn.id, kind="transactions", result=result, complete_fetch=complete,
+            window_start=TODAY - timedelta(days=days), window_end=TODAY,
+            requested_accounts=json.dumps(["acct-inv-1"] if asked else ["acct-other"])))
+        db_session.commit()
+    db_session.add(BrokerSyncRun(connection_id=conn.id, kind="holdings", result="ok", complete_fetch=True,
+                                 requested_accounts=json.dumps(["acct-other"])))   # holdings runs never count
+    db_session.commit()
+    assert account_history_covered(db_session, conn.id, "acct-inv-1") is covered

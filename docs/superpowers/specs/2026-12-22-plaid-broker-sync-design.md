@@ -359,6 +359,27 @@ hang on that.
   Each run records count and earliest date.
 - `confirm-history` prints, for the last runs, the earliest date, the total count and the holdings differences
   (see "Validation"). Only the owner's confirmation on that output sets `complete`.
+- **`earliest_trade_date` and `total_transactions` are written only by a complete fetch of the whole 24
+  months.** Once the history is `complete` the daily fetch reads a recent window; what those days hold says
+  nothing about how far the history goes or how much there is, so it leaves both fields (and
+  `history_ready_at`) alone. Each run still records its own count and earliest date. The two fields are the
+  evidence the owner confirmed against; taking them from a full fetch keeps them exactly that. (Counting the
+  staging table instead was considered and not chosen: it would also count rows of accounts that were since
+  disabled, error rows, and rows older than the window, none of which the source would return today.)
+- **A confirmed history holds for the accounts it was confirmed with.** An account's history counts as
+  complete only when a complete fetch of the whole 24 months asked for it and every complete fetch since then
+  asked for it too. An account enabled later was never in a full fetch; one that was disabled for a while was
+  left out of fetches, and a recent-window fetch does not fill those days.
+  - Enabling an account whose history is not complete in this sense sets the connection back to `partial` at
+    once, and the command says so. The next sync reads the whole window for every enabled account. Only the
+    owner's confirmation sets `complete` again.
+  - Disabling an account changes nothing. Switching one off and on again with no fetch in between changes
+    nothing either.
+  - The same rule is applied by the sync itself for an account that became enabled any other way: it reads
+    the whole window, and sets the connection back to `partial` when that fetch succeeded (a failed fetch
+    changes nothing).
+  - `confirm-history` (posting change) must refuse while an enabled account has no complete history; it is
+    listed under "Tests" as required for that change.
 
 ### Numbers
 
@@ -609,6 +630,9 @@ The first production connection is decided by the owner and needs an explicit go
   tables are unchanged, with every other condition for posting met; the same staged rows under a production
   connection post; the rounding adjustment is refused for a Sandbox connection too; changing `environment` on an
   existing row fails in the model and in the database; `automatic` on a Sandbox row violates the constraint.
+- History per account (required for the posting change): `confirm-history` is refused while an enabled account
+  has no complete 24-month fetch behind it; "missing from the source" is decided only through
+  `runs_proving_absence`.
 - Matching: exact one-to-one; posting date one and two market days after the trade day, across a weekend and a
   holiday; a near miss becomes an error and not a new trade; every ledger origin (CSV, Flex, manual, earlier
   connection) is a candidate.
