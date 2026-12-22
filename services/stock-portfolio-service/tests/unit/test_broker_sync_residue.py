@@ -228,6 +228,36 @@ def test_a_position_reopened_after_the_adjustment_gets_its_own_anchor(db_session
     _assert_both_zero(db_session)
 
 
+def test_the_adjustment_carries_the_anchors_time_of_day(db_session):
+    _buy, sell = _store(db_session, _row(BUY, "1.2345", _at(2)), _row(SELL, "1.23454", _at(9, hour=15)))
+
+    plan, row = _adjust(db_session)
+
+    assert plan.trade_date == sell.trade_date and plan.trade_date.hour == 15
+    assert row.trade_date == sell.trade_date
+    _assert_both_zero(db_session)
+
+
+def test_the_fingerprint_is_the_documented_one(db_session):
+    from hashlib import sha256
+
+    _buy, sell = _store(db_session, _row(BUY, "1.2345", _at(2)), _row(SELL, "1.23454", _at(9)))
+
+    plan = _plan(db_session)
+
+    assert plan.fingerprint == sha256(f"rounding_residue|SCHWAB|US|ZZZT|{sell.id}".encode()).hexdigest()
+
+
+def test_shares_held_again_with_no_sale_since_are_not_a_residue_to_plan(db_session):
+    _buy, sell = _store(db_session, _row(BUY, "1.2346", _at(2)), _row(SELL, "1.23454", _at(9)))
+    first, _adjustment = _adjust(db_session)
+    assert first.type == SELL and first.anchor.id == sell.id
+    _store(db_session, _row(BUY, "0.00002", _at(12)))        # held again, and no trade has sold since
+
+    with pytest.raises(ResidueNotPlannable):                 # never a second row against the same closing
+        _plan(db_session)
+
+
 # ---- splits ----
 
 
