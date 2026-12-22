@@ -63,6 +63,10 @@ class BrokerSource(Protocol):
     @property
     def env(self) -> str: ...
 
+    def expected_institution(self, broker: str) -> str | None:
+        """The source's institution id for a ledger broker, or None when there is no mapping."""
+        ...
+
     def create_link(
         self,
         *,

@@ -86,7 +86,7 @@ class RecordingTransport:
                 {
                     "item": {
                         "item_id": ITEM_ID,
-                        "institution_id": "ins_test_001",
+                        "institution_id": "ins_11",
                         "products": ["investments"],
                         "billed_products": ["investments"],
                         "consented_products": ["investments", "identity"],
@@ -341,3 +341,138 @@ def test_key_problems_stop_before_plaid_is_called(
     assert reloaded.link_token_enc == orig_link_enc
     assert reloaded.access_token_enc == orig_access_enc
     assert reloaded.item_id_enc == orig_item_enc
+
+
+# --- added with the institution check, the stored-token check and the several-Items flow ---
+
+
+class _ScriptedTransport:
+    """Answers from a path -> callable table; records every call."""
+
+    def __init__(self, table):
+        self.table = table
+        self.calls = []
+
+    def __call__(self, url, headers, body_bytes, timeout):
+        path = "/" + url.split(".com/", 1)[1]
+        body = json.loads(body_bytes.decode("utf-8"))
+        self.calls.append((path, body))
+        return 200, json.dumps({"request_id": "req-test-0002", **self.table[path](body)})
+
+
+def _item(institution):
+    return lambda body: {"item": {"institution_id": institution, "products": ["investments"],
+                                  "billed_products": ["investments"], "consented_products": [], "error": None}}
+
+
+_ONE_ACCOUNT = lambda body: {"accounts": [{"account_id": "acct-inv-0009", "mask": "9911", "name": "Brokerage",
+                                            "type": "investment", "subtype": "brokerage"}]}
+
+
+def test_cli_verify_prints_expected_and_actual_institution(db_session, capsys):
+    cipher = TokenCipher(Fernet.generate_key())
+    conn = preflight(db_session, cipher, broker="SCHWAB", environment="sandbox")
+    conn.access_token_enc = cipher.encrypt(ACCESS_TOKEN)
+    conn.status = "unverified"
+    db_session.commit()
+    transport = _ScriptedTransport({"/item/get": _item("ins_120188"), "/accounts/get": _ONE_ACCOUNT})
+
+    rc = main(["verify", "--connection", str(conn.id)], db_factory=_session_factory(db_session),
+              source=_make_source(transport), cipher=cipher)
+
+    out = capsys.readouterr().out
+    assert rc == 1
+    assert "unverified" in out and "stored token kept" in out
+    assert "expected=ins_11 actual=ins_120188" in out
+
+
+def test_cli_link_stops_before_plaid_when_a_stored_token_cannot_be_read(db_session, capsys):
+    old_cipher = TokenCipher(Fernet.generate_key())
+    conn = preflight(db_session, old_cipher, broker="SCHWAB", environment="sandbox")
+    conn.access_token_enc = old_cipher.encrypt(ACCESS_TOKEN)
+    conn.status = "active"
+    db_session.commit()
+    transport = RecordingTransport()
+
+    rc = main(["link", "--broker", "FIRSTRADE"], db_factory=_session_factory(db_session),
+              source=_make_source(transport), cipher=TokenCipher(Fernet.generate_key()))
+
+    captured = capsys.readouterr()
+    assert rc == 2
+    assert transport.calls == []
+    assert f"connection {conn.id}" in captured.err
+    assert db_session.query(BrokerConnection).count() == 1
+
+
+def test_cli_link_reminds_to_log_in_once(db_session, capsys):
+    cipher = TokenCipher(Fernet.generate_key())
+    rc = main(["link", "--broker", "SCHWAB"], db_factory=_session_factory(db_session),
+              source=_make_source(RecordingTransport()), cipher=cipher)
+    assert rc == 0
+    assert "ONE time" in capsys.readouterr().out
+
+
+def test_cli_several_items_are_listed_then_one_is_chosen(db_session, capsys):
+    cipher = TokenCipher(Fernet.generate_key())
+    items = {"public-sandbox-test-00x1": ("access-sandbox-test-00x1", "item-test-00x1"),
+             "public-sandbox-test-00x2": ("access-sandbox-test-00x2", "item-test-00x2")}
+    transport = _ScriptedTransport({
+        "/link/token/create": lambda b: {"link_token": LINK_TOKEN, "hosted_link_url": HOSTED_URL,
+                                         "expiration": "2026-12-22T12:00:00Z"},
+        "/link/token/get": lambda b: {"link_sessions": [{"results": {"item_add_results": [
+            {"public_token": t} for t in items]}}]},
+        "/item/public_token/exchange": lambda b: dict(zip(("access_token", "item_id"), items[b["public_token"]])),
+        "/item/get": _item("ins_11"),
+        "/accounts/get": _ONE_ACCOUNT,
+    })
+    source = _make_source(transport)
+    factory = _session_factory(db_session)
+    assert main(["link", "--broker", "SCHWAB"], db_factory=factory, source=source, cipher=cipher) == 0
+    conn = db_session.query(BrokerConnection).one()
+    capsys.readouterr()
+
+    rc = main(["complete", "--connection", str(conn.id)], db_factory=factory, source=source, cipher=cipher)
+
+    captured = capsys.readouterr()
+    assert rc == 1
+    assert "more than one Item" in captured.out
+    assert "ONE time" in captured.out
+    assert captured.out.count("institution=ins_11") == 2 and "mask=9911" in captured.out
+    for secret in ("access-sandbox-test-00x1", "access-sandbox-test-00x2", "item-test-00x1", "item-test-00x2",
+                   "public-sandbox-test-00x1", "public-sandbox-test-00x2", "acct-inv-0009", LINK_TOKEN):
+        assert secret not in captured.out + captured.err
+    db_session.expire_all()
+    rows = db_session.query(BrokerConnection).order_by(BrokerConnection.id).all()
+    assert [r.status for r in rows] == ["choice_pending", "choice_pending"]
+
+    # verify is refused until a choice is made
+    assert main(["verify", "--connection", str(rows[0].id)], db_factory=factory, source=source, cipher=cipher) == 2
+    assert "choose" in capsys.readouterr().err
+
+    rc = main(["choose", "--connection", str(rows[1].id)], db_factory=factory, source=source, cipher=cipher)
+
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert f"disabled: {rows[0].id}" in out and "status=active" in out
+    db_session.expire_all()
+    rows = db_session.query(BrokerConnection).order_by(BrokerConnection.id).all()
+    assert [r.status for r in rows] == ["disabled", "active"]
+    assert cipher.decrypt(rows[0].access_token_enc) == "access-sandbox-test-00x1"
+
+
+def test_cli_database_error_prints_no_statement_values(db_session, capsys, monkeypatch):
+    from sqlalchemy.exc import IntegrityError
+
+    cipher = TokenCipher(Fernet.generate_key())
+
+    def boom(*args, **kwargs):
+        raise IntegrityError("INSERT INTO t VALUES (%s)", {"amount": "9876.54", "symbol": "ZZZT"}, Exception("x"))
+
+    monkeypatch.setattr("app.cli.broker_sync.list_connections", boom)
+
+    rc = main(["status"], db_factory=_session_factory(db_session), cipher=cipher)
+
+    captured = capsys.readouterr()
+    assert rc == 2
+    assert "database error (IntegrityError" in captured.err
+    assert "9876.54" not in captured.err and "ZZZT" not in captured.err and "INSERT" not in captured.err

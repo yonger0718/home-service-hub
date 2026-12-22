@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 
 from sqlalchemy.orm import Session
 
-from shared_lib.plaid_link.cipher import TokenCipher
+from shared_lib.plaid_link.cipher import TokenCipher, TokenDecryptError
 from shared_lib.plaid_link.client import PlaidApiError, PlaidClient, PlaidTransportError
 from shared_lib.plaid_link.link import check_purpose, products_for
 
@@ -19,7 +19,7 @@ from app.models.broker_sync import (
 from app.models.portfolio import Broker
 
 from .plaid_source import PlaidSource
-from .source import BrokerSource, LinkMode
+from .source import BrokerSource, LinkedItem, LinkMode
 
 _VALID_BROKERS = frozenset(b.value for b in Broker)
 _EXCHANGE_RETRY_KINDS = frozenset({"timeout", "connection"})
@@ -60,6 +60,14 @@ class ConnectionDisabled(BrokerSyncError):
     """Raised when an operation is asked of a connection the owner has disabled."""
 
 
+class StoredTokenUnreadable(BrokerSyncError):
+    """Raised when a token already in the table cannot be read with the key now in use."""
+
+
+class ChoicePending(BrokerSyncError):
+    """Raised when a connection is one of several Items from one link session and none is chosen yet."""
+
+
 class TokenVerificationError(BrokerSyncError):
     """Raised when a newly stored token fails its post-commit decrypt check."""
 
@@ -68,6 +76,7 @@ class TokenVerificationError(BrokerSyncError):
 class VerifyResult:
     status: str  # "active" | "unverified" | "login_required" | "retry_later"
     institution_id: str | None = None
+    expected_institution: str | None = None
     problems: tuple[str, ...] = ()
     accounts_enabled: int = 0
     accounts_total: int = 0
@@ -77,10 +86,24 @@ class VerifyResult:
 
 
 @dataclass(frozen=True)
+class LinkCandidate:
+    """One Item of a link session that returned several. Carries no token and no account id."""
+
+    connection_id: int
+    has_token: bool = True
+    institution_id: str | None = None
+    accounts: tuple[tuple[str, str, str], ...] = ()  # (mask, name, type)
+    error_code: str | None = None
+
+
+@dataclass(frozen=True)
 class CompleteResult:
-    status: str  # "not_finished" | "error" | "active" | "unverified" | "retry_later"
+    # "not_finished" | "multiple_items" | "active" | "unverified" | "login_required" | "retry_later"
+    status: str
     reason: str | None = None
     verify: VerifyResult | None = None
+    candidates: tuple[LinkCandidate, ...] = ()
+    failed_exchanges: tuple[str, ...] = ()
 
 
 def _as_source(source: BrokerSource | PlaidClient) -> BrokerSource:
@@ -129,6 +152,7 @@ def preflight(
         raise ValueError(f"unsupported environment: {environment!r}")
 
     cipher.self_test()
+    ensure_stored_tokens_readable(db, cipher)
 
     conn = BrokerConnection(
         purpose=purpose,
@@ -142,6 +166,28 @@ def preflight(
     conn_id = conn.id
     db.expire(conn)
     return db.query(BrokerConnection).filter(BrokerConnection.id == conn_id).one()
+
+
+def ensure_stored_tokens_readable(db: Session, cipher: TokenCipher) -> None:
+    """Refuse to go on when the key in use cannot read a token that is already stored.
+
+    A new link made under the wrong key would leave two sets of tokens that need two keys; the
+    owner should find out before a login is spent on it.
+    """
+    rows = (
+        db.query(BrokerConnection)
+        .filter(BrokerConnection.access_token_enc.isnot(None))
+        .order_by(BrokerConnection.id)
+        .all()
+    )
+    for row in rows:
+        try:
+            cipher.decrypt(row.access_token_enc)
+        except TokenDecryptError:
+            raise StoredTokenUnreadable(
+                f"the key in use cannot read the stored token of connection {row.id}; "
+                "put the right key file in place before making a new link"
+            ) from None
 
 
 def start_link(
@@ -184,7 +230,8 @@ def complete_link(
 
     # A stored access token is never replaced: an exchange here could overwrite the only copy of
     # the token of an Item that cannot be linked again without using another slot.
-    if connection.access_token_enc:
+    resuming_choice = connection.status == "choice_pending"
+    if connection.access_token_enc and not resuming_choice:
         raise AlreadyLinked(
             f"connection {connection.id} already holds a token; use verify (or relink then verify)"
         )
@@ -197,29 +244,46 @@ def complete_link(
     public_tokens = src.read_public_tokens(link_token)
     if not public_tokens:
         return CompleteResult(status="not_finished")
-    if len(public_tokens) > 1:
-        return CompleteResult(status="error", reason="multiple_items")
+    if len(public_tokens) > 1 or resuming_choice:
+        return _store_every_item(db, src, cipher, connection, public_tokens)
 
-    public_token = public_tokens[0]
+    exchanged = _exchange(src, public_tokens[0])
+    reloaded = _store_item(db, cipher, connection, exchanged, status="unverified")
+    verify_res = verify(db, src, cipher, reloaded)
+    return CompleteResult(status=verify_res.status, verify=verify_res)
+
+
+def _exchange(src: BrokerSource, public_token: str) -> LinkedItem:
+    """Exchange one public token; a timeout is retried with the same token, never a new session."""
     attempt = 0
     while True:
         try:
-            exchanged = src.complete_link(public_token)
-            break
+            return src.complete_link(public_token)
         except PlaidTransportError as exc:
             if exc.kind in _EXCHANGE_RETRY_KINDS and attempt < _MAX_EXCHANGE_RETRIES:
                 attempt += 1
                 continue
             raise
 
-    connection.access_token_enc = cipher.encrypt(exchanged.access_token)
-    connection.item_id_enc = cipher.encrypt(exchanged.item_id)
-    connection.status = "unverified"
+
+def _store_item(
+    db: Session,
+    cipher: TokenCipher,
+    row: BrokerConnection,
+    exchanged: LinkedItem,
+    *,
+    status: str,
+) -> BrokerConnection:
+    """Store an Item's token encrypted, commit, then read it back and decrypt it."""
+    row.access_token_enc = cipher.encrypt(exchanged.access_token)
+    row.item_id_enc = cipher.encrypt(exchanged.item_id)
+    row.status = status
+    db.add(row)
     db.commit()
 
-    conn_id = connection.id
-    db.expire(connection)
-    reloaded = db.query(BrokerConnection).filter(BrokerConnection.id == conn_id).one()
+    row_id = row.id
+    db.expire(row)
+    reloaded = db.query(BrokerConnection).filter(BrokerConnection.id == row_id).one()
 
     if not reloaded.access_token_enc or not reloaded.item_id_enc:
         raise TokenVerificationError("stored encrypted credentials are missing after commit")
@@ -228,9 +292,115 @@ def complete_link(
         or cipher.decrypt(reloaded.item_id_enc) != exchanged.item_id
     ):
         raise TokenVerificationError("stored credentials failed post-commit decrypt check")
+    return reloaded
 
-    verify_res = verify(db, src, cipher, reloaded)
-    return CompleteResult(status=verify_res.status, verify=verify_res)
+
+def _link_group_rows(db: Session, group_id: int) -> list[BrokerConnection]:
+    return (
+        db.query(BrokerConnection)
+        .filter(BrokerConnection.link_group == group_id)
+        .order_by(BrokerConnection.id)
+        .all()
+    )
+
+
+def _store_every_item(
+    db: Session,
+    src: BrokerSource,
+    cipher: TokenCipher,
+    connection: BrokerConnection,
+    public_tokens: list[str],
+) -> CompleteResult:
+    """One link session produced several Items: keep every token, use none until the owner picks.
+
+    Each Item counts against the Item allowance whether it is used or not, so no token is thrown
+    away. Every exchanged token is committed on its own before the next exchange. Running this
+    again is safe: an Item that is already stored is recognised by its item id and skipped.
+    """
+    group_id = connection.link_group or connection.id
+    connection.link_group = group_id
+    connection.status = "choice_pending"
+    db.commit()
+
+    stored_item_ids = {
+        cipher.decrypt(row.item_id_enc) for row in _link_group_rows(db, group_id) if row.item_id_enc
+    }
+    failures: list[str] = []
+    for public_token in public_tokens:
+        try:
+            exchanged = _exchange(src, public_token)
+        except PlaidApiError as exc:
+            failures.append(exc.error_code)
+            continue
+        except PlaidTransportError as exc:
+            failures.append(exc.kind)
+            continue
+        if exchanged.item_id in stored_item_ids:
+            continue
+        if connection.access_token_enc:
+            target = BrokerConnection(
+                purpose=connection.purpose,
+                broker=connection.broker,
+                source=connection.source,
+                environment=connection.environment,
+                link_group=group_id,
+            )
+        else:
+            target = connection
+        stored = _store_item(db, cipher, target, exchanged, status="choice_pending")
+        if target is connection:
+            connection = stored
+        stored_item_ids.add(exchanged.item_id)
+
+    candidates = tuple(_describe_candidate(db, src, cipher, row) for row in _link_group_rows(db, group_id))
+    return CompleteResult(
+        status="multiple_items",
+        reason="multiple_items",
+        candidates=candidates,
+        failed_exchanges=tuple(failures),
+    )
+
+
+def _describe_candidate(
+    db: Session, src: BrokerSource, cipher: TokenCipher, row: BrokerConnection
+) -> LinkCandidate:
+    """What the owner needs to tell the Items apart. A failure here never touches the token."""
+    if not row.access_token_enc:
+        return LinkCandidate(connection_id=row.id, has_token=False)
+    try:
+        access_token = cipher.decrypt(row.access_token_enc)
+        status = src.item_status(access_token)
+        accounts = src.list_accounts(access_token)
+    except PlaidApiError as exc:
+        return LinkCandidate(connection_id=row.id, error_code=exc.error_code)
+    except PlaidTransportError as exc:
+        return LinkCandidate(connection_id=row.id, error_code=exc.kind)
+    row.institution_id = status.institution_id
+    db.commit()
+    return LinkCandidate(
+        connection_id=row.id,
+        institution_id=status.institution_id,
+        accounts=tuple((acc.mask or "-", acc.name or "-", acc.type or "-") for acc in accounts),
+    )
+
+
+def choose_connection(db: Session, connection: BrokerConnection) -> list[int]:
+    """Pick one Item of a link session that returned several; the others become disabled.
+
+    Tokens of the disabled rows stay stored. Returns the ids that were disabled.
+    """
+    if connection.status != "choice_pending" or connection.link_group is None:
+        raise BrokerSyncError(f"connection {connection.id} is not waiting for a choice")
+    if not connection.access_token_enc:
+        raise MissingTokenError(f"connection {connection.id} has no stored access token")
+    disabled: list[int] = []
+    for row in _link_group_rows(db, connection.link_group):
+        if row.id != connection.id and row.status == "choice_pending":
+            row.status = "disabled"
+            disabled.append(row.id)
+    connection.status = "unverified"
+    db.commit()
+    return disabled
 
 
 def verify(
@@ -245,6 +415,11 @@ def verify(
 
     if connection.status == "disabled":
         raise ConnectionDisabled(f"connection {connection.id} is disabled")
+    if connection.status == "choice_pending":
+        raise ChoicePending(
+            f"connection {connection.id} is one of several Items from one link session; "
+            "run choose first"
+        )
     if not connection.access_token_enc:
         raise MissingTokenError(f"connection {connection.id} has no stored access token")
 
@@ -272,6 +447,35 @@ def verify(
         connection.last_error_code = status.error_code
         return _not_usable(db, connection, status.error_code)
 
+    # The Item must belong to the institution of the ledger broker this connection is for:
+    # trades of another broker must never be staged (and later posted) under this broker.
+    expected = src.expected_institution(connection.broker)
+    actual = status.institution_id
+    if expected is None:
+        institution_problem = (
+            f"no institution is on record for broker {connection.broker}; "
+            f"expected=- actual={actual or '-'}"
+        )
+    elif not actual:
+        institution_problem = f"the Item reports no institution; expected={expected} actual=-"
+    elif actual != expected:
+        institution_problem = (
+            f"the Item belongs to another institution than broker {connection.broker}; "
+            f"expected={expected} actual={actual}"
+        )
+    else:
+        institution_problem = None
+    if institution_problem:
+        connection.status = "unverified"
+        connection.automatic = False
+        db.commit()
+        return VerifyResult(
+            status="unverified",
+            institution_id=actual,
+            expected_institution=expected,
+            problems=(institution_problem,),
+        )
+
     problems = check_purpose(connection.purpose, status)
     if problems:
         connection.status = "unverified"
@@ -279,6 +483,7 @@ def verify(
         return VerifyResult(
             status="unverified",
             institution_id=status.institution_id,
+            expected_institution=expected,
             problems=tuple(problems),
         )
 

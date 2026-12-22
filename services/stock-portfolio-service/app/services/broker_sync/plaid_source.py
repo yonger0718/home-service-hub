@@ -19,6 +19,14 @@ from .source import (
 )
 
 
+# The Plaid institution each ledger broker must be linked to. A connection whose Item belongs to
+# any other institution (or to a broker missing here) is never verified.
+INSTITUTION_BY_BROKER: dict[str, str] = {
+    "SCHWAB": "ins_11",
+    "FIRSTRADE": "ins_120188",
+}
+
+
 class PlaidSource:
     """BrokerSource backed by shared_lib.plaid_link."""
 
@@ -33,6 +41,9 @@ class PlaidSource:
 
     def __repr__(self) -> str:
         return f"PlaidSource(env={self._client.env!r})"
+
+    def expected_institution(self, broker: str) -> str | None:
+        return INSTITUTION_BY_BROKER.get(broker)
 
     def create_link(
         self,

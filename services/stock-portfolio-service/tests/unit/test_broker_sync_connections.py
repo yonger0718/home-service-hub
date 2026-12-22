@@ -22,6 +22,9 @@ from app.models.broker_sync import (
 )
 from app.services.broker_sync.connections import (
     AlreadyLinked,
+    ChoicePending,
+    StoredTokenUnreadable,
+    choose_connection,
     ConnectionDisabled,
     EnvironmentMismatch,
     MissingTokenError,
@@ -142,7 +145,7 @@ def _default_handler(
                 {
                     "item": {
                         "item_id": ITEM_ID,
-                        "institution_id": "ins_test_001",
+                        "institution_id": "ins_11",
                         "products": products,
                         "billed_products": billed_products,
                         "consented_products": ["investments", "identity", "identity_match"],
@@ -378,9 +381,8 @@ def test_complete_not_finished_and_multiple_items(db_session):
     t_two = FakeTransport(_default_handler(public_tokens=[PUBLIC_TOKEN, "public-sandbox-test-0002"]))
     src_two = _make_source(t_two)
     res2 = complete_link(db_session, src_two, cipher, conn)
-    assert res2.status == "error"
-    assert res2.reason == "multiple_items"
-    assert "/item/public_token/exchange" not in [c[0] for c in t_two.calls]
+    assert res2.status == "multiple_items"
+    assert res2.verify is None
 
 
 def test_complete_commits_encrypted_token_before_item_get(db_session):
@@ -663,7 +665,7 @@ def test_verify_item_level_error_marks_the_connection_and_keeps_the_token(db_ses
 
     def handler(path, body):
         if path == "/item/get":
-            return _ok({"item": {"institution_id": "ins_test_001", "products": ["investments"],
+            return _ok({"item": {"institution_id": "ins_11", "products": ["investments"],
                                  "billed_products": ["investments"], "consented_products": [],
                                  "error": {"error_type": "ITEM_ERROR", "error_code": code}}})
         return base(path, body)
@@ -750,3 +752,220 @@ def test_link_answer_with_an_unreadable_expiration_still_stores_the_link_token(d
     db_session.refresh(conn)
     assert cipher.decrypt(conn.link_token_enc) == LINK_TOKEN
     assert conn.link_expires_at is None
+
+
+# --- The Item must belong to the ledger broker's institution ---
+
+
+def _item_get_with(institution, base=None):
+    base = base or _default_handler()
+
+    def handler(path, body):
+        if path == "/item/get":
+            return _ok({"item": {"institution_id": institution, "products": ["investments"],
+                                 "billed_products": ["investments"], "consented_products": [], "error": None}})
+        return base(path, body)
+
+    return handler
+
+
+@pytest.mark.parametrize(
+    "broker, institution, expected_text",
+    [
+        ("SCHWAB", "ins_120188", "expected=ins_11 actual=ins_120188"),    # the other broker's institution
+        ("FIRSTRADE", "ins_11", "expected=ins_120188 actual=ins_11"),
+        ("SCHWAB", "ins_999999", "expected=ins_11 actual=ins_999999"),
+        ("SCHWAB", None, "expected=ins_11 actual=-"),                     # Plaid names no institution
+        ("IB", "ins_11", "expected=- actual=ins_11"),                     # broker without a mapping
+    ],
+)
+def test_verify_refuses_an_item_of_another_institution(db_session, broker, institution, expected_text):
+    cipher = _make_cipher()
+    conn = preflight(db_session, cipher, broker=broker, environment="sandbox")
+    conn.access_token_enc = cipher.encrypt(ACCESS_TOKEN)
+    conn.status = "unverified"
+    db_session.commit()
+
+    res = verify(db_session, _make_source(FakeTransport(_item_get_with(institution))), cipher, conn)
+
+    assert res.status == "unverified"
+    assert res.automatic is False
+    assert any(expected_text in p for p in res.problems)
+    db_session.refresh(conn)
+    assert (conn.status, conn.automatic) == ("unverified", False)
+    assert cipher.decrypt(conn.access_token_enc) == ACCESS_TOKEN
+    assert db_session.query(BrokerConnectionAccount).filter_by(connection_id=conn.id).count() == 0
+
+
+@pytest.mark.parametrize("broker, institution", [("SCHWAB", "ins_11"), ("FIRSTRADE", "ins_120188")])
+def test_verify_accepts_the_institution_on_record(db_session, broker, institution):
+    cipher = _make_cipher()
+    conn = preflight(db_session, cipher, broker=broker, environment="sandbox")
+    conn.access_token_enc = cipher.encrypt(ACCESS_TOKEN)
+    conn.status = "unverified"
+    db_session.commit()
+
+    res = verify(db_session, _make_source(FakeTransport(_item_get_with(institution))), cipher, conn)
+
+    assert res.status == "active"
+
+
+def test_an_automatic_production_connection_loses_automatic_when_its_institution_no_longer_fits(db_session):
+    cipher = _make_cipher()
+    conn = _linked(db_session, cipher, status="active", environment="production")
+    conn.automatic = True
+    db_session.commit()
+
+    src = _make_source(FakeTransport(_item_get_with("ins_120188")), env="production")
+    res = verify(db_session, src, cipher, conn)
+
+    assert res.status == "unverified"
+    db_session.refresh(conn)
+    assert (conn.status, conn.automatic) == ("unverified", False)
+    assert cipher.decrypt(conn.access_token_enc) == ACCESS_TOKEN
+
+
+# --- A new link is refused while a stored token cannot be read ---
+
+
+def test_preflight_refuses_when_a_stored_token_cannot_be_read_with_the_key_in_use(db_session):
+    old_cipher = _make_cipher()
+    _linked(db_session, old_cipher)
+    before = db_session.query(BrokerConnection).count()
+
+    with pytest.raises(StoredTokenUnreadable) as excinfo:
+        preflight(db_session, _make_cipher(), broker="FIRSTRADE", environment="sandbox")
+
+    assert "connection" in str(excinfo.value)
+    assert ACCESS_TOKEN not in str(excinfo.value)
+    assert db_session.query(BrokerConnection).count() == before
+
+
+def test_preflight_goes_on_when_every_stored_token_reads(db_session):
+    cipher = _make_cipher()
+    _linked(db_session, cipher)
+    conn = preflight(db_session, cipher, broker="FIRSTRADE", environment="sandbox")
+    assert conn.status == "pending"
+
+
+# --- One link session, several Items ---
+
+ITEMS = {
+    "public-sandbox-test-000a": ("access-sandbox-test-000a", "item-test-000a"),
+    "public-sandbox-test-000b": ("access-sandbox-test-000b", "item-test-000b"),
+    "public-sandbox-test-000c": ("access-sandbox-test-000c", "item-test-000c"),
+}
+
+
+def _multi_handler(items, *, fail_once=()):
+    base = _default_handler(public_tokens=list(items))
+    failed: set[str] = set()
+
+    def handler(path, body):
+        if path == "/item/public_token/exchange":
+            token = body["public_token"]
+            if token in fail_once and token not in failed:
+                failed.add(token)
+                return _plaid_error("INTERNAL_SERVER_ERROR", status=500, error_type="API_ERROR")
+            access, item = items[token]
+            return _ok({"access_token": access, "item_id": item})
+        return base(path, body)
+
+    return handler
+
+
+def _group(db_session, conn):
+    return db_session.query(BrokerConnection).filter_by(link_group=conn.id).order_by(BrokerConnection.id).all()
+
+
+def test_several_items_are_all_exchanged_and_stored_and_none_is_used(db_session):
+    cipher = _make_cipher()
+    conn = preflight(db_session, cipher, broker="SCHWAB", environment="sandbox")
+    transport = FakeTransport(_multi_handler(ITEMS))
+    source = _make_source(transport)
+    start_link(db_session, source, cipher, conn)
+
+    res = complete_link(db_session, source, cipher, conn)
+
+    assert res.status == "multiple_items"
+    assert res.failed_exchanges == ()
+    rows = _group(db_session, conn)
+    assert [r.status for r in rows] == ["choice_pending"] * 3
+    assert rows[0].id == conn.id
+    assert {r.environment for r in rows} == {"sandbox"} and {r.broker for r in rows} == {"SCHWAB"}
+    assert {(cipher.decrypt(r.access_token_enc), cipher.decrypt(r.item_id_enc)) for r in rows} == set(ITEMS.values())
+    assert not any(r.automatic for r in rows)
+    exchanged = [c[2]["public_token"] for c in transport.calls if c[0] == "/item/public_token/exchange"]
+    assert exchanged == list(ITEMS)
+    # what the owner is shown: row number, institution, masks. No token, no source account id.
+    assert [c.connection_id for c in res.candidates] == [r.id for r in rows]
+    assert all(c.institution_id == "ins_11" and ("1111", "Brokerage", "investment") in c.accounts for c in res.candidates)
+    shown = repr(res)
+    for access, item in ITEMS.values():
+        assert access not in shown and item not in shown
+    assert "acct-inv-0001" not in shown
+    # nothing is usable before the choice
+    with pytest.raises(ChoicePending):
+        verify(db_session, source, cipher, rows[1])
+    assert db_session.query(BrokerConnectionAccount).count() == 0
+
+
+def test_choosing_one_item_disables_the_others_and_keeps_their_tokens(db_session):
+    cipher = _make_cipher()
+    conn = preflight(db_session, cipher, broker="SCHWAB", environment="sandbox")
+    source = _make_source(FakeTransport(_multi_handler(ITEMS)))
+    start_link(db_session, source, cipher, conn)
+    complete_link(db_session, source, cipher, conn)
+    rows = _group(db_session, conn)
+
+    disabled = choose_connection(db_session, rows[1])
+    res = verify(db_session, source, cipher, rows[1])
+
+    assert disabled == [rows[0].id, rows[2].id]
+    assert res.status == "active"
+    for row in rows:
+        db_session.refresh(row)
+    assert [r.status for r in rows] == ["disabled", "active", "disabled"]
+    assert {cipher.decrypt(r.access_token_enc) for r in rows} == {a for a, _ in ITEMS.values()}
+    with pytest.raises(Exception, match="not waiting for a choice"):
+        choose_connection(db_session, rows[0])
+
+
+def test_a_failed_exchange_keeps_the_others_and_a_second_run_stores_only_what_is_missing(db_session):
+    cipher = _make_cipher()
+    conn = preflight(db_session, cipher, broker="SCHWAB", environment="sandbox")
+    transport = FakeTransport(_multi_handler(ITEMS, fail_once=("public-sandbox-test-000b",)))
+    source = _make_source(transport)
+    start_link(db_session, source, cipher, conn)
+
+    first = complete_link(db_session, source, cipher, conn)
+
+    assert first.status == "multiple_items"
+    assert first.failed_exchanges == ("INTERNAL_SERVER_ERROR",)
+    stored = {cipher.decrypt(r.item_id_enc) for r in _group(db_session, conn)}
+    assert stored == {"item-test-000a", "item-test-000c"}
+
+    db_session.refresh(conn)
+    second = complete_link(db_session, source, cipher, conn)   # allowed again: still waiting for a choice
+
+    assert second.failed_exchanges == ()
+    rows = _group(db_session, conn)
+    assert sorted(cipher.decrypt(r.item_id_enc) for r in rows) == ["item-test-000a", "item-test-000b", "item-test-000c"]
+
+    db_session.refresh(conn)
+    complete_link(db_session, source, cipher, conn)             # a third run changes nothing
+    assert len(_group(db_session, conn)) == 3
+
+
+def test_when_the_first_exchange_fails_the_first_row_takes_the_next_item(db_session):
+    cipher = _make_cipher()
+    conn = preflight(db_session, cipher, broker="SCHWAB", environment="sandbox")
+    two = dict(list(ITEMS.items())[:2])
+    source = _make_source(FakeTransport(_multi_handler(two, fail_once=("public-sandbox-test-000a",))))
+    start_link(db_session, source, cipher, conn)
+
+    res = complete_link(db_session, source, cipher, conn)
+
+    rows = _group(db_session, conn)
+    assert len(rows) == 1 and cipher.decrypt(rows[0].item_id_enc) == "item-test-000b"
+    assert res.failed_exchanges == ("INTERNAL_SERVER_ERROR",)

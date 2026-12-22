@@ -26,7 +26,14 @@ from ..database import Base, TimestampMixin
 
 CONNECTION_PURPOSES = ("brokerage", "credit_card")
 CONNECTION_ENVIRONMENTS = ("sandbox", "production")
-CONNECTION_STATUSES = ("pending", "unverified", "active", "login_required", "disabled")
+CONNECTION_STATUSES = (
+    "pending",
+    "choice_pending",  # one link session returned several Items; the owner has not picked one yet
+    "unverified",
+    "active",
+    "login_required",
+    "disabled",
+)
 HISTORY_STATUSES = ("partial", "complete")
 SYNC_RUN_KINDS = ("transactions", "holdings")
 SYNC_RUN_RESULTS = ("ok", "not_ready", "error")
@@ -82,6 +89,8 @@ class BrokerConnection(Base, TimestampMixin):
     item_id_enc = Column(Text, nullable=True)
     link_token_enc = Column(Text, nullable=True)
     link_expires_at = Column(DateTime(timezone=True), nullable=True)
+    # Set on every row that came out of one link session with several Items (the first row's id).
+    link_group = Column(Integer, nullable=True)
     institution_id = Column(String(32), nullable=True)
     status = Column(String(16), nullable=False, default="pending", server_default="pending")
     automatic = Column(

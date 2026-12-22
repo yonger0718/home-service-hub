@@ -7,6 +7,7 @@ import sys
 from collections import Counter
 from typing import Callable, Sequence
 
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from shared_lib.plaid_link.cipher import KeyFileError, TokenCipher, TokenDecryptError
@@ -16,7 +17,9 @@ from shared_lib.plaid_link.link import PurposeNotImplemented
 from app.models.broker_sync import BrokerConnection, BrokerConnectionAccount
 from app.services.broker_sync.connections import (
     BrokerSyncError,
+    CompleteResult,
     VerifyResult,
+    choose_connection,
     complete_link,
     list_connections,
     preflight,
@@ -35,7 +38,9 @@ from app.services.broker_sync.source import BrokerSource
 
 LOGIN_REMINDER = (
     'At the login page select the brokerage account(s) only. '
-    'Leave every "additional information" box unchecked.'
+    'Leave every "additional information" box unchecked.\n'
+    'Log in through this link ONE time only: each extra login in the same link creates another '
+    'Item, and every Item counts against the Item allowance.'
 )
 
 
@@ -57,6 +62,11 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_complete = sub.add_parser("complete", help="Complete a Hosted Link session")
     p_complete.add_argument("--connection", type=int, required=True, help="Connection id")
+
+    p_choose = sub.add_parser(
+        "choose", help="Pick one Item when a link session returned several; the others become disabled"
+    )
+    p_choose.add_argument("--connection", type=int, required=True)
 
     p_verify = sub.add_parser("verify", help="Verify a connection's products and accounts")
     p_verify.add_argument("--connection", type=int, required=True, help="Connection id")
@@ -168,12 +178,60 @@ def _cmd_complete(
     if result.status == "not_finished":
         print(f"connection {conn.id}: link session not finished yet")
         return 0
-    if result.status == "error":
-        print(f"error: connection {conn.id} complete failed ({result.reason})", file=sys.stderr)
-        return 2
+    if result.status == "multiple_items":
+        _print_candidates(conn.id, result)
+        return 1
     assert result.verify is not None
     _print_verify_result(conn.id, result.verify)
     return 0 if result.verify.status == "active" else 1
+
+
+def _print_candidates(connection_id: int, result: CompleteResult) -> None:
+    print(
+        f"connection {connection_id}: the link session returned more than one Item. "
+        "Every token is stored; none is in use yet."
+    )
+    for cand in result.candidates:
+        if not cand.has_token:
+            print(f"  connection={cand.connection_id}: no token stored yet")
+            continue
+        if cand.error_code:
+            print(f"  connection={cand.connection_id}: token stored; details unavailable ({cand.error_code})")
+            continue
+        accounts = "; ".join(f"mask={mask} {name} ({kind})" for mask, name, kind in cand.accounts) or "-"
+        print(
+            f"  connection={cand.connection_id} institution={cand.institution_id or '-'} "
+            f"accounts: {accounts}"
+        )
+    if result.failed_exchanges:
+        print(
+            f"  {len(result.failed_exchanges)} token exchange(s) failed "
+            f"({', '.join(result.failed_exchanges)}); run complete again to retry them"
+        )
+    print("  pick one: choose --connection <id>  (the others become disabled; their tokens are kept)")
+    print("  reminder: log in through a link ONE time only; every Item counts against the Item allowance")
+
+
+def _cmd_choose(
+    db: Session,
+    args: argparse.Namespace,
+    source: BrokerSource | None,
+    cipher: TokenCipher | None,
+) -> int:
+    active_cipher = cipher if cipher is not None else build_cipher()
+    active_source = source if source is not None else PlaidSource(build_client())
+    conn = _get_connection(db, args.connection)
+    # Read the chosen token with the key in use before anything is marked disabled.
+    if conn.access_token_enc:
+        active_cipher.decrypt(conn.access_token_enc)
+    disabled = choose_connection(db, conn)
+    print(
+        f"connection {conn.id}: chosen; disabled: "
+        f"{', '.join(str(i) for i in disabled) or '-'} (tokens kept)"
+    )
+    res = verify(db, active_source, active_cipher, conn)
+    _print_verify_result(conn.id, res)
+    return 0 if res.status == "active" else 1
 
 
 def _cmd_verify(
@@ -289,6 +347,8 @@ def main(
             return _cmd_link(db, args, source, cipher)
         if args.command == "complete":
             return _cmd_complete(db, args, source, cipher)
+        if args.command == "choose":
+            return _cmd_choose(db, args, source, cipher)
         if args.command == "verify":
             return _cmd_verify(db, args, source, cipher)
         if args.command == "relink":
@@ -308,6 +368,13 @@ def main(
         return 2
     except PlaidTransportError as exc:
         print(f"error: {exc.path} transport {exc.kind}", file=sys.stderr)
+        return 2
+    except SQLAlchemyError as exc:
+        # The message of a database error carries the statement's parameters (real values);
+        # print the kind of error only.
+        db.rollback()
+        code = getattr(getattr(exc, "orig", None), "pgcode", None)
+        print(f"error: database error ({type(exc).__name__}{', ' + code if code else ''})", file=sys.stderr)
         return 2
     except (
         KeyFileError,

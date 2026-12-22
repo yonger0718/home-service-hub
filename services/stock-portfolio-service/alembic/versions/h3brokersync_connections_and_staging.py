@@ -29,6 +29,7 @@ def upgrade():
         sa.Column("access_token_enc", sa.Text(), nullable=True),
         sa.Column("item_id_enc", sa.Text(), nullable=True),
         sa.Column("link_token_enc", sa.Text(), nullable=True),
+        sa.Column("link_group", sa.Integer(), nullable=True),
         sa.Column("link_expires_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("institution_id", sa.String(length=32), nullable=True),
         sa.Column("status", sa.String(length=16), nullable=False, server_default="pending"),
@@ -48,7 +49,7 @@ def upgrade():
         sa.Column("created_at", sa.DateTime(timezone=True), server_default=func.now()),
         sa.Column("updated_at", sa.DateTime(timezone=True), server_default=func.now()),
         sa.CheckConstraint(
-            "status IN ('pending', 'unverified', 'active', 'login_required', 'disabled')",
+            "status IN ('pending', 'choice_pending', 'unverified', 'active', 'login_required', 'disabled')",
             name="ck_broker_connection_status",
         ),
         sa.CheckConstraint(
