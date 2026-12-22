@@ -79,8 +79,11 @@ def create_hosted_link(
     client_user_id: str,
     access_token: str | None = None,
     url_lifetime_seconds: int = 3600,
+    select_accounts: bool = False,
 ) -> HostedLink:
     products = products_for(purpose)
+    if select_accounts and access_token is None:
+        raise ValueError("account selection is an update-mode option; it needs an access token")
     body: dict[str, Any] = {
         "client_name": "HomeHub",
         "language": "en",
@@ -89,7 +92,10 @@ def create_hosted_link(
         "hosted_link": {"url_lifetime_seconds": url_lifetime_seconds},
     }
     if access_token is not None:
+        # Update mode works on the existing Item: no products, and no new Item comes out of it.
         body["access_token"] = access_token
+        if select_accounts:
+            body["update"] = {"account_selection_enabled": True}
     else:
         body["products"] = list(products)
 

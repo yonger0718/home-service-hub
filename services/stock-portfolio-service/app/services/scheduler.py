@@ -319,6 +319,39 @@ def run_foreign_dividend_refresh(session_factory: Callable[[], ContextManager]) 
     return summary
 
 
+def _is_broker_sync_enabled() -> bool:
+    raw = (os.getenv("BROKER_SYNC_ENABLED") or "").strip().lower()
+    return raw in {"1", "true", "yes", "on"}
+
+
+def run_broker_sync(session_factory: Callable[[], ContextManager]) -> dict:
+    """Sync all automatic active broker connections into staging tables."""
+    logger.info("broker_sync.started")
+    try:
+        from .broker_sync.plaid_source import PlaidSource
+        from .broker_sync.settings import build_cipher, build_client
+        from .broker_sync.sync import sync_all
+
+        cipher = build_cipher()
+        source = PlaidSource(build_client())
+        with session_factory() as db:
+            result = sync_all(db, source, cipher, today=_today_tw())
+    except Exception as exc:  # noqa: BLE001 — scheduler must not die
+        err_name = type(exc).__name__
+        logger.error("broker_sync.failed", extra={"error": err_name})
+        return {"status": "failed", "error": err_name}
+    summary = {
+        "status": "ok",
+        "total": result.total,
+        "ok_count": result.ok_count,
+        "not_ready_count": result.not_ready_count,
+        "already_running_count": result.already_running_count,
+        "error_count": result.error_count,
+    }
+    logger.info("broker_sync.finished", extra=summary)
+    return summary
+
+
 def build_scheduler(session_factory: Callable[[], ContextManager]) -> BackgroundScheduler:
     """Construct a configured ``BackgroundScheduler``; caller starts it."""
     scheduler = BackgroundScheduler(timezone=TW_TIMEZONE)
@@ -393,6 +426,14 @@ def build_scheduler(session_factory: Callable[[], ContextManager]) -> Background
             kwargs={"session_factory": session_factory},
             replace_existing=True,
         )
+        if _is_broker_sync_enabled():
+            scheduler.add_job(
+                run_broker_sync,
+                CronTrigger(hour=18, minute=30, timezone=TW_TIMEZONE),
+                id="broker_sync",
+                kwargs={"session_factory": session_factory},
+                replace_existing=True,
+            )
     return scheduler
 
 

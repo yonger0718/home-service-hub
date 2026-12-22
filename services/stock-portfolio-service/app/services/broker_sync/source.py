@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import enum
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date
-from typing import Any, Protocol
+from decimal import Decimal
+from typing import Protocol
 
 from shared_lib.plaid_link.link import ItemStatus, LinkedAccount
 
@@ -39,10 +41,39 @@ class LinkedItem:
 
 
 @dataclass(frozen=True)
+class RawPage:
+    seq: int
+    endpoint: str
+    text: str
+
+
+@dataclass(frozen=True)
+class SourceTransaction:
+    source_transaction_id: str | None
+    source_account_id: str | None
+    source_type: str | None
+    source_subtype: str | None
+    kind: str
+    symbol: str | None
+    security_name: str | None
+    quantity: Decimal | None
+    price: Decimal | None
+    amount: Decimal | None
+    fees: Decimal | None
+    currency: str | None
+    posting_date: str | None
+    transaction_datetime: str | None
+    raw_json: str
+    bad_fields: tuple[str, ...] = ()  # number fields that did not hold a number
+
+
+@dataclass(frozen=True)
 class TransactionsPage:
-    transactions: tuple[Any, ...]
+    transactions: tuple[SourceTransaction, ...]
     total_transactions: int
-    raw_pages: tuple[Any, ...] = ()
+    raw_pages: tuple[RawPage, ...] = ()
+    complete: bool = True
+    error_code: str | None = None
 
 
 @dataclass(frozen=True)
@@ -51,10 +82,24 @@ class NotReady:
 
 
 @dataclass(frozen=True)
+class SourceHolding:
+    source_account_id: str
+    symbol: str | None
+    security_name: str | None
+    quantity: Decimal
+    cost_basis: Decimal | None
+    institution_price: Decimal | None
+    institution_value: Decimal | None
+    institution_price_as_of: date | None
+    currency: str | None
+
+
+@dataclass(frozen=True)
 class HoldingsSnapshot:
-    holdings: tuple[Any, ...]
+    holdings: tuple[SourceHolding, ...]
     as_of: date | None = None
-    raw_pages: tuple[Any, ...] = ()
+    raw_pages: tuple[RawPage, ...] = ()
+    unusable_rows: int = 0
 
 
 class BrokerSource(Protocol):
@@ -75,6 +120,7 @@ class BrokerSource(Protocol):
         client_user_id: str,
         access_token: str | None = None,
         url_lifetime_seconds: int = 3600,
+        select_accounts: bool = False,
     ) -> LinkSession: ...
 
     def read_public_tokens(self, link_token: str) -> list[str]: ...
@@ -87,9 +133,14 @@ class BrokerSource(Protocol):
 
     def fetch_transactions(
         self,
-        connection: Any,
+        access_token: str,
         start: date,
         end: date,
+        account_ids: Sequence[str],
     ) -> TransactionsPage | NotReady: ...
 
-    def fetch_holdings(self, connection: Any) -> HoldingsSnapshot: ...
+    def fetch_holdings(
+        self,
+        access_token: str,
+        account_ids: Sequence[str],
+    ) -> HoldingsSnapshot: ...

@@ -210,6 +210,9 @@ class BrokerConnectionAccount(Base, TimestampMixin):
         default=False,
         server_default=expression.false(),
     )
+    # Set when the source stops listing the account (the person no longer shares it). The row and
+    # everything staged for it stay; the account is disabled and cannot be enabled while this is set.
+    unshared_at = Column(DateTime(timezone=True), nullable=True)
 
 
 class BrokerSyncRun(Base):
@@ -238,6 +241,9 @@ class BrokerSyncRun(Base):
     rows_new = Column(Integer, nullable=False, default=0, server_default="0")
     rows_changed = Column(Integer, nullable=False, default=0, server_default="0")
     rows_error = Column(Integer, nullable=False, default=0, server_default="0")
+    # JSON list of the source account ids this run asked for. A run says nothing about an account
+    # that is not in this list.
+    requested_accounts = Column(Text, nullable=True)
     earliest_date_seen = Column(Date, nullable=True)
     complete_fetch = Column(
         Boolean,

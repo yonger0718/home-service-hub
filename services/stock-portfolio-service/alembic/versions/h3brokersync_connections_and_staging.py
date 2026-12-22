@@ -140,6 +140,7 @@ def upgrade():
             nullable=False,
             server_default=expression.false(),
         ),
+        sa.Column("unshared_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("created_at", sa.DateTime(timezone=True), server_default=func.now()),
         sa.Column("updated_at", sa.DateTime(timezone=True), server_default=func.now()),
         sa.UniqueConstraint(
@@ -174,6 +175,7 @@ def upgrade():
         sa.Column("rows_new", sa.Integer(), nullable=False, server_default="0"),
         sa.Column("rows_changed", sa.Integer(), nullable=False, server_default="0"),
         sa.Column("rows_error", sa.Integer(), nullable=False, server_default="0"),
+        sa.Column("requested_accounts", sa.Text(), nullable=True),
         sa.Column("earliest_date_seen", sa.Date(), nullable=True),
         sa.Column(
             "complete_fetch",

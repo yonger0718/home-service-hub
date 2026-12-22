@@ -497,3 +497,50 @@ def test_cli_database_error_prints_no_statement_values(db_session, capsys, monke
     assert rc == 2
     assert "database error (IntegrityError" in captured.err
     assert "9876.54" not in captured.err and "ZZZT" not in captured.err and "INSERT" not in captured.err
+
+
+def test_cli_relink_select_accounts_reminds_to_keep_old_accounts_then_verify_lists_changes(db_session, capsys):
+    cipher = TokenCipher(Fernet.generate_key())
+    conn = preflight(db_session, cipher, broker="SCHWAB", environment="sandbox")
+    conn.access_token_enc = cipher.encrypt(ACCESS_TOKEN)
+    conn.status = "active"
+    db_session.add(BrokerConnectionAccount(connection_id=conn.id, source_account_id="acct-inv-0009", mask="9911",
+                                           name="Brokerage", type="investment", subtype="brokerage", enabled=True))
+    db_session.add(BrokerConnectionAccount(connection_id=conn.id, source_account_id="acct-inv-0008", mask="8822",
+                                           name="Old Brokerage", type="investment", subtype="brokerage", enabled=True))
+    db_session.commit()
+    stored = conn.access_token_enc
+    two = lambda body: {"accounts": [
+        {"account_id": "acct-inv-0009", "mask": "9911", "name": "Brokerage", "type": "investment", "subtype": "brokerage"},
+        {"account_id": "acct-inv-0077", "mask": "7733", "name": "New Brokerage", "type": "investment", "subtype": "ira"}]}
+    transport = _ScriptedTransport({
+        "/link/token/create": lambda b: {"link_token": LINK_TOKEN, "hosted_link_url": HOSTED_URL,
+                                         "expiration": "2026-12-22T12:00:00Z"},
+        "/item/get": _item("ins_11"), "/accounts/get": two})
+    source = _make_source(transport)
+    factory = _session_factory(db_session)
+
+    rc = main(["relink", "--connection", str(conn.id), "--select-accounts"], db_factory=factory, source=source, cipher=cipher)
+
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert HOSTED_URL in out
+    assert "keep EVERY account that is already shared ticked" in out and "stops being shared" in out
+    assert "do not run complete" in out
+    assert transport.calls[0][1]["update"] == {"account_selection_enabled": True}
+    assert "products" not in transport.calls[0][1]
+
+    rc = main(["verify", "--connection", str(conn.id)], db_factory=factory, source=source, cipher=cipher)
+
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "mask=7733" in out and "stored DISABLED" in out and "--enable" in out
+    assert "mask=8822" in out and "no longer shared" in out and "history is kept" in out
+    assert "acct-inv-0077" not in out and "acct-inv-0008" not in out
+    assert [c[0] for c in transport.calls] == ["/link/token/create", "/item/get", "/accounts/get"]
+    db_session.expire_all()
+    assert db_session.query(BrokerConnection).count() == 1
+    assert db_session.query(BrokerConnection).one().access_token_enc == stored
+
+    rc = main(["accounts", "--connection", str(conn.id)], db_factory=factory)
+    assert "NO LONGER SHARED" in capsys.readouterr().out

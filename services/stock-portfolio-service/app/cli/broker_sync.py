@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import sys
 from collections import Counter
+from datetime import date
 from typing import Callable, Sequence
 
 from sqlalchemy.exc import SQLAlchemyError
@@ -14,7 +15,7 @@ from shared_lib.plaid_link.cipher import KeyFileError, TokenCipher, TokenDecrypt
 from shared_lib.plaid_link.client import PlaidApiError, PlaidTransportError
 from shared_lib.plaid_link.link import PurposeNotImplemented
 
-from app.models.broker_sync import BrokerConnection, BrokerConnectionAccount
+from app.models.broker_sync import BrokerConnection, BrokerConnectionAccount, BrokerSyncRun
 from app.services.broker_sync.connections import (
     BrokerSyncError,
     CompleteResult,
@@ -35,6 +36,7 @@ from app.services.broker_sync.settings import (
     build_client,
 )
 from app.services.broker_sync.source import BrokerSource
+from app.services.broker_sync.sync import sync_connection
 
 LOGIN_REMINDER = (
     'At the login page select the brokerage account(s) only. '
@@ -43,6 +45,13 @@ LOGIN_REMINDER = (
     'Item, and every Item counts against the Item allowance.\n'
     'Run `complete` right after the login: the Item exists (and counts) from the moment of the login, '
     'and the one-time token that `complete` exchanges expires about 30 minutes later.'
+)
+
+
+SELECT_ACCOUNTS_REMINDER = (
+    'At the account selection keep EVERY account that is already shared ticked and add the new one. '
+    'An account left unticked stops being shared.\n'
+    'Leave every "additional information" box unchecked.'
 )
 
 
@@ -75,6 +84,11 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_relink = sub.add_parser("relink", help="Create an update-mode Hosted Link URL")
     p_relink.add_argument("--connection", type=int, required=True, help="Connection id")
+    p_relink.add_argument(
+        "--select-accounts",
+        action="store_true",
+        help="Show the account selection again (to share one more account of the same login)",
+    )
 
     sub.add_parser("status", help="Show all connections")
 
@@ -83,6 +97,18 @@ def _build_parser() -> argparse.ArgumentParser:
     toggle = p_accounts.add_mutually_exclusive_group()
     toggle.add_argument("--enable", dest="enable_id", type=int, help="Enable the account with this row number")
     toggle.add_argument("--disable", dest="disable_id", type=int, help="Disable the account with this row number")
+
+    p_sync = sub.add_parser("sync", help="Fetch transactions and holdings into staging tables")
+    p_sync.add_argument("--connection", type=int, required=True, help="Connection id")
+    p_sync.add_argument(
+        "--wait",
+        action="store_true",
+        help="Wait and retry while Plaid answers PRODUCT_NOT_READY",
+    )
+
+    p_runs = sub.add_parser("runs", help="Show recent sync runs for a connection")
+    p_runs.add_argument("--connection", type=int, required=True, help="Connection id")
+    p_runs.add_argument("--limit", type=int, default=10, help="Maximum number of runs to show (default: 10)")
 
     return parser
 
@@ -112,6 +138,16 @@ def _print_verify_result(connection_id: int, res: VerifyResult) -> None:
         if res.status == "login_required":
             print("  repair: relink, let the person log in again, then verify")
         return
+    for row_id, mask, name, kind in res.new_accounts:
+        print(
+            f"  new account {row_id}: mask={mask} {name} ({kind}) stored DISABLED; "
+            f"enable it with: accounts --connection {connection_id} --enable {row_id}"
+        )
+    for row_id, mask, name, kind in res.unshared_accounts:
+        print(
+            f"  account {row_id}: mask={mask} {name} ({kind}) is no longer shared; "
+            "disabled, its history is kept"
+        )
     auto_note = f" ({res.automatic_reason})" if res.automatic_reason else ""
     print(
         f"connection {connection_id}: status={res.status} "
@@ -259,9 +295,15 @@ def _cmd_relink(
     active_cipher = cipher if cipher is not None else build_cipher()
     active_source = source if source is not None else PlaidSource(build_client())
     conn = _get_connection(db, args.connection)
-    url = start_relink(db, active_source, active_cipher, conn)
+    url = start_relink(db, active_source, active_cipher, conn, select_accounts=args.select_accounts)
     print(f"connection {conn.id} relink URL:")
     print(url)
+    if args.select_accounts:
+        print(SELECT_ACCOUNTS_REMINDER)
+    print(
+        f"When the login is done run: verify --connection {conn.id}  "
+        "(no new Item is created and the stored token stays the same; do not run complete)"
+    )
     return 0
 
 
@@ -323,7 +365,80 @@ def _cmd_accounts(db: Session, args: argparse.Namespace) -> int:
         print(
             f"account={acc.id} mask={acc.mask or '-'} "
             f"name={acc.name} type={acc.type} subtype={acc.subtype or '-'} "
-            f"enabled={acc.enabled}"
+            f"enabled={acc.enabled}{'' if acc.unshared_at is None else ' NO LONGER SHARED'}"
+        )
+    return 0
+
+
+def _cmd_sync(
+    db: Session,
+    args: argparse.Namespace,
+    source: BrokerSource | None,
+    cipher: TokenCipher | None,
+    *,
+    today: date | None = None,
+    sleep: Callable[[float], None] | None = None,
+) -> int:
+    active_cipher = cipher if cipher is not None else build_cipher()
+    active_source = source if source is not None else PlaidSource(build_client())
+    conn = _get_connection(db, args.connection)
+
+    def _on_wait(step: int, seconds: int) -> None:
+        print(f"connection {conn.id}: not ready, waiting {seconds}s (step {step})...")
+
+    kwargs: dict[str, object] = {
+        "today": today or date.today(),
+        "wait": bool(args.wait),
+        "on_wait": _on_wait if args.wait else None,
+    }
+    if sleep is not None:
+        kwargs["sleep"] = sleep
+
+    res = sync_connection(db, active_source, active_cipher, conn, **kwargs)  # type: ignore[arg-type]
+    if res.result == "already_running":
+        print(f"sync already running for connection {conn.id}")
+        return 3
+
+    earliest = res.earliest_date_seen.isoformat() if res.earliest_date_seen else "-"
+    err_note = f" error_code={res.error_code}" if res.error_code else ""
+    reason_note = f" reason={res.reason}" if res.reason else ""
+    holdings_note = f" holdings={res.holdings_count}"
+    if res.holdings_result and res.holdings_result != "ok":
+        holdings_note += f" (holdings_error={res.holdings_error_code or res.holdings_result})"
+    print(
+        f"connection {conn.id}: result={res.result}{err_note}{reason_note} "
+        f"rows_seen={res.rows_seen} rows_new={res.rows_new} rows_changed={res.rows_changed} "
+        f"rows_error={res.rows_error} earliest_date={earliest} "
+        f"complete_fetch={res.complete_fetch}{holdings_note}"
+    )
+    return 0 if res.result == "ok" else 1
+
+
+def _cmd_runs(db: Session, args: argparse.Namespace) -> int:
+    conn = _get_connection(db, args.connection)
+    limit = max(1, int(args.limit))
+    runs = (
+        db.query(BrokerSyncRun)
+        .filter(BrokerSyncRun.connection_id == conn.id)
+        .order_by(BrokerSyncRun.id.desc())
+        .limit(limit)
+        .all()
+    )
+    if not runs:
+        print(f"connection {conn.id}: no sync runs")
+        return 0
+    for run in runs:
+        if run.window_start and run.window_end:
+            window = f"{run.window_start.isoformat()}..{run.window_end.isoformat()}"
+        else:
+            window = "-"
+        started = run.started_at.isoformat() if run.started_at else "-"
+        earliest = run.earliest_date_seen.isoformat() if run.earliest_date_seen else "-"
+        print(
+            f"run={run.id} kind={run.kind} window={window} started={started} "
+            f"result={run.result or '-'} error={run.error_code or '-'} "
+            f"seen={run.rows_seen} new={run.rows_new} changed={run.rows_changed} "
+            f"errors={run.rows_error} earliest={earliest} complete_fetch={run.complete_fetch}"
         )
     return 0
 
@@ -334,6 +449,8 @@ def main(
     db_factory: Callable[[], Session] | None = None,
     source: BrokerSource | None = None,
     cipher: TokenCipher | None = None,
+    today: date | None = None,
+    sleep: Callable[[float], None] | None = None,
 ) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
@@ -359,6 +476,10 @@ def main(
             return _cmd_status(db)
         if args.command == "accounts":
             return _cmd_accounts(db, args)
+        if args.command == "sync":
+            return _cmd_sync(db, args, source, cipher, today=today, sleep=sleep)
+        if args.command == "runs":
+            return _cmd_runs(db, args)
         parser.error(f"unknown command: {args.command}")
         return 2
     except PlaidApiError as exc:

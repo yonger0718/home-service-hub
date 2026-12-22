@@ -1,0 +1,1032 @@
+"""Staging sync for broker connections: locking, row validation, upsert, polling, and holdings."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import threading
+import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
+
+import sqlalchemy as sa
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session
+
+from shared_lib.plaid_link.cipher import TokenCipher
+from shared_lib.plaid_link.client import PlaidApiError, PlaidClient, PlaidTransportError
+
+from app.models.broker_sync import (
+    BrokerConnection,
+    BrokerConnectionAccount,
+    BrokerSourceHolding,
+    BrokerSourceTransaction,
+    BrokerSyncRaw,
+    BrokerSyncRun,
+)
+
+from .connections import (
+    LOGIN_REQUIRED_CODES,
+    MissingTokenError,
+    _as_source,
+    _ensure_env_matches,
+)
+from .source import (
+    BrokerSource,
+    NotReady,
+    RawPage,
+    SourceTransaction,
+    TransactionsPage,
+)
+
+logger = logging.getLogger(__name__)
+
+WAIT_STEPS = (5, 10, 20, 30, 60, 60, 120, 120, 180)
+FULL_WINDOW_DAYS = 730
+RECENT_WINDOW_DAYS = 90
+
+# Signed 32-bit namespace key for PostgreSQL advisory locks on broker_connection syncs.
+_PG_LOCK_NAMESPACE = 0x32726B73
+
+_LOCAL_LOCKS_GUARD = threading.Lock()
+_LOCAL_LOCKS: dict[int, threading.Lock] = {}
+
+_MAX_NUMERIC_INT_DIGITS = 20
+_MAX_NUMERIC_FRAC_DIGITS = 18
+
+_TEXT_LIMITS: tuple[tuple[str, int], ...] = (
+    ("source_transaction_id", 128),
+    ("source_account_id", 128),
+    ("source_type", 64),
+    ("source_subtype", 64),
+    ("symbol", 32),
+    ("transaction_datetime", 40),
+    ("currency", 8),
+)
+
+
+@dataclass(frozen=True)
+class SyncResult:
+    connection_id: int
+    result: str  # "ok" | "not_ready" | "error" | "already_running" | "no_enabled_accounts" | "skipped"
+    error_code: str | None = None
+    reason: str | None = None
+    tx_run_id: int | None = None
+    holdings_run_id: int | None = None
+    rows_seen: int = 0
+    rows_new: int = 0
+    rows_changed: int = 0
+    rows_error: int = 0
+    earliest_date_seen: date | None = None
+    complete_fetch: bool = False
+    holdings_result: str | None = None
+    holdings_error_code: str | None = None
+    holdings_count: int = 0
+
+
+@dataclass(frozen=True)
+class SyncAllResult:
+    results: tuple[SyncResult, ...]
+
+    @property
+    def total(self) -> int:
+        return len(self.results)
+
+    @property
+    def ok_count(self) -> int:
+        return sum(1 for r in self.results if r.result == "ok")
+
+    @property
+    def not_ready_count(self) -> int:
+        return sum(1 for r in self.results if r.result == "not_ready")
+
+    @property
+    def already_running_count(self) -> int:
+        return sum(1 for r in self.results if r.result == "already_running")
+
+    @property
+    def error_count(self) -> int:
+        return sum(1 for r in self.results if r.result == "error")
+
+
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _db_error_code(exc: SQLAlchemyError) -> str:
+    pgcode = getattr(getattr(exc, "orig", None), "pgcode", None)
+    suffix = f":{pgcode}" if pgcode else ""
+    return f"db_error:{type(exc).__name__}{suffix}"[:64]
+
+
+def _parse_iso_date(value: str | None) -> date | None:
+    if not isinstance(value, str) or len(value) != 10 or value[4] != "-" or value[7] != "-":
+        return None
+    try:
+        return date.fromisoformat(value)
+    except ValueError:
+        return None
+
+
+def _fits_numeric_38_18(value: Decimal | None) -> bool:
+    if value is None:
+        return True
+    if not isinstance(value, Decimal) or not value.is_finite():
+        return False
+    if value == 0:
+        return True
+    tup = value.normalize().as_tuple()
+    exp = tup.exponent
+    if not isinstance(exp, int):
+        return False
+    frac_digits = max(0, -exp)
+    int_digits = max(0, len(tup.digits) + exp)
+    return frac_digits <= _MAX_NUMERIC_FRAC_DIGITS and int_digits <= _MAX_NUMERIC_INT_DIGITS
+
+
+def check_row(row: SourceTransaction) -> list[str]:
+    """Validate a fetched transaction row before staging. Never embeds values in reasons."""
+    errors: list[str] = []
+
+    if not row.source_transaction_id:
+        errors.append("no transaction id")
+    if not row.source_account_id:
+        errors.append("no account id")
+    if not row.source_type:
+        errors.append("no source type")
+
+    if not row.currency:
+        errors.append("no currency")
+
+    if _parse_iso_date(row.posting_date) is None:
+        errors.append("no posting date")
+
+    if row.amount is None:
+        errors.append("no amount")
+    elif not _fits_numeric_38_18(row.amount):
+        errors.append("value does not fit: amount")
+
+    for field in ("quantity", "price", "fees"):
+        val = getattr(row, field)
+        if val is not None and not _fits_numeric_38_18(val):
+            errors.append(f"value does not fit: {field}")
+
+    for field in row.bad_fields:
+        errors.append(f"value is not a number: {field}")
+
+    for field, limit in _TEXT_LIMITS:
+        val = getattr(row, field)
+        if isinstance(val, str) and len(val) > limit:
+            errors.append(f"text too long: {field}")
+
+    for field in (
+        "source_transaction_id",
+        "source_account_id",
+        "source_type",
+        "source_subtype",
+        "symbol",
+        "security_name",
+        "currency",
+        "transaction_datetime",
+    ):
+        val = getattr(row, field)
+        if isinstance(val, str) and "\x00" in val:
+            errors.append(f"text cannot be stored: {field}")
+
+    return errors
+
+
+@contextmanager
+def connection_sync_lock(db: Session, connection_id: int) -> Iterator[bool]:
+    """Acquire a non-blocking per-connection sync lock for the duration of the block."""
+    bind = db.get_bind()
+    engine = bind.engine if hasattr(bind, "engine") else bind
+    dialect_name = getattr(getattr(engine, "dialect", None), "name", None)
+
+    if dialect_name == "postgresql":
+        conn = engine.connect()
+        acquired = False
+        closed = False
+        try:
+            acquired = bool(
+                conn.execute(
+                    sa.text("SELECT pg_try_advisory_lock(:k1, :k2)"),
+                    {"k1": _PG_LOCK_NAMESPACE, "k2": connection_id},
+                ).scalar()
+            )
+            conn.commit()
+            if not acquired:
+                conn.close()
+                closed = True
+                yield False
+                return
+            yield True
+        finally:
+            if acquired:
+                try:
+                    conn.execute(
+                        sa.text("SELECT pg_advisory_unlock(:k1, :k2)"),
+                        {"k1": _PG_LOCK_NAMESPACE, "k2": connection_id},
+                    )
+                    conn.commit()
+                    conn.close()
+                    closed = True
+                except Exception:
+                    try:
+                        conn.invalidate()
+                    finally:
+                        try:
+                            conn.close()
+                        except Exception:
+                            pass
+            elif not closed:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+    else:
+        with _LOCAL_LOCKS_GUARD:
+            lock = _LOCAL_LOCKS.setdefault(connection_id, threading.Lock())
+        acquired = lock.acquire(blocking=False)
+        if not acquired:
+            yield False
+            return
+        try:
+            yield True
+        finally:
+            lock.release()
+
+
+def run_requested_account(run: BrokerSyncRun, source_account_id: str) -> bool:
+    """Whether a run asked the source for this account at all."""
+    try:
+        requested = json.loads(run.requested_accounts or "[]")
+    except ValueError:
+        return False
+    return isinstance(requested, list) and source_account_id in requested
+
+
+def runs_usable_for_absence(
+    db: Session, connection_id: int, source_account_id: str
+) -> list[BrokerSyncRun]:
+    """The only runs from which "this transaction is gone from the source" may ever be concluded.
+
+    A run qualifies for an account when it finished `ok`, read every page consistently
+    (`complete_fetch`), AND asked for that account. A run that did not ask for the account (the
+    account was disabled, or the person stopped sharing it) says nothing about its transactions,
+    however complete it was. The caller must also stay inside the run's window
+    (`window_start` .. `window_end`): a transaction outside it was never asked for either.
+    """
+    runs = (
+        db.query(BrokerSyncRun)
+        .filter(
+            BrokerSyncRun.connection_id == connection_id,
+            BrokerSyncRun.kind == "transactions",
+            BrokerSyncRun.result == "ok",
+            BrokerSyncRun.complete_fetch.is_(True),
+        )
+        .order_by(BrokerSyncRun.id.asc())
+        .all()
+    )
+    return [run for run in runs if run_requested_account(run, source_account_id)]
+
+
+def _log_login_required(connection: BrokerConnection, error_code: str) -> None:
+    logger.warning(
+        "broker_sync.login_required connection_id=%s broker=%s error_code=%s",
+        connection.id,
+        connection.broker,
+        error_code,
+        extra={
+            "connection_id": connection.id,
+            "broker": connection.broker,
+            "error_code": error_code,
+        },
+    )
+
+
+def _store_raw_pages(db: Session, run_id: int, raw_pages: tuple[RawPage, ...]) -> None:
+    for page in raw_pages:
+        digest = hashlib.sha256(page.text.encode("utf-8")).hexdigest()
+        db.add(
+            BrokerSyncRaw(
+                run_id=run_id,
+                seq=page.seq,
+                endpoint=page.endpoint,
+                body=page.text,
+                sha256=digest,
+            )
+        )
+
+
+def _safe_text(value: str | None, limit: int) -> str | None:
+    if not isinstance(value, str) or len(value) > limit or "\x00" in value:
+        return None
+    return value
+
+
+def _safe_num(value: Decimal | None) -> Decimal | None:
+    if value is None or not _fits_numeric_38_18(value):
+        return None
+    return value
+
+
+def _source_fields_differ(
+    existing: BrokerSourceTransaction,
+    row: SourceTransaction,
+    posting_date: date,
+) -> bool:
+    return (
+        existing.source_account_id != row.source_account_id
+        or existing.source_type != row.source_type
+        or existing.source_subtype != row.source_subtype
+        or existing.kind != row.kind
+        or existing.symbol != row.symbol
+        or existing.security_name != row.security_name
+        or existing.quantity != row.quantity
+        or existing.price != row.price
+        or existing.amount != row.amount
+        or existing.fees != row.fees
+        or existing.currency != row.currency
+        or existing.posting_date != posting_date
+        or existing.transaction_datetime != row.transaction_datetime
+    )
+
+
+def _apply_clean_fields(
+    target: BrokerSourceTransaction,
+    row: SourceTransaction,
+    posting_date: date,
+) -> None:
+    target.source_account_id = row.source_account_id  # type: ignore[assignment]
+    target.source_type = row.source_type  # type: ignore[assignment]
+    target.source_subtype = row.source_subtype
+    target.kind = row.kind
+    target.symbol = row.symbol
+    target.security_name = row.security_name
+    target.quantity = row.quantity
+    target.price = row.price
+    target.amount = row.amount
+    target.fees = row.fees
+    target.currency = row.currency
+    target.posting_date = posting_date
+    target.transaction_datetime = row.transaction_datetime
+
+
+def _stage_one(
+    db: Session,
+    connection: BrokerConnection,
+    tx_run: BrokerSyncRun,
+    row: SourceTransaction,
+    existing_by_id: dict[str, BrokerSourceTransaction],
+) -> tuple[int, int, int, date | None]:
+    """Stage one keyed row. Returns (new, changed, error, posting date of a clean row)."""
+    d_new = d_changed = d_error = 0
+    errors = check_row(row)
+    existing = existing_by_id.get(row.source_transaction_id)
+
+    if errors:
+        d_error = 1
+        reason = "; ".join(errors)
+        safe_source_type = _safe_text(row.source_type, 64) or ""
+        safe_source_subtype = _safe_text(row.source_subtype, 64)
+        safe_symbol = _safe_text(row.symbol, 32)
+        safe_currency = (
+            row.currency
+            if isinstance(row.currency, str) and 0 < len(row.currency) <= 8
+            else None
+        )
+        safe_posting_date = _parse_iso_date(row.posting_date)
+        safe_tx_dt = _safe_text(row.transaction_datetime, 40)
+        safe_qty = _safe_num(row.quantity)
+        safe_price = _safe_num(row.price)
+        safe_amount = _safe_num(row.amount)
+        safe_fees = _safe_num(row.fees)
+
+        if existing is None:
+            staged = BrokerSourceTransaction(
+                connection_id=connection.id,
+                source_transaction_id=row.source_transaction_id,
+                source_account_id=row.source_account_id,
+                source_type=safe_source_type,
+                source_subtype=safe_source_subtype,
+                kind=row.kind,
+                symbol=safe_symbol,
+                security_name=_safe_text(row.security_name, 100_000),
+                quantity=safe_qty,
+                price=safe_price,
+                amount=safe_amount,
+                fees=safe_fees,
+                currency=safe_currency,
+                posting_date=safe_posting_date,
+                transaction_datetime=safe_tx_dt,
+                trade_date=None,
+                trade_date_source=None,
+                first_seen_run_id=tx_run.id,
+                last_seen_run_id=tx_run.id,
+                state="error",
+                reason=reason,
+                raw_json=row.raw_json,
+            )
+            db.add(staged)
+            existing_by_id[row.source_transaction_id] = staged
+            d_new = 1
+        else:
+            # last_seen_run_id only records "seen in this run". Nothing may conclude that a
+            # transaction disappeared from a run whose complete_fetch is False; callers must
+            # use runs_usable_for_absence().
+            existing.last_seen_run_id = tx_run.id
+            if existing.state in ("staged", "error"):
+                if (
+                    existing.state != "error"
+                    or existing.reason != reason
+                    or existing.raw_json != row.raw_json
+                ):
+                    d_changed = 1
+                existing.source_account_id = row.source_account_id
+                existing.source_type = safe_source_type
+                existing.source_subtype = safe_source_subtype
+                existing.kind = row.kind
+                existing.symbol = safe_symbol
+                existing.security_name = _safe_text(row.security_name, 100_000)
+                existing.quantity = safe_qty
+                existing.price = safe_price
+                existing.amount = safe_amount
+                existing.fees = safe_fees
+                existing.currency = safe_currency
+                existing.posting_date = safe_posting_date
+                existing.transaction_datetime = safe_tx_dt
+                existing.state = "error"
+                existing.reason = reason
+                existing.raw_json = row.raw_json
+            else:
+                existing.reason = "source row changed (invalid)"
+                d_changed = 1
+        return d_new, d_changed, d_error, None
+
+    posting_date = _parse_iso_date(row.posting_date)
+    assert posting_date is not None
+
+    if existing is None:
+        staged = BrokerSourceTransaction(
+            connection_id=connection.id,
+            source_transaction_id=row.source_transaction_id,
+            source_account_id=row.source_account_id,
+            source_type=row.source_type,
+            source_subtype=row.source_subtype,
+            kind=row.kind,
+            symbol=row.symbol,
+            security_name=row.security_name,
+            quantity=row.quantity,
+            price=row.price,
+            amount=row.amount,
+            fees=row.fees,
+            currency=row.currency,
+            posting_date=posting_date,
+            transaction_datetime=row.transaction_datetime,
+            trade_date=None,
+            trade_date_source=None,
+            first_seen_run_id=tx_run.id,
+            last_seen_run_id=tx_run.id,
+            state="staged",
+            reason=None,
+            raw_json=None,
+        )
+        db.add(staged)
+        existing_by_id[row.source_transaction_id] = staged
+        d_new = 1
+    else:
+        # last_seen_run_id only records "seen in this run". Nothing may conclude that a
+        # transaction disappeared from a run whose complete_fetch is False; callers must
+        # use runs_usable_for_absence().
+        existing.last_seen_run_id = tx_run.id
+        if existing.state == "error":
+            _apply_clean_fields(existing, row, posting_date)
+            existing.state = "staged"
+            existing.reason = None
+            existing.raw_json = None
+            d_changed = 1
+        elif _source_fields_differ(existing, row, posting_date):
+            d_changed = 1
+            if existing.state == "staged":
+                _apply_clean_fields(existing, row, posting_date)
+            else:
+                existing.reason = "source changed"
+    return d_new, d_changed, d_error, posting_date
+
+
+def _stage_refused_row(
+    db: Session,
+    connection: BrokerConnection,
+    tx_run: BrokerSyncRun,
+    row: SourceTransaction,
+    exc: SQLAlchemyError,
+    existing_by_id: dict[str, BrokerSourceTransaction],
+) -> bool:
+    """Record a row the database would not take as an error row holding its original only.
+
+    Returns False when even that cannot be written. The exception text is never used: it holds
+    the statement's parameters.
+    """
+    try:
+        with db.begin_nested():
+            staged = BrokerSourceTransaction(
+                connection_id=connection.id,
+                source_transaction_id=row.source_transaction_id,
+                source_account_id=_safe_text(row.source_account_id, 128) or "",
+                source_type="",
+                kind="unknown",
+                first_seen_run_id=tx_run.id,
+                last_seen_run_id=tx_run.id,
+                state="error",
+                reason=f"database refused row: {type(exc).__name__}",
+                raw_json=row.raw_json,
+            )
+            db.add(staged)
+            db.flush()
+    except SQLAlchemyError:
+        return False
+    existing_by_id[row.source_transaction_id] = staged
+    return True
+
+
+def _stage_transactions(
+    db: Session,
+    connection: BrokerConnection,
+    tx_run: BrokerSyncRun,
+    page: TransactionsPage,
+    enabled_account_ids: set[str],
+) -> tuple[int, int, int, int, date | None, bool]:
+    """Upsert fetched rows into broker_source_transaction.
+
+    Returns (rows_seen, rows_new, rows_changed, rows_error, earliest_date_seen, unkeyed_row_seen).
+    """
+    existing_rows = (
+        db.query(BrokerSourceTransaction)
+        .filter(BrokerSourceTransaction.connection_id == connection.id)
+        .all()
+    )
+    existing_by_id = {r.source_transaction_id: r for r in existing_rows}
+
+    rows_seen = 0
+    rows_new = 0
+    rows_changed = 0
+    rows_error = 0
+    unexpected_account_rows = 0
+    unkeyed_row_seen = False
+    earliest_date_seen: date | None = None
+
+    for row in page.transactions:
+        if row.source_account_id not in enabled_account_ids:
+            unexpected_account_rows += 1
+            continue
+
+        if (
+            not isinstance(row.source_transaction_id, str)
+            or not row.source_transaction_id
+            or len(row.source_transaction_id) > 128
+        ):
+            rows_error += 1
+            unkeyed_row_seen = True
+            continue
+
+        rows_seen += 1
+        was_known = row.source_transaction_id in existing_by_id
+        try:
+            # One savepoint per row: whatever the database refuses about this row stays this
+            # row's problem and the rest of the batch goes on.
+            with db.begin_nested():
+                d_new, d_changed, d_error, posting_date = _stage_one(
+                    db, connection, tx_run, row, existing_by_id
+                )
+                db.flush()
+        except SQLAlchemyError as exc:
+            d_new, d_changed, d_error, posting_date = 0, 0, 1, None
+            if not was_known:
+                existing_by_id.pop(row.source_transaction_id, None)
+                if _stage_refused_row(db, connection, tx_run, row, exc, existing_by_id):
+                    d_new = 1
+                else:
+                    unkeyed_row_seen = True
+            else:
+                # The stored row could not be brought up to date; it is left as it was and the
+                # run does not count as a complete read.
+                unkeyed_row_seen = True
+        rows_new += d_new
+        rows_changed += d_changed
+        rows_error += d_error
+        if posting_date is not None and (
+            earliest_date_seen is None or posting_date < earliest_date_seen
+        ):
+            earliest_date_seen = posting_date
+
+    if unexpected_account_rows > 0:
+        logger.warning(
+            "broker_sync.unexpected_account_rows connection_id=%s count=%d",
+            connection.id,
+            unexpected_account_rows,
+            extra={
+                "connection_id": connection.id,
+                "count": unexpected_account_rows,
+            },
+        )
+
+    return rows_seen, rows_new, rows_changed, rows_error, earliest_date_seen, unkeyed_row_seen
+
+
+def _finish_run_after_rollback(
+    db: Session,
+    run_id: int,
+    connection_id: int,
+    *,
+    error_code: str,
+) -> None:
+    try:
+        run_row = db.query(BrokerSyncRun).filter(BrokerSyncRun.id == run_id).first()
+        if run_row is not None:
+            run_row.result = "error"
+            run_row.error_code = error_code[:64]
+            run_row.complete_fetch = False
+            run_row.finished_at = _utcnow()
+        conn_row = (
+            db.query(BrokerConnection).filter(BrokerConnection.id == connection_id).first()
+        )
+        if conn_row is not None:
+            conn_row.last_error_code = error_code[:64]
+        db.commit()
+    except SQLAlchemyError:
+        db.rollback()
+
+
+def _sync_holdings(
+    db: Session,
+    src: BrokerSource,
+    connection: BrokerConnection,
+    access_token: str,
+    enabled_account_ids: list[str],
+) -> tuple[int, str, str | None, int]:
+    """Run the holdings fetch and store rows. Returns (run_id, result, error_code, count)."""
+    holdings_run = BrokerSyncRun(
+        connection_id=connection.id,
+        kind="holdings",
+        started_at=_utcnow(),
+        requested_accounts=json.dumps(sorted(enabled_account_ids)),
+    )
+    db.add(holdings_run)
+    db.commit()
+    run_id = holdings_run.id
+    enabled_set = set(enabled_account_ids)
+
+    try:
+        snapshot = src.fetch_holdings(access_token, enabled_account_ids)
+        _store_raw_pages(db, run_id, snapshot.raw_pages)
+        db.commit()
+        count = 0
+        unusable = snapshot.unusable_rows
+        for holding in snapshot.holdings:
+            if holding.source_account_id not in enabled_set:
+                continue
+            if (
+                not all(
+                    _fits_numeric_38_18(v)
+                    for v in (
+                        holding.quantity,
+                        holding.cost_basis,
+                        holding.institution_price,
+                        holding.institution_value,
+                    )
+                )
+                or len(holding.source_account_id) > 128
+                or (holding.symbol is not None and len(holding.symbol) > 32)
+            ):
+                # Not rounded and not cut: the row is left out and counted; the raw page holds it.
+                unusable += 1
+                continue
+            db.add(
+                BrokerSourceHolding(
+                    run_id=run_id,
+                    connection_id=connection.id,
+                    source_account_id=holding.source_account_id,
+                    symbol=holding.symbol,
+                    security_name=holding.security_name,
+                    quantity=holding.quantity,
+                    cost_basis=holding.cost_basis,
+                    institution_price=holding.institution_price,
+                    institution_value=holding.institution_value,
+                    institution_price_as_of=holding.institution_price_as_of,
+                    currency=holding.currency,
+                )
+            )
+            count += 1
+        holdings_run.result = "ok"
+        holdings_run.rows_seen = count
+        holdings_run.rows_new = count
+        holdings_run.rows_error = unusable
+        holdings_run.complete_fetch = unusable == 0
+        holdings_run.finished_at = _utcnow()
+        db.commit()
+        return run_id, "ok", None, count
+    except PlaidApiError as exc:
+        if exc.error_code in LOGIN_REQUIRED_CODES:
+            connection.status = "login_required"
+            _log_login_required(connection, exc.error_code)
+        connection.last_error_code = exc.error_code[:64]
+        holdings_run.result = "error"
+        holdings_run.error_code = exc.error_code[:64]
+        holdings_run.complete_fetch = False
+        holdings_run.finished_at = _utcnow()
+        db.commit()
+        return run_id, "error", exc.error_code, 0
+    except PlaidTransportError as exc:
+        connection.last_error_code = exc.kind[:64]
+        holdings_run.result = "error"
+        holdings_run.error_code = exc.kind[:64]
+        holdings_run.complete_fetch = False
+        holdings_run.finished_at = _utcnow()
+        db.commit()
+        return run_id, "error", exc.kind, 0
+    except SQLAlchemyError as exc:
+        db.rollback()
+        code = _db_error_code(exc)
+        logger.error(
+            "broker_sync.db_error connection_id=%s code=%s",
+            connection.id,
+            code,
+            extra={"connection_id": connection.id, "error_code": code},
+        )
+        _finish_run_after_rollback(db, run_id, connection.id, error_code=code)
+        return run_id, "error", code, 0
+    except Exception as exc:
+        db.rollback()
+        _finish_run_after_rollback(db, run_id, connection.id, error_code=type(exc).__name__)
+        raise
+
+
+def sync_connection(
+    db: Session,
+    source: BrokerSource | PlaidClient,
+    cipher: TokenCipher,
+    connection: BrokerConnection,
+    *,
+    today: date,
+    wait: bool = False,
+    sleep: Callable[[float], None] = time.sleep,
+    on_wait: Callable[[int, int], None] | None = None,
+) -> SyncResult:
+    """Fetch transactions and holdings for one connection into staging tables only."""
+    src = _as_source(source)
+    _ensure_env_matches(connection, src)
+
+    with connection_sync_lock(db, connection.id) as acquired:
+        if not acquired:
+            return SyncResult(connection_id=connection.id, result="already_running")
+
+        # Read the row again now that the lock is held: the sync that just finished may have
+        # changed its status.
+        db.refresh(connection)
+        if connection.status != "active":
+            return SyncResult(
+                connection_id=connection.id,
+                result="skipped",
+                reason=f"status={connection.status}",
+            )
+
+        enabled_accounts = (
+            db.query(BrokerConnectionAccount)
+            .filter(
+                BrokerConnectionAccount.connection_id == connection.id,
+                BrokerConnectionAccount.enabled.is_(True),
+            )
+            .order_by(BrokerConnectionAccount.id.asc())
+            .all()
+        )
+        if not enabled_accounts:
+            return SyncResult(connection_id=connection.id, result="no_enabled_accounts")
+
+        if not connection.access_token_enc:
+            raise MissingTokenError(f"connection {connection.id} has no stored access token")
+        access_token = cipher.decrypt(connection.access_token_enc)
+
+        enabled_account_ids = [acc.source_account_id for acc in enabled_accounts]
+        window_days = (
+            FULL_WINDOW_DAYS if connection.history_status == "partial" else RECENT_WINDOW_DAYS
+        )
+        window_start = today - timedelta(days=window_days)
+        window_end = today
+
+        tx_run = BrokerSyncRun(
+            connection_id=connection.id,
+            kind="transactions",
+            window_start=window_start,
+            window_end=window_end,
+            started_at=_utcnow(),
+            requested_accounts=json.dumps(sorted(enabled_account_ids)),
+        )
+        db.add(tx_run)
+        db.commit()
+        tx_run_id = tx_run.id
+
+        try:
+            fetch_res = src.fetch_transactions(
+                access_token, window_start, window_end, enabled_account_ids
+            )
+            if isinstance(fetch_res, NotReady) and wait:
+                for step_idx, seconds in enumerate(WAIT_STEPS, start=1):
+                    if on_wait is not None:
+                        on_wait(step_idx, seconds)
+                    sleep(seconds)
+                    fetch_res = src.fetch_transactions(
+                        access_token, window_start, window_end, enabled_account_ids
+                    )
+                    if not isinstance(fetch_res, NotReady):
+                        break
+
+            if isinstance(fetch_res, NotReady):
+                tx_run.result = "not_ready"
+                tx_run.error_code = fetch_res.reason[:64]
+                tx_run.complete_fetch = False
+                tx_run.finished_at = _utcnow()
+                db.commit()
+                return SyncResult(
+                    connection_id=connection.id,
+                    result="not_ready",
+                    error_code=fetch_res.reason,
+                    tx_run_id=tx_run_id,
+                    complete_fetch=False,
+                )
+
+            # What the source sent is kept even if staging its rows fails afterwards.
+            _store_raw_pages(db, tx_run_id, fetch_res.raw_pages)
+            db.commit()
+            (
+                rows_seen,
+                rows_new,
+                rows_changed,
+                rows_error,
+                earliest_date_seen,
+                unkeyed_row_seen,
+            ) = _stage_transactions(
+                db, connection, tx_run, fetch_res, set(enabled_account_ids)
+            )
+            db.flush()
+
+            is_complete = bool(fetch_res.complete) and not unkeyed_row_seen
+            tx_run.rows_seen = rows_seen
+            tx_run.rows_new = rows_new
+            tx_run.rows_changed = rows_changed
+            tx_run.rows_error = rows_error
+            tx_run.earliest_date_seen = earliest_date_seen
+            tx_run.complete_fetch = is_complete
+            tx_run.finished_at = _utcnow()
+
+            if is_complete:
+                now = _utcnow()
+                tx_run.result = "ok"
+                tx_run.error_code = None
+                if connection.history_ready_at is None:
+                    connection.history_ready_at = now
+                connection.earliest_trade_date = earliest_date_seen
+                connection.total_transactions = rows_seen
+                connection.last_sync_at = now
+                connection.last_error_code = None
+                db.commit()
+            else:
+                err_code = fetch_res.error_code or (
+                    "unkeyed_row" if unkeyed_row_seen else "incomplete_fetch"
+                )
+                tx_run.result = "error"
+                tx_run.error_code = err_code[:64]
+                if err_code in LOGIN_REQUIRED_CODES:
+                    connection.status = "login_required"
+                    _log_login_required(connection, err_code)
+                connection.last_error_code = err_code[:64]
+                db.commit()
+                return SyncResult(
+                    connection_id=connection.id,
+                    result="error",
+                    error_code=err_code,
+                    tx_run_id=tx_run_id,
+                    rows_seen=rows_seen,
+                    rows_new=rows_new,
+                    rows_changed=rows_changed,
+                    rows_error=rows_error,
+                    earliest_date_seen=earliest_date_seen,
+                    complete_fetch=False,
+                )
+        except PlaidApiError as exc:
+            if exc.error_code in LOGIN_REQUIRED_CODES:
+                connection.status = "login_required"
+                _log_login_required(connection, exc.error_code)
+            connection.last_error_code = exc.error_code[:64]
+            tx_run.result = "error"
+            tx_run.error_code = exc.error_code[:64]
+            tx_run.complete_fetch = False
+            tx_run.finished_at = _utcnow()
+            db.commit()
+            return SyncResult(
+                connection_id=connection.id,
+                result="error",
+                error_code=exc.error_code,
+                tx_run_id=tx_run_id,
+                complete_fetch=False,
+            )
+        except PlaidTransportError as exc:
+            connection.last_error_code = exc.kind[:64]
+            tx_run.result = "error"
+            tx_run.error_code = exc.kind[:64]
+            tx_run.complete_fetch = False
+            tx_run.finished_at = _utcnow()
+            db.commit()
+            return SyncResult(
+                connection_id=connection.id,
+                result="error",
+                error_code=exc.kind,
+                tx_run_id=tx_run_id,
+                complete_fetch=False,
+            )
+        except SQLAlchemyError as exc:
+            db.rollback()
+            code = _db_error_code(exc)
+            logger.error(
+                "broker_sync.db_error connection_id=%s code=%s",
+                connection.id,
+                code,
+                extra={"connection_id": connection.id, "error_code": code},
+            )
+            _finish_run_after_rollback(db, tx_run_id, connection.id, error_code=code)
+            return SyncResult(
+                connection_id=connection.id,
+                result="error",
+                error_code=code,
+                tx_run_id=tx_run_id,
+                complete_fetch=False,
+            )
+        except Exception as exc:
+            db.rollback()
+            _finish_run_after_rollback(
+                db, tx_run_id, connection.id, error_code=type(exc).__name__
+            )
+            raise
+
+        holdings_run_id, holdings_result, holdings_err, holdings_count = _sync_holdings(
+            db, src, connection, access_token, enabled_account_ids
+        )
+        return SyncResult(
+            connection_id=connection.id,
+            result="ok",
+            tx_run_id=tx_run_id,
+            holdings_run_id=holdings_run_id,
+            rows_seen=rows_seen,
+            rows_new=rows_new,
+            rows_changed=rows_changed,
+            rows_error=rows_error,
+            earliest_date_seen=earliest_date_seen,
+            complete_fetch=True,
+            holdings_result=holdings_result,
+            holdings_error_code=holdings_err,
+            holdings_count=holdings_count,
+        )
+
+
+def sync_all(
+    db: Session,
+    source: BrokerSource | PlaidClient,
+    cipher: TokenCipher,
+    *,
+    today: date,
+) -> SyncAllResult:
+    """Sync every automatic + active connection sequentially with wait=False."""
+    connections = (
+        db.query(BrokerConnection)
+        .filter(
+            BrokerConnection.automatic.is_(True),
+            BrokerConnection.status == "active",
+        )
+        .order_by(BrokerConnection.id.asc())
+        .all()
+    )
+    results: list[SyncResult] = []
+    for conn in connections:
+        try:
+            res = sync_connection(db, source, cipher, conn, today=today, wait=False)
+            results.append(res)
+        except Exception as exc:
+            code = type(exc).__name__
+            logger.error(
+                "broker_sync.connection_failed connection_id=%s error=%s",
+                conn.id,
+                code,
+                extra={"connection_id": conn.id, "error": code},
+            )
+            results.append(
+                SyncResult(
+                    connection_id=conn.id,
+                    result="error",
+                    error_code=code,
+                )
+            )
+    return SyncAllResult(results=tuple(results))

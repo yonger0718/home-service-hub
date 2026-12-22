@@ -22,6 +22,7 @@ from app.models.broker_sync import (
 )
 from app.services.broker_sync.connections import (
     AlreadyLinked,
+    BrokerSyncError,
     ChoicePending,
     StoredTokenUnreadable,
     choose_connection,
@@ -612,12 +613,14 @@ def test_relink_uses_access_token_without_products_and_refuses_missing_token(db_
     assert "products" not in body
 
 
-def test_part_b_fetch_methods_not_implemented():
+def test_fetch_methods_require_account_ids():
+    from datetime import date
+
     source = _make_source(FakeTransport(_default_handler()))
-    with pytest.raises(NotImplementedError):
-        source.fetch_transactions(None, None, None)  # type: ignore[arg-type]
-    with pytest.raises(NotImplementedError):
-        source.fetch_holdings(None)
+    with pytest.raises(ValueError, match="account_ids"):
+        source.fetch_transactions(ACCESS_TOKEN, date(2026, 1, 1), date(2026, 1, 2), [])
+    with pytest.raises(ValueError, match="account_ids"):
+        source.fetch_holdings(ACCESS_TOKEN, [])
 
 
 # --- Guards added in review ---
@@ -969,3 +972,114 @@ def test_when_the_first_exchange_fails_the_first_row_takes_the_next_item(db_sess
     rows = _group(db_session, conn)
     assert len(rows) == 1 and cipher.decrypt(rows[0].item_id_enc) == "item-test-000b"
     assert res.failed_exchanges == ("INTERNAL_SERVER_ERROR",)
+
+
+# --- relink with account selection: same Item, same token, accounts re-listed by verify ---
+
+_INV_1 = {"account_id": "acct-inv-0001", "mask": "1111", "name": "Brokerage", "type": "investment", "subtype": "brokerage"}
+_INV_2 = {"account_id": "acct-inv-0044", "mask": "4444", "name": "Second Brokerage", "type": "investment", "subtype": "ira"}
+_CHK = {"account_id": "acct-chk-0002", "mask": "2222", "name": "Checking", "type": "depository", "subtype": "checking"}
+
+
+def _verified(db_session, cipher, accounts):
+    conn = _linked(db_session, cipher, status="unverified")
+    res = verify(db_session, _make_source(FakeTransport(_default_handler(accounts=accounts))), cipher, conn)
+    assert res.status == "active"
+    return conn
+
+
+def _accounts(db_session, conn):
+    rows = db_session.query(BrokerConnectionAccount).filter_by(connection_id=conn.id).all()
+    return {r.source_account_id: r for r in rows}
+
+
+def test_relink_with_account_selection_asks_for_it_and_sends_no_products(db_session):
+    cipher = _make_cipher()
+    conn = _verified(db_session, cipher, [_INV_1, _CHK])
+    transport = FakeTransport(_default_handler())
+
+    url = start_relink(db_session, _make_source(transport), cipher, conn, select_accounts=True)
+
+    assert url == HOSTED_URL
+    (path, _headers, body), = transport.calls
+    assert path == "/link/token/create"
+    assert body["access_token"] == ACCESS_TOKEN
+    assert body["update"] == {"account_selection_enabled": True}
+    assert "products" not in body
+
+
+def test_an_account_added_through_relink_is_stored_disabled_and_no_item_is_created(db_session):
+    cipher = _make_cipher()
+    conn = _verified(db_session, cipher, [_INV_1, _CHK])
+    token_before, item_before = conn.access_token_enc, conn.item_id_enc
+    connections_before = db_session.query(BrokerConnection).count()
+    transport = FakeTransport(_default_handler(accounts=[_INV_1, _CHK, _INV_2]))
+    source = _make_source(transport)
+
+    start_relink(db_session, source, cipher, conn, select_accounts=True)
+    res = verify(db_session, source, cipher, conn)
+
+    assert res.status == "active"
+    rows = _accounts(db_session, conn)
+    assert rows["acct-inv-0001"].enabled is True            # the old account keeps its setting
+    assert rows["acct-inv-0044"].enabled is False           # a new investment account waits for the owner
+    assert [(n[1], n[3]) for n in res.new_accounts] == [("4444", "investment")]
+    assert res.unshared_accounts == ()
+    assert (res.accounts_enabled, res.accounts_total) == (1, 3)
+    # same Item, same token: nothing was exchanged and no connection was added
+    paths = [c[0] for c in transport.calls]
+    assert "/item/public_token/exchange" not in paths and "/link/token/get" not in paths
+    db_session.refresh(conn)
+    assert (conn.access_token_enc, conn.item_id_enc) == (token_before, item_before)
+    assert db_session.query(BrokerConnection).count() == connections_before
+    # and `complete` is refused, so nothing can be exchanged by mistake afterwards
+    with pytest.raises(AlreadyLinked):
+        complete_link(db_session, source, cipher, conn)
+
+    acc = set_account_enabled(db_session, conn, "acct-inv-0044", True)   # the owner's own step
+    assert acc.enabled is True
+
+
+def test_an_account_left_unticked_is_disabled_and_keeps_its_history(db_session):
+    cipher = _make_cipher()
+    conn = _verified(db_session, cipher, [_INV_1, _INV_2, _CHK])
+    rows = _accounts(db_session, conn)
+    assert rows["acct-inv-0001"].enabled and rows["acct-inv-0044"].enabled   # first listing
+    token_before = conn.access_token_enc
+    connections_before = db_session.query(BrokerConnection).count()
+    transport = FakeTransport(_default_handler(accounts=[_INV_2, _CHK]))      # the first account was left out
+    source = _make_source(transport)
+
+    start_relink(db_session, source, cipher, conn, select_accounts=True)
+    res = verify(db_session, source, cipher, conn)
+
+    assert res.status == "active"
+    rows = _accounts(db_session, conn)
+    assert len(rows) == 3                                   # the row is kept
+    gone = rows["acct-inv-0001"]
+    assert gone.enabled is False and gone.unshared_at is not None
+    assert rows["acct-inv-0044"].enabled is True and rows["acct-inv-0044"].unshared_at is None
+    assert [(n[1], n[3]) for n in res.unshared_accounts] == [("1111", "investment")]
+    assert "/item/public_token/exchange" not in [c[0] for c in transport.calls]
+    db_session.refresh(conn)
+    assert conn.access_token_enc == token_before
+    assert db_session.query(BrokerConnection).count() == connections_before
+    # it cannot be switched back on while the source does not share it
+    with pytest.raises(BrokerSyncError, match="no longer shared"):
+        set_account_enabled(db_session, conn, "acct-inv-0001", True)
+
+    # shared again later: the mark goes, it stays disabled until the owner enables it
+    verify(db_session, _make_source(FakeTransport(_default_handler(accounts=[_INV_1, _INV_2, _CHK]))), cipher, conn)
+    back = _accounts(db_session, conn)["acct-inv-0001"]
+    assert back.unshared_at is None and back.enabled is False
+    assert verify(db_session, _make_source(FakeTransport(_default_handler(accounts=[_INV_1, _INV_2, _CHK]))),
+                  cipher, conn).new_accounts == ()
+
+
+def test_relink_is_refused_for_a_disabled_connection(db_session):
+    cipher = _make_cipher()
+    conn = _linked(db_session, cipher, status="disabled")
+    transport = FakeTransport(_default_handler())
+    with pytest.raises(ConnectionDisabled):
+        start_relink(db_session, _make_source(transport), cipher, conn, select_accounts=True)
+    assert transport.calls == []

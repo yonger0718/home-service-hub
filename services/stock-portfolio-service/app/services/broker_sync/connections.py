@@ -83,6 +83,8 @@ class VerifyResult:
     automatic: bool = False
     automatic_reason: str | None = None
     error_code: str | None = None
+    new_accounts: tuple[tuple[int, str, str, str], ...] = ()  # (row, mask, name, type), disabled
+    unshared_accounts: tuple[tuple[int, str, str, str], ...] = ()  # no longer listed, disabled
 
 
 @dataclass(frozen=True)
@@ -496,25 +498,41 @@ def verify(
     )
     existing_by_source_id = {row.source_account_id: row for row in existing_rows}
 
+    # The first listing enables investment accounts. After that an account that shows up (the
+    # person shared one more, or the broker opened one) is stored disabled: the owner looks at it
+    # and enables it. An account the source no longer lists is disabled and marked; its row and
+    # everything staged for it stay.
+    first_listing = not existing_rows
+    listed: set[str] = set()
+    added_rows: list[BrokerConnectionAccount] = []
+    unshared_rows: list[BrokerConnectionAccount] = []
     for acc in accounts:
+        listed.add(acc.account_id)
         row = existing_by_source_id.get(acc.account_id)
         if row is not None:
             row.mask = acc.mask
             row.name = acc.name
             row.type = acc.type
             row.subtype = acc.subtype
+            row.unshared_at = None  # shared again; it stays disabled until the owner enables it
         else:
-            db.add(
-                BrokerConnectionAccount(
-                    connection_id=connection.id,
-                    source_account_id=acc.account_id,
-                    mask=acc.mask,
-                    name=acc.name,
-                    type=acc.type,
-                    subtype=acc.subtype,
-                    enabled=(acc.type == "investment"),
-                )
+            row = BrokerConnectionAccount(
+                connection_id=connection.id,
+                source_account_id=acc.account_id,
+                mask=acc.mask,
+                name=acc.name,
+                type=acc.type,
+                subtype=acc.subtype,
+                enabled=(first_listing and acc.type == "investment"),
             )
+            db.add(row)
+            if not first_listing:
+                added_rows.append(row)
+    for row in existing_rows:
+        if row.source_account_id not in listed and row.unshared_at is None:
+            row.enabled = False
+            row.unshared_at = datetime.now(timezone.utc)
+            unshared_rows.append(row)
 
     connection.status = "active"
     automatic_reason: str | None = None
@@ -555,7 +573,14 @@ def verify(
         accounts_total=len(all_accounts),
         automatic=connection.automatic,
         automatic_reason=automatic_reason,
+        new_accounts=tuple(_account_note(row) for row in added_rows),
+        unshared_accounts=tuple(_account_note(row) for row in unshared_rows),
     )
+
+
+def _account_note(row: BrokerConnectionAccount) -> tuple[int, str, str, str]:
+    """(row number, mask, name, type): enough to recognise an account, never its source id."""
+    return (row.id, row.mask or "-", row.name or "-", row.type or "-")
 
 
 def _not_usable(db: Session, connection: BrokerConnection, error_code: str) -> VerifyResult:
@@ -575,11 +600,20 @@ def start_relink(
     source: BrokerSource | PlaidClient,
     cipher: TokenCipher,
     connection: BrokerConnection,
+    *,
+    select_accounts: bool = False,
 ) -> str:
-    """Create an update-mode Hosted Link URL from the stored access token."""
+    """Create an update-mode Hosted Link URL from the stored access token.
+
+    Update mode repairs or changes the existing Item. It never creates one, the stored token stays
+    the same, and nothing is exchanged afterwards: the next step is `verify`.
+    With `select_accounts` the person is shown the account selection again.
+    """
     src = _as_source(source)
     _ensure_env_matches(connection, src)
 
+    if connection.status in ("disabled", "choice_pending"):
+        raise ConnectionDisabled(f"connection {connection.id} is {connection.status}")
     if not connection.access_token_enc:
         raise MissingTokenError(f"connection {connection.id} has no stored access token")
 
@@ -591,6 +625,7 @@ def start_relink(
         purpose=connection.purpose,
         client_user_id=f"homehub-conn-{connection.id}",
         access_token=access_token,
+        select_accounts=select_accounts,
     )
     connection.link_token_enc = cipher.encrypt(session.link_token)
     connection.link_expires_at = _parse_iso_datetime(session.expiration)
@@ -616,6 +651,11 @@ def set_account_enabled(
     if account is None:
         raise LookupError(
             f"account {source_account_id!r} not found on connection {connection.id}"
+        )
+    if enabled and account.unshared_at is not None:
+        raise BrokerSyncError(
+            f"account {account.id} is no longer shared by the source; share it again "
+            "(relink --select-accounts, then verify) before enabling it"
         )
     account.enabled = bool(enabled)
     db.commit()

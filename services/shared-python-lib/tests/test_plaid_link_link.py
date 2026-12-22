@@ -266,3 +266,26 @@ def test_a_200_answer_missing_a_field_is_an_unreadable_answer(call, answer):
         call(client)
     assert excinfo.value.kind == "bad_response"
     assert "access-sandbox-test-0001" not in str(excinfo.value)
+
+
+def test_update_mode_with_account_selection_sends_no_products():
+    sent = []
+
+    def handler(url, headers, body, timeout):
+        sent.append(json.loads(body))
+        return 200, json.dumps({"link_token": "link-test-2", "hosted_link_url": "https://hosted.example/x",
+                                "expiration": "2026-12-22T12:00:00Z"})
+
+    client = _client_with(handler)
+    create_hosted_link(client, purpose="brokerage", client_user_id="u",
+                       access_token="access-sandbox-test-0001", select_accounts=True)
+    create_hosted_link(client, purpose="brokerage", client_user_id="u", access_token="access-sandbox-test-0001")
+
+    assert sent[0]["update"] == {"account_selection_enabled": True}
+    assert sent[0]["access_token"] == "access-sandbox-test-0001"
+    assert "products" not in sent[0]
+    assert "update" not in sent[1] and "products" not in sent[1]
+    # account selection belongs to an existing Item; without a token it would be a new link
+    with pytest.raises(ValueError):
+        create_hosted_link(client, purpose="brokerage", client_user_id="u", select_accounts=True)
+    assert len(sent) == 2
