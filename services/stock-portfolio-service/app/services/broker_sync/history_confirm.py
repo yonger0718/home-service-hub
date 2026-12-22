@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timezone
+from decimal import Decimal
 
 from sqlalchemy import func
 from sqlalchemy.orm import Session
@@ -11,18 +12,44 @@ from sqlalchemy.orm import Session
 from app.models.broker_sync import (
     BrokerConnection,
     BrokerConnectionAccount,
+    BrokerResidueAcknowledgement,
     BrokerSourceTransaction,
     BrokerSyncRun,
+)
+from app.models.portfolio import PositionSide, Transaction
+from app.services.portfolio_service import (
+    _load_corp_actions_by_symbol,
+    _symbol_market_key,
+    sanitize_symbol,
 )
 
 from .connections import BrokerSyncError, ConnectionBusy
 from .history import accounts_without_full_history, is_full_window
 from .locks import connection_sync_lock
-from .positions import PositionReport, compare_positions
+from .positions import PositionLine, PositionReport, compare_positions
+from .residue import ResidueNotPlannable, plan_residue_adjustment
+
+_ACKNOWLEDGED_STEP = Decimal("0.00000001")  # broker_residue_acknowledgement.ledger_quantity is Numeric(24, 8)
 
 
 class HistoryNotConfirmable(BrokerSyncError):
     """Raised when a connection's history cannot be confirmed complete."""
+
+
+class ResidueNotAcknowledgeable(HistoryNotConfirmable):
+    """Raised when a rounding residue cannot be acknowledged as it is."""
+
+
+@dataclass(frozen=True)
+class ResidueReview:
+    line: PositionLine
+    plannable: bool                     # one adjustment row can close it
+    acknowledged_at: datetime | None    # of the acknowledgement that covers the line's current quantity
+    acknowledged_reason: str | None
+
+    @property
+    def blocks(self) -> bool:
+        return self.plannable or self.acknowledged_at is None
 
 
 @dataclass(frozen=True)
@@ -37,7 +64,58 @@ class HistoryReview:
     uncovered_accounts: tuple           # (row id, mask, name) of enabled accounts with no complete 24-month fetch
     staged_by_state: dict[str, int]     # counts of staged transactions by state
     positions: PositionReport
+    residues: tuple[ResidueReview, ...]  # one per open residue line of positions
     blockers: tuple[str, ...]           # why it cannot be confirmed; empty when it can
+
+
+def _acknowledged_quantity(line: PositionLine) -> Decimal:
+    """The line's ledger quantity as the acknowledgement table stores it (a split can leave more decimals)."""
+    return line.ledger_quantity.quantize(_ACKNOWLEDGED_STEP)
+
+
+def _review_residues(
+    db: Session, connection: BrokerConnection, positions: PositionReport
+) -> tuple[ResidueReview, ...]:
+    """Whether each open residue can be closed by one adjustment row, and what acknowledgement covers it."""
+    lines = positions.open_residues()
+    if not lines:
+        return ()
+
+    rows_by_symbol: dict[str, list[Transaction]] = {}
+    for row in db.query(Transaction).filter(
+        Transaction.broker == connection.broker,
+        Transaction.position_side == PositionSide.LONG,
+    ):
+        rows_by_symbol.setdefault(sanitize_symbol(row.symbol).upper(), []).append(row)
+    actions_by_key = _load_corp_actions_by_symbol(db)
+
+    acknowledgements = {
+        (row.symbol, row.ledger_quantity): row  # the newest one wins
+        for row in db.query(BrokerResidueAcknowledgement)
+        .filter(BrokerResidueAcknowledgement.connection_id == connection.id)
+        .order_by(BrokerResidueAcknowledgement.id)
+    }
+
+    reviews = []
+    for line in lines:
+        rows = rows_by_symbol[line.symbol]
+        keys = {_symbol_market_key(row) for row in rows}
+        plannable = len(keys) == 1
+        if plannable:
+            try:
+                plan_residue_adjustment(rows, actions_by_key.get(keys.pop(), []))
+            except ResidueNotPlannable:
+                plannable = False
+        found = None if plannable else acknowledgements.get((line.symbol, _acknowledged_quantity(line)))
+        reviews.append(
+            ResidueReview(
+                line=line,
+                plannable=plannable,
+                acknowledged_at=found.created_at if found is not None else None,
+                acknowledged_reason=found.reason if found is not None else None,
+            )
+        )
+    return tuple(reviews)
 
 
 def review_history(db: Session, connection: BrokerConnection) -> HistoryReview:
@@ -123,10 +201,17 @@ def review_history(db: Session, connection: BrokerConnection) -> HistoryReview:
         blockers.append("no complete 24-month fetch yet")
     if positions.problem:
         blockers.append(positions.problem)
-    open_residues = positions.open_residues()
-    if open_residues:
+    residues = _review_residues(db, connection, positions)
+    to_adjust = sum(1 for residue in residues if residue.plannable)
+    if to_adjust:
         blockers.append(
-            f"open rounding residue for {len(open_residues)} symbol(s); it has to be confirmed first"
+            f"open rounding residue for {to_adjust} symbol(s); it has to be closed with an adjustment"
+        )
+    to_acknowledge = sum(1 for residue in residues if residue.blocks and not residue.plannable)
+    if to_acknowledge:
+        blockers.append(
+            f"open rounding residue for {to_acknowledge} symbol(s) that one adjustment row cannot close; "
+            "each symbol has to be acknowledged on its own"
         )
 
     earliest_trade_date = (
@@ -151,6 +236,7 @@ def review_history(db: Session, connection: BrokerConnection) -> HistoryReview:
         uncovered_accounts=uncovered_accounts,
         staged_by_state=staged_by_state,
         positions=positions,
+        residues=residues,
         blockers=tuple(blockers),
     )
 
@@ -189,3 +275,56 @@ def confirm_history(
             history_status=connection.history_status,
             confirmed=True,
         )
+
+
+def acknowledge_residue(
+    db: Session,
+    connection: BrokerConnection,
+    *,
+    symbol: str,
+    reason: str,
+    now: datetime | None = None,
+) -> ResidueReview:
+    """Record that the owner leaves one symbol's residue open because no single adjustment row can close it.
+
+    Adds one acknowledgement row; the ledger and the connection stay as they are.
+    """
+    reason = reason.strip()
+    if not reason:
+        raise ResidueNotAcknowledgeable("a reason is required")
+    with connection_sync_lock(db, connection.id) as acquired:
+        if not acquired:
+            raise ConnectionBusy(
+                f"a sync of connection {connection.id} is running; "
+                "acknowledge the residue when it has finished"
+            )
+        db.refresh(connection)
+        positions = compare_positions(db, connection)
+        if positions.problem:
+            raise ResidueNotAcknowledgeable(positions.problem)
+        wanted = symbol.strip().upper()
+        residue = next(
+            (r for r in _review_residues(db, connection, positions) if r.line.symbol == wanted), None
+        )
+        if residue is None:
+            raise ResidueNotAcknowledgeable("that symbol has no open rounding residue")
+        if residue.plannable:
+            raise ResidueNotAcknowledgeable(
+                "one adjustment row can close that residue; it cannot be acknowledged"
+            )
+        if residue.acknowledged_at is not None:
+            raise ResidueNotAcknowledgeable("that residue is already acknowledged at its current quantity")
+
+        acknowledged_at = now if now is not None else datetime.now(timezone.utc)
+        db.add(
+            BrokerResidueAcknowledgement(
+                connection_id=connection.id,
+                symbol=residue.line.symbol,
+                ledger_quantity=_acknowledged_quantity(residue.line),
+                holdings_run_id=positions.holdings_run_id,
+                reason=reason,
+                created_at=acknowledged_at,
+            )
+        )
+        db.commit()
+        return replace(residue, acknowledged_at=acknowledged_at, acknowledged_reason=reason)

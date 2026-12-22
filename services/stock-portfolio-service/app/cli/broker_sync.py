@@ -33,6 +33,8 @@ from app.services.broker_sync.connections import (
 )
 from app.services.broker_sync.history_confirm import (
     HistoryNotConfirmable,
+    ResidueReview,
+    acknowledge_residue,
     confirm_history,
     review_history,
 )
@@ -160,6 +162,18 @@ def _build_parser() -> argparse.ArgumentParser:
         type=int,
         default=None,
         help="Confirm history complete using this 24-month run id",
+    )
+    p_confirm_history.add_argument(
+        "--accept-residue",
+        dest="accept_residue",
+        metavar="SYMBOL",
+        action="append",
+        default=None,
+        help="Acknowledge the open rounding residue of this one symbol (only one that no single "
+        "adjustment row can close); needs --reason",
+    )
+    p_confirm_history.add_argument(
+        "--reason", default=None, help="Why the residue is left open (stored with --accept-residue)"
     )
 
     return parser
@@ -613,8 +627,46 @@ def _cmd_positions(db: Session, args: argparse.Namespace) -> int:
     return 1 if report.problem else 0
 
 
+def _residue_text(residue: ResidueReview) -> str:
+    if residue.plannable:
+        return "plannable (needs an adjustment row)"
+    if residue.acknowledged_at is None:
+        return "not plannable, needs acknowledgement"
+    return f"not plannable, acknowledged {residue.acknowledged_at.date().isoformat()}: {residue.acknowledged_reason}"
+
+
+def _confirm_history_usage_error(args: argparse.Namespace) -> str | None:
+    if args.accept_residue is None:
+        return "--reason goes with --accept-residue" if args.reason is not None else None
+    if len(args.accept_residue) > 1:
+        return "--accept-residue takes one symbol per call"
+    if args.confirm_run_id is not None:
+        return "--accept-residue and --confirm-run cannot be combined; run them one after the other"
+    if args.reason is None:
+        return "--accept-residue needs --reason"
+    return None
+
+
 def _cmd_confirm_history(db: Session, args: argparse.Namespace) -> int:
+    usage_error = _confirm_history_usage_error(args)
+    if usage_error is not None:
+        print(f"error: {usage_error}", file=sys.stderr)
+        return 2
     conn = _get_connection(db, args.connection)
+    if args.accept_residue is not None:
+        try:
+            residue = acknowledge_residue(db, conn, symbol=args.accept_residue[0], reason=args.reason)
+        except ConnectionBusy as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 3
+        except HistoryNotConfirmable as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+        print(
+            f"connection {conn.id}: residue of {residue.line.symbol} acknowledged at "
+            f"ledger={_fmt_qty(residue.line.ledger_quantity)}; history is not confirmed by this"
+        )
+        return 0
     if args.confirm_run_id is not None:
         try:
             res = confirm_history(db, conn, confirm_run_id=args.confirm_run_id)
@@ -658,6 +710,10 @@ def _cmd_confirm_history(db: Session, args: argparse.Namespace) -> int:
         staged_summary = "(none)"
     print(f"staged transactions: {staged_summary}")
     _print_position_report(conn, review.positions)
+    if review.residues:
+        print("open residues:")
+        for residue in review.residues:
+            print(f"  {residue.line.symbol} {_residue_text(residue)}")
     if review.blockers:
         print("blockers:")
         for blocker in review.blockers:

@@ -16,15 +16,19 @@ from app.cli.broker_sync import main as cli_main
 from app.models.broker_sync import (
     BrokerConnection,
     BrokerConnectionAccount,
+    BrokerResidueAcknowledgement,
     BrokerSourceHolding,
     BrokerSourceTransaction,
     BrokerSyncRun,
 )
+from app.models.corporate_action import CorporateAction
 from app.models.portfolio import Transaction, TransactionType
 from app.services.broker_sync.connections import ConnectionBusy, preflight
 from app.services.broker_sync.history import FULL_WINDOW_DAYS
 from app.services.broker_sync.history_confirm import (
     HistoryNotConfirmable,
+    ResidueNotAcknowledgeable,
+    acknowledge_residue,
     confirm_history,
     review_history,
 )
@@ -490,3 +494,282 @@ def test_recent_window_fetches_alone_are_no_basis(db_session):
     assert "no complete 24-month fetch yet" in review.blockers
     with pytest.raises(HistoryNotConfirmable, match="no complete 24-month fetch yet"):
         confirm_history(db_session, conn, confirm_run_id=recent.id)
+
+
+# ---- residues one adjustment row cannot close ----
+
+
+BUY, SELL = TransactionType.BUY, TransactionType.SELL
+
+
+def _trade(db, type_, quantity, day, *, symbol="ZZZT", market="US") -> None:
+    db.add(
+        Transaction(
+            broker="SCHWAB", symbol=symbol, market=market, type=type_, quantity=Decimal(quantity),
+            price=Decimal("10"), currency="USD", trade_date=datetime(2026, 4, day, 14, tzinfo=timezone.utc),
+        )
+    )
+    db.commit()
+
+
+def _unplannable(db, symbol="ZZZT") -> None:
+    """Oversold by 0.00002, later 0.00005 left over: no single row repairs both."""
+    _trade(db, BUY, "1", 2, symbol=symbol)
+    _trade(db, SELL, "1.00002", 3, symbol=symbol)
+    _trade(db, BUY, "2", 6, symbol=symbol)
+    _trade(db, SELL, "1.99995", 7, symbol=symbol)
+
+
+def _plannable(db, symbol="ZZZT") -> None:
+    _trade(db, BUY, "1.2346", 2, symbol=symbol)
+    _trade(db, SELL, "1.23455", 3, symbol=symbol)
+
+
+def _ready_connection(db, holdings=()):
+    conn = _make_connection(db)
+    run = _add_tx_run(db, conn)
+    _add_holdings_run(db, conn, holdings=[(sym, Decimal(qty), "acct-inv-1") for sym, qty in holdings])
+    return conn, run
+
+
+def _acknowledgements(db) -> list[BrokerResidueAcknowledgement]:
+    return db.query(BrokerResidueAcknowledgement).order_by(BrokerResidueAcknowledgement.id).all()
+
+
+def _ledger_rows(db) -> list[tuple]:
+    return [tuple(row) for row in db.query(*Transaction.__table__.columns).order_by(Transaction.id)]
+
+
+def test_an_unplannable_residue_blocks_until_it_is_acknowledged(db_session):
+    conn, run = _ready_connection(db_session)
+    _unplannable(db_session)
+    [residue] = review_history(db_session, conn).residues
+    assert (residue.plannable, residue.acknowledged_at, residue.blocks) == (False, None, True)
+    with pytest.raises(HistoryNotConfirmable, match="that one adjustment row cannot close"):
+        confirm_history(db_session, conn, confirm_run_id=run.id)
+
+    connection_before, ledger_before = _connection_snapshot(conn), _ledger_rows(db_session)
+    when = datetime(2026, 12, 22, 9, tzinfo=timezone.utc)
+    acknowledge_residue(db_session, conn, symbol=" zzzt ", reason="  invented reason ", now=when)
+
+    db_session.expire_all()
+    assert _connection_snapshot(conn) == connection_before
+    assert _ledger_rows(db_session) == ledger_before
+    [stored] = _acknowledgements(db_session)
+    assert (stored.connection_id, stored.symbol, stored.ledger_quantity, stored.reason) == (
+        conn.id, "ZZZT", Decimal("0.00003"), "invented reason"
+    )
+    assert stored.created_at.replace(tzinfo=timezone.utc) == when
+    review = review_history(db_session, conn)
+    assert stored.holdings_run_id == review.positions.holdings_run_id
+    assert review.blockers == ()
+    assert (review.residues[0].acknowledged_reason, review.residues[0].blocks) == ("invented reason", False)
+    assert confirm_history(db_session, conn, confirm_run_id=run.id).confirmed is True
+
+
+def test_a_plannable_residue_cannot_be_acknowledged_and_still_blocks(db_session):
+    conn, run = _ready_connection(db_session)
+    _plannable(db_session)
+    with pytest.raises(ResidueNotAcknowledgeable, match="one adjustment row can close"):
+        acknowledge_residue(db_session, conn, symbol="ZZZT", reason="invented reason")
+    assert _acknowledgements(db_session) == []
+
+    # Not even an acknowledgement that is there already (stored while it was not plannable) lets it through.
+    [residue] = review_history(db_session, conn).residues
+    db_session.add(
+        BrokerResidueAcknowledgement(
+            connection_id=conn.id, symbol="ZZZT", ledger_quantity=residue.line.ledger_quantity,
+            holdings_run_id=review_history(db_session, conn).positions.holdings_run_id, reason="invented reason",
+        )
+    )
+    db_session.commit()
+    with pytest.raises(HistoryNotConfirmable, match="has to be closed with an adjustment"):
+        confirm_history(db_session, conn, confirm_run_id=run.id)
+
+
+@pytest.mark.parametrize("reason", ["", " \t\n "])
+def test_an_acknowledgement_needs_a_reason(db_session, reason):
+    conn, _run = _ready_connection(db_session)
+    _unplannable(db_session)
+    with pytest.raises(ResidueNotAcknowledgeable, match="a reason is required"):
+        acknowledge_residue(db_session, conn, symbol="ZZZT", reason=reason)
+    assert _acknowledgements(db_session) == []
+
+
+@pytest.mark.parametrize(
+    "bought, held, kind",
+    [("10", "4", "difference"), ("10", "10.00003", "rounding"), ("10", "10", "equal"), (None, None, None)],
+)
+def test_a_symbol_without_a_residue_line_cannot_be_acknowledged(db_session, bought, held, kind):
+    conn, _run = _ready_connection(db_session, holdings=[("QQQX", held)] if held else [])
+    _unplannable(db_session)
+    if bought:
+        _trade(db_session, BUY, bought, 2, symbol="QQQX")
+    kinds = {line.symbol: line.kind for line in review_history(db_session, conn).positions.lines}
+    assert (kinds["ZZZT"], kinds.get("QQQX")) == ("residue", kind)
+    for symbol in ("QQQX", "*", "all", "", "ZZZT,QQQX"):
+        with pytest.raises(ResidueNotAcknowledgeable, match="no open rounding residue"):
+            acknowledge_residue(db_session, conn, symbol=symbol, reason="invented reason")
+    assert _acknowledgements(db_session) == []
+
+
+def test_no_acknowledgement_without_a_usable_holdings_fetch(db_session):
+    conn = _make_connection(db_session)
+    _unplannable(db_session)
+    with pytest.raises(ResidueNotAcknowledgeable, match="no complete holdings fetch"):
+        acknowledge_residue(db_session, conn, symbol="ZZZT", reason="invented reason")
+    assert _acknowledgements(db_session) == []
+
+
+def test_a_covered_residue_is_not_acknowledged_twice_but_a_changed_one_is(db_session):
+    conn, run = _ready_connection(db_session)
+    _unplannable(db_session)
+    acknowledge_residue(db_session, conn, symbol="ZZZT", reason="first")
+    with pytest.raises(ResidueNotAcknowledgeable, match="already acknowledged"):
+        acknowledge_residue(db_session, conn, symbol="ZZZT", reason="again")
+    assert len(_acknowledgements(db_session)) == 1
+
+    _trade(db_session, BUY, "0.00001", 9)  # the ledger moves: still a residue, no longer the acknowledged one
+    [residue] = review_history(db_session, conn).residues
+    assert (residue.plannable, residue.acknowledged_at) == (False, None)
+    with pytest.raises(HistoryNotConfirmable, match="that one adjustment row cannot close"):
+        confirm_history(db_session, conn, confirm_run_id=run.id)
+
+    acknowledge_residue(db_session, conn, symbol="ZZZT", reason="second")
+    assert [(a.ledger_quantity, a.reason) for a in _acknowledgements(db_session)] == [
+        (Decimal("0.00003"), "first"), (Decimal("0.00004"), "second"),
+    ]
+    assert confirm_history(db_session, conn, confirm_run_id=run.id).confirmed is True
+
+
+def test_every_symbol_needs_its_own_acknowledgement(db_session):
+    conn, run = _ready_connection(db_session)
+    _unplannable(db_session)
+    _unplannable(db_session, "QQQX")
+    acknowledge_residue(db_session, conn, symbol="ZZZT", reason="invented reason")
+    with pytest.raises(HistoryNotConfirmable, match=r"for 1 symbol\(s\) that one adjustment row cannot close"):
+        confirm_history(db_session, conn, confirm_run_id=run.id)
+    acknowledge_residue(db_session, conn, symbol="QQQX", reason="invented reason")
+    assert confirm_history(db_session, conn, confirm_run_id=run.id).confirmed is True
+
+
+def test_another_connections_acknowledgement_does_not_cover(db_session):
+    other, _run = _ready_connection(db_session)
+    _unplannable(db_session)
+    acknowledge_residue(db_session, other, symbol="ZZZT", reason="invented reason")
+    other.status = "disabled"
+    db_session.commit()
+    conn, _run = _ready_connection(db_session)
+    assert conn.id != other.id
+    assert review_history(db_session, conn).residues[0].blocks is True
+
+
+def test_acknowledging_while_the_lock_is_held_stores_nothing(db_session):
+    conn, _run = _ready_connection(db_session)
+    _unplannable(db_session)
+    with connection_sync_lock(db_session, conn.id) as acquired:
+        assert acquired is True
+        with pytest.raises(ConnectionBusy):
+            acknowledge_residue(db_session, conn, symbol="ZZZT", reason="invented reason")
+    assert _acknowledgements(db_session) == []
+
+
+def test_rows_in_two_markets_are_not_plannable(db_session):
+    conn, run = _ready_connection(db_session)
+    _trade(db_session, BUY, "1.2346", 2)
+    _trade(db_session, SELL, "1.23455", 3, market="LSE")
+    [residue] = review_history(db_session, conn).residues
+    assert residue.plannable is False
+    acknowledge_residue(db_session, conn, symbol="ZZZT", reason="invented reason")
+    assert confirm_history(db_session, conn, confirm_run_id=run.id).confirmed is True
+
+
+def test_plannability_is_judged_on_split_adjusted_rows(db_session):
+    """Read without the ten-for-one split, the first sell would take the position far below zero."""
+    conn, _run = _ready_connection(db_session)
+    _trade(db_session, BUY, "1", 2)
+    _trade(db_session, SELL, "10", 8)
+    _trade(db_session, BUY, "12", 9)
+    _trade(db_session, SELL, "11.99997", 10)
+    db_session.add(
+        CorporateAction(
+            symbol="ZZZT", market="US", action_type="split", ratio=Decimal("10"),
+            effective_date=date(2026, 4, 6), source="test", source_event_key="invented-split",
+        )
+    )
+    db_session.commit()
+    [residue] = review_history(db_session, conn).residues
+    assert (residue.line.ledger_quantity, residue.plannable) == (Decimal("0.00003"), True)
+
+
+def test_an_acknowledgement_covers_a_quantity_finer_than_its_column(db_session):
+    """A reverse split can leave more decimals than are stored; the comparison is made on the stored eight."""
+    conn, run = _ready_connection(db_session)
+    _trade(db_session, BUY, "0.00010001", 2)
+    db_session.add(
+        CorporateAction(
+            symbol="ZZZT", market="US", action_type="split", ratio=Decimal("0.125"),
+            effective_date=date(2026, 4, 6), source="test", source_event_key="invented-reverse-split",
+        )
+    )
+    db_session.commit()
+    # Sold before it was bought: no single row closes this one.
+    _trade(db_session, SELL, "1", 7)
+    _trade(db_session, BUY, "1", 8)
+    [residue] = review_history(db_session, conn).residues
+    assert residue.line.ledger_quantity == Decimal("0.00001250125")
+    assert residue.plannable is False
+
+    acknowledge_residue(db_session, conn, symbol="ZZZT", reason="invented reason")
+    with pytest.raises(ResidueNotAcknowledgeable, match="already acknowledged"):
+        acknowledge_residue(db_session, conn, symbol="ZZZT", reason="invented reason")
+    assert confirm_history(db_session, conn, confirm_run_id=run.id).confirmed is True
+
+
+def test_cli_accept_residue_and_the_three_report_states(db_session, capsys):
+    secret = "acct-secret-source-id-778"
+    conn = _make_connection(db_session, enabled_accounts=(secret,))
+    run = _add_tx_run(db_session, conn, requested_accounts=[secret])
+    _add_holdings_run(db_session, conn, requested_accounts=[secret])
+    _unplannable(db_session)
+    _plannable(db_session, "QQQX")
+    factory = sessionmaker(autocommit=False, autoflush=False, bind=db_session.get_bind())
+    printed = []
+
+    def cli(*extra):
+        code = cli_main(["confirm-history", "--connection", str(conn.id), *extra], db_factory=factory)
+        captured = capsys.readouterr()
+        printed.append(captured.out + captured.err)
+        return code, captured.out, captured.err
+
+    code, out, _err = cli()
+    assert code == 0
+    assert "  QQQX plannable (needs an adjustment row)\n" in out
+    assert "  ZZZT not plannable, needs acknowledgement\n" in out
+
+    for extra, message in (
+        (("--accept-residue", "ZZZT"), "needs --reason"),
+        (("--reason", "text"), "goes with --accept-residue"),
+        (("--accept-residue", "ZZZT", "--reason", "text", "--confirm-run", str(run.id)), "cannot be combined"),
+        (("--accept-residue", "ZZZT", "--accept-residue", "QQQX", "--reason", "text"), "one symbol per call"),
+    ):
+        code, out, err = cli(*extra)
+        assert (code, out) == (2, "") and message in err
+    code, _out, err = cli("--accept-residue", "QQQX", "--reason", "text")
+    assert code == 1 and "one adjustment row can close" in err
+    code, _out, err = cli("--accept-residue", "ZZZT", "--reason", " ")
+    assert code == 1 and "a reason is required" in err
+    with connection_sync_lock(db_session, conn.id):
+        assert cli("--accept-residue", "ZZZT", "--reason", "text")[0] == 3
+    assert _acknowledgements(db_session) == []
+
+    code, out, _err = cli("--accept-residue", "ZZZT", "--reason", "invented reason")
+    assert code == 0 and "residue of ZZZT acknowledged at ledger=0.00003" in out
+    [stored] = _acknowledgements(db_session)
+    code, out, _err = cli()
+    assert f"  ZZZT not plannable, acknowledged {stored.created_at.date().isoformat()}: invented reason\n" in out
+    assert "  QQQX plannable (needs an adjustment row)\n" in out
+    assert "cannot be confirmed yet" in out
+    db_session.refresh(conn)
+    assert conn.history_status == "partial"
+    assert secret not in "".join(printed)

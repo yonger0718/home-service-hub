@@ -370,3 +370,27 @@ class BrokerSourceHolding(Base):
             name="ck_broker_source_holding_complete",
         ),
     )
+
+
+class BrokerResidueAcknowledgement(Base):
+    """The owner's decision to leave one rounding residue open that no single adjustment row can close.
+
+    Rows are only ever added: a changed ledger quantity needs a new acknowledgement, not an updated one.
+    """
+
+    __tablename__ = "broker_residue_acknowledgement"
+    __table_args__ = (
+        CheckConstraint(
+            "length(trim(reason)) > 0",
+            name="ck_broker_residue_acknowledgement_reason",
+        ),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    connection_id = Column(Integer, ForeignKey("broker_connection.id"), nullable=False)
+    symbol = Column(String(32), nullable=False)
+    # The acknowledgement holds only while the ledger still has exactly this quantity.
+    ledger_quantity = Column(Numeric(24, 8), nullable=False)
+    holdings_run_id = Column(Integer, ForeignKey("broker_sync_run.id"), nullable=False)
+    reason = Column(Text, nullable=False)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
