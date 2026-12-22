@@ -219,3 +219,58 @@ def test_firstrade_csv_matches_existing_8dp_trade_by_content_key(client, db_sess
     assert body["created"] == 0
     assert body["skipped_duplicates"] == 1
     assert db_session.query(models.Transaction).filter_by(symbol="ACME").count() == 1
+
+
+# --- File imports keep storing four decimals after the column was widened -------------------
+# Until the widening, Numeric(18, 4) rounded every file-imported quantity on insert. The hex
+# values are the fingerprints the unmodified four-decimal code produced for these invented rows.
+
+_SCHWAB_FINE_CSV = (
+    '"Date","Action","Symbol","Description","Quantity","Price","Fees & Comm","Amount"\n'
+    '"06/04/2026","Buy","ACME","ACME TEST CORP","0.12345678","100.00","0.00","-$12.35"\n'
+    '"06/04/2026","Buy","BETA","BETA TEST INC","0.12345","40.00","0.00","-$4.94"\n'
+).encode("utf-8")
+_SCHWAB_FINE_FP = {
+    "ACME": "b3ac155f4ae13cba76bffe6ac0189653944aeb610a9441b857db242d53f42346",
+    "BETA": "b82169e73bdd1d02dafd01fdccec053f20262d26e10c54966bd3b33f36a54c1a",
+}
+_IB_FINE_FP = "8dd5b7764eea0458c8af3c70ef2343a8b8ce27574331ed068c144fd0c4d3ab8b"
+
+
+def test_schwab_csv_stores_four_decimal_quantity_and_the_old_fingerprint(client, db_session) -> None:
+    _seed_fx(db_session, "USD", date(2026, 6, 4))
+
+    first = _upload_bytes(client, _SCHWAB_FINE_CSV, "schwab_fine.csv")
+    assert first.status_code == 200
+    assert (first.json()["created"], first.json()["errors"]) == (2, [])
+
+    stored = {t.symbol: t for t in db_session.query(models.Transaction).filter_by(broker="SCHWAB").all()}
+    # 0.12345678 -> 0.1235, and the half-way 0.12345 rounds up (half even would give 0.1234).
+    assert stored["ACME"].quantity == Decimal("0.1235")
+    assert stored["BETA"].quantity == Decimal("0.1235")
+    assert {s: t.import_fingerprint for s, t in stored.items()} == _SCHWAB_FINE_FP
+
+    second = _upload_bytes(client, _SCHWAB_FINE_CSV, "schwab_fine.csv")
+    assert (second.json()["created"], second.json()["skipped_duplicates"]) == (0, 2)
+    assert db_session.query(models.Transaction).filter_by(broker="SCHWAB").count() == 2
+
+
+def test_ib_csv_stores_four_decimal_quantity_and_the_old_fingerprint(client, db_session) -> None:
+    _seed_fx(db_session, "USD", *(date(2026, 6, d) for d in range(1, 6)))
+    raw = (FIXTURES / "ib_sample.csv").read_bytes()
+    fine = raw.replace("買,ACWD,1.0,".encode("utf-8"), "買,ACWD,0.12345678,".encode("utf-8"), 1)
+    assert fine != raw
+
+    first = _upload_bytes(client, fine, "ib_fine.csv")
+    assert first.status_code == 200 and first.json()["errors"] == []
+    assert first.json()["created"] > 0
+
+    ib_rows = db_session.query(models.Transaction).filter_by(broker="IB")
+    row = ib_rows.filter_by(symbol="ACWD", quantity=Decimal("0.1235")).one()
+    assert row.import_fingerprint == _IB_FINE_FP
+    assert ib_rows.filter(models.Transaction.quantity == Decimal("0.12345678")).count() == 0
+
+    trades = ib_rows.count()
+    second = _upload_bytes(client, fine, "ib_fine.csv")
+    assert second.json()["created"] == 0
+    assert ib_rows.count() == trades

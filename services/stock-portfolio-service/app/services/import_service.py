@@ -522,7 +522,7 @@ def _persist_transaction(db: Session, row: ParsedRow) -> models.Transaction:
         position_side=models.PositionSide(
             payload.get("position_side", models.PositionSide.LONG.value)
         ),
-        quantity=payload["quantity"],
+        quantity=file_import_quantity(payload["quantity"]),
         price=payload["price"],
         currency=payload.get("currency", "TWD"),
         fx_rate_to_twd=payload.get("fx_rate_to_twd"),
@@ -658,6 +658,17 @@ _AMOUNT_QUANT = Decimal("0.0001")
 def _as_stored(value) -> Decimal:
     """Round half up to 4 decimals (price/amount column scale, and the fixed file-import quantity scale)."""
     return Decimal(value).quantize(_AMOUNT_QUANT, rounding=ROUND_HALF_UP)
+
+
+def file_import_quantity(value) -> Decimal:
+    """The share quantity a file import stores: four decimals, rounded half up.
+
+    Until ``transactions.quantity`` was widened the Numeric(18, 4) column did this rounding on
+    insert. File imports keep doing it, so a ledger rebuilt from the same files holds the same
+    quantities as before. Call it only where the row is written: fingerprints are computed from
+    the parsed value (``f"{quantity:.4f}"`` rounds half even), so rounding earlier would change them.
+    """
+    return _as_stored(value)
 
 
 def _trade_content_key(broker, symbol, type_, quantity, price, trade_date) -> tuple:
@@ -1023,7 +1034,7 @@ def _commit_broker_rows(
             position_side=models.PositionSide(
                 payload.get("position_side", models.PositionSide.LONG.value)
             ),
-            quantity=payload["quantity"],
+            quantity=file_import_quantity(payload["quantity"]),
             price=payload["price"],
             currency=currency,
             fx_rate_to_twd=fx_rate,

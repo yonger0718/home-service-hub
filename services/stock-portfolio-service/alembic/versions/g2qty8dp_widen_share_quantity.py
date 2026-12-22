@@ -8,7 +8,14 @@ branch_labels = None
 depends_on = None
 
 
+def _bound_lock_wait(conn):
+    """PostgreSQL: fail instead of queueing behind a long transaction (readers would pile up behind us)."""
+    if conn.dialect.name == 'postgresql':
+        conn.execute(sa.text("SET LOCAL lock_timeout = '30s'"))
+
+
 def upgrade():
+    _bound_lock_wait(op.get_bind())
     with op.batch_alter_table('transactions') as batch:
         batch.alter_column(
             'quantity',
@@ -27,6 +34,12 @@ def upgrade():
 
 def downgrade():
     conn = op.get_bind()
+    _bound_lock_wait(conn)
+    if conn.dialect.name == 'postgresql':
+        # Take the locks the ALTERs need before the check, in this same transaction. Otherwise a
+        # row with more than four decimals committed between the check and the ALTER would be
+        # rounded without a word. Both tables in one statement, so the order is fixed.
+        conn.execute(sa.text('LOCK TABLE dividends, transactions IN ACCESS EXCLUSIVE MODE'))
     for table, column in (
         ('transactions', 'quantity'),
         ('dividends', 'quantity_at_record_date'),

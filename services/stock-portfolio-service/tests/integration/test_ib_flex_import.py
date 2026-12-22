@@ -313,3 +313,22 @@ def test_ib_flex_import_a_row_with_an_unrecognised_fingerprint_never_pairs(clien
     db_session.add(_legacy_deposit(import_fingerprint="feedface" * 8)); db_session.commit()
     body = _post(client, FLEX, legacy_until="2026-06-30").json()
     assert body["legacy_duplicates"] == 0 and _acwd_one(db_session).count() == 2 and _deposits(db_session).count() == 2
+
+
+# transactions.quantity is Numeric(24, 8) now, but a Flex import keeps storing four decimals
+# (what the old Numeric(18, 4) column did on insert). The hex value is the fingerprint the
+# unmodified four-decimal code produced for this invented row.
+_FINE = FLEX.replace(b'exchange="LSEETF" quantity="1" tradePrice="325.05"', b'exchange="LSEETF" quantity="0.12345678" tradePrice="325.05"', 1)
+_FINE_FP = "212ca1d3aac441547088d2f07f7e794ce96c8e0afb9b3ac192385ef846e091c4"
+
+
+def test_ib_flex_import_stores_four_decimal_quantity_and_the_old_fingerprint(client, db_session):
+    assert _FINE != FLEX
+    _seed_fx(db_session, *JUNE)
+    first = _post(client, _FINE).json()
+    assert (first["created"], first["error_counts"]["commit"]) == (11, 0)
+    row = db_session.query(models.Transaction).filter_by(broker="IB", symbol="ACWD", quantity=Decimal("0.1235")).one()
+    assert row.import_fingerprint == _FINE_FP
+    assert db_session.query(models.Transaction).filter(models.Transaction.quantity == Decimal("0.12345678")).count() == 0
+    second = _post(client, _FINE).json()
+    assert (second["created"], second["skipped_duplicates"]) == (0, 11)
