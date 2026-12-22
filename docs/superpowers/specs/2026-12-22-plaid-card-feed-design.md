@@ -1,6 +1,6 @@
 # Card transaction feed through Plaid — design
 
-Date: 2026-12-22. Status: draft for owner review. Service: `accounting-service`.
+Date: 2026-12-22 (rev 2). Status: draft for owner review. Service: `accounting-service`.
 
 Companion to the broker sync design (`2026-12-22-plaid-broker-sync-design.md`, `stock-portfolio-service`).
 Token encryption and connection handling are shared with it. Everything that decides what becomes a ledger
@@ -160,10 +160,13 @@ this module:
 2. Kind gate: a purchase matches `expense` (or `receivable`), a refund matches `refund`, a payment matches
    `transfer_in`.
 3. Exactly one unclaimed candidate → `matched`, linked, nothing written to the ledger.
-4. More than one candidate, or none exact but a similar entry nearby (same kind inside the window with an amount
-   within a named near-tolerance, or the same amount just outside the window) → `review`. It is not a new charge.
-   The near-tolerance is defined for this module in the card's currency; the statement matcher's floor of 10
-   currency units is too loose for a USD card and is not reused.
+4. More than one candidate, or none exact but a similar entry nearby → `review`. It is not a new charge and
+   nothing is claimed; the review item names the similar entry as a hint. "Similar" means the same kind inside
+   the window and any of:
+   - the amounts differ by no more than `max(1.00, 2%)` in the card's currency (1.00 USD for the first card);
+   - the same merchant and amounts within 25% of each other, which covers a tip added after authorisation;
+   - the same amount just outside the window.
+   The statement matcher's floor of 10 currency units is too loose for a USD card and is not reused.
 5. No candidate and nothing similar → an unrecorded charge (next section).
 
 An entry already claimed by a statement line is still a valid candidate: the feed row links to it and that is
@@ -172,20 +175,22 @@ before anything is created.
 
 ### Unrecorded charges
 
-A posted purchase or refund with no candidate becomes a ledger entry only when all of these hold:
+The first version creates no ledger entry from the feed. A posted purchase or refund with no candidate and
+nothing similar becomes a `review` item once a grace period of 7 days after its posted date has passed (so an
+owner or agent entry has had time to arrive) and matching, run again at that moment, still finds nothing. The
+owner resolves it: create the entry, link it to one, or ignore it with a reason.
 
-- the connection has entry creation switched on (off by default; while off the row waits in `review`);
-- a grace period after the posted date has passed, so an owner or agent entry has had time to arrive;
-- matching is run again at that moment and still finds nothing exact and nothing similar;
-- the date is not inside a statement period that has already been reconciled. For a covered period the
-  statement is the authority and a feed-only row is a `review` item.
+Automatic creation is reconsidered only after the feed has run through at least two statement periods, with
+the match and review counts from those periods in hand. If it is switched on later, the rules are fixed here so
+they are not improvised then:
 
-The entry is written through the same write path as an API entry, so the reward hook runs, with a new `source`
-value `feed` (enum migration), `entry_date` = authorized date when present, otherwise the posted date, and
-`posted_date` = posted date. The staging row keeps the link.
-
-When the statement arrives, its line claims that entry through the existing matcher (exact amount, ±3 days). No
-statement code changes.
+- the same 7-day grace period and the same second matching pass;
+- never inside a statement period that has already been reconciled; there the statement is the authority and
+  a feed-only row stays a `review` item;
+- the entry is written through the same write path as an API entry, so the reward hook runs, with a new
+  `source` value `feed` (enum migration), `entry_date` = authorized date when present, otherwise the posted
+  date, and `posted_date` = posted date;
+- the next statement line claims that entry through the existing matcher. No statement code changes.
 
 ### Payments
 
@@ -210,10 +215,9 @@ notification center is a follow-up.
 
 ### Two automatic sources on one card
 
-The statement pipeline already feeds this card. The rule "one automatic source per account" is kept in this
-sense: the statement is the only source that settles what is on the account; the feed may create an entry only
-for days no reconciled statement covers, and that entry is then claimed by the statement, not duplicated by it.
-Whether the first version creates entries at all is the owner's decision (see open points).
+The statement pipeline already feeds this card. The rule "one automatic source per account" holds: the
+statement is the only automatic source that writes to this account's ledger. In the first version the feed
+writes nothing to the ledger; it links, and it asks.
 
 ### Side effects
 
@@ -229,7 +233,9 @@ Depends on the shared pieces from the broker sync design (its second pull reques
 1. **Connection and sync** — tables, adapter for `/transactions/sync`, cursor handling, pending / posted
    bookkeeping, timer (disabled). No ledger effect. Verified in Sandbox.
 2. **Matching and review** — matching, scope in time, review endpoint. No entry creation.
-3. **Creation and payments** — the creation policy, the `feed` source value, transfer pairing.
+3. **Payments and review actions** — transfer pairing and the resolve actions (create, link, ignore).
+
+Automatic creation is not part of this delivery.
 
 A production Item for the card needs the owner's explicit go, like any other.
 
@@ -245,9 +251,11 @@ All data invented.
   already covered by a statement is linked and nothing is written; two candidates → review; near amount →
   review; a new connection with all-new provider ids creates nothing.
 - Scope: rows before `statement_live_from` are `out_of_scope` and produce no review item.
-- Creation: off by default; grace period; refused inside a reconciled statement period; refused when an owner
-  entry appears during the grace period; the created entry is later claimed by a statement line and no
-  duplicate appears.
+- Similar entries: a difference of 0.99 on a 20.00 charge and of 2% on a 400.00 charge are similar; just above
+  either is not; same merchant with a 20% higher amount (a tip) is similar and is not claimed; a different
+  merchant with a 20% difference is not.
+- Unrecorded charges: no ledger row is written by the feed in any path; the review item appears only after 7
+  days; an owner entry arriving on day 5 is matched and no review item appears.
 - Payments: matched to an auto-pay transfer; matched to a hand-recorded transfer; unmatched → review; never a
   lone leg; auto-pay run after a matched feed payment creates no second transfer.
 - Changes after linking: a posted row removed or modified goes to review and the ledger row is unchanged.
@@ -256,9 +264,7 @@ All data invented.
 
 ## Open points
 
-- Entry creation in the first version: off (feed rows are matched, the rest is reviewed) or on with the policy
-  above. The design supports both; off is the safer start.
-- The grace period and the near-tolerance values.
+- Automatic creation: revisit after two statement periods.
 - How the institution reports supplementary cards (one provider account or several), foreign-currency purchases
   (original amount present or not) and payments. Known only from real rows.
 - The institution is OAuth; whether it accepts the link on the current plan is seen at the first production
