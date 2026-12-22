@@ -151,11 +151,13 @@ def review_residues(db: Session, connection: BrokerConnection) -> ResidueReport:
     )
 
 
-def _validate_stored_ledger(db: Session, key: tuple[str, str]) -> None:
-    """Walk the stored rows of one (symbol, market), every broker and both sides, through the ledger guard.
+def _validate_stored_ledger(db: Session, broker: str, key: tuple[str, str]) -> None:
+    """Walk one broker's stored rows of one (symbol, market), both sides, through the ledger guard.
 
-    Quantities are split-adjusted, unlike in ``_validate_transaction_ledger``: a position sold after a split
-    would otherwise look oversold. What an odd ratio leaves below zero, under one storage step, is tolerated.
+    Unlike in ``_validate_transaction_ledger`` the brokers are not pooled: another one's shares must not hide an
+    oversell here, nor its oversold rows keep a valid adjustment out. Quantities are split-adjusted, also unlike
+    there: a position sold after a split would otherwise look oversold. What an odd ratio leaves below zero, under
+    one storage step, is tolerated.
     """
     entries = [
         {
@@ -166,14 +168,14 @@ def _validate_stored_ledger(db: Session, key: tuple[str, str]) -> None:
             "quantity": row.quantity,
         }
         for row in _load_adjusted_transactions(db)
-        if _symbol_market_key(row) == key
+        if row.broker == broker and _symbol_market_key(row) == key
     ]
     try:
         _validate_symbol_ledger(key[0], entries, long_tolerance=QUANTITY_EQUAL)
     except ValueError:
         # The guard's message carries the symbol and quantities.
         raise ResidueNotConfirmable(
-            "the ledger of that symbol, all brokers together, would still sell more than it holds; "
+            "this broker's ledger of that symbol would still sell or cover more than is open; "
             "nothing was written"
         ) from None
 
@@ -245,7 +247,7 @@ def write_adjustment_with_rows(
         adjustment = build_adjustment_row(proposal.plan)
         db.add(adjustment)
         db.flush()
-        _validate_stored_ledger(db, _symbol_market_key(adjustment))
+        _validate_stored_ledger(db, connection.broker, _symbol_market_key(adjustment))
         after = compare_positions(db, connection, exact_ids=exact_ids)
         if any(line.symbol == wanted and line.kind != "equal" for line in after.lines):
             raise ResidueNotConfirmable("the adjustment would not close the residue; nothing was written")

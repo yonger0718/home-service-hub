@@ -21,12 +21,12 @@ from shared_lib.plaid_link.cipher import TokenCipher
 
 from app.cli.broker_sync import main as cli_main
 from app.models.broker_sync import BrokerConnection, BrokerConnectionAccount
-from app.models.portfolio import Transaction
+from app.models.portfolio import PositionSide, Transaction
 from app.services.broker_sync import residue_confirm
 from app.services.broker_sync.connections import ConnectionBusy, preflight
 from app.services.broker_sync.history_confirm import acknowledge_residue, review_history
 from app.services.broker_sync.locks import LedgerBusy, connection_sync_lock, lock_ledger_for_write
-from app.services.broker_sync.residue import adjustment_values, build_adjustment_row
+from app.services.broker_sync.residue import ResiduePlan, adjustment_values, build_adjustment_row
 from app.services.broker_sync.residue_confirm import (
     ResidueNotConfirmable,
     confirm_residue,
@@ -439,15 +439,45 @@ def test_a_ledger_that_does_not_validate_is_rolled_back(db_session, monkeypatch)
     with pytest.raises(ResidueNotConfirmable) as raised:
         confirm_residue(db_session, conn, symbol="ZZZT", confirm=value)
     assert "ZZZT" not in str(raised.value) and raised.value.__suppress_context__
-    _refused(db_session, conn, "all brokers together", confirm=value)
+    _refused(db_session, conn, "broker's ledger of that symbol", confirm=value)
 
 
-def test_another_brokers_oversold_rows_keep_the_adjustment_out(db_session):
-    """Validation pools the symbol across brokers, as both readers do."""
+def test_another_brokers_oversold_rows_do_not_keep_the_adjustment_out(db_session):
     conn = _connection(db_session)
     _store(db_session, _row(SELL, "2", _at(1), broker="FIRSTRADE"))
     _positive(db_session)
-    _refused(db_session, conn, "all brokers together", confirm=_value(db_session, conn))
+    before = _ledger(db_session)
+    row = confirm_residue(db_session, conn, symbol="ZZZT", confirm=_value(db_session, conn))
+    assert (row.type, row.broker) == (SELL, "SCHWAB")
+    assert _ledger(db_session)[:-1] == before
+    assert review_residues(db_session, conn).residues == ()
+
+
+def test_another_brokers_open_short_does_not_hide_an_overcovered_one(db_session):
+    """Both sides of the broker's own rows are walked: its cover has no short of its own."""
+    conn = _connection(db_session)
+    _store(
+        db_session,
+        _row(SELL, "5", _at(1), broker="FIRSTRADE", position_side=PositionSide.SHORT),
+        _row(BUY, "2", _at(4), position_side=PositionSide.SHORT),
+    )
+    _positive(db_session)
+    _refused(db_session, conn, "broker's ledger of that symbol", confirm=_value(db_session, conn))
+
+
+def test_another_brokers_shares_do_not_hide_an_oversell(db_session, monkeypatch):
+    """The planner refuses such a ledger already; here it is made to plan, so that the check after it is what refuses."""
+    conn = _connection(db_session)
+    _store(db_session, _row(BUY, "7.5", _at(1), broker="FIRSTRADE"))
+    _unplannable(db_session)
+    _refused(db_session, conn, "no single adjustment row")
+    sell = db_session.query(Transaction).filter_by(broker="SCHWAB", type=SELL).order_by(Transaction.id.desc()).first()
+    plan = ResiduePlan(
+        anchor=sell, type=SELL, quantity=Decimal("0.00003"), trade_date=sell.trade_date, fingerprint="f" * 64,
+        position_change=Decimal("-0.00003"),
+    )
+    monkeypatch.setattr(residue_confirm, "plan_residue_adjustment", lambda *_args: plan)
+    _refused(db_session, conn, "broker's ledger of that symbol", confirm=_value(db_session, conn))
 
 
 def test_an_adjustment_that_does_not_close_the_line_is_rolled_back(db_session, monkeypatch):
@@ -601,9 +631,9 @@ def test_an_oversold_sell_and_its_buy_are_written_together(db_session):
 
 def test_neither_row_is_left_when_validation_fails(db_session):
     conn = _connection(db_session)
-    _store(db_session, _row(SELL, "2", _at(1), broker="FIRSTRADE"), _row(BUY, "1.2345", _at(2)))
+    _store(db_session, _row(BUY, "2", _at(1), position_side=PositionSide.SHORT), _row(BUY, "1.2345", _at(2)))
     before = _ledger(db_session)
-    with pytest.raises(ResidueNotConfirmable, match="all brokers together"):
+    with pytest.raises(ResidueNotConfirmable, match="broker's ledger of that symbol"):
         write_adjustment_with_rows(
             db_session, conn, symbol="ZZZT", rows=[_row(SELL, "1.23454", _at(9))], confirm=None
         )
