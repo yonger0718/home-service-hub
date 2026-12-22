@@ -6,6 +6,7 @@ import argparse
 import sys
 from collections import Counter
 from datetime import date
+from decimal import Decimal
 from typing import Callable, Sequence
 
 from sqlalchemy.exc import SQLAlchemyError
@@ -19,6 +20,7 @@ from app.models.broker_sync import BrokerConnection, BrokerConnectionAccount, Br
 from app.services.broker_sync.connections import (
     BrokerSyncError,
     CompleteResult,
+    ConnectionBusy,
     VerifyResult,
     choose_connection,
     complete_link,
@@ -29,7 +31,13 @@ from app.services.broker_sync.connections import (
     start_relink,
     verify,
 )
+from app.services.broker_sync.history_confirm import (
+    HistoryNotConfirmable,
+    confirm_history,
+    review_history,
+)
 from app.services.broker_sync.plaid_source import PlaidSource
+from app.services.broker_sync.positions import PositionReport, compare_positions
 from app.services.broker_sync.settings import (
     BrokerSyncConfigError,
     build_cipher,
@@ -136,6 +144,23 @@ def _build_parser() -> argparse.ArgumentParser:
     p_runs = sub.add_parser("runs", help="Show recent sync runs for a connection")
     p_runs.add_argument("--connection", type=int, required=True, help="Connection id")
     p_runs.add_argument("--limit", type=int, default=10, help="Maximum number of runs to show (default: 10)")
+
+    p_positions = sub.add_parser(
+        "positions", help="Compare ledger positions against the latest holdings fetch"
+    )
+    p_positions.add_argument("--connection", type=int, required=True, help="Connection id")
+
+    p_confirm_history = sub.add_parser(
+        "confirm-history", help="Review staged history and positions, or confirm history complete"
+    )
+    p_confirm_history.add_argument("--connection", type=int, required=True, help="Connection id")
+    p_confirm_history.add_argument(
+        "--confirm-run",
+        dest="confirm_run_id",
+        type=int,
+        default=None,
+        help="Confirm history complete using this 24-month run id",
+    )
 
     return parser
 
@@ -546,6 +571,108 @@ def _cmd_runs(db: Session, args: argparse.Namespace) -> int:
     return 0
 
 
+def _fmt_qty(value: Decimal) -> str:
+    if value == 0:
+        return "0"
+    return format(value.normalize(), "f")
+
+
+def _print_position_report(conn: BrokerConnection, report: PositionReport) -> None:
+    run_text = str(report.holdings_run_id) if report.holdings_run_id is not None else "-"
+    print(f"connection {conn.id} ({conn.broker}): holdings_run={run_text}")
+    if report.problem:
+        print(f"problem: {report.problem}")
+        return
+    for line in report.lines:
+        if line.kind == "equal":
+            continue
+        cost_note = (
+            f" source_cost_basis={_fmt_qty(line.source_cost_basis)}"
+            if line.source_cost_basis is not None
+            else ""
+        )
+        print(
+            f"  {line.symbol} ledger={_fmt_qty(line.ledger_quantity)} "
+            f"source={_fmt_qty(line.source_quantity)} "
+            f"difference={_fmt_qty(line.difference)} "
+            f"bound={_fmt_qty(line.bound)} "
+            f"kind={line.kind}{cost_note}"
+        )
+    counts = Counter(line.kind for line in report.lines)
+    print(
+        f"positions: equal={counts.get('equal', 0)} rounding={counts.get('rounding', 0)} "
+        f"residue={counts.get('residue', 0)} difference={counts.get('difference', 0)} "
+        f"source_only={counts.get('source_only', 0)} uncomparable={report.uncomparable}"
+    )
+
+
+def _cmd_positions(db: Session, args: argparse.Namespace) -> int:
+    conn = _get_connection(db, args.connection)
+    report = compare_positions(db, conn)
+    _print_position_report(conn, report)
+    return 1 if report.problem else 0
+
+
+def _cmd_confirm_history(db: Session, args: argparse.Namespace) -> int:
+    conn = _get_connection(db, args.connection)
+    if args.confirm_run_id is not None:
+        try:
+            res = confirm_history(db, conn, confirm_run_id=args.confirm_run_id)
+        except ConnectionBusy as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 3
+        except HistoryNotConfirmable as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+        if res.confirmed:
+            print(f"connection {conn.id}: history confirmed complete (run {args.confirm_run_id})")
+        else:
+            print(f"connection {conn.id}: history already complete")
+        return 0
+
+    review = review_history(db, conn)
+    earliest = review.earliest_trade_date.isoformat() if review.earliest_trade_date else "-"
+    total = str(review.total_transactions) if review.total_transactions is not None else "-"
+    basis = str(review.basis_run_id) if review.basis_run_id is not None else "-"
+    print(
+        f"connection {conn.id} ({conn.broker}): history_status={review.history_status} "
+        f"basis_run={basis} earliest_trade_date={earliest} total_transactions={total}"
+    )
+    print("recent runs:")
+    if not review.recent_runs:
+        print("  (none)")
+    for run_id, w_start, w_end, seen, r_earliest, result, complete in review.recent_runs:
+        window = f"{w_start.isoformat()}..{w_end.isoformat()}" if w_start and w_end else "-"
+        r_earliest_str = r_earliest.isoformat() if r_earliest else "-"
+        print(
+            f"  run={run_id} window={window} seen={seen} earliest={r_earliest_str} "
+            f"result={result or '-'} complete_fetch={complete}"
+        )
+    if review.uncovered_accounts:
+        print("accounts without complete 24-month fetch:")
+        for row_id, mask, name in review.uncovered_accounts:
+            print(f"  account={row_id} mask={mask} name={name}")
+    if review.staged_by_state:
+        staged_summary = " ".join(f"{k}={v}" for k, v in sorted(review.staged_by_state.items()))
+    else:
+        staged_summary = "(none)"
+    print(f"staged transactions: {staged_summary}")
+    _print_position_report(conn, review.positions)
+    if review.blockers:
+        print("blockers:")
+        for blocker in review.blockers:
+            print(f"  - {blocker}")
+        print("cannot be confirmed yet")
+    elif review.history_status == "complete":
+        print(f"connection {conn.id}: history is already complete")
+    else:
+        print(
+            f"to confirm: confirm-history --connection {conn.id} "
+            f"--confirm-run {review.basis_run_id}"
+        )
+    return 0
+
+
 def main(
     argv: Sequence[str] | None = None,
     *,
@@ -583,6 +710,10 @@ def main(
             return _cmd_sync(db, args, source, cipher, today=today, sleep=sleep)
         if args.command == "runs":
             return _cmd_runs(db, args)
+        if args.command == "positions":
+            return _cmd_positions(db, args)
+        if args.command == "confirm-history":
+            return _cmd_confirm_history(db, args)
         parser.error(f"unknown command: {args.command}")
         return 2
     except PlaidApiError as exc:
