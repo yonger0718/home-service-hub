@@ -224,6 +224,15 @@ def test_no_usable_holdings_fetch_is_refused(db_session):
     _refused(db_session, conn, "no complete holdings fetch")
 
 
+def test_nothing_is_written_while_a_source_holding_could_not_be_read(db_session):
+    conn = _connection(db_session, fetched=False)
+    run = _add_holdings_run(db_session, conn, requested_accounts=[ACCOUNT])
+    _add_holding(db_session, conn, run, symbol="ZZZT", quantity=Decimal("0.00008"), state="error", account_id=ACCOUNT)
+    _positive(db_session)
+    assert review_residues(db_session, conn).positions.uncomparable == 1
+    _refused(db_session, conn, "could not be read", confirm=_value(db_session, conn))
+
+
 @pytest.mark.parametrize("wrong", ["", "0" * 12, "short", "long"])
 def test_a_wrong_confirmation_value_is_refused(db_session, wrong):
     conn = _connection(db_session)

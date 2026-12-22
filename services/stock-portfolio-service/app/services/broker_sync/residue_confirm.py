@@ -197,6 +197,12 @@ def write_adjustment_with_rows(
         positions = compare_positions(db, connection, exact_ids=exact_ids)
         if positions.problem:
             raise ResidueNotConfirmable(positions.problem)
+        if positions.uncomparable:
+            # "The source holds none" is what makes a left-over a residue, and one of these may be this symbol.
+            raise ResidueNotConfirmable(
+                f"{positions.uncomparable} source holding(s) could not be read; "
+                "the source may still hold that symbol, so nothing is written"
+            )
         proposal = next(
             (p for p in propose_adjustments(db, connection, positions) if p.line.symbol == wanted), None
         )

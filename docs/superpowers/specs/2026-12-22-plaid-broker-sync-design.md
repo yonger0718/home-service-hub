@@ -570,6 +570,8 @@ confirmation value of 12 characters, or why one row cannot close it.
   changed since the report so that another row is planned, the value no longer fits and the write is refused,
   also when the anchor is still the same sell.
 - The connection must be `production` and `active`. A Sandbox connection gets the report only.
+- Nothing is written while a source holding of the latest fetch could not be read (no symbol, or stored as an
+  error row): "the source holds none" is what makes a left-over a residue, and the unread row may be that symbol.
 - The command takes the connection's sync lock and plans again under it. Then, in one transaction: the row is
   added; the symbol's whole ledger is validated, every broker together, in split-adjusted shares; the position
   is compared again and must be closed. Any failure rolls everything back.
@@ -705,7 +707,7 @@ The first production connection is decided by the owner and needs an explicit go
 - Write guard: a LONG buy stored after a sell of the same time is read before it; SHORT rows of one time are
   still read by id; a sell before its buy is still refused.
 - `confirm-residue`: the report writes nothing; the write is refused for a Sandbox or inactive connection,
-  without a usable holdings fetch, for a symbol with no residue, for a residue one row cannot close, and for a
+  without a usable holdings fetch, while a source holding could not be read, for a symbol with no residue, for a residue one row cannot close, and for a
   wrong or outdated confirmation value (also when only the quantity changed and the anchor did not); a failed
   validation, a fingerprint that is already taken and a failed commit each leave the ledger as it was; nothing
   is written while the sync lock is held; rows of other brokers and the connection row do not change.
