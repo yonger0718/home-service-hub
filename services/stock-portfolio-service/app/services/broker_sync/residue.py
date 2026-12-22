@@ -21,8 +21,6 @@ from app.services.portfolio_service import (
     _symbol_market_key,
 )
 
-from .tolerances import QUANTITY_EQUAL
-
 ROUNDING_RESIDUE = "rounding_residue"
 
 _ZERO = Decimal("0")
@@ -124,13 +122,11 @@ def plan_residue_adjustment(
     # The readers place a buy before every sell of the anchor's timestamp, so at the latest here; a sell
     # follows all of them, and the anchor is the last one that is a trade.
     changes.insert(insert_at, sign * quantity * factor)
-    left = abs(sum(changes, _ZERO))
-    running = lowest = _ZERO
+    pool = _ZERO
     for change in changes:
-        running += change
-        lowest = min(lowest, running)
-    if lowest < -max(left, QUANTITY_EQUAL):
-        # The realized-P&L pool stops at zero there and would keep the shortfall for ever.
+        pool = max(pool + change, _ZERO)
+    if pool != 0:
+        # The realized-P&L pool stops at zero at every dip, however small, and would keep that shortfall for ever.
         raise ResidueNotPlannable("the running position still goes below zero after one adjustment")
 
     return ResiduePlan(

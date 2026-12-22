@@ -21,7 +21,7 @@ from app.models.broker_sync import BrokerConnection, BrokerConnectionAccount
 from app.models.portfolio import Transaction
 from app.services.broker_sync import residue_confirm
 from app.services.broker_sync.connections import ConnectionBusy, preflight
-from app.services.broker_sync.history_confirm import review_history
+from app.services.broker_sync.history_confirm import acknowledge_residue, review_history
 from app.services.broker_sync.locks import connection_sync_lock
 from app.services.broker_sync.residue import build_adjustment_row
 from app.services.broker_sync.residue_confirm import (
@@ -37,6 +37,7 @@ from tests.unit.test_broker_sync_residue import (
     SELL,
     _assert_both_zero,
     _at,
+    _dips_below_zero_and_recovers,
     _holding,
     _pool,
     _row,
@@ -286,6 +287,19 @@ def test_a_residue_no_single_row_closes_is_refused(db_session):
     [reported] = review_residues(db_session, conn).residues
     assert (reported.plan, reported.confirmation) == (None, None) and "below zero" in reported.problem
     _refused(db_session, conn, "no single adjustment row")
+
+
+def test_a_residue_after_a_dip_that_recovered_is_reported_without_a_plan_and_can_be_acknowledged(db_session):
+    conn = _connection(db_session)
+    _dips_below_zero_and_recovers(db_session)
+    [reported] = review_residues(db_session, conn).residues
+    assert (reported.plan, reported.line.ledger_quantity) == (None, Decimal("0.00002"))
+    assert "below zero" in reported.problem
+    _refused(db_session, conn, "no single adjustment row")
+
+    acknowledge_residue(db_session, conn, symbol="ZZZT", reason="invented reason")
+    [residue] = review_history(db_session, conn).residues
+    assert (residue.plannable, residue.blocks) == (False, False)
 
 
 @pytest.mark.parametrize(

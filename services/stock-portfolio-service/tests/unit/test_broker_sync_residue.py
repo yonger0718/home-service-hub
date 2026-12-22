@@ -349,6 +349,27 @@ def test_two_closings_with_opposite_residues_are_refused(db_session):
         _plan(db_session)
 
 
+def _dips_below_zero_and_recovers(db):
+    """Half a storage step below zero after day 3, back at zero on day 4, 0.00002 left over on day 9."""
+    _split(db, "0.5", date(2026, 3, 5))
+    return _store(
+        db,
+        _row(BUY, "1", _at(2)), _row(SELL, "1.00000001", _at(3)), _row(BUY, "1.00000001", _at(4)),
+        _row(SELL, "0.49998", _at(9)),
+    )
+
+
+def test_a_dip_under_one_storage_step_that_recovers_is_refused(db_session):
+    """Selling 0.00002 would bring the holding to zero and leave what the pool did not sell at the dip."""
+    _dips_below_zero_and_recovers(db_session)
+    with pytest.raises(ResidueNotPlannable, match="below zero"):
+        _plan(db_session)
+
+    last = _broker_rows(db_session)[0]
+    _store(db_session, _row(SELL, "0.00002", last.trade_date, price=Decimal("0")))
+    assert _holding(db_session)[0] == 0 and _pool(db_session)[0] == Decimal("0.000000005")
+
+
 def test_a_position_never_sold_is_refused(db_session):
     _store(db_session, _row(BUY, "0.00003", _at(2)))
     with pytest.raises(ResidueNotPlannable):
