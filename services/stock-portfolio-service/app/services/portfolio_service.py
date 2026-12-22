@@ -657,7 +657,7 @@ def _pence_divisor(currency: Optional[str]) -> Decimal:
     valuation of a dividend (#115).
 
     Unit asymmetry — dividends ONLY: GBp dividend rows store
-    ``fx_rate_to_twd`` per POUND (``foreign_dividend_service._exact_fx_rate``
+    ``fx_rate_to_twd`` per POUND (``foreign_dividend_service._fx_rate_on_or_before``
     looks up the GBP rate), so their pence amount must be ÷100 first. GBp
     transactions instead store ``fx_rate_to_twd`` per PENNY (the fx lookup
     router divides the GBP rate by 100), so ``_row_price_twd``, transaction
@@ -1465,6 +1465,13 @@ def create_transaction(db: Session, transaction: schemas.TransactionCreate):
     db.refresh(db_transaction)
     return db_transaction
 
+def _hand_written_source(source: Optional[str]) -> Optional[str]:
+    """``yfinance`` marks a row the daily foreign dividend job owns and rewrites (#537). A row created
+    or edited through the API is the user's: it must not carry that mark, or the next run would
+    overwrite what they typed."""
+    return "manual" if (source or "").strip().lower() == "yfinance" else source
+
+
 def create_dividend(db: Session, dividend: schemas.DividendCreate):
     # Task 2: 清理 symbol
     dividend_data = dividend.model_dump()
@@ -1472,6 +1479,7 @@ def create_dividend(db: Session, dividend: schemas.DividendCreate):
         dividend_data["symbol"],
         dividend_data.get("market", "TW"),
     )
+    dividend_data["source"] = _hand_written_source(dividend_data.get("source"))
 
     from . import dividend_receipt_service
     dividend_data = dividend_receipt_service.prepare_manual(db, dividend_data)
@@ -1759,7 +1767,8 @@ def update_dividend(db: Session, dividend_id: int, dividend_update: schemas.Divi
 
     for key, value in update_data.items():
         setattr(db_dividend, key, value)
-    
+    db_dividend.source = _hand_written_source(db_dividend.source)
+
     db.flush()
     _sync_dividend_cash_leg_if_twd(db, db_dividend)
     db.commit()
