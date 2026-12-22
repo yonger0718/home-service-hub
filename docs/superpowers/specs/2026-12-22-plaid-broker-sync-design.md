@@ -1,6 +1,6 @@
 # Broker sync through Plaid — design
 
-Date: 2026-12-22. Status: draft for owner review. Service: `stock-portfolio-service`.
+Date: 2026-12-22 (rev 2). Status: draft for owner review. Service: `stock-portfolio-service`.
 
 ## Intent
 
@@ -13,7 +13,8 @@ against the ledger, and written only after the check passes.
 - One adapter interface per source. Plaid is the first; SnapTrade, the Schwab Trader API and CSV can sit behind
   the same interface later. Switching source must not change ledger code.
 - Access tokens and item ids are stored encrypted; the key is not in the database.
-- A fetch is repeatable: the same source transaction never produces a second row.
+- A fetch is repeatable, and so is a re-link: neither the same source transaction nor the same real-world
+  trade under a new source id produces a second ledger row.
 - Nothing reaches the ledger without a validation report the owner has seen.
 
 ## Non-goals
@@ -25,12 +26,13 @@ against the ledger, and written only after the check passes.
 
 ## Anti-goals
 
-- Double booking against rows already imported from CSV.
-- Treating a partial first fetch as the whole history.
+- Double booking against rows already in the ledger, whatever wrote them.
+- Treating a first fetch as the whole history.
+- A posting date silently stored as a trade date.
 - A token, public token or raw response in a log line, a commit or a test fixture.
 - Two automatic sources feeding the same broker.
-- Creating a production Item as a side effect. The plan allows a small fixed number of production Items and a
-  removed Item does not return its slot.
+- Creating a production Item as a side effect, or losing the token of one that was created. The plan allows a
+  small fixed number of production Items and a removed Item does not return its slot.
 
 ## Facts checked on 2026-12-22
 
@@ -50,6 +52,7 @@ Production `/institutions/search` (no Item created) and Sandbox runs:
   can carry binary float noise (`49.999999544999994` for 1.23456789 × 40.5).
 - Sandbox data has no withholding-tax rows and no split fills. How a real broker reports those is unknown until
   production data exists.
+- The trial plan does not bill. After an upgrade the charge is a monthly fee per Item.
 
 ## Approaches
 
@@ -57,12 +60,11 @@ Production `/institutions/search` (no Item created) and Sandbox runs:
    Rejected by the owner.
 2. **Add `investments` after Link** by calling the endpoint on an Item linked for another product. Rejected by the
    owner: the product should be requested at Link.
-3. **`transactions` required, `investments` optional, then poll** (chosen). For teams created after Plaid's async
-   cut-over the endpoint answers `PRODUCT_NOT_READY` until the background pull is done, which gives a clear
-   ready signal without a webhook.
-4. **Fallback: `investments` required.** Used only when Link refuses approach 3 for an investment-only login. The
-   first answer may hold only about 30 days, so the connection is marked `partial` and is completed by the rule
-   in "History readiness".
+3. **`transactions` required, `investments` optional, then poll** (chosen). The endpoint answers
+   `PRODUCT_NOT_READY` until Plaid's background pull has produced something, which tells us when to start
+   reading without a webhook. It does not prove the history is whole; see "History status".
+4. **Fallback: `investments` required.** Used only when Link refuses approach 3 for an investment-only login.
+   Everything after Link is the same.
 
 ## Design
 
@@ -86,19 +88,22 @@ to a small internal set inside the adapter; an unmapped value becomes `unknown` 
 ### Tables (one migration)
 
 - `broker_connection` — one per linked Item: ledger broker value, source name, encrypted access token, encrypted
-  item id, institution id, `status` (`active` / `login_required` / `disabled`), `automatic` flag,
-  `history_status` (`pending` / `partial` / `complete`), `history_ready_at`, `earliest_trade_date`,
+  item id, institution id, `status` (`pending` / `unverified` / `active` / `login_required` / `disabled`),
+  `automatic` flag, `history_status` (`partial` / `complete`), `history_ready_at`, `earliest_trade_date`,
   `total_transactions`, `history_confirmed_at`, last sync time, last error code.
   A partial unique index allows one `automatic` connection per ledger broker.
 - `broker_connection_account` — the source's accounts under a connection (source account id, mask, name, type,
-  subtype) and an `enabled` flag, so a retirement or bank account on the same login can be left out.
+  subtype) and an `enabled` flag. Only accounts of type `investment` are enabled by default; depository, credit
+  and loan accounts on the same login are stored disabled and nothing is fetched or staged for them unless the
+  owner enables one.
 - `broker_sync_run` — one per fetch: kind, window, start / end time, result, error code, row counts, earliest
-  date seen.
+  date seen, and whether every page was read (`complete_fetch`).
 - `broker_sync_raw` — the response bodies of a run, stored as text exactly as received, with a SHA-256.
 - `broker_source_transaction` — one per source transaction, unique on (connection, source transaction id).
-  Numeric columns are `Numeric(28, 10)`. Carries first / last seen run, a `state`
-  (`staged` / `matched_existing` / `posted` / `ignored` / `error`), a reason, and nullable links to the ledger
-  row it became or matched.
+  Numeric columns are `Numeric(28, 10)`. Carries the source account id, `posting_date`, `transaction_datetime`
+  (nullable), the resolved `trade_date` with `trade_date_source`, first / last seen run, a `state`
+  (`staged` / `matched_existing` / `posted` / `ignored` / `review` / `error`), a reason, and nullable links to
+  the ledger row it became or matched.
 - `broker_source_holding` — holdings per run (quantity, cost basis, institution price and its date).
 
 Raw bodies and staged rows hold real account data. They live in the database only.
@@ -109,33 +114,43 @@ Raw bodies and staged rows hold real account data. They live in the database onl
 - The key is a file outside the repository and outside the database, mode 600, named by
   `BROKER_TOKEN_KEY_FILE`. Database dumps therefore contain ciphertext only.
 - The key needs its own backup. Losing it loses the token, and re-linking would then need a new Item.
-- A store is accepted only after a read-back: decrypt, compare, and one `/item/get` with the decrypted token.
-  The linking command stops if that fails.
 - Tokens are never passed to the logger; the HTTP helper logs endpoint, status, `request_id` and error code only.
 
 ### Linking (ops command line)
 
-`python -m app.cli.broker_sync link|complete|relink|status`.
+`python -m app.cli.broker_sync link|complete|verify|relink|status|accounts|confirm-history`.
 
+- **Preflight, before any link token is created**: the key file is readable with the right mode; a value
+  encrypts and decrypts back to itself; the database accepts a write (the `pending` connection row that will
+  carry this link session is inserted and committed). Any failure stops the command before Plaid is called.
 - Link config: `products=["transactions"]`, `optional_products=["investments"]`, Hosted Link. The command prints
-  the URL; a person opens it and logs in.
-- `complete` reads the public token from `/link/token/get`, exchanges it, stores the connection, runs the
-  read-back check.
+  the URL; a person opens it and logs in. `--investments-required` switches to approach 4.
 - Environment comes from `PLAID_ENV` (`sandbox` by default). A production link additionally needs an explicit
   `--new-production-item` flag, and the command prints how many connections already exist before it proceeds.
+- `complete` reads the public token from `/link/token/get` and exchanges it. The order after the exchange is
+  fixed:
+  1. encrypt the access token and item id, write them to the connection row, commit, read the row back and
+     decrypt it; status becomes `unverified`;
+  2. only then call `/item/get`.
+  A network error, a timeout, a 5xx or a rate limit at step 2 leaves the stored token in place with status
+  `unverified`; `verify` repeats step 2 later. A token is never dropped because a later call failed.
+  If the exchange call itself times out, the same public token is exchanged again while it is valid; no new Link
+  session is opened. (Whether a repeated exchange returns the same Item is to be checked in Sandbox.)
+- `verify` also checks that the Item really has `investments` among its products. With `optional_products` Plaid
+  may create the Item without it; in that case the connection stays `unverified` and the command reports it.
 - `relink` creates an update-mode link token from the stored access token. It never creates an Item.
 - A Link failure is reported with Plaid's error code and the command exits. Nothing retries on its own.
-- Fallback: `--investments-required` switches to approach 4 and stores `history_status = partial`.
 
-### History readiness
+### History status
 
-- After `complete`, poll `/investments/transactions/get` with growing gaps and a total time limit.
+- After `verify`, poll `/investments/transactions/get` with growing gaps and a total time limit.
   `PRODUCT_NOT_READY` is the only wait state; any other error stops the run and is stored with its code.
-- On success every page is fetched, then `history_ready_at`, `earliest_trade_date` and `total_transactions` are
-  written and `history_status` becomes `complete`.
-- A `partial` connection re-fetches the full 24-month window every day and upserts by source transaction id.
-  Each run records count and earliest date. The owner marks it complete, by command, once both have stopped
-  changing and holdings reconcile; the command shows the last runs so the decision is made on data.
+- The first successful fetch reads every page and writes `history_ready_at`, `earliest_trade_date` and
+  `total_transactions`. `history_status` is **always `partial`** at this point, whichever Link approach was used.
+- While `partial`, the full 24-month window is fetched again every day and upserted by source transaction id.
+  Each run records count and earliest date.
+- `confirm-history` prints, for the last runs, the earliest date, the total count and the holdings differences
+  (see "Validation"). Only the owner's confirmation on that output sets `complete`.
 
 ### Numbers
 
@@ -148,13 +163,97 @@ Raw bodies and staged rows hold real account data. They live in the database onl
   keys built on it, the IB Flex legacy keys, the Firstrade parser, `foreign_dividend_service._QUANTUM`, and the
   realized-P&L quantity format in the SPA.
 - The broker CSV fingerprint formats quantity with four decimals. That format stays as it is: changing it would
-  orphan every stored fingerprint and let a re-upload double book.
+  orphan every stored fingerprint and let a re-upload double book. Re-uploading a CSV whose rows were stored
+  before the widening must create zero rows.
 - Comparisons use named tolerances kept in one module (quantity, price × quantity against amount, money totals).
   Equality on Plaid amounts is wrong because of the float noise noted above.
 
-### Validation and posting
+### Dates
 
-Runs as a dry run first and prints a report; posting is a second, explicit step.
+Plaid's `date` is the posting date, for a trade normally the settlement day. It is not a trade date.
+
+- Staging stores `posting_date` and `transaction_datetime` in separate columns and never copies one into the
+  other.
+- `trade_date` on a staged row is resolved, with its origin in `trade_date_source`:
+  - `matched_ledger` — the row matched an existing ledger row; the ledger's trade day is kept.
+  - `source_datetime` — `transaction_datetime` is present; the trade day is its US market-local date.
+  - `owner_confirmed` — neither applies. The row goes to `review` with a proposed day (posting date minus the
+    settlement cycle on the market calendar) and is posted only after the owner accepts or corrects it.
+  A row is never posted with the posting date standing in as trade date without that confirmation.
+- A US market calendar (weekends plus exchange holidays, a table in the repository) is added for the
+  settlement arithmetic. Candidate trade days for a posting date are the market days from the posting date back
+  to two market days before it.
+
+### Where each kind of row goes
+
+| Source row | Ledger target | Notes |
+|---|---|---|
+| buy / sell | `transactions` | fees from the source `fees`; trade date per "Dates" |
+| dividend | `broker_cash_flows` type `dividend_cash`, and the matching `dividends` row | see below |
+| withholding / non-resident tax | `broker_cash_flows` type `fee` (negative), and `dividends.tax` of the paired dividend | same booking the IB Flex import uses for withholding tax |
+| interest | `broker_cash_flows` type `interest` | |
+| account or other fee | `broker_cash_flows` type `fee` (negative) | |
+| cash deposit / withdrawal | `broker_cash_flows` type `deposit` / `withdrawal` | |
+| internal sweep between sub-accounts | none (`ignored` with reason) | same rule the Firstrade CSV import applies |
+| transfer of securities, corporate action | none (`review`) | no automatic booking; the IB Flex import refuses these too |
+| anything unmapped | none (`error`) | |
+
+Posting uses the same commit functions as the file imports, so cash legs, FX back-fill and recalculation behave
+the same way.
+
+**Cash flows already in the ledger.** Every existing `broker_cash_flows` row of that broker is a match
+candidate, whatever wrote it. Match key: type, currency, amount at the stored scale, and a date inside the
+market-day window around the posting date. One-to-one → `matched_existing`, nothing inserted. A candidate in
+the window with the same type but a different amount (for example a dividend stored net where the source
+reports gross plus a tax row) → `error` for the owner, not a new row.
+
+**Dividend rows.** `dividends` rows for US symbols come from `foreign_dividend_service` (source `yfinance`, an
+estimate by ex-dividend date, gross, tax 0) or from a hand edit (`manual`). A source dividend never inserts a
+second `dividends` row for the same payment:
+
+- it is paired with the `dividends` row of the same symbol whose ex-dividend date is the latest one before the
+  posting date and inside a bounded window;
+- a `yfinance` row is then confirmed in place: amount and tax as the broker reports them, receipt date = posting
+  date, source changed so the daily job stops rewriting it (the job only touches rows whose source is
+  `yfinance`);
+- a `manual` row is left as it is and the difference, if any, is reported;
+- no pairable row → `review`. A `dividends` row needs an ex-dividend date and Plaid does not supply one, so none
+  is invented.
+
+### Matching against the existing ledger
+
+The candidates are **all ledger rows of that broker**: CSV imports, Flex imports, hand-entered rows and rows
+posted from an earlier connection.
+
+1. Key first on broker, symbol, side, quantity and price (quantity and price at the ledger's stored scale).
+2. Then the date: the ledger row's trade day must be one of the candidate trade days of the posting date.
+3. Exactly one candidate, not already claimed by another staged row → `matched_existing`, linked, nothing
+   inserted.
+4. No exact candidate, but a similar row nearby (same broker, symbol and side inside the window with a different
+   quantity or price, or several rows that could be the same order split or merged) → `error` for the owner. It
+   is not treated as a new trade, and fills are never merged automatically.
+5. No candidate and nothing similar nearby → a new trade, subject to the trade-date rule above.
+
+Source transaction ids are a second guard, not the first: posted rows carry
+`import_fingerprint = sha256("plaid" | broker | source transaction id)`, but a new Item issues new ids for the
+same trades, so content matching always runs before an insert.
+
+While a broker has an automatic connection, a CSV upload for that broker is answered with a warning that names
+the connection, and its rows are checked against staged rows before anything is written.
+
+### Rows that disappear
+
+Plaid removes a cancelled transaction from later answers; `cancel_transaction_id` cannot be relied on (it is
+stored when present, nothing depends on it).
+
+A staged row is flagged `missing_from_source` only when all of these hold: it was returned by one complete
+fetch; a later complete fetch of the same connection and the same source account does not return it; and its
+posting date lies inside the date windows of both fetches. An incomplete run, another account, or a date outside
+the overlap proves nothing. The flag puts the row in `review`; posted ledger rows are not deleted automatically.
+
+### Validation
+
+Runs as a dry run and prints a report; posting is a second, explicit step.
 
 - Per row: sign and presence of quantity and price, price × quantity ± fees against amount within tolerance,
   fees, currency.
@@ -162,20 +261,14 @@ Runs as a dry run first and prints a report; posting is a second, explicit step.
   a resolvable tax row is reported, not assumed tax-free.
 - Positions: ledger position before the window plus trades inside the window, against the source holding, per
   security. Every difference is listed with both numbers. Cost basis is compared and reported, never copied.
-- Rows already in the ledger from CSV: matched on broker, symbol, side, trade day, quantity and price at the
-  ledger's stored scale. A one-to-one match links the staged row as `matched_existing` and inserts nothing.
-  Anything else (split or merged fills, two candidates) is an error row for the owner; fills are never merged
-  automatically.
-- A row with a `cancel_transaction_id`, or one that disappears from a later fetch, is flagged for review. Posted
-  ledger rows are not deleted automatically.
-- Posted rows carry `import_fingerprint = sha256("plaid" | broker | source transaction id)`, so the existing
-  unique constraints also block a repeat.
-- While a broker has an automatic connection, a CSV upload for that broker is answered with a warning that
-  names the connection, and its rows are checked against staged rows before anything is written.
+
+Reports built from real data stay on the host (mode 600). They are not pasted into a pull request, an issue,
+a review brief or a fixture; those get counts and invented examples only.
 
 ### Daily job and failures
 
-- A scheduler job (off unless `BROKER_SYNC_ENABLED=true`) fetches holdings and the recent window once a day.
+- A scheduler job (off unless `BROKER_SYNC_ENABLED=true`) fetches holdings and transactions once a day: the full
+  window while the history is `partial`, a recent window afterwards.
 - `ITEM_LOGIN_REQUIRED` and similar set `status = login_required`, log one warning line for the existing alert
   path, and stop. Repair is `relink` (update mode).
 - One attempt per run; the next scheduled run is the retry.
@@ -183,27 +276,39 @@ Runs as a dry run first and prints a report; posting is a second, explicit step.
 ## Delivery
 
 1. **Precision** — the quantity widening and the code listed under "Numbers". No Plaid code.
-2. **Connections and staging** — interface, Plaid adapter, tables, encryption, command line, readiness polling,
-   daily job (disabled). Writes staging tables only. Verified against Sandbox from the deployed release.
-   No production Item exists before this is merged and deployed.
-3. **Validation and posting** — the report, the CSV overlap matching, posting. Verified on a database clone
-   with the first production fetch before any production write.
+2. **Connections and staging** — interface, Plaid adapter, tables, encryption, command line with preflight,
+   polling, daily job (disabled). Writes staging tables only. Verified against Sandbox from the deployed
+   release. No production Item exists before this is merged and deployed.
+3. **Validation and posting** — dates, the mapping table, matching, the report, posting. Verified on a database
+   clone with the first production fetch before any production write.
 
 The first production connection is decided by the owner and needs an explicit go each time.
 
 ## Tests
 
 - Unit tests use invented responses only: pagination, a `PRODUCT_NOT_READY` sequence, a non-wait error, integer
-  and 16-digit quantities, a noisy amount, an unknown subtype, a cancelled row.
-- Encryption: round trip, wrong key, missing key file, read-back failure stops the link.
+  and 16-digit quantities, a noisy amount, an unknown subtype.
+- Precision: a CSV imported while quantity had four decimals, re-uploaded after the widening, creates zero rows.
+- Re-link: the same trades under a new connection with entirely new source ids create zero ledger rows.
+- Matching: exact one-to-one; posting date one and two market days after the trade day, across a weekend and a
+  holiday; a near miss becomes an error and not a new trade; a row with no `transaction_datetime` and no match
+  waits in `review`; every ledger origin (CSV, Flex, manual, earlier connection) is a candidate.
+- Cash rows: an existing cash flow is matched and not duplicated; a `yfinance` dividend row is confirmed in
+  place and not duplicated; a net-versus-gross difference becomes an error.
+- Disappearing rows: flagged only inside the overlap of two complete fetches of the same account; not flagged
+  for an incomplete run, another account, or a date outside the overlap.
+- Linking: each preflight failure stops before Plaid is called; a transient `/item/get` failure keeps the stored
+  token; an Item without `investments` stays `unverified`; bank accounts are stored disabled.
+- Encryption: round trip, wrong key, missing key file.
 - The one-automatic-connection rule and the production-Item flag are tested as refusals.
 - Sandbox runs are manual and reported with counts; they are not part of CI.
 
 ## Open points
 
-- Whether the plan bills the extra `transactions` product on an Item is not checked.
 - Whether an OAuth institution accepts an investment-only login under approach 3 can only be seen in production;
   approach 4 is the answer if it does not.
 - Two Items at the same broker are not supported in this version (one automatic connection per ledger broker).
-- Mapping of withholding tax, corporate actions and transfers waits for real rows; until mapped they stay
-  `unknown` and are reported.
+- How a real broker reports withholding tax (separate row or netted), corporate actions and transfers waits for
+  real rows; until mapped they are reported and not booked.
+- The size of the pairing window between a dividend's ex-dividend date and its posting date is set when real
+  rows are available.
