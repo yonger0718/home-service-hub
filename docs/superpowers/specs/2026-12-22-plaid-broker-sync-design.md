@@ -1,6 +1,6 @@
 # Broker sync through Plaid — design
 
-Date: 2026-12-22 (rev 3). Status: draft for owner review. Service: `stock-portfolio-service`.
+Date: 2026-12-22 (rev 4). Status: draft for owner review. Service: `stock-portfolio-service`.
 
 ## Intent
 
@@ -25,12 +25,14 @@ against the ledger, and written only after the check passes.
 - No credit-card connection. That belongs to `accounting-service` and has its own design document; this one
   only keeps the extension point (see "Connection purpose").
 - No call to any Plaid product other than Investments. See "Endpoints the adapter may call".
+- No change to `dividends` rows. Per-broker dividend records are a separate design (see "Dividend rows").
 
 ## Anti-goals
 
 - Double booking against rows already in the ledger, whatever wrote them.
 - Treating a first fetch as the whole history.
-- A posting date silently stored as a trade date.
+- A posting date or an order time silently stored as a trade date.
+- A rounding difference absorbed without a trace, or a dust position left behind after a full sale.
 - A token, public token or raw response in a log line, a commit or a test fixture.
 - Two automatic sources feeding the same broker.
 - Creating a production Item as a side effect, or losing the token of one that was created. The plan allows a
@@ -141,7 +143,7 @@ back.
 - `broker_sync_raw` — the response bodies of a run, stored as text exactly as received, with a SHA-256.
 - `broker_source_transaction` — one per source transaction, unique on (connection, source transaction id).
   Numeric columns are `Numeric(28, 10)`. Carries the source account id, `posting_date`, `transaction_datetime`
-  (nullable), the resolved `trade_date` with `trade_date_source`, first / last seen run, a `state`
+  (nullable), the `trade_date` (matched, proposed or confirmed) with `trade_date_source`, first / last seen run, a `state`
   (`staged` / `matched_existing` / `posted` / `ignored` / `review` / `error`), a reason, and nullable links to
   the ledger row it became or matched.
 - `broker_source_holding` — holdings per run (quantity, cost basis, institution price and its date).
@@ -158,7 +160,8 @@ Raw bodies and staged rows hold real account data. They live in the database onl
 
 ### Linking (ops command line)
 
-`python -m app.cli.broker_sync link|complete|verify|relink|status|accounts|confirm-history`.
+`python -m app.cli.broker_sync link|complete|verify|relink|status|accounts|confirm-history|confirm-trade-dates|`
+`confirm-residue`.
 
 - **Preflight, before any link token is created**: the key file is readable with the right mode; a value
   encrypts and decrypts back to itself; the database accepts a write (the `pending` connection row that will
@@ -214,27 +217,35 @@ Raw bodies and staged rows hold real account data. They live in the database onl
 
 ### Dates
 
-Plaid's `date` is the posting date, for a trade normally the settlement day. It is not a trade date.
+Plaid's `date` is the posting date, for a trade normally the settlement day. `transaction_datetime`, when
+present, is the time the order was placed. Neither is the execution date.
 
 - Staging stores `posting_date` and `transaction_datetime` in separate columns and never copies one into the
   other.
-- `trade_date` on a staged row is resolved, with its origin in `trade_date_source`:
-  - `matched_ledger` — the row matched an existing ledger row; the ledger's trade day is kept.
-  - `source_datetime` — `transaction_datetime` is present; the trade day is its US market-local date.
-  - `owner_confirmed` — neither applies. The row goes to `review` with a proposed day (posting date minus the
-    settlement cycle on the market calendar) and is posted only after the owner accepts or corrects it.
-  A row is never posted with the posting date standing in as trade date without that confirmation.
-- A US market calendar (weekends plus exchange holidays, a table in the repository) is added for the
-  settlement arithmetic. Candidate trade days for a posting date are the market days from the posting date back
-  to two market days before it.
+- A US market calendar (weekends plus exchange holidays, a table in the repository) is added. The candidate
+  trade days of a posting date are the market days from the posting date back to two market days before it.
+- Reading `transaction_datetime`: a value whose time part is `T00:00:00Z` carries a date only and is used as
+  that calendar date with no time-zone conversion. Any other value is converted to the US market's local date.
+- The trade date of a staged row, with its origin in `trade_date_source`:
+  - `matched_ledger` — the row matched an existing ledger row. The ledger's trade day is kept.
+  - otherwise the row gets a **proposed** trade date and waits for the owner:
+    - `datetime_suggested` — the date read from `transaction_datetime`, accepted as a proposal only if it is
+      one of the candidate trade days of the posting date;
+    - `cycle_estimated` — no usable datetime: the posting date minus the settlement cycle on the market calendar;
+    - a datetime that falls outside the candidate days puts the row in `review` on its own, with both dates
+      shown; it gets no proposal.
+- Nothing with a proposed date is posted. `confirm-trade-dates` lists the waiting rows (symbol, side, quantity,
+  posting date, proposed date, basis) and accepts them in bulk — all, or filtered by basis, symbol or date
+  range — with per-row overrides, so confirmation is one step and not one question per trade. A confirmed row
+  records `owner_confirmed` and keeps the basis of its proposal.
 
 ### Where each kind of row goes
 
 | Source row | Ledger target | Notes |
 |---|---|---|
 | buy / sell | `transactions` | fees from the source `fees`; trade date per "Dates" |
-| dividend | `broker_cash_flows` type `dividend_cash`, and the matching `dividends` row | see below |
-| withholding / non-resident tax | `broker_cash_flows` type `fee` (negative), and `dividends.tax` of the paired dividend | same booking the IB Flex import uses for withholding tax |
+| dividend | `broker_cash_flows` type `dividend_cash` | `dividends` is compared and reported, never written; see below |
+| withholding / non-resident tax | `broker_cash_flows` type `fee` (negative) | same booking the IB Flex import uses for withholding tax |
 | interest | `broker_cash_flows` type `interest` | |
 | account or other fee | `broker_cash_flows` type `fee` (negative) | |
 | cash deposit / withdrawal | `broker_cash_flows` type `deposit` / `withdrawal` | |
@@ -251,28 +262,39 @@ market-day window around the posting date. One-to-one → `matched_existing`, no
 the window with the same type but a different amount (for example a dividend stored net where the source
 reports gross plus a tax row) → `error` for the owner, not a new row.
 
-**Dividend rows.** `dividends` rows for US symbols come from `foreign_dividend_service` (source `yfinance`, an
-estimate by ex-dividend date, gross, tax 0) or from a hand edit (`manual`). A source dividend never inserts a
-second `dividends` row for the same payment:
+**Dividend rows.** `dividends` has no broker column. Its US rows come from `foreign_dividend_service` (source
+`yfinance`), which computes one row per symbol and ex-dividend date from the shares held across **all**
+brokers, or from a hand edit. One broker's dividend is therefore only a part of such a row, and writing a
+broker's amount or tax into it would be wrong whenever a second broker holds the same symbol.
 
-- it is paired with the `dividends` row of the same symbol whose ex-dividend date is the latest one before the
-  posting date and inside a bounded window;
-- a `yfinance` row is then confirmed in place: amount and tax as the broker reports them, receipt date = posting
-  date, source changed so the daily job stops rewriting it (the job only touches rows whose source is
-  `yfinance`);
-- a `manual` row is left as it is and the difference, if any, is reported;
-- no pairable row → `review`. A `dividends` row needs an ex-dividend date and Plaid does not supply one, so none
-  is invented.
+In this version the source never inserts, updates or re-labels a `dividends` row:
+
+- the dividend and its tax are booked as cash flows only (table above);
+- for information, each source dividend is paired with the `dividends` row of the same symbol whose ex-dividend
+  date is the latest one before the posting date inside a bounded window, and the report shows both: the
+  broker's gross, tax and net next to the row's amount, with a note when other brokers also held the symbol at
+  that ex-date (so the two numbers are not expected to be equal);
+- no pairable row is reported too. Nothing is created: a `dividends` row needs an ex-dividend date and Plaid does
+  not supply one.
+
+Per-broker dividend records (and with them the broker-confirmed stage of the two-stage dividend plan) are a
+separate design. That design also has to show that no report adds `broker_cash_flows` dividend rows and
+`dividends` rows together; today the first feeds broker cash balances and the second feeds dividend income.
 
 ### Matching against the existing ledger
 
 The candidates are **all ledger rows of that broker**: CSV imports, Flex imports, hand-entered rows and rows
 posted from an earlier connection.
 
-1. Key first on broker, symbol, side, quantity and price (quantity and price at the ledger's stored scale).
+1. Key first on broker, symbol, side, quantity and price. The scale of the quantity comparison depends on where
+   the ledger row came from:
+   - a row written by a file import or by hand: both sides are rounded half up to four decimals, then compared
+     (a source quantity of 0.47445 matches a stored 0.4745);
+   - a row posted earlier by this source: compared at eight decimals.
+   Price is compared at four decimals in both cases.
 2. Then the date: the ledger row's trade day must be one of the candidate trade days of the posting date.
 3. Exactly one candidate, not already claimed by another staged row → `matched_existing`, linked, nothing
-   inserted.
+   inserted. The ledger row keeps its own values: its quantity is not rewritten to the source's finer number.
 4. No exact candidate, but a similar row nearby (same broker, symbol and side inside the window with a different
    quantity or price, or several rows that could be the same order split or merged) → `error` for the owner. It
    is not treated as a new trade, and fills are never merged automatically.
@@ -284,6 +306,27 @@ same trades, so content matching always runs before an insert.
 
 While a broker has an automatic connection, a CSV upload for that broker is answered with a warning that names
 the connection, and its rows are checked against staged rows before anything is written.
+
+### Rounding residue
+
+A matched row keeps its four-decimal quantity, while a later trade from this source is posted at eight. A
+position bought as 0.4745 (really 0.47445) and sold as 0.47445 leaves +0.00005 in the ledger; the opposite
+order leaves a small negative. Neither may be swallowed, and neither may stay.
+
+- **Bound.** Each four-decimal ledger row is within 0.00005 of the fill it records. For a broker and symbol the
+  largest residue rounding can explain is 0.00005 × the number of four-decimal rows in that position's history.
+- **When it is a residue.** The source holding for the symbol is zero (or the symbol is absent from a complete
+  holdings fetch), the ledger position is not zero, and its absolute value is within the bound. Anything larger
+  is an ordinary position difference and stays in the validation report as such.
+- **What happens.** The residue is listed in the validation report with the ledger position, the source holding,
+  the bound and the rows involved. Nothing is adjusted on its own. After the owner confirms, one ledger row
+  marked as a rounding adjustment closes the position to exactly zero (a zero-price sell for a positive residue,
+  a zero-price buy for a negative one, dated on the closing trade). Its tiny cost-basis effect shows up in
+  realized P&L like any other row and can be traced to the adjustment.
+- **Until then.** The difference is repeated in every report and the connection's history cannot be confirmed
+  `complete` while a residue is open, so a dust position cannot be forgotten.
+- A position the source still holds is only reported: a difference inside the bound is labelled as rounding,
+  with no adjustment offered, because nothing proves which side is exact.
 
 ### Rows that disappear
 
@@ -335,10 +378,21 @@ The first production connection is decided by the owner and needs an explicit go
 - Precision: a CSV imported while quantity had four decimals, re-uploaded after the widening, creates zero rows.
 - Re-link: the same trades under a new connection with entirely new source ids create zero ledger rows.
 - Matching: exact one-to-one; posting date one and two market days after the trade day, across a weekend and a
-  holiday; a near miss becomes an error and not a new trade; a row with no `transaction_datetime` and no match
-  waits in `review`; every ledger origin (CSV, Flex, manual, earlier connection) is a candidate.
-- Cash rows: an existing cash flow is matched and not duplicated; a `yfinance` dividend row is confirmed in
-  place and not duplicated; a net-versus-gross difference becomes an error.
+  holiday; a near miss becomes an error and not a new trade; every ledger origin (CSV, Flex, manual, earlier
+  connection) is a candidate.
+- Matching scale: a source quantity of 0.47445 matches a file-imported 0.4745 and the ledger row still reads
+  0.4745 afterwards; the same source quantity does not match a row this source posted as 0.47440000.
+- Trade dates: a `T00:00:00Z` datetime is read as that date with no zone shift; an order time late in the
+  evening converts to the market-local date; a datetime outside the candidate days sends the row to `review`;
+  a row without a datetime gets a cycle estimate; nothing with a proposed date is posted before
+  `confirm-trade-dates`; bulk accept with one override.
+- Cash rows: an existing cash flow is matched and not duplicated; a net-versus-gross difference becomes an error.
+- Dividends with two brokers holding the same symbol: the source dividend of one broker writes a cash flow for
+  that broker only, the cross-broker `dividends` row is byte-for-byte unchanged, and the report shows both
+  numbers with the other-holder note.
+- Rounding residue: four-decimal buys followed by an eight-decimal full sale are reported and not adjusted;
+  after confirmation the position is exactly zero and the adjustment row is marked; a residue beyond the bound
+  is not offered as rounding; a negative residue is closed by a buy; an open residue blocks `complete`.
 - Disappearing rows: flagged only inside the overlap of two complete fetches of the same account; not flagged
   for an incomplete run, another account, or a date outside the overlap.
 - Linking: each preflight failure stops before Plaid is called; a transient `/item/get` failure keeps the stored
@@ -359,5 +413,6 @@ The first production connection is decided by the owner and needs an explicit go
 - Two Items at the same broker are not supported in this version (one automatic connection per ledger broker).
 - How a real broker reports withholding tax (separate row or netted), corporate actions and transfers waits for
   real rows; until mapped they are reported and not booked.
-- The size of the pairing window between a dividend's ex-dividend date and its posting date is set when real
-  rows are available.
+- The size of the pairing window between a dividend's ex-dividend date and its posting date (used for the
+  report only) is set when real rows are available.
+- Per-broker dividend records: separate design, not started.
