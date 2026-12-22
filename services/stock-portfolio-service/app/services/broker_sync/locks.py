@@ -1,4 +1,4 @@
-"""One piece of work per broker connection at a time."""
+"""One piece of work per broker connection at a time, and a short lock on the ledger table for one write."""
 
 from __future__ import annotations
 
@@ -7,13 +7,42 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 
 import sqlalchemy as sa
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
 # First key of the two-key advisory lock; the second key is the connection id.
 _PG_LOCK_NAMESPACE = 0x32726B73
 
+_LEDGER_LOCK_TIMEOUT = "5s"
+_PG_LOCK_NOT_AVAILABLE = "55P03"
+
 _LOCAL_LOCKS_GUARD = threading.Lock()
 _LOCAL_LOCKS: dict[int, threading.Lock] = {}
+
+
+class LedgerBusy(RuntimeError):
+    """Something else is writing to the ledger table; the caller has to roll its transaction back."""
+
+
+def lock_ledger_for_write(db: Session) -> None:
+    """Keep every other writer out of ``transactions`` until this session's transaction ends.
+
+    PostgreSQL: SHARE ROW EXCLUSIVE lets readers through and waits for writers, five seconds at most. Under READ
+    COMMITTED every statement after it sees what those writers committed. Objects the session loaded before keep
+    their old values until they are expired.
+
+    Other databases (tests): nothing.
+    """
+    if db.get_bind().dialect.name != "postgresql":
+        return
+    try:
+        db.execute(sa.text(f"SET LOCAL lock_timeout = '{_LEDGER_LOCK_TIMEOUT}'"))
+        db.execute(sa.text("LOCK TABLE transactions IN SHARE ROW EXCLUSIVE MODE"))
+    except DBAPIError as exc:
+        code = getattr(exc.orig, "sqlstate", None) or getattr(exc.orig, "pgcode", None)
+        if code != _PG_LOCK_NOT_AVAILABLE:
+            raise
+        raise LedgerBusy("the ledger is being written by something else") from None
 
 
 def _discard(conn) -> None:  # noqa: ANN001 - a SQLAlchemy Connection

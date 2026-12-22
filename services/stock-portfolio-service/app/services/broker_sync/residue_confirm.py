@@ -19,6 +19,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.models.broker_sync import BrokerConnection
+from app.models.corporate_action import CorporateAction
 from app.models.portfolio import PositionSide, Transaction
 from app.services.portfolio_service import (
     _load_adjusted_transactions,
@@ -30,7 +31,7 @@ from app.services.portfolio_service import (
 )
 
 from .connections import BrokerSyncError, ConnectionBusy
-from .locks import connection_sync_lock
+from .locks import LedgerBusy, connection_sync_lock, lock_ledger_for_write
 from .positions import PositionLine, PositionReport, compare_positions
 from .residue import (
     ResidueNotPlannable,
@@ -184,6 +185,9 @@ def write_adjustment_with_rows(
 ) -> Transaction:
     """Flush ``rows`` and the adjustment row their symbol then needs; the caller holds the lock and commits.
 
+    The ledger table is locked against other writers first and stays so until the caller commits or rolls back.
+    Ledger rows and corporate actions the session loaded before are read again under that lock.
+
     ``rows`` are unsaved LONG ledger rows of the connection's broker and of ``symbol``, with the source's own
     quantities. They are flushed first and the adjustment is planned from the stored rows, theirs included, so
     the plan has the anchor's id. ``confirm`` is the owner's confirmation value; None only when the caller
@@ -192,6 +196,10 @@ def write_adjustment_with_rows(
     On any failure the session's whole transaction is rolled back, so no part of it can be committed later.
     """
     try:
+        lock_ledger_for_write(db)
+        for loaded in db.identity_map.values():
+            if isinstance(loaded, (Transaction, CorporateAction)) and not db.is_modified(loaded):
+                db.expire(loaded)
         problem = _write_problem(connection)
         if problem:
             raise ResidueNotConfirmable(problem)
@@ -239,6 +247,9 @@ def write_adjustment_with_rows(
         if any(line.symbol == wanted and line.kind != "equal" for line in after.lines):
             raise ResidueNotConfirmable("the adjustment would not close the residue; nothing was written")
         return adjustment
+    except LedgerBusy as exc:
+        db.rollback()
+        raise ResidueNotConfirmable(f"{exc}; nothing was written") from None
     except IntegrityError:
         db.rollback()
         # The database's message carries the row's values.

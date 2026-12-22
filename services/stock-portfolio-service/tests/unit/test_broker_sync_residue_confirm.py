@@ -9,9 +9,12 @@ import logging
 from dataclasses import replace
 from datetime import date, datetime, timezone
 from decimal import Decimal
+from types import SimpleNamespace
 
 import pytest
 from cryptography.fernet import Fernet
+from sqlalchemy import event
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import sessionmaker
 
 from shared_lib.plaid_link.cipher import TokenCipher
@@ -22,7 +25,7 @@ from app.models.portfolio import Transaction
 from app.services.broker_sync import residue_confirm
 from app.services.broker_sync.connections import ConnectionBusy, preflight
 from app.services.broker_sync.history_confirm import acknowledge_residue, review_history
-from app.services.broker_sync.locks import connection_sync_lock
+from app.services.broker_sync.locks import LedgerBusy, connection_sync_lock, lock_ledger_for_write
 from app.services.broker_sync.residue import adjustment_values, build_adjustment_row
 from app.services.broker_sync.residue_confirm import (
     ResidueNotConfirmable,
@@ -450,6 +453,96 @@ def test_nothing_is_written_while_the_lock_is_held(db_session):
         with pytest.raises(ConnectionBusy):
             confirm_residue(db_session, conn, symbol="ZZZT", confirm=value)
     assert _ledger(db_session) == before
+
+
+# ---- the lock on the ledger table ----
+
+
+class _FakeSession:
+    """Records the statements a session of that dialect would run; ``error`` is raised by the LOCK TABLE."""
+
+    def __init__(self, dialect, error=None):
+        self.dialect, self.error, self.statements = SimpleNamespace(name=dialect), error, []
+
+    def get_bind(self):
+        return self
+
+    def execute(self, statement):
+        self.statements.append(str(statement))
+        if self.error is not None and "LOCK TABLE" in str(statement):
+            raise self.error
+
+
+def _database_error(**codes) -> OperationalError:
+    original = Exception("invented driver message")
+    for name, value in codes.items():
+        setattr(original, name, value)
+    return OperationalError("LOCK TABLE transactions", {"quantity": "0.00005"}, original)
+
+
+def test_postgresql_locks_the_ledger_table_with_a_bounded_wait():
+    fake = _FakeSession("postgresql")
+    lock_ledger_for_write(fake)
+    assert fake.statements == [
+        "SET LOCAL lock_timeout = '5s'", "LOCK TABLE transactions IN SHARE ROW EXCLUSIVE MODE",
+    ]
+
+
+def test_other_databases_run_no_lock_statement():
+    fake = _FakeSession("sqlite")
+    lock_ledger_for_write(fake)
+    assert fake.statements == []
+
+
+def test_only_the_lock_timeout_is_reported_as_a_busy_ledger():
+    for codes in ({"pgcode": "55P03"}, {"sqlstate": "55P03"}):
+        with pytest.raises(LedgerBusy) as raised:
+            lock_ledger_for_write(_FakeSession("postgresql", _database_error(**codes)))
+        assert "LOCK" not in str(raised.value) and "0.00005" not in str(raised.value)
+        assert raised.value.__suppress_context__
+    with pytest.raises(OperationalError):
+        lock_ledger_for_write(_FakeSession("postgresql", _database_error(pgcode="42501")))
+
+
+def test_a_busy_ledger_rolls_back_and_writes_nothing(db_session, monkeypatch):
+    conn = _connection(db_session)
+    _positive(db_session)
+    value = _value(db_session, conn)
+    rolled_back = []
+    event.listen(db_session, "after_rollback", lambda _session: rolled_back.append(True))
+
+    def busy(_db):
+        rolled_back.clear()
+        lock_ledger_for_write(_FakeSession("postgresql", _database_error(pgcode="55P03")))
+
+    monkeypatch.setattr(residue_confirm, "lock_ledger_for_write", busy)
+    with pytest.raises(ResidueNotConfirmable) as raised:
+        confirm_residue(db_session, conn, symbol="ZZZT", confirm=value)
+    assert str(raised.value) == "the ledger is being written by something else; nothing was written"
+    assert rolled_back == [True]
+    _refused(db_session, conn, "being written by something else", confirm=value)
+
+
+def test_the_ledger_is_locked_before_anything_is_flushed_or_planned(db_session, monkeypatch):
+    """An edit committed just before the lock was granted is seen, also when its row was loaded earlier."""
+    conn = _connection(db_session)
+    buy, _sell = _positive(db_session)
+    value = _value(db_session, conn)
+    assert buy.quantity == Decimal("1.2346")
+    before = len(_ledger(db_session))
+
+    def edited_meanwhile(db):
+        assert not db.new
+        other = sessionmaker(bind=db.get_bind())()
+        other.get(Transaction, buy.id).quantity = Decimal("1.23457")
+        other.commit()
+        other.close()
+
+    monkeypatch.setattr(residue_confirm, "lock_ledger_for_write", edited_meanwhile)
+    with pytest.raises(ResidueNotConfirmable, match="read the report again"):
+        write_adjustment_with_rows(db_session, conn, symbol="ZZZT", confirm=value)
+    db_session.commit()
+    assert len(_ledger(db_session)) == before
 
 
 # ---- together with rows that are not stored yet ----
