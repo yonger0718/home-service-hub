@@ -2041,3 +2041,50 @@ def test_days_are_days_of_the_ledger_time_zone():
     naive = datetime(2026, 6, 5, 17, 30)                    # a value read back without its zone is UTC
     assert fetch_window(TODAY, "complete", naive)[0] == start
     assert sync_module.ledger_today() == datetime.now(sync_module.LEDGER_TZ).date()
+
+
+def test_a_job_that_was_overtaken_cannot_put_the_old_date_back(db_session, caplog):
+    cipher = _make_cipher()
+    conn = _prod(db_session, cipher)
+    d1, d2 = datetime(2027, 3, 1, tzinfo=timezone.utc), datetime(2027, 6, 1, tzinfo=timezone.utc)
+    conn.consent_expires_at = d1
+    db_session.commit()
+    slow = sessionmaker(bind=db_session.get_bind())()
+    stale = slow.get(BrokerConnection, conn.id)
+    assert stale.consent_expires_at is not None              # the slow job has read the old date
+
+    # meanwhile the other job stores the new date and sends its 30-day reminder
+    conn.consent_expires_at = d2
+    db_session.commit()
+    with caplog.at_level(logging.INFO):
+        assert send_consent_reminder(db_session, conn, date(2027, 5, 10)) == 30
+        # now the slow job goes on with the date it read; 22 Feb is 7 days before that old date
+        assert send_consent_reminder(slow, stale, date(2027, 2, 22)) is None
+        # and the new date's reminder is not opened again by it
+        db_session.refresh(conn)
+        assert send_consent_reminder(db_session, conn, date(2027, 5, 11)) is None
+
+    assert [r.threshold for r in _warnings(caplog, "broker_sync.consent_expiring")] == [30]
+    db_session.refresh(conn)
+    assert conn.consent_reminder_days == 30
+    assert conn.consent_reminder_for.replace(tzinfo=timezone.utc) == d2
+    slow.close()
+
+
+def test_two_jobs_reaching_the_login_warning_together_send_one(db_session, caplog):
+    cipher = _make_cipher()
+    conn = _prod(db_session, cipher)
+    other = sessionmaker(bind=db_session.get_bind())()
+    same_row = other.get(BrokerConnection, conn.id)
+    assert same_row.login_alerted_at is None and conn.login_alerted_at is None   # both read "not warned yet"
+
+    with caplog.at_level(logging.INFO):
+        conn.status = "login_required"
+        sync_module._log_login_required(db_session, conn, "ITEM_LOGIN_REQUIRED")
+        same_row.status = "login_required"
+        sync_module._log_login_required(other, same_row, "ITEM_LOGIN_REQUIRED")
+
+    assert len(_warnings(caplog, "broker_sync.login_required")) == 1
+    db_session.refresh(conn)
+    assert conn.status == "login_required" and conn.login_alerted_at is not None
+    other.close()

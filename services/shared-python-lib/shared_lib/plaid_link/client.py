@@ -110,17 +110,41 @@ def _reject_constant(name: str) -> None:
 
 
 _SAFE_TOKEN = re.compile(r"[A-Za-z0-9_.-]{1,64}")
+# The shape of the secrets this API hands out (access-sandbox-..., public-production-..., ...).
+_TOKEN_SHAPED = re.compile(r"(access|public|link|processor|item)-[A-Za-z]+-", re.IGNORECASE)
+_MIN_ECHO_LENGTH = 6
 
 
-def _safe_token(value: object) -> str | None:
+def _sent_strings(value: object, found: set[str]) -> set[str]:
+    """Every string that went out in a request body, at any depth."""
+    if isinstance(value, str):
+        if len(value) >= _MIN_ECHO_LENGTH:
+            found.add(value)
+    elif isinstance(value, dict):
+        for item in value.values():
+            _sent_strings(item, found)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            _sent_strings(item, found)
+    return found
+
+
+def _safe_token(value: object, sent: frozenset[str] = frozenset()) -> str | None:
     """A request id or error code as the API documents them, or None.
 
-    These values go into log lines and exception text. Anything that does not look like a short
-    identifier (a response that echoes something else back, for example) is dropped, not logged.
+    These values go into log lines and exception text, so an answer must not be able to carry a
+    secret there. Dropped, not logged: anything that is not a short identifier; anything shaped
+    like one of the API's tokens; and anything that contains, or is contained in, a value that
+    was sent in the request (the credentials and every string of the body).
     """
-    if isinstance(value, str) and _SAFE_TOKEN.fullmatch(value):
-        return value
-    return None
+    if not isinstance(value, str) or not _SAFE_TOKEN.fullmatch(value):
+        return None
+    if _TOKEN_SHAPED.match(value):
+        return None
+    for secret in sent:
+        if secret in value or (len(value) >= _MIN_ECHO_LENGTH and value in secret):
+            return None
+    return value
 
 
 class PlaidClient:
@@ -186,7 +210,8 @@ class PlaidClient:
             self._log_call(path, status, None, kind)
             raise PlaidTransportError(path, kind)
 
-        request_id = _safe_token(parsed.get("request_id"))
+        sent = frozenset(_sent_strings(body, {self._client_id, self._secret}))
+        request_id = _safe_token(parsed.get("request_id"), sent)
 
         if status == 200:
             self._log_call(path, status, request_id, None)
@@ -202,8 +227,8 @@ class PlaidClient:
         if (
             isinstance(error_type, str)
             and isinstance(error_code, str)
-            and _safe_token(error_type) is not None
-            and _safe_token(error_code) is not None
+            and _safe_token(error_type, sent) is not None
+            and _safe_token(error_code, sent) is not None
         ):
             self._log_call(path, status, request_id, error_code)
             raise PlaidApiError(

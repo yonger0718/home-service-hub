@@ -229,9 +229,15 @@ hang on that.
   counts against the allowance whether it is used or not. While a token of the session could not be exchanged,
   `choose` is refused: choosing ends the session, and that Item could then never be stored. `complete` is run
   again first (at once: the tokens stop working 30 minutes after the login). Only when that can no longer
-  succeed does the owner pass `--abandon-unexchanged`; the Item that was not stored still counts.
+  succeed does the owner pass `--abandon-unexchanged`; the Item that was not stored still counts. The session
+  is marked unresolved in the same commit that makes it `choice_pending`, before the first exchange, and the
+  mark is lowered only at the end of a whole round; a command that stops midway therefore leaves a session
+  that cannot be chosen from. No number on record counts as unresolved.
 - One command at a time per link session: `complete` and `choose` take the connection's lock, read the row
   again under it and refuse (`LinkBusy`) when another command holds it.
+- A request id or error code from an answer goes into log lines and exception text only if it is a short
+  identifier, is not shaped like one of the API's tokens, and neither contains nor is part of anything that was
+  sent in the request (the credentials and every string of the body). Otherwise it is dropped.
 - The login address is shown on a terminal only. `link` and `relink` check that their output is a terminal
   before anything is created and refuse otherwise, so the address cannot end up in a file or a log by
   redirection.
@@ -281,7 +287,8 @@ hang on that.
   different date starts over; a date that goes missing for a day and comes back the same does not.
 - A reminder is claimed in the database first, in one conditional update, and logged only after that claim is
   committed. Two jobs at once send one. If the process dies between the commit and the log line that one
-  threshold is lost; it is never sent twice.
+  threshold is lost; it is never sent twice. The claim holds only while the stored date is still the one the
+  job read, so a job overtaken by another that stored a newer date cannot put the old one back.
   Every `active` connection is covered, also one that is not the automatic source.
 - The three warning lines of this feature (`broker_sync.consent_expiring`, `broker_sync.login_required`,
   `broker_sync.history_gap`) reach the owner only through alert rules that match them, and the first one is
@@ -291,7 +298,8 @@ hang on that.
 **A connection that needs a login.**
 - Going to `login_required` logs the one warning line for the alert path, and marks the connection
   (`login_alerted_at`). While the mark is set no further warning is logged, also when the connection comes
-  back through `verify` and is refused again at the fetch the same day. A complete sync clears the mark.
+  back through `verify` and is refused again at the fetch the same day. A complete sync clears the mark. The
+  mark is set with one conditional update and the line is logged only by the job that set it.
 - Each day, before anything else, the job looks at every `login_required` connection again: one `/item/get`.
   If the Item still reports an error nothing more happens: no fetch, no second warning. If the error is gone,
   `verify` runs in full, and only a `verify` that passes makes the connection `active`; it is then synced in the

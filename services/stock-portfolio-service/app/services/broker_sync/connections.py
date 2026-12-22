@@ -353,6 +353,11 @@ def _store_every_item(
     group_id = connection.link_group or connection.id
     connection.link_group = group_id
     connection.status = "choice_pending"
+    # Unresolved from this first commit on: if the command stops anywhere before the loop below
+    # has gone through every token, the session must not look finished. Only the end of a whole
+    # round sets the real number.
+    leader = db.get(BrokerConnection, group_id)
+    (leader or connection).link_unresolved = len(public_tokens)
     db.commit()
 
     stored_item_ids = {
@@ -453,7 +458,11 @@ def _choose_locked(
     if not connection.access_token_enc:
         raise MissingTokenError(f"connection {connection.id} has no stored access token")
     leader = db.get(BrokerConnection, connection.link_group)
-    unresolved = (leader.link_unresolved or 0) if leader is not None else 0
+    # No number on record means "not known", and that is treated as unresolved.
+    if leader is None or leader.link_unresolved is None:
+        unresolved = 1
+    else:
+        unresolved = leader.link_unresolved
     if unresolved and not abandon_unexchanged:
         raise UnexchangedTokens(
             f"{unresolved} Item(s) of this login are not stored yet; run complete again first"
@@ -714,6 +723,9 @@ def send_consent_reminder(db: Session, connection: BrokerConnection, today: date
         sa.update(BrokerConnection)
         .where(
             BrokerConnection.id == connection.id,
+            # The date must still be the one this job read: a job that was overtaken by another
+            # one storing a newer date must not put the old date back and reopen its reminders.
+            BrokerConnection.consent_expires_at == expires,
             sa.or_(
                 BrokerConnection.consent_reminder_for.is_(None),
                 BrokerConnection.consent_reminder_for != expires,

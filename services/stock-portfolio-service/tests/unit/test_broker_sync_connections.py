@@ -1261,3 +1261,50 @@ def test_preflight_refuses_when_a_stored_item_id_cannot_be_read(db_session):
     with pytest.raises(StoredTokenUnreadable):
         preflight(db_session, cipher, broker="FIRSTRADE", environment="sandbox")
     assert db_session.query(BrokerConnection).count() == 1
+
+
+def test_a_link_session_that_was_interrupted_midway_cannot_be_chosen_from(db_session):
+    """The first Item is stored, then the command dies before the second token is exchanged."""
+    cipher = _make_cipher()
+    conn = preflight(db_session, cipher, broker="SCHWAB", environment="sandbox")
+    base = _multi_handler(ITEMS)
+    state = {"die": True}
+
+    def handler(path, body):
+        if path == "/item/public_token/exchange" and body["public_token"] == "public-sandbox-test-000b" and state["die"]:
+            raise RuntimeError("the process was stopped here")
+        return base(path, body)
+
+    source = _make_source(FakeTransport(handler))
+    start_link(db_session, source, cipher, conn)
+    with pytest.raises(RuntimeError):
+        complete_link(db_session, source, cipher, conn)
+    conn_id = conn.id
+    db_session.rollback()
+
+    # a new command, a new database session: one Item is stored, the session is not finished
+    fresh = sa.orm.sessionmaker(bind=db_session.get_bind())()
+    row = fresh.get(BrokerConnection, conn_id)
+    assert row.status == "choice_pending" and row.access_token_enc is not None
+    assert row.link_unresolved == 3                         # unresolved from the first commit on
+    with pytest.raises(UnexchangedTokens):
+        choose_connection(fresh, row)
+    assert fresh.get(BrokerConnection, conn_id).status == "choice_pending"
+
+    state["die"] = False
+    done = complete_link(fresh, source, cipher, row)        # the whole round, this time to the end
+    assert done.failed_exchanges == () and fresh.get(BrokerConnection, conn_id).link_unresolved == 0
+    assert len(choose_connection(fresh, row)) == 2
+    fresh.close()
+
+
+def test_a_session_without_a_number_on_record_counts_as_unresolved(db_session):
+    cipher = _make_cipher()
+    conn = preflight(db_session, cipher, broker="SCHWAB", environment="sandbox")
+    source = _make_source(FakeTransport(_multi_handler(ITEMS)))
+    start_link(db_session, source, cipher, conn)
+    complete_link(db_session, source, cipher, conn)
+    conn.link_unresolved = None
+    db_session.commit()
+    with pytest.raises(UnexchangedTokens):
+        choose_connection(db_session, conn)

@@ -273,3 +273,58 @@ def test_a_success_answer_keeps_only_a_well_formed_request_id():
     client = PlaidClient(env="sandbox", client_id="client-test-0001", secret="secret-test-0001",
                          transport=lambda url, headers, body_bytes, timeout: (200, body))
     assert client.post("/item/get", {"access_token": "access-sandbox-test-0001"}).request_id is None
+
+
+def _client_answering(status, payload):
+    body = json.dumps(payload)
+    return PlaidClient(env="sandbox", client_id="client-test-0001", secret="secret-test-0001",
+                       transport=lambda url, headers, body_bytes, timeout: (status, body))
+
+
+def _everything_logged_or_raised(caplog, exc=None):
+    return " ".join(r.getMessage() + repr(r.__dict__) for r in caplog.records) + (str(exc) + repr(exc) if exc else "")
+
+
+@pytest.mark.parametrize(
+    "echoed",
+    [
+        "access-sandbox-test-9001",            # the access token itself, exactly as it was sent
+        "secret-test-0001",                    # the client secret
+        "client-test-0001",
+        "public-sandbox-test-7001",            # token-shaped, although it was not in this request
+        "x.access-sandbox-test-9001.y",        # the sent value inside something longer
+        "sandbox-test-9001",                   # a piece of the sent value
+        "acct-inv-777001",                     # any other string of the request body
+    ],
+)
+def test_a_value_that_was_sent_never_comes_back_as_a_request_id_or_error_code(caplog, echoed):
+    request = {"access_token": "access-sandbox-test-9001", "options": {"account_ids": ["acct-inv-777001"]}}
+
+    with caplog.at_level("INFO"):
+        ok = _client_answering(200, {"request_id": echoed, "item": {}}).post("/item/get", request)
+    assert ok.request_id is None
+    assert echoed not in _everything_logged_or_raised(caplog)
+
+    caplog.clear()
+    with caplog.at_level("INFO"), pytest.raises(PlaidApiError) as as_request_id:
+        _client_answering(400, {"error_type": "ITEM_ERROR", "error_code": "ITEM_LOGIN_REQUIRED",
+                                "request_id": echoed}).post("/item/get", request)
+    assert as_request_id.value.request_id is None
+    assert echoed not in _everything_logged_or_raised(caplog, as_request_id.value)
+
+    for field in ("error_code", "error_type"):
+        caplog.clear()
+        payload = {"error_type": "ITEM_ERROR", "error_code": "ITEM_LOGIN_REQUIRED", "request_id": "req-ok-1", field: echoed}
+        with caplog.at_level("INFO"), pytest.raises(PlaidTransportError) as as_error:
+            _client_answering(400, payload).post("/item/get", request)
+        assert as_error.value.kind == "bad_response"
+        assert echoed not in _everything_logged_or_raised(caplog, as_error.value)
+
+
+def test_ordinary_request_ids_and_error_codes_still_come_through(caplog):
+    request = {"access_token": "access-sandbox-test-9001", "options": {"account_ids": ["acct-inv-777001"]}}
+    assert _client_answering(200, {"request_id": "Aim3b2sZnQ8xyz9", "item": {}}).post("/item/get", request).request_id == "Aim3b2sZnQ8xyz9"
+    with pytest.raises(PlaidApiError) as exc_info:
+        _client_answering(400, {"error_type": "ITEM_ERROR", "error_code": "ITEM_LOGIN_REQUIRED",
+                                "request_id": "req-err-0001"}).post("/item/get", request)
+    assert (exc_info.value.error_code, exc_info.value.request_id) == ("ITEM_LOGIN_REQUIRED", "req-err-0001")

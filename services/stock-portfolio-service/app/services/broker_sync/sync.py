@@ -13,6 +13,7 @@ from decimal import Decimal
 
 from zoneinfo import ZoneInfo
 
+import sqlalchemy as sa
 from sqlalchemy.exc import DataError, IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -331,15 +332,26 @@ def runs_proving_absence(db: Session, row: BrokerSourceTransaction) -> list[Brok
     )
 
 
-def _log_login_required(connection: BrokerConnection, error_code: str) -> None:
+def _log_login_required(db: Session, connection: BrokerConnection, error_code: str) -> None:
     """The one warning for the alert path. Not repeated until a complete sync has cleared it.
 
     A connection can go back and forth (the daily look finds no error, `verify` passes, the fetch
-    is refused again): that must not turn into one warning a day. The caller commits.
+    is refused again): that must not turn into one warning a day. And two jobs that reach this
+    point at the same moment must send one warning, so the right to send it is claimed in the
+    database with one conditional update, committed, and only the winner logs. Whatever the
+    caller has changed on the session so far is committed with it.
     """
-    if connection.login_alerted_at is not None:
+    db.flush()
+    claimed = db.execute(
+        sa.update(BrokerConnection)
+        .where(BrokerConnection.id == connection.id, BrokerConnection.login_alerted_at.is_(None))
+        .values(login_alerted_at=_utcnow())
+        .execution_options(synchronize_session=False)
+    )
+    db.commit()
+    db.refresh(connection)
+    if claimed.rowcount != 1:
         return
-    connection.login_alerted_at = _utcnow()
     logger.warning(
         "broker_sync.login_required connection_id=%s broker=%s error_code=%s",
         connection.id,
@@ -829,7 +841,7 @@ def _sync_holdings(
     except PlaidApiError as exc:
         if exc.error_code in LOGIN_REQUIRED_CODES:
             connection.status = "login_required"
-            _log_login_required(connection, exc.error_code)
+            _log_login_required(db, connection, exc.error_code)
         connection.last_error_code = exc.error_code[:64]
         holdings_run.result = "error"
         holdings_run.error_code = exc.error_code[:64]
@@ -1031,7 +1043,7 @@ def sync_connection(
                 tx_run.error_code = err_code[:64]
                 if err_code in LOGIN_REQUIRED_CODES:
                     connection.status = "login_required"
-                    _log_login_required(connection, err_code)
+                    _log_login_required(db, connection, err_code)
                 connection.last_error_code = err_code[:64]
                 db.commit()
                 return SyncResult(
@@ -1050,7 +1062,7 @@ def sync_connection(
         except PlaidApiError as exc:
             if exc.error_code in LOGIN_REQUIRED_CODES:
                 connection.status = "login_required"
-                _log_login_required(connection, exc.error_code)
+                _log_login_required(db, connection, exc.error_code)
             connection.last_error_code = exc.error_code[:64]
             tx_run.result = "error"
             tx_run.error_code = exc.error_code[:64]
@@ -1247,7 +1259,7 @@ def _refresh_item_state(
     if login_code is not None:
         connection.status = "login_required"
         connection.last_error_code = login_code[:64]
-        _log_login_required(connection, login_code)
+        _log_login_required(db, connection, login_code)
         db.commit()
         return False, False
     db.commit()
