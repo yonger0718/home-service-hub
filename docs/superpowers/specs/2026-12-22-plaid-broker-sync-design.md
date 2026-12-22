@@ -587,9 +587,10 @@ confirmation value of 12 characters, or why one row cannot close it.
 - Nothing is written while a source holding of the latest fetch could not be read (no symbol, or stored as an
   error row): "the source holds none" is what makes a left-over a residue, and the unread row may be that symbol.
 - The command takes the connection's sync lock. That does not stop an API edit or a file import, so the write
-  also locks the `transactions` table in the same transaction before it reads anything (PostgreSQL:
-  `SHARE ROW EXCLUSIVE`; readers go on, other writers wait). It waits five seconds at most; if the lock cannot be
-  had, nothing is written and the command says that something else is writing. The commit or rollback releases it.
+  also locks the `transactions` and `corporate_actions` tables in the same transaction before it reads anything
+  (PostgreSQL: `SHARE ROW EXCLUSIVE`; readers go on, other writers wait). A split stored in between would change
+  the plan as a trade would. It waits five seconds at most; if the lock cannot be
+  had (or the database reports a deadlock), nothing is written and the command says that something else is writing. The commit or rollback releases it.
 - Under both locks the row is planned again. Then, in the same transaction: the row is added; the ledger of that
   symbol at the connection's broker is validated, both sides, in split-adjusted shares; the position is compared
   again and must be closed. Any failure rolls everything back.

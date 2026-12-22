@@ -834,6 +834,12 @@ def _remove_a_round_trip(db):
         db.delete(row)
 
 
+def _replace_the_first_row_by_an_equal_one(db):
+    """Deleted and entered again with the same values: another row, although nothing a reader adds up changed."""
+    db.delete(db.query(Transaction).order_by(Transaction.id).first())
+    _trade(db, BUY, "0.00001", 2)
+
+
 @pytest.mark.parametrize(
     "change",
     [
@@ -843,8 +849,9 @@ def _remove_a_round_trip(db):
         _remove_a_round_trip,
         lambda db: _trade(db, BUY, "0.00001", 10),
         lambda db: _split(db, "1.5", day=1),   # before every trade: no quantity changes
+        _replace_the_first_row_by_an_equal_one,
     ],
-    ids=["quantity", "time", "type", "row removed", "row added", "split added"],
+    ids=["quantity", "time", "type", "row removed", "row added", "split added", "row replaced by an equal one"],
 )
 def test_an_acknowledgement_stops_covering_when_the_ledger_changes(db_session, change):
     conn, _run = _ready_connection(db_session)

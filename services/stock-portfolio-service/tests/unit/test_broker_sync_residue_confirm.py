@@ -550,7 +550,7 @@ def test_postgresql_locks_the_ledger_table_with_a_bounded_wait():
     fake = _FakeSession("postgresql")
     lock_ledger_for_write(fake)
     assert fake.statements == [
-        "SET LOCAL lock_timeout = '5s'", "LOCK TABLE transactions IN SHARE ROW EXCLUSIVE MODE",
+        "SET LOCAL lock_timeout = '5s'", "LOCK TABLE transactions, corporate_actions IN SHARE ROW EXCLUSIVE MODE",
     ]
 
 
@@ -561,7 +561,7 @@ def test_other_databases_run_no_lock_statement():
 
 
 def test_only_the_lock_timeout_is_reported_as_a_busy_ledger():
-    for codes in ({"pgcode": "55P03"}, {"sqlstate": "55P03"}):
+    for codes in ({"pgcode": "55P03"}, {"sqlstate": "55P03"}, {"pgcode": "40P01"}):
         with pytest.raises(LedgerBusy) as raised:
             lock_ledger_for_write(_FakeSession("postgresql", _database_error(**codes)))
         assert "LOCK" not in str(raised.value) and "0.00005" not in str(raised.value)

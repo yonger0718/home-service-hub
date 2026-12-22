@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 _PG_LOCK_NAMESPACE = 0x32726B73
 
 _LEDGER_LOCK_TIMEOUT = "5s"
-_PG_LOCK_NOT_AVAILABLE = "55P03"
+_PG_BUSY = {"55P03", "40P01"}  # lock_not_available, deadlock_detected
 
 _LOCAL_LOCKS_GUARD = threading.Lock()
 _LOCAL_LOCKS: dict[int, threading.Lock] = {}
@@ -25,7 +25,9 @@ class LedgerBusy(RuntimeError):
 
 
 def lock_ledger_for_write(db: Session) -> None:
-    """Keep every other writer out of ``transactions`` until this session's transaction ends.
+    """Keep every other writer out of ``transactions`` and ``corporate_actions`` until this session's transaction ends.
+
+    Both tables are what an adjustment is planned from: a trade or a split committed in between would change it.
 
     PostgreSQL: SHARE ROW EXCLUSIVE lets readers through and waits for writers, five seconds at most. Under READ
     COMMITTED every statement after it sees what those writers committed. Objects the session loaded before keep
@@ -37,10 +39,10 @@ def lock_ledger_for_write(db: Session) -> None:
         return
     try:
         db.execute(sa.text(f"SET LOCAL lock_timeout = '{_LEDGER_LOCK_TIMEOUT}'"))
-        db.execute(sa.text("LOCK TABLE transactions IN SHARE ROW EXCLUSIVE MODE"))
+        db.execute(sa.text("LOCK TABLE transactions, corporate_actions IN SHARE ROW EXCLUSIVE MODE"))
     except DBAPIError as exc:
         code = getattr(exc.orig, "sqlstate", None) or getattr(exc.orig, "pgcode", None)
-        if code != _PG_LOCK_NOT_AVAILABLE:
+        if code not in _PG_BUSY:
             raise
         raise LedgerBusy("the ledger is being written by something else") from None
 
