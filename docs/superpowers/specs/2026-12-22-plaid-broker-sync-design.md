@@ -1,6 +1,6 @@
 # Broker sync through Plaid — design
 
-Date: 2026-12-22 (rev 5). Status: draft for owner review. Service: `stock-portfolio-service`.
+Date: 2026-12-22 (rev 6). Status: draft for owner review. Service: `stock-portfolio-service`.
 
 ## Intent
 
@@ -134,6 +134,7 @@ back.
   `automatic` flag, `history_status` (`partial` / `complete`), `history_ready_at`, `earliest_trade_date`,
   `total_transactions`, `history_confirmed_at`, last sync time, last error code.
   A partial unique index allows one `automatic` connection per ledger broker.
+  The row also carries its `environment` (`sandbox` / `production`); see "Sandbox and production".
 - `broker_connection_account` — the source's accounts under a connection (source account id, mask, name, type,
   subtype) and an `enabled` flag. Only accounts of type `investment` are enabled by default; depository, credit
   and loan accounts on the same login are stored disabled and nothing is fetched or staged for them unless the
@@ -149,6 +150,26 @@ back.
 - `broker_source_holding` — holdings per run (quantity, cost basis, institution price and its date).
 
 Raw bodies and staged rows hold real account data. They live in the database only.
+
+### Sandbox and production
+
+Sandbox and production connections share the tables, so the row itself says which one it is and the rules
+hang on that.
+
+- `environment` is written when the connection row is created, which is before a link token exists (the
+  `pending` row of the preflight). It is never changed afterwards: the model refuses an update and a database
+  trigger rejects one that bypasses the model.
+- `automatic` can be true only on a `production` connection. A database CHECK constraint enforces it; the code
+  does not rely on its own checks alone. A Sandbox connection therefore never takes a broker's automatic slot,
+  and the daily job, which runs automatic connections only, never fetches Sandbox data. A Sandbox connection is
+  synced by hand.
+- Every call to Plaid for an existing connection first compares the connection's environment with the one the
+  client was built for and stops before the request when they differ. A token is never sent to the other host.
+- **Only a `production` connection may post.** Posting, the rounding adjustment and every other write to a
+  ledger table refuse a connection whose environment is not `production`, before any ledger row is touched.
+  Sandbox rows may be staged, matched and reported; they can never become ledger rows.
+- Sandbox verification of a release runs against a copy of the database, not the production database, so
+  invented rows do not sit in the production staging tables.
 
 ### Token encryption
 
@@ -181,7 +202,10 @@ Raw bodies and staged rows hold real account data. They live in the database onl
   A network error, a timeout, a 5xx or a rate limit at step 2 leaves the stored token in place with status
   `unverified`; `verify` repeats step 2 later. A token is never dropped because a later call failed.
   If the exchange call itself times out, the same public token is exchanged again while it is valid; no new Link
-  session is opened. (Whether a repeated exchange returns the same Item is to be checked in Sandbox.)
+  session is opened. (Checked in Sandbox on 2026-12-22: exchanging one public token twice returned the same Item
+  and the same access token both times.)
+- `complete` never replaces a stored access token: asked again for a connection that already holds one, it
+  refuses before any call.
 - `verify` also checks that the Item really has `investments` among its products and that no product outside
   the purpose was billed. Otherwise the connection stays `unverified` and the command reports what it found.
 - `relink` creates an update-mode link token from the stored access token. It never creates an Item.
@@ -412,6 +436,10 @@ The first production connection is decided by the owner and needs an explicit go
   and 16-digit quantities, a noisy amount, an unknown subtype.
 - Precision: a CSV imported while quantity had four decimals, re-uploaded after the widening, creates zero rows.
 - Re-link: the same trades under a new connection with entirely new source ids create zero ledger rows.
+- Environments (required for the posting change): posting from a Sandbox connection is refused and the ledger
+  tables are unchanged, with every other condition for posting met; the same staged rows under a production
+  connection post; the rounding adjustment is refused for a Sandbox connection too; changing `environment` on an
+  existing row fails in the model and in the database; `automatic` on a Sandbox row violates the constraint.
 - Matching: exact one-to-one; posting date one and two market days after the trade day, across a weekend and a
   holiday; a near miss becomes an error and not a new trade; every ledger origin (CSV, Flex, manual, earlier
   connection) is a candidate.
