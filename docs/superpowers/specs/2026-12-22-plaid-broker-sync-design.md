@@ -192,7 +192,8 @@ hang on that.
 ### Linking (ops command line)
 
 `python -m app.cli.broker_sync link|complete|choose|verify|relink|status|accounts|sync|runs|confirm-history|`
-`confirm-trade-dates|confirm-residue` (the three `confirm-*` commands come with the posting change).
+`confirm-trade-dates|confirm-residue|remove-residue-adjustment` (the three `confirm-*` commands and the removal
+come with the posting change).
 
 - **Preflight, before any link token is created**: the key file is readable with the right mode; a value
   encrypts and decrypts back to itself; every access token already stored decrypts with the key in use; the
@@ -536,6 +537,10 @@ the residue in the realized-P&L pool. So the position of the row is part of the 
 - The quantity is expressed in the share units of the row's own day, so that after split factors the position
   is exactly zero. When an odd split ratio leaves a residue finer than the eight stored decimals, the quantity
   is rounded so that what is left is below zero and under one storage step; neither reader reports that as held.
+- With the adjustment in place, the realized-P&L pool must end at exactly zero. The planner walks the broker's
+  rows, stops at zero wherever a sell takes more than is there, as the pool does, and has no plan when anything
+  is left. A dip below zero that a later buy makes good is therefore refused however small it is: the pool would
+  keep the shortfall for ever. Only the last left-over of an odd split ratio may be below zero.
 - Both readers pool a symbol across brokers. The rule is evaluated on the broker's own rows; the effect is
   checked on the pooled result.
 - Its cost effect (a zero-cost buy lowers the average cost by a hair; a zero-price sell realises the residue's
@@ -546,7 +551,10 @@ this version is `rounding_residue`. The row also carries a fingerprint derived f
 the id of the sell it is anchored to, so the unique index refuses a second adjustment for the same anchor.
 
 - A marked row is never a matching candidate: not for source rows, not for the content matching of a file
-  upload, not for the Flex legacy pairing. It is also left out of the bound.
+  upload, not for the Flex legacy pairing, not for the fingerprint rehash of a Cathay CSV, not for the Firstrade
+  sell-fee backfill, and not for the comparison of a Cathay statement with the stored trades of its date. It is
+  also left out of the bound. The holdings comparison of a Cathay statement does count it, because the shares it
+  moves are part of the position.
 - Fetching again, a new connection for the same broker, or uploading a file again cannot produce a second one:
   the position is already zero, so no residue is found, and the anchor fingerprint refuses a duplicate even if
   one were attempted. None of the three can pair a real trade with it, because it is not a candidate.
@@ -554,6 +562,10 @@ the id of the sell it is anchored to, so the unique index refuses a second adjus
   separately.
 - The builder checks that every validation on the write path accepts a zero-price row; an adjustment is written
   by the service, never through the public create endpoint.
+- The public API refuses to change or delete a marked row (HTTP 400), and a request cannot set `adjustment_kind`.
+  The symbol-name backfill leaves every row of a symbol that has a marked row alone and lists the symbol as
+  unresolved: renaming the trades without their adjustment would open the position again.
+- A marked row is deleted by `remove-residue-adjustment` only (below).
 
 **The write guard.** The check that refuses a sell without holdings walks LONG rows in the order the readers
 load them: trade time, then buys before sells, then id. Before, it read rows of one timestamp by id and would
@@ -566,29 +578,55 @@ confirmation value of 12 characters, or why one row cannot close it.
 `confirm-residue --connection N --symbol SYMBOL --confirm VALUE` writes that row.
 
 - One symbol per call. There is no "all" and no wildcard.
-- The value is derived from the anchor's fingerprint and from the planned type, quantity and time. If the ledger
-  changed since the report so that another row is planned, the value no longer fits and the write is refused,
-  also when the anchor is still the same sell.
+- The value is derived from every column of the row that will be written, also those copied from the anchor
+  (name, currency, exchange rate), and from a digest of the ledger it was planned on: the broker's stored rows of
+  the symbol (id, type, quantity, time, marker) and the symbol's corporate actions (type, ratio, effective date).
+  Any change to one of these since the report makes the value outdated and the write is refused, also when the
+  same quantity is planned against the same sell.
 - The connection must be `production` and `active`. A Sandbox connection gets the report only.
 - Nothing is written while a source holding of the latest fetch could not be read (no symbol, or stored as an
   error row): "the source holds none" is what makes a left-over a residue, and the unread row may be that symbol.
-- The command takes the connection's sync lock and plans again under it. Then, in one transaction: the row is
-  added; the symbol's whole ledger is validated, every broker together, in split-adjusted shares; the position
-  is compared again and must be closed. Any failure rolls everything back.
+- The command takes the connection's sync lock. That does not stop an API edit or a file import, so the write
+  also locks the `transactions` table in the same transaction before it reads anything (PostgreSQL:
+  `SHARE ROW EXCLUSIVE`; readers go on, other writers wait). It waits five seconds at most; if the lock cannot be
+  had, nothing is written and the command says that something else is writing. The commit or rollback releases it.
+- Under both locks the row is planned again. Then, in the same transaction: the row is added; the ledger of that
+  symbol at the connection's broker is validated, both sides, in split-adjusted shares; the position is compared
+  again and must be closed. Any failure rolls everything back.
+- The validation walks that broker alone. Pooled, another broker's shares could hide an oversell here, and
+  another broker's oversold rows would keep a valid adjustment out. The general write guard still pools brokers.
 - A row that must be written together with its adjustment (a sell that takes more than the ledger holds) goes
   into the same transaction. It is stored first, the adjustment is planned from the stored rows, and both are
   kept or neither. The new row carries the source's own quantity, so it adds nothing to the bound.
 - The command changes neither `history_status` nor any other field of the connection.
 
+**Removing an adjustment.** `remove-residue-adjustment --connection N --id ROW_ID` prints the row (symbol, type,
+quantity, day) with a confirmation value of 12 characters and writes nothing. With `--confirm VALUE` it deletes
+that one row.
+
+- The value is derived from the row's id, fingerprint, type, quantity and time.
+- Only a marked row of the connection's broker, and only through a `production` and `active` connection. Anything
+  else is refused, the report included.
+- It takes the sync lock and the table lock described above and deletes in one transaction.
+- The ledger is not validated afterwards. It returns to what it was before the adjustment: the residue is open
+  again, and a sell the adjustment had covered is oversold again. The connection does not change, so a history
+  that was confirmed `complete` meanwhile stays so.
+
 **A residue one row cannot close.** Two closings with opposite residues are an example: no single row brings
 both readers to zero. The same holds when the residue is less than one storage step in the share units of the
-anchor's day, because there is no quantity that could be stored. Such a residue is refused by `confirm-residue`.
+anchor's day, because there is no quantity that could be stored, and when the stored quantity would not close it:
+for an anchor before a split the quantity is rounded in that day's shares, and the split multiplies what the
+rounding leaves. The report therefore applies the comparison's own rule for an equal position to the result of
+the planned row, and shows no plan when it fails. Such a residue is refused by `confirm-residue`.
 The owner acknowledges it with `confirm-history --connection N --accept-residue SYMBOL --reason TEXT`.
 
 - One symbol per call; there is no way to skip all of them. The reason is required and stored.
 - The ledger does not change. The acknowledgement only stops the residue from blocking `complete`.
-- It covers the residue only while the ledger quantity is the one that was acknowledged. After a change the
-  residue blocks again and needs a new acknowledgement.
+- It covers the residue only while the symbol's ledger is the one that was acknowledged. The acknowledgement
+  stores the digest described above; the quantity is stored for display only. After any change to a row or a
+  corporate action of the symbol the residue blocks again and needs a new acknowledgement.
+- Only the newest acknowledgement of a connection and symbol counts. If the ledger goes back to a state that was
+  acknowledged earlier, with another acknowledgement in between, it has to be acknowledged again.
 - A residue that one row can close cannot be acknowledged.
 
 ### Rows that disappear
@@ -703,17 +741,34 @@ The first production connection is decided by the owner and needs an explicit go
   reverse split leaves exactly zero.
 - Marker: a marked row is skipped by source matching, by file content matching and by Flex legacy pairing;
   fetching again, a second connection with all-new ids, and uploading the same CSV again each leave exactly one
-  adjustment row and match nothing to it; confirming twice inserts once.
+  adjustment row and match nothing to it; confirming twice inserts once. The Cathay CSV rehash, the Firstrade
+  sell-fee backfill and the Cathay statement comparison skip it too; the statement's holdings comparison counts it.
+- Pool: a dip under one storage step that a later buy makes good is not planned; it can be acknowledged.
 - Write guard: a LONG buy stored after a sell of the same time is read before it; SHORT rows of one time are
   still read by id; a sell before its buy is still refused.
 - `confirm-residue`: the report writes nothing; the write is refused for a Sandbox or inactive connection,
-  without a usable holdings fetch, while a source holding could not be read, for a symbol with no residue, for a residue one row cannot close, and for a
-  wrong or outdated confirmation value (also when only the quantity changed and the anchor did not); a failed
+  without a usable holdings fetch, while a source holding could not be read, for a symbol with no residue, for a
+  residue one row cannot close, and for a wrong or outdated confirmation value; a failed
   validation, a fingerprint that is already taken and a failed commit each leave the ledger as it was; nothing
   is written while the sync lock is held; rows of other brokers and the connection row do not change.
+- The confirmation value changes with every column of the row, with the anchor's currency, exchange rate and name,
+  with the quantity, type or time of any row of the symbol, with an added row and with an added split; the value
+  from before such a change writes nothing.
+- Table lock: the statements on PostgreSQL and none elsewhere; a lock timeout rolls back and is reported without
+  SQL; a change committed before the lock was granted is seen, also when the row had been loaded earlier. On
+  PostgreSQL: a second session that is writing makes the command stop after five seconds.
+- Validation after the write: another broker's oversold rows do not keep the adjustment out, and another broker's
+  shares or open short do not hide what this broker sells or covers too much.
+- API: changing and deleting a marked row are refused and it stays as it was; ordinary rows still can be changed
+  and deleted; a request cannot set the marker; the symbol-name backfill leaves a symbol with a marked row alone.
+- `remove-residue-adjustment`: the report writes nothing; a wrong value, an unmarked row, a row of another broker,
+  a Sandbox or inactive connection and a held lock are refused; the right value deletes exactly that row.
 - An oversold sell and its zero-price buy: both are stored or neither; the new sell does not widen the bound.
 - Acknowledgement: refused without a reason, for more than one symbol, and for a residue one row can close; it
-  stops covering when the ledger quantity changes; a residue under one storage step can be acknowledged.
+  stops covering when a row's quantity, type or time changes, when a row is added or removed and when a split is
+  added, and keeps covering when other symbols, other brokers or the holdings fetch change; two ledgers whose
+  quantities store alike are told apart; going back to an earlier ledger needs a new acknowledgement. A residue
+  under one storage step, and one whose rounded row would not close it, can be acknowledged.
 - Disappearing rows: flagged only inside the overlap of two complete fetches of the same account; not flagged
   for an incomplete run, another account, or a date outside the overlap.
 - Linking: each preflight failure stops before Plaid is called; a transient `/item/get` failure keeps the stored
