@@ -216,7 +216,7 @@ class LegacyResult:
 
 
 def _num(value: Decimal, places: int) -> str:
-    """Format at the stored column scale (parsed side is rounded half-up first)."""
+    """Format rounded half-up to ``places`` decimals (price/amount scale, or 4dp for legacy quantity matching)."""
     exp = Decimal(1).scaleb(-places)
     return f"{Decimal(value).quantize(exp, rounding=ROUND_HALF_UP):.{places}f}"
 

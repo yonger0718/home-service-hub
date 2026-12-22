@@ -650,11 +650,13 @@ def apply_market_overrides(db: Session, parsed: ParseResult) -> None:
 # rows already in the database carry older fingerprints (security name in the
 # hash, hand-entered fixes), so a re-import has to recognise them by what they are.
 _CONTENT_MATCHED_BROKERS = (models.Broker.FIRSTRADE.value,)
-_AMOUNT_QUANT = Decimal("0.0001")  # quantity, price and amount are Numeric(_, 4)
+# Price and amount columns are Numeric(_, 4). transactions.quantity is wider (Numeric(24, 8)),
+# but file imports keep four decimals on purpose so stored fingerprints and content keys keep matching.
+_AMOUNT_QUANT = Decimal("0.0001")
 
 
 def _as_stored(value) -> Decimal:
-    """Round like a Numeric(_, 4) column does (half up): a 0.47445-share fill is stored as 0.4745."""
+    """Round half up to 4 decimals (price/amount column scale, and the fixed file-import quantity scale)."""
     return Decimal(value).quantize(_AMOUNT_QUANT, rounding=ROUND_HALF_UP)
 
 
@@ -753,7 +755,7 @@ def _claim_fingerprint_matches(
     return owned
 
 
-# A quantity is stored rounded half up to 4 decimals, so each row is within this much of the fill it records.
+# File-imported quantities are rounded half up to 4 decimals, so each row is within this much of the fill it records.
 _ROUNDING_STEP = _AMOUNT_QUANT / 2
 
 
@@ -784,8 +786,8 @@ def _reshaped_fills(
     fill the file does not list as it is must be in the file in another shape. When a group has both, its incoming
     rows are not written and are reported as errors. Writing them would count the stored fills twice.
 
-    They are never called duplicates either, whatever the totals say. The column keeps 4 decimals and the export
-    has 5, and a stored row does not record whether it was rounded: 1.0000 may be a fill of 0.99996. So equal
+    They are never called duplicates either, whatever the totals say. File imports round to 4 decimals while the
+    export has 5, and a stored row does not record whether it was rounded: 1.0000 may be a fill of 0.99996. So equal
     totals do not prove equal fills: stored 0.1112 + 0.2223 against a merged 0.33360 may be the same two fills, or
     those two and a new 0.00020 inside the merged row, and stored 1 + 2 against 3.00000 may hide a new 0.00008.
     Dropping the rows in silence could lose such a fill; an error leaves it to the user. The message says whether

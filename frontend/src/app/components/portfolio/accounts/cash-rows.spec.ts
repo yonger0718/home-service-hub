@@ -82,6 +82,22 @@ describe('cashRow', () => {
     expect(tax.subtitle).toBe('1,000 股 · 08/21 成交');
   });
 
+  it('trade leg subtitle keeps up to 8 decimal places on fractional share quantities', () => {
+    const row = cashRow(
+      txn({
+        type: 'buy_settle',
+        source: 'auto_derive',
+        amount: '-12.34',
+        currency: 'USD',
+        related_transaction_id: 99,
+        related_symbol: 'ACME',
+        related_quantity: '0.12345678',
+        related_trade_date: '2026-07-14',
+      }),
+    );
+    expect(row.subtitle).toBe('0.12345678 股 · 07/14 成交');
+  });
+
   it('merged trade with two legs: 交割 · 2330 / 已合併買賣 2 筆 · 08/21 成交, hasLegs', () => {
     const legs = [
       txn({ id: 10, type: 'sell_settle', amount: '150.00', source: 'auto_derive', related_transaction_id: 56 }),

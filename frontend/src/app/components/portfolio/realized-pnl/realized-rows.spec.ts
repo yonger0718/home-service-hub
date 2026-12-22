@@ -103,6 +103,10 @@ describe('realizedRow', () => {
     expect(row({ ...AAPL, quantity: 0 }).meta).toContain('均價 — → 賣出 212.30 USD');
   });
 
+  it('keeps up to 8 decimal places on fractional share quantities', () => {
+    expect(row({ ...AAPL, quantity: 0.12345678 }).meta).toContain('0.12345678 股');
+  });
+
   it('omits the 匯率 without a positive native gross', () => {
     for (const native_proceeds_gross of [null, '0']) {
       expect(row({ ...AAPL, native_proceeds_gross }).detail.map(d => d.label)).not.toContain('匯率');

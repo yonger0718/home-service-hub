@@ -198,7 +198,7 @@ def test_foreign_quantity_not_counted_for_tw_event(db_session):
     trade(db_session)
     trade(db_session, market='US')
     result = step(db_session)
-    assert result.detail['deferred_events'][0]['eligible_quantity'] == '1000.0000'
+    assert result.detail['deferred_events'][0]['eligible_quantity'] == '1000.00000000'
 
 
 def test_status_storage_bounded_to_latest_per_kind():

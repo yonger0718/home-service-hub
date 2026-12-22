@@ -71,7 +71,7 @@ function price(value: string | number | null | undefined): string {
 }
 
 function shares(quantity: number): string {
-  return Number(quantity).toLocaleString('en-US', { maximumFractionDigits: 4 });
+  return Number(quantity).toLocaleString('en-US', { maximumFractionDigits: 8 });
 }
 
 /** A native amount with its sign (`+184.50 USD`, `−3.20 USD`); no sign when it shows as zero. */

@@ -76,7 +76,8 @@ class TransactionBase(BaseModel):
     rounding them, which would crash the GET response if a high-precision
     value ever reached this layer. Strict precision is enforced on
     ``TransactionCreate`` (the input edge) and at the DB layer via
-    ``NUMERIC(18, 4)``. This class stays permissive on output.
+    ``NUMERIC(24, 8)`` (quantity) / ``NUMERIC(18, 4)`` (price). This class
+    stays permissive on output.
     """
 
     symbol: str
@@ -104,7 +105,7 @@ class TransactionBase(BaseModel):
         return self
 
 class TransactionCreate(TransactionBase):
-    quantity: Decimal = Field(..., gt=0, decimal_places=4)
+    quantity: Decimal = Field(..., gt=0, decimal_places=8)
     price: Decimal = Field(..., gt=Decimal("0"), decimal_places=4)
     fee: Decimal = Field(default=Decimal("0.0"), ge=Decimal("0"), decimal_places=2)
     tax: Decimal = Field(default=Decimal("0.0"), ge=Decimal("0"), decimal_places=2)

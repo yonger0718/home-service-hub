@@ -1,10 +1,11 @@
-from datetime import date
+from datetime import date, datetime, timezone
 from decimal import Decimal
 from io import BytesIO
 from pathlib import Path
 
 from app.models import portfolio as models
 from app.models.fx_rate import FXRate
+from app.services import broker_firstrade_service
 
 
 FIXTURES = Path(__file__).parents[1] / "unit/fixtures"
@@ -90,3 +91,131 @@ def test_broker_cash_flow_endpoint_returns_one_row_per_active_broker(
     assert response.status_code == 200
     brokers = {row["broker"] for row in response.json()}
     assert brokers == {"IB", "FIRSTRADE", "SCHWAB"}
+
+
+_FIRSTRADE_INVENTED_CSV = (
+    '"日期","交易類別","數量","說明","代號","賬戶類別","價格","金額"\n'
+    '"2025/7/14","買進","0.47445","Acme Test Corp","ACME","現金","123.45","-58.57"\n'
+    '"2025/7/14","買進","3","Beta Test Inc","BETA","現金","40.00","-120.00"\n'
+    '"2025/7/15","存款","0","ACH DEPOSIT TEST","","現金","0.00","500.00"\n'
+).encode("utf-8")
+
+
+def _upload_bytes(client, raw: bytes, filename: str = "firstrade_invented.csv"):
+    return client.post(
+        "/api/portfolio/imports/csv",
+        files={"file": (filename, BytesIO(raw), "text/csv")},
+    )
+
+
+def test_firstrade_reimport_matches_legacy_4dp_rows(client, db_session) -> None:
+    _seed_fx(db_session, "USD", date(2025, 7, 14), date(2025, 7, 15))
+    parsed = broker_firstrade_service.parse(_FIRSTRADE_INVENTED_CSV)
+    assert parsed.errors == []
+    tx_rows = [r for r in parsed.rows if r.payload["_kind"] == "transaction"]
+    cf_rows = [r for r in parsed.rows if r.payload["_kind"] == "cash_flow"]
+
+    for row in tx_rows:
+        p = row.payload
+        db_session.add(
+            models.Transaction(
+                symbol=p["symbol"],
+                market=p["market"],
+                name=p["name"],
+                type=models.TransactionType(p["type"]),
+                position_side=models.PositionSide.LONG,
+                quantity=p["quantity"],  # 4-decimal quantity stored by pre-widening code
+                price=p["price"],
+                currency="USD",
+                fx_rate_to_twd=Decimal("31.42000000"),
+                trade_date=p["trade_date"],
+                fee=p["fee"],
+                tax=p["tax"],
+                broker=models.Broker.FIRSTRADE.value,
+                import_fingerprint=row.fingerprint,
+            )
+        )
+    for row in cf_rows:
+        p = row.payload
+        db_session.add(
+            models.BrokerCashFlow(
+                broker=p["broker"],
+                date=p["date"],
+                type=p["cash_flow_type"],
+                amount=p["amount"],
+                currency=p["currency"],
+                fx_rate_to_twd=Decimal("31.42000000"),
+                note=p["note"],
+                import_fingerprint=row.fingerprint,
+            )
+        )
+    db_session.commit()
+
+    tx_before = db_session.query(models.Transaction).count()
+    cf_before = db_session.query(models.BrokerCashFlow).count()
+
+    response = _upload_bytes(client, _FIRSTRADE_INVENTED_CSV)
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["errors"] == []
+    assert body["created"] == 0
+    assert body["skipped_duplicates"] == 3
+    assert db_session.query(models.Transaction).count() == tx_before
+    assert db_session.query(models.BrokerCashFlow).count() == cf_before
+
+
+def test_firstrade_endpoint_import_twice_is_idempotent(client, db_session) -> None:
+    _seed_fx(db_session, "USD", date(2025, 7, 14), date(2025, 7, 15))
+
+    first = _upload_bytes(client, _FIRSTRADE_INVENTED_CSV)
+    assert first.status_code == 200
+    first_body = first.json()
+    assert first_body["errors"] == []
+    assert first_body["created"] == 3
+
+    second = _upload_bytes(client, _FIRSTRADE_INVENTED_CSV)
+    assert second.status_code == 200
+    second_body = second.json()
+    assert second_body["errors"] == []
+    assert second_body["created"] == 0
+    assert second_body["skipped_duplicates"] == 3
+
+
+def test_firstrade_csv_matches_existing_8dp_trade_by_content_key(client, db_session) -> None:
+    _seed_fx(db_session, "USD", date(2025, 7, 14))
+    # Stored trade from an 8dp source whose quantity rounds half-up to 0.4745,
+    # with a different fingerprint than the CSV parser produces.
+    db_session.add(
+        models.Transaction(
+            symbol="ACME",
+            market="US",
+            name="Acme Test Corp",
+            type=models.TransactionType.BUY,
+            position_side=models.PositionSide.LONG,
+            quantity=Decimal("0.47445123"),
+            price=Decimal("123.45"),
+            currency="USD",
+            fx_rate_to_twd=Decimal("31.42000000"),
+            trade_date=datetime(2025, 7, 14, tzinfo=timezone.utc),
+            fee=Decimal("0"),
+            tax=Decimal("0"),
+            broker=models.Broker.FIRSTRADE.value,
+            import_fingerprint="other-source-8dp-fingerprint",
+        )
+    )
+    db_session.commit()
+
+    csv_raw = (
+        '"日期","交易類別","數量","說明","代號","賬戶類別","價格","金額"\n'
+        '"2025/7/14","買進","0.47445","Acme Test Corp","ACME","現金","123.45","-58.57"\n'
+    ).encode("utf-8")
+
+    response = _upload_bytes(client, csv_raw)
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["errors"] == []
+    assert body["created"] == 0
+    assert body["skipped_duplicates"] == 1
+    assert db_session.query(models.Transaction).filter_by(symbol="ACME").count() == 1
