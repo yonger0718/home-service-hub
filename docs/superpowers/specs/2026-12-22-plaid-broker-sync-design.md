@@ -1,6 +1,6 @@
 # Broker sync through Plaid — design
 
-Date: 2026-12-22 (rev 4). Status: draft for owner review. Service: `stock-portfolio-service`.
+Date: 2026-12-22 (rev 5). Status: draft for owner review. Service: `stock-portfolio-service`.
 
 ## Intent
 
@@ -231,7 +231,8 @@ present, is the time the order was placed. Neither is the execution date.
   - otherwise the row gets a **proposed** trade date and waits for the owner:
     - `datetime_suggested` — the date read from `transaction_datetime`, accepted as a proposal only if it is
       one of the candidate trade days of the posting date;
-    - `cycle_estimated` — no usable datetime: the posting date minus the settlement cycle on the market calendar;
+    - `cycle_estimated` — no usable datetime: the posting date minus the settlement cycle on the market calendar
+    (accepted by the owner as a proposal; it is still confirmed in bulk before anything is posted);
     - a datetime that falls outside the candidate days puts the row in `review` on its own, with both dates
       shown; it gets no proposal.
 - Nothing with a proposed date is posted. `confirm-trade-dates` lists the waiting rows (symbol, side, quantity,
@@ -313,20 +314,53 @@ A matched row keeps its four-decimal quantity, while a later trade from this sou
 position bought as 0.4745 (really 0.47445) and sold as 0.47445 leaves +0.00005 in the ledger; the opposite
 order leaves a small negative. Neither may be swallowed, and neither may stay.
 
-- **Bound.** Each four-decimal ledger row is within 0.00005 of the fill it records. For a broker and symbol the
-  largest residue rounding can explain is 0.00005 × the number of four-decimal rows in that position's history.
+- **Bound.** Each four-decimal ledger row is within 0.00005 of the fill it records, in the share units of its
+  own trade day. A later split multiplies that error: the row's term is 0.00005 × the product of the split
+  ratios dated after the row (the same factors the ledger applies when it loads transactions). The bound for a
+  broker and symbol is the sum of these terms over the four-decimal rows of that position's history. Adjustment
+  rows are not counted.
 - **When it is a residue.** The source holding for the symbol is zero (or the symbol is absent from a complete
-  holdings fetch), the ledger position is not zero, and its absolute value is within the bound. Anything larger
-  is an ordinary position difference and stays in the validation report as such.
+  holdings fetch), the broker's ledger position is not zero, and its absolute value is within the bound.
+  Anything larger is an ordinary position difference and stays in the validation report as such.
 - **What happens.** The residue is listed in the validation report with the ledger position, the source holding,
-  the bound and the rows involved. Nothing is adjusted on its own. After the owner confirms, one ledger row
-  marked as a rounding adjustment closes the position to exactly zero (a zero-price sell for a positive residue,
-  a zero-price buy for a negative one, dated on the closing trade). Its tiny cost-basis effect shows up in
-  realized P&L like any other row and can be traced to the adjustment.
+  the bound and the rows involved. Nothing is adjusted on its own. After the owner confirms
+  (`confirm-residue`), one adjustment row closes the position to exactly zero.
 - **Until then.** The difference is repeated in every report and the connection's history cannot be confirmed
   `complete` while a residue is open, so a dust position cannot be forgotten.
 - A position the source still holds is only reported: a difference inside the bound is labelled as rounding,
   with no adjustment offered, because nothing proves which side is exact.
+
+**Where the adjustment row goes.** The two ledger readers treat a short sale of shares differently:
+`portfolio_service` lets the running position go below zero, while `realized_pnl_service` sells only
+`min(quantity, current_qty)`. A buy added after an oversold sell would therefore repair the holding but leave
+the residue in the realized-P&L pool. So the position of the row is part of the rule:
+
+- **Positive residue** (ledger holds a little more than was sold): a zero-price **sell** of the residue,
+  ordered directly after the closing sell.
+- **Negative residue** (a sell took more than the ledger held): a zero-price **buy** of the residue, ordered
+  **before** the first sell at which the broker's running position would go below zero. That sell is found by
+  walking the broker's rows for the symbol in ledger order. The buy carries that sell's timestamp; the ledger
+  loads rows by trade time, then buys before sells, then id, so the buy is read first in both services.
+- The quantity is expressed in the share units of the row's own day, so that after split factors the position
+  is exactly zero.
+- Both readers pool a symbol across brokers. The rule is evaluated on the broker's own rows; the effect is
+  checked on the pooled result.
+- Its cost effect (a zero-cost buy lowers the average cost by a hair; a zero-price sell realises the residue's
+  cost as a loss) appears in realized P&L like any other row and is traceable to the adjustment.
+
+**How the adjustment row is marked.** `transactions` gets a nullable column `adjustment_kind`; the only value in
+this version is `rounding_residue`. The row also carries a fingerprint derived from broker, market, symbol and
+the id of the sell it is anchored to, so the unique index refuses a second adjustment for the same anchor.
+
+- A marked row is never a matching candidate: not for source rows, not for the content matching of a file
+  upload, not for the Flex legacy pairing. It is also left out of the bound.
+- Fetching again, a new connection for the same broker, or uploading a file again cannot produce a second one:
+  the position is already zero, so no residue is found, and the anchor fingerprint refuses a duplicate even if
+  one were attempted. None of the three can pair a real trade with it, because it is not a candidate.
+- If the position is opened and closed again later, a new residue has a different anchor and is confirmed
+  separately.
+- The builder checks that every validation on the write path accepts a zero-price row; an adjustment is written
+  by the service, never through the public create endpoint.
 
 ### Rows that disappear
 
@@ -366,8 +400,9 @@ a review brief or a fixture; those get counts and invented examples only.
 2. **Connections and staging** — interface, Plaid adapter, tables, encryption, command line with preflight,
    polling, daily job (disabled). Writes staging tables only. Verified against Sandbox from the deployed
    release. No production Item exists before this is merged and deployed.
-3. **Validation and posting** — dates, the mapping table, matching, the report, posting. Verified on a database
-   clone with the first production fetch before any production write.
+3. **Validation and posting** — dates, the mapping table, matching, the report, posting, rounding residue (with
+   the `adjustment_kind` column). Verified on a database clone with the first production fetch before any
+   production write.
 
 The first production connection is decided by the owner and needs an explicit go each time.
 
@@ -390,9 +425,19 @@ The first production connection is decided by the owner and needs an explicit go
 - Dividends with two brokers holding the same symbol: the source dividend of one broker writes a cash flow for
   that broker only, the cross-broker `dividends` row is byte-for-byte unchanged, and the report shows both
   numbers with the other-holder note.
-- Rounding residue: four-decimal buys followed by an eight-decimal full sale are reported and not adjusted;
-  after confirmation the position is exactly zero and the adjustment row is marked; a residue beyond the bound
-  is not offered as rounding; a negative residue is closed by a buy; an open residue blocks `complete`.
+- Rounding residue: four-decimal buys followed by an eight-decimal full sale are reported and not adjusted; a
+  residue beyond the bound is not offered as rounding; an open residue blocks `complete`.
+- After confirmation, for a positive and for a negative residue, **both** readers end at zero: holdings quantity
+  and cost in `portfolio_service`, pool quantity and cost in `realized_pnl_service`. The negative case fails if
+  the buy is ordered after the oversold sell.
+- Ordering with several trades on one day: buys and sells sharing a timestamp, the oversold sell not being the
+  last row of the day, and a later buy on the same day; the adjustment is read before the oversold sell in each.
+- Splits: a four-decimal row before a 10-for-1 split contributes ten times the term to the bound; a residue
+  inside the scaled bound is offered, one inside the unscaled sum only is too; an adjustment made after a
+  reverse split leaves exactly zero.
+- Marker: a marked row is skipped by source matching, by file content matching and by Flex legacy pairing;
+  fetching again, a second connection with all-new ids, and uploading the same CSV again each leave exactly one
+  adjustment row and match nothing to it; confirming twice inserts once.
 - Disappearing rows: flagged only inside the overlap of two complete fetches of the same account; not flagged
   for an incomplete run, another account, or a date outside the overlap.
 - Linking: each preflight failure stops before Plaid is called; a transient `/item/get` failure keeps the stored
