@@ -463,3 +463,30 @@ def test_cli_confirm_history_report_confirm_refusal_busy_and_no_account_id(db_se
     assert secret_acct not in out_ok.out + out_ok.err
     db_session.refresh(conn)
     assert conn.history_status == "complete"
+
+
+def test_a_connection_with_no_enabled_account_cannot_be_confirmed(db_session):
+    conn = _make_connection(db_session, enabled_accounts=())
+    run = _add_tx_run(db_session, conn, requested_accounts=[])
+    _add_holdings_run(db_session, conn, requested_accounts=[])
+
+    review = review_history(db_session, conn)
+
+    assert review.blockers == ("no account is enabled",)
+    with pytest.raises(HistoryNotConfirmable, match="no account is enabled"):
+        confirm_history(db_session, conn, confirm_run_id=run.id)
+    db_session.refresh(conn)
+    assert conn.history_status == "partial"
+
+
+def test_recent_window_fetches_alone_are_no_basis(db_session):
+    conn = _make_connection(db_session)
+    recent = _add_tx_run(db_session, conn, window_start=TODAY - timedelta(days=90))
+    _add_holdings_run(db_session, conn)
+
+    review = review_history(db_session, conn)
+
+    assert review.basis_run_id is None
+    assert "no complete 24-month fetch yet" in review.blockers
+    with pytest.raises(HistoryNotConfirmable, match="no complete 24-month fetch yet"):
+        confirm_history(db_session, conn, confirm_run_id=recent.id)

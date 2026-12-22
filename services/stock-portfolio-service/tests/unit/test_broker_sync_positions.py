@@ -474,3 +474,14 @@ def test_cli_positions_ok_and_problem(db_session, capsys):
     assert "source_only=1" in out_ok.out
     assert "uncomparable=0" in out_ok.out
     assert "acct-secret-id-99" not in out_ok.out + out_ok.err
+
+
+def test_an_error_holding_is_never_a_position_even_when_it_carries_a_quantity(db_session):
+    conn = _make_connection(db_session)
+    run = _add_holdings_run(db_session, conn)
+    _add_holding(db_session, conn, run, symbol="QQQX", quantity=Decimal("5"), state="error")
+
+    report = compare_positions(db_session, conn)
+
+    assert report.problem is None and report.uncomparable == 1
+    assert [line.symbol for line in report.lines] == []        # not offered as something the source holds
