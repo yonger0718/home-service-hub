@@ -53,6 +53,28 @@ SELECT_ACCOUNTS_REMINDER = (
     'An account left unticked stops being shared.\n'
     'Leave every "additional information" box unchecked.'
 )
+SELECTION_STARTS_EMPTY = (
+    "The account selection screen starts with NOTHING ticked. "
+    "Every account listed here has to be ticked again:"
+)
+
+
+def _print_accounts_to_tick_again(db: Session, conn: BrokerConnection) -> None:
+    """Before the login address: the enabled accounts by name and last digits, to tick again."""
+    enabled = (
+        db.query(BrokerConnectionAccount)
+        .filter(
+            BrokerConnectionAccount.connection_id == conn.id,
+            BrokerConnectionAccount.enabled.is_(True),
+        )
+        .order_by(BrokerConnectionAccount.id)
+        .all()
+    )
+    print(SELECTION_STARTS_EMPTY)
+    if not enabled:
+        print("  (no account of this connection is enabled at the moment)")
+    for acc in enabled:
+        print(f"  [ ] {acc.name or '-'}  ending {acc.mask or '-'}  ({acc.type or '-'})")
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -153,6 +175,20 @@ def _print_verify_result(connection_id: int, res: VerifyResult) -> None:
             f"  account {row_id}: mask={mask} {name} ({kind}) is no longer shared; "
             "disabled, its history is kept"
         )
+    if res.unshared_enabled_accounts:
+        bar = "!" * 72
+        print(bar)
+        print(
+            f"WARNING: {len(res.unshared_enabled_accounts)} account(s) that were ENABLED are no longer "
+            "shared. Their transactions are NOT fetched any more:"
+        )
+        for row_id, mask, name, kind in res.unshared_enabled_accounts:
+            print(f"  !! account {row_id}: {name}  ending {mask}  ({kind})")
+        print(
+            "If that was not intended: relink --connection "
+            f"{connection_id} --select-accounts, tick them again, verify, then enable them again."
+        )
+        print(bar)
     auto_note = f" ({res.automatic_reason})" if res.automatic_reason else ""
     print(
         f"connection {connection_id}: status={res.status} "
@@ -335,6 +371,8 @@ def _cmd_relink(
         print(NOT_A_TERMINAL, file=sys.stderr)
         return 2
     url = start_relink(db, active_source, active_cipher, conn, select_accounts=args.select_accounts)
+    if args.select_accounts:
+        _print_accounts_to_tick_again(db, conn)
     print(f"connection {conn.id} relink URL:")
     print(url)
     if args.select_accounts:

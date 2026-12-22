@@ -104,6 +104,8 @@ class VerifyResult:
     new_accounts: tuple[tuple[int, str, str, str], ...] = ()  # (row, mask, name, type), disabled
     restored_from_login_required: bool = False
     unshared_accounts: tuple[tuple[int, str, str, str], ...] = ()  # no longer listed, disabled
+    # the ones among them that were enabled until now: their transactions stop being fetched
+    unshared_enabled_accounts: tuple[tuple[int, str, str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -588,6 +590,7 @@ def verify(
     listed: set[str] = set()
     added_rows: list[BrokerConnectionAccount] = []
     unshared_rows: list[BrokerConnectionAccount] = []
+    unshared_enabled_rows: list[BrokerConnectionAccount] = []
     for acc in accounts:
         listed.add(acc.account_id)
         row = existing_by_source_id.get(acc.account_id)
@@ -612,6 +615,8 @@ def verify(
                 added_rows.append(row)
     for row in existing_rows:
         if row.source_account_id not in listed and row.unshared_at is None:
+            if row.enabled:
+                unshared_enabled_rows.append(row)
             row.enabled = False
             row.unshared_at = datetime.now(timezone.utc)
             unshared_rows.append(row)
@@ -659,6 +664,7 @@ def verify(
         restored_from_login_required=restored,
         new_accounts=tuple(_account_note(row) for row in added_rows),
         unshared_accounts=tuple(_account_note(row) for row in unshared_rows),
+        unshared_enabled_accounts=tuple(_account_note(row) for row in unshared_enabled_rows),
     )
 
 
