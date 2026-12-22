@@ -16,18 +16,12 @@ from app.models.broker_sync import (
     BrokerSourceTransaction,
     BrokerSyncRun,
 )
-from app.models.portfolio import PositionSide, Transaction
-from app.services.portfolio_service import (
-    _load_corp_actions_by_symbol,
-    _symbol_market_key,
-    sanitize_symbol,
-)
 
 from .connections import BrokerSyncError, ConnectionBusy
 from .history import accounts_without_full_history, is_full_window
 from .locks import connection_sync_lock
 from .positions import PositionLine, PositionReport, compare_positions
-from .residue import ResidueNotPlannable, plan_residue_adjustment
+from .residue_confirm import propose_adjustments
 
 _ACKNOWLEDGED_STEP = Decimal("0.00000001")  # broker_residue_acknowledgement.ledger_quantity is Numeric(24, 8)
 
@@ -77,17 +71,9 @@ def _review_residues(
     db: Session, connection: BrokerConnection, positions: PositionReport
 ) -> tuple[ResidueReview, ...]:
     """Whether each open residue can be closed by one adjustment row, and what acknowledgement covers it."""
-    lines = positions.open_residues()
-    if not lines:
+    proposals = propose_adjustments(db, connection, positions)
+    if not proposals:
         return ()
-
-    rows_by_symbol: dict[str, list[Transaction]] = {}
-    for row in db.query(Transaction).filter(
-        Transaction.broker == connection.broker,
-        Transaction.position_side == PositionSide.LONG,
-    ):
-        rows_by_symbol.setdefault(sanitize_symbol(row.symbol).upper(), []).append(row)
-    actions_by_key = _load_corp_actions_by_symbol(db)
 
     acknowledgements = {
         (row.symbol, row.ledger_quantity): row  # the newest one wins
@@ -97,15 +83,9 @@ def _review_residues(
     }
 
     reviews = []
-    for line in lines:
-        rows = rows_by_symbol[line.symbol]
-        keys = {_symbol_market_key(row) for row in rows}
-        plannable = len(keys) == 1
-        if plannable:
-            try:
-                plan_residue_adjustment(rows, actions_by_key.get(keys.pop(), []))
-            except ResidueNotPlannable:
-                plannable = False
+    for proposal in proposals:
+        line = proposal.line
+        plannable = proposal.plan is not None
         found = None if plannable else acknowledgements.get((line.symbol, _acknowledged_quantity(line)))
         reviews.append(
             ResidueReview(

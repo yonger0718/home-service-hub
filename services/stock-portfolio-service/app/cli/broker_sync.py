@@ -40,6 +40,11 @@ from app.services.broker_sync.history_confirm import (
 )
 from app.services.broker_sync.plaid_source import PlaidSource
 from app.services.broker_sync.positions import PositionReport, compare_positions
+from app.services.broker_sync.residue_confirm import (
+    ResidueNotConfirmable,
+    confirm_residue,
+    review_residues,
+)
 from app.services.broker_sync.settings import (
     BrokerSyncConfigError,
     build_cipher,
@@ -174,6 +179,18 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     p_confirm_history.add_argument(
         "--reason", default=None, help="Why the residue is left open (stored with --accept-residue)"
+    )
+
+    p_confirm_residue = sub.add_parser(
+        "confirm-residue",
+        help="Report the open rounding residues, or write the adjustment row of one symbol",
+    )
+    p_confirm_residue.add_argument("--connection", type=int, required=True, help="Connection id")
+    p_confirm_residue.add_argument(
+        "--symbol", action="append", default=None, help="Write the reported row of this one symbol; needs --confirm"
+    )
+    p_confirm_residue.add_argument(
+        "--confirm", default=None, metavar="VALUE", help="The confirmation value the report shows for that symbol"
     )
 
     return parser
@@ -729,6 +746,79 @@ def _cmd_confirm_history(db: Session, args: argparse.Namespace) -> int:
     return 0
 
 
+def _confirm_residue_usage_error(args: argparse.Namespace) -> str | None:
+    if args.symbol is None:
+        return "--confirm goes with --symbol" if args.confirm is not None else None
+    if len(args.symbol) > 1:
+        return "--symbol takes one symbol per call"
+    if args.confirm is None:
+        return "--symbol needs --confirm with the value from the report"
+    return None
+
+
+def _cmd_confirm_residue(db: Session, args: argparse.Namespace) -> int:
+    usage_error = _confirm_residue_usage_error(args)
+    if usage_error is not None:
+        print(f"error: {usage_error}", file=sys.stderr)
+        return 2
+    conn = _get_connection(db, args.connection)
+    if args.symbol is not None:
+        try:
+            row = confirm_residue(db, conn, symbol=args.symbol[0], confirm=args.confirm)
+        except ConnectionBusy as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 3
+        except ResidueNotConfirmable as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+        print(
+            f"connection {conn.id}: {row.symbol} {row.type.value} {_fmt_qty(row.quantity)} "
+            f"written as ledger row {row.id}"
+        )
+        return 0
+
+    report = review_residues(db, conn)
+    run_id = report.positions.holdings_run_id
+    print(f"connection {conn.id} ({conn.broker}): holdings_run={run_id if run_id is not None else '-'}")
+    if report.positions.problem:
+        print(f"problem: {report.positions.problem}")
+        return 1
+    if report.positions.uncomparable:
+        print(
+            f"note: {report.positions.uncomparable} source holding(s) could not be read; "
+            "one of them may be a symbol listed here"
+        )
+    if report.write_problem:
+        print(f"write not available: {report.write_problem}")
+    if not report.residues:
+        print("no open rounding residue")
+        return 0
+    for residue in report.residues:
+        line, plan = residue.line, residue.plan
+        print(
+            f"  {line.symbol} ledger={_fmt_qty(line.ledger_quantity)} "
+            f"source={_fmt_qty(line.source_quantity)} bound={_fmt_qty(line.bound)}"
+        )
+        if plan is None:
+            print(f"    cannot be closed by one adjustment row: {residue.problem}")
+            print(
+                f"    to leave it open: confirm-history --connection {conn.id} "
+                f'--accept-residue {line.symbol} --reason "..."'
+            )
+            continue
+        print(
+            f"    planned: {plan.type.value} {_fmt_qty(plan.quantity)} at price 0 on "
+            f"{plan.trade_date.date().isoformat()} (against ledger row {plan.anchor.id}) "
+            f"confirm={residue.confirmation}"
+        )
+        if report.write_problem is None:
+            print(
+                f"    to write it: confirm-residue --connection {conn.id} "
+                f"--symbol {line.symbol} --confirm {residue.confirmation}"
+            )
+    return 0
+
+
 def main(
     argv: Sequence[str] | None = None,
     *,
@@ -770,6 +860,8 @@ def main(
             return _cmd_positions(db, args)
         if args.command == "confirm-history":
             return _cmd_confirm_history(db, args)
+        if args.command == "confirm-residue":
+            return _cmd_confirm_residue(db, args)
         parser.error(f"unknown command: {args.command}")
         return 2
     except PlaidApiError as exc:

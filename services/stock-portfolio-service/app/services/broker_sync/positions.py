@@ -83,10 +83,13 @@ def _classify(
     return "difference"
 
 
-def compare_positions(db: Session, connection: BrokerConnection) -> PositionReport:
+def compare_positions(
+    db: Session, connection: BrokerConnection, *, exact_ids: frozenset[int] = frozenset()
+) -> PositionReport:
     """Compare ledger LONG positions of connection.broker with the latest complete holdings fetch.
 
-    Read only; performs no commit or flush of changes.
+    Read only; performs no commit or flush of changes. ``exact_ids`` are ledger rows that carry the source's
+    own quantity although no staged row is linked to them yet; like posted rows they add nothing to the bound.
     """
     holdings_run = (
         db.query(BrokerSyncRun)
@@ -161,7 +164,7 @@ def compare_positions(db: Session, connection: BrokerConnection) -> PositionRepo
             BrokerSourceTransaction.ledger_transaction_id.isnot(None),
         )
         .all()
-    }
+    } | exact_ids
 
     ledger_txns = (
         db.query(Transaction)

@@ -702,6 +702,27 @@ def test_plannability_is_judged_on_split_adjusted_rows(db_session):
     assert (residue.line.ledger_quantity, residue.plannable) == (Decimal("0.00003"), True)
 
 
+def test_a_residue_under_one_storage_step_of_the_anchors_day_can_be_acknowledged(db_session):
+    """Before a ten-for-one split one stored step is ten of today's: 0.00000005 cannot be written there."""
+    conn, run = _ready_connection(db_session)
+    _trade(db_session, BUY, "1", 2)
+    _trade(db_session, SELL, "1.00000001", 3)
+    db_session.add(
+        CorporateAction(
+            symbol="ZZZT", market="US", action_type="split", ratio=Decimal("10"),
+            effective_date=date(2026, 4, 6), source="test", source_event_key="invented-split",
+        )
+    )
+    db_session.commit()
+    _trade(db_session, BUY, "2", 8)
+    _trade(db_session, SELL, "1.99999995", 9)
+    [residue] = review_history(db_session, conn).residues
+    assert (residue.line.ledger_quantity, residue.plannable) == (Decimal("-0.00000005"), False)
+
+    acknowledge_residue(db_session, conn, symbol="ZZZT", reason="invented reason")
+    assert confirm_history(db_session, conn, confirm_run_id=run.id).confirmed is True
+
+
 def test_an_acknowledgement_covers_a_quantity_finer_than_its_column(db_session):
     """A reverse split can leave more decimals than are stored; the comparison is made on the stored eight."""
     conn, run = _ready_connection(db_session)

@@ -1,0 +1,506 @@
+"""``confirm-residue``: a report first, then one adjustment row, on a production connection only.
+
+Every number is invented.
+"""
+
+from __future__ import annotations
+
+import logging
+from datetime import date, datetime, timezone
+from decimal import Decimal
+
+import pytest
+from cryptography.fernet import Fernet
+from sqlalchemy.orm import sessionmaker
+
+from shared_lib.plaid_link.cipher import TokenCipher
+
+from app.cli.broker_sync import main as cli_main
+from app.models.broker_sync import BrokerConnection, BrokerConnectionAccount
+from app.models.portfolio import Transaction
+from app.services.broker_sync import residue_confirm
+from app.services.broker_sync.connections import ConnectionBusy, preflight
+from app.services.broker_sync.history_confirm import review_history
+from app.services.broker_sync.locks import connection_sync_lock
+from app.services.broker_sync.residue import build_adjustment_row
+from app.services.broker_sync.residue_confirm import (
+    ResidueNotConfirmable,
+    confirm_residue,
+    review_residues,
+    write_adjustment_with_rows,
+)
+from tests.unit.test_broker_sync_positions import _add_holding, _add_holdings_run
+from tests.unit.test_broker_sync_residue import (
+    BUY,
+    SELL,
+    _assert_both_zero,
+    _at,
+    _holding,
+    _pool,
+    _row,
+    _split,
+    _store,
+)
+
+ACCOUNT = "acct-secret-source-id-991"
+TOKEN = "access-invented-0001"
+ITEM = "item-invented-0001"
+_CIPHER = TokenCipher(Fernet.generate_key())
+
+
+def _connection(db, *, environment="production", status="active", holdings=(), fetched=True) -> BrokerConnection:
+    conn = preflight(db, _CIPHER, broker="SCHWAB", environment=environment)
+    conn.access_token_enc = _CIPHER.encrypt(TOKEN)
+    conn.item_id_enc = _CIPHER.encrypt(ITEM)
+    conn.status = status
+    db.add(
+        BrokerConnectionAccount(
+            connection_id=conn.id, source_account_id=ACCOUNT, mask="1001", name="Brokerage 1",
+            type="investment", subtype="brokerage", enabled=True,
+        )
+    )
+    db.commit()
+    if fetched:
+        run = _add_holdings_run(db, conn, requested_accounts=[ACCOUNT])
+        for symbol, quantity in holdings:
+            _add_holding(db, conn, run, symbol=symbol, quantity=Decimal(quantity), account_id=ACCOUNT)
+    return conn
+
+
+def _positive(db, symbol="ZZZT"):
+    return _store(db, _row(BUY, "1.2346", _at(2), symbol=symbol), _row(SELL, "1.23455", _at(9), symbol=symbol))
+
+
+def _negative(db, symbol="ZZZT"):
+    return _store(db, _row(BUY, "1.2345", _at(2), symbol=symbol), _row(SELL, "1.23454", _at(9), symbol=symbol))
+
+
+def _unplannable(db, symbol="ZZZT"):
+    return _store(
+        db,
+        _row(BUY, "1", _at(2), symbol=symbol), _row(SELL, "1.00002", _at(3), symbol=symbol),
+        _row(BUY, "2", _at(5), symbol=symbol), _row(SELL, "1.99995", _at(6), symbol=symbol),
+    )
+
+
+def _value(db, conn, symbol="ZZZT") -> str:
+    [found] = [r for r in review_residues(db, conn).residues if r.line.symbol == symbol]
+    return found.confirmation
+
+
+def _ledger(db) -> list[tuple]:
+    return [tuple(row) for row in db.query(*Transaction.__table__.columns).order_by(Transaction.id)]
+
+
+def _stored(conn) -> dict:
+    return {column.name: getattr(conn, column.name) for column in BrokerConnection.__table__.columns}
+
+
+def _refused(db, conn, match, *, symbol="ZZZT", confirm="0" * 12):
+    before = _ledger(db)
+    with pytest.raises(ResidueNotConfirmable, match=match):
+        confirm_residue(db, conn, symbol=symbol, confirm=confirm)
+    db.commit()  # nothing may be left behind for a later commit either
+    assert _ledger(db) == before
+
+
+# ---- written ----
+
+
+@pytest.mark.parametrize(
+    "seed, type_, quantity", [(_positive, SELL, "0.00005"), (_negative, BUY, "0.00004")], ids=["positive", "negative"]
+)
+def test_a_confirmed_residue_is_written_and_both_readers_end_at_zero(db_session, caplog, seed, type_, quantity):
+    conn = _connection(db_session)
+    _buy, sell = seed(db_session)
+    before, connection_before = _ledger(db_session), _stored(conn)
+    [reported] = review_residues(db_session, conn).residues
+    assert _ledger(db_session) == before  # the report writes nothing
+    when = datetime(2026, 12, 22, 9, tzinfo=timezone.utc)
+
+    with caplog.at_level(logging.DEBUG):
+        row = confirm_residue(db_session, conn, symbol=" zzzt ", confirm=reported.confirmation.upper(), now=when)
+
+    db_session.expire_all()
+    assert (row.type, row.quantity, row.trade_date) == (type_, Decimal(quantity), sell.trade_date)
+    assert (row.price, row.fee, row.tax) == (0, 0, 0)
+    assert (row.broker, row.adjustment_kind) == ("SCHWAB", "rounding_residue")
+    assert row.import_fingerprint == reported.plan.fingerprint
+    assert row.created_at.replace(tzinfo=timezone.utc) == when
+    assert _ledger(db_session)[:-1] == before and len(_ledger(db_session)) == len(before) + 1
+    _assert_both_zero(db_session)
+    assert _stored(conn) == connection_before
+    assert "ZZZT" not in caplog.text and quantity not in caplog.text and ACCOUNT not in caplog.text
+
+
+def test_the_history_review_no_longer_lists_a_closed_residue(db_session):
+    conn = _connection(db_session)
+    _negative(db_session)
+    assert any("has to be closed with an adjustment" in b for b in review_history(db_session, conn).blockers)
+
+    confirm_residue(db_session, conn, symbol="ZZZT", confirm=_value(db_session, conn))
+
+    review = review_history(db_session, conn)
+    assert review.residues == () and not any("residue" in b for b in review.blockers)
+    assert review.history_status == "partial"
+
+
+def test_other_brokers_and_other_symbols_are_left_alone(db_session):
+    conn = _connection(db_session)
+    _store(db_session, _row(BUY, "7.5", _at(1), broker="FIRSTRADE"))
+    _negative(db_session)
+    _positive(db_session, "QQQX")
+    before = _ledger(db_session)
+
+    confirm_residue(db_session, conn, symbol="ZZZT", confirm=_value(db_session, conn))
+
+    assert _ledger(db_session)[:-1] == before
+    assert _holding_of_zzzt(db_session) == Decimal("7.5")
+    assert [r.line.symbol for r in review_residues(db_session, conn).residues] == ["QQQX"]
+
+
+def _holding_of_zzzt(db) -> Decimal:
+    rows = db.query(Transaction).filter_by(symbol="ZZZT")
+    return sum((row.quantity if row.type == BUY else -row.quantity for row in rows), Decimal("0"))
+
+
+def test_a_position_sold_after_a_split_is_validated_in_split_adjusted_shares(db_session):
+    conn = _connection(db_session)
+    _split(db_session, "10", date(2026, 3, 5))
+    _store(db_session, _row(BUY, "1.2345", _at(2)), _row(SELL, "12.3453", _at(9)))
+
+    row = confirm_residue(db_session, conn, symbol="ZZZT", confirm=_value(db_session, conn))
+
+    assert (row.type, row.quantity) == (BUY, Decimal("0.0003"))
+    _assert_both_zero(db_session)
+
+
+@pytest.mark.parametrize("sold", ["0.41149", "0.41154"])
+def test_what_an_odd_ratio_leaves_under_one_storage_step_passes(db_session, sold):
+    conn = _connection(db_session)
+    _split(db_session, "0.33333333", date(2026, 3, 5))
+    _store(db_session, _row(BUY, "1.2345", _at(2)), _row(SELL, sold, _at(9)))
+
+    confirm_residue(db_session, conn, symbol="ZZZT", confirm=_value(db_session, conn))
+
+    assert Decimal("-0.00000001") < _holding(db_session)[0] < 0
+    assert _pool(db_session)[0] == 0
+    assert review_residues(db_session, conn).residues == ()
+
+
+# ---- refused ----
+
+
+def test_a_sandbox_connection_gets_the_report_and_not_the_write(db_session):
+    conn = _connection(db_session, environment="sandbox")
+    _positive(db_session)
+    report = review_residues(db_session, conn)
+    assert report.write_problem.startswith("only a production connection")
+    _refused(db_session, conn, "only a production connection", confirm=report.residues[0].confirmation)
+
+
+@pytest.mark.parametrize("status", ["disabled", "login_required", "unverified"])
+def test_an_inactive_connection_is_refused(db_session, status):
+    conn = _connection(db_session, status=status)
+    _positive(db_session)
+    _refused(db_session, conn, "not active", confirm=_value(db_session, conn))
+
+
+def test_the_connection_is_read_again_under_the_lock(db_session):
+    conn = _connection(db_session)
+    _positive(db_session)
+    value = _value(db_session, conn)
+    assert conn.status == "active"
+    other = sessionmaker(bind=db_session.get_bind())()
+    other.get(BrokerConnection, conn.id).status = "disabled"
+    other.commit()
+    other.close()
+    _refused(db_session, conn, "not active", confirm=value)
+
+
+def test_no_usable_holdings_fetch_is_refused(db_session):
+    conn = _connection(db_session, fetched=False)
+    _positive(db_session)
+    _refused(db_session, conn, "no complete holdings fetch")
+
+
+@pytest.mark.parametrize("wrong", ["", "0" * 12, "short", "long"])
+def test_a_wrong_confirmation_value_is_refused(db_session, wrong):
+    conn = _connection(db_session)
+    _positive(db_session)
+    value = _value(db_session, conn)
+    assert len(value) == 12
+    wrong = {"short": value[:11], "long": value + "0"}.get(wrong, wrong)
+    _refused(db_session, conn, "read the report again", confirm=wrong)
+
+
+def test_a_value_from_before_a_later_trade_is_refused(db_session):
+    conn = _connection(db_session)
+    _positive(db_session)
+    value = _value(db_session, conn)
+    _store(db_session, _row(BUY, "3", _at(12)), _row(SELL, "2.99999", _at(13)))
+    _refused(db_session, conn, "read the report again", confirm=value)
+
+
+def test_a_value_from_before_a_correction_is_refused_although_the_anchor_is_the_same(db_session):
+    conn = _connection(db_session)
+    buy, sell = _positive(db_session)
+    [reported] = review_residues(db_session, conn).residues
+    fingerprint, value = reported.plan.fingerprint, reported.confirmation
+    buy.quantity = Decimal("1.23457")
+    db_session.commit()
+    [now] = review_residues(db_session, conn).residues
+    assert (now.plan.anchor.id, now.plan.fingerprint) == (sell.id, fingerprint)
+    assert now.plan.quantity == Decimal("0.00002")
+    _refused(db_session, conn, "read the report again", confirm=value)
+
+
+def test_a_residue_no_single_row_closes_is_refused(db_session):
+    conn = _connection(db_session)
+    _unplannable(db_session)
+    [reported] = review_residues(db_session, conn).residues
+    assert (reported.plan, reported.confirmation) == (None, None) and "below zero" in reported.problem
+    _refused(db_session, conn, "no single adjustment row")
+
+
+@pytest.mark.parametrize(
+    "bought, held, kind", [("10", "4", "difference"), ("10", "10.00003", "rounding"), ("10", "10", "equal")]
+)
+def test_a_symbol_without_a_residue_line_is_refused(db_session, bought, held, kind):
+    conn = _connection(db_session, holdings=[("QQQX", held)])
+    _positive(db_session)
+    _store(db_session, _row(BUY, bought, _at(2), symbol="QQQX"))
+    lines = {line.symbol: line.kind for line in review_residues(db_session, conn).positions.lines}
+    assert lines == {"QQQX": kind, "ZZZT": "residue"}
+    value = _value(db_session, conn)
+    for symbol in ("QQQX", "NOPE", "*", "all", "", "ZZZT,QQQX"):
+        _refused(db_session, conn, "no open rounding residue", symbol=symbol, confirm=value)
+
+
+def test_confirming_twice_writes_once(db_session):
+    conn = _connection(db_session)
+    _negative(db_session)
+    value = _value(db_session, conn)
+    confirm_residue(db_session, conn, symbol="ZZZT", confirm=value)
+    _refused(db_session, conn, "no open rounding residue", confirm=value)
+
+
+def test_a_second_adjustment_for_the_same_anchor_is_refused_by_the_database(db_session):
+    conn = _connection(db_session)
+    _positive(db_session)
+    [reported] = review_residues(db_session, conn).residues
+    # The anchor's fingerprint is taken, though by a row that does not close the position.
+    _store(db_session, _row(BUY, "1", _at(1), broker="IB", import_fingerprint=reported.plan.fingerprint))
+    _refused(db_session, conn, "may have an adjustment already", confirm=reported.confirmation)
+
+
+def test_a_ledger_that_does_not_validate_is_rolled_back(db_session, monkeypatch):
+    conn = _connection(db_session)
+    _positive(db_session)
+    value = _value(db_session, conn)
+
+    def fail(*_args, **_kwargs):
+        assert db_session.query(Transaction).filter(Transaction.adjustment_kind.isnot(None)).count() == 1
+        raise ValueError("Cannot sell 5 shares of ZZZT")
+
+    monkeypatch.setattr(residue_confirm, "_validate_symbol_ledger", fail)
+    with pytest.raises(ResidueNotConfirmable) as raised:
+        confirm_residue(db_session, conn, symbol="ZZZT", confirm=value)
+    assert "ZZZT" not in str(raised.value) and raised.value.__suppress_context__
+    _refused(db_session, conn, "all brokers together", confirm=value)
+
+
+def test_another_brokers_oversold_rows_keep_the_adjustment_out(db_session):
+    """Validation pools the symbol across brokers, as both readers do."""
+    conn = _connection(db_session)
+    _store(db_session, _row(SELL, "2", _at(1), broker="FIRSTRADE"))
+    _positive(db_session)
+    _refused(db_session, conn, "all brokers together", confirm=_value(db_session, conn))
+
+
+def test_an_adjustment_that_does_not_close_the_line_is_rolled_back(db_session, monkeypatch):
+    conn = _connection(db_session)
+    _positive(db_session)
+    value = _value(db_session, conn)
+
+    def half(plan):
+        row = build_adjustment_row(plan)
+        row.quantity = row.quantity / 2
+        return row
+
+    monkeypatch.setattr(residue_confirm, "build_adjustment_row", half)
+    _refused(db_session, conn, "would not close", confirm=value)
+
+
+def test_a_failed_commit_leaves_nothing(db_session, monkeypatch):
+    conn = _connection(db_session)
+    _positive(db_session)
+    before, value = _ledger(db_session), _value(db_session, conn)
+    with monkeypatch.context() as patched:
+        patched.setattr(db_session, "commit", lambda: (_ for _ in ()).throw(RuntimeError("commit failed")))
+        with pytest.raises(RuntimeError, match="commit failed"):
+            confirm_residue(db_session, conn, symbol="ZZZT", confirm=value)
+    db_session.commit()
+    assert _ledger(db_session) == before
+
+
+def test_nothing_is_written_while_the_lock_is_held(db_session):
+    conn = _connection(db_session)
+    _positive(db_session)
+    before, value = _ledger(db_session), _value(db_session, conn)
+    with connection_sync_lock(db_session, conn.id) as acquired:
+        assert acquired is True
+        with pytest.raises(ConnectionBusy):
+            confirm_residue(db_session, conn, symbol="ZZZT", confirm=value)
+    assert _ledger(db_session) == before
+
+
+# ---- together with rows that are not stored yet ----
+
+
+def test_an_oversold_sell_and_its_buy_are_written_together(db_session):
+    conn = _connection(db_session)
+    _store(db_session, _row(BUY, "1.2345", _at(2)))
+    before = _ledger(db_session)
+    sell = _row(SELL, "1.23454", _at(9))
+
+    buy = write_adjustment_with_rows(db_session, conn, symbol="ZZZT", rows=[sell], confirm=None)
+
+    assert (buy.type, buy.quantity, buy.price) == (BUY, Decimal("0.00004"), 0)
+    db_session.rollback()  # the caller commits: until then neither row is in the ledger
+    assert _ledger(db_session) == before
+
+    sell = _row(SELL, "1.23454", _at(9))
+    write_adjustment_with_rows(db_session, conn, symbol="ZZZT", rows=[sell], confirm=None)
+    db_session.commit()
+    assert [row[0] for row in _ledger(db_session)][1:] == [sell.id, sell.id + 1]
+    _assert_both_zero(db_session)
+
+
+def test_neither_row_is_left_when_validation_fails(db_session):
+    conn = _connection(db_session)
+    _store(db_session, _row(SELL, "2", _at(1), broker="FIRSTRADE"), _row(BUY, "1.2345", _at(2)))
+    before = _ledger(db_session)
+    with pytest.raises(ResidueNotConfirmable, match="all brokers together"):
+        write_adjustment_with_rows(
+            db_session, conn, symbol="ZZZT", rows=[_row(SELL, "1.23454", _at(9))], confirm=None
+        )
+    db_session.commit()
+    assert _ledger(db_session) == before
+
+
+@pytest.mark.parametrize("sold", ["1.23456", "1.2345"], ids=["beyond the bound", "exactly sold out"])
+def test_a_new_sell_does_not_widen_the_bound_and_needs_a_residue(db_session, sold):
+    """One four-decimal buy allows 0.00005; the sell carries the source's own quantity and allows nothing."""
+    conn = _connection(db_session)
+    _store(db_session, _row(BUY, "1.2345", _at(2)))
+    before = _ledger(db_session)
+    with pytest.raises(ResidueNotConfirmable, match="no open rounding residue"):
+        write_adjustment_with_rows(db_session, conn, symbol="ZZZT", rows=[_row(SELL, sold, _at(9))], confirm=None)
+    db_session.commit()
+    assert _ledger(db_session) == before
+
+
+def test_rows_with_an_adjustment_are_refused_on_a_sandbox_connection_and_for_another_position(db_session):
+    sandbox = _connection(db_session, environment="sandbox")
+    conn = _connection(db_session)
+    _store(db_session, _row(BUY, "1.2345", _at(2)))
+    before = _ledger(db_session)
+    with pytest.raises(ResidueNotConfirmable, match="only a production connection"):
+        write_adjustment_with_rows(
+            db_session, sandbox, symbol="ZZZT", rows=[_row(SELL, "1.23454", _at(9))], confirm=None
+        )
+    for other in (dict(broker="FIRSTRADE"), dict(symbol="QQQX")):
+        rows = [_row(SELL, "1.23454", _at(9)), _row(SELL, "1", _at(9), **other)]
+        with pytest.raises(ValueError, match="new long rows"):
+            write_adjustment_with_rows(db_session, conn, symbol="ZZZT", rows=rows, confirm=None)
+    db_session.commit()
+    assert _ledger(db_session) == before
+
+
+# ---- command line ----
+
+
+@pytest.fixture()
+def cli(db_session, capsys):
+    factory = sessionmaker(autocommit=False, autoflush=False, bind=db_session.get_bind())
+    printed = []
+
+    def run(conn, *extra):
+        code = cli_main(["confirm-residue", "--connection", str(conn.id), *extra], db_factory=factory)
+        captured = capsys.readouterr()
+        printed.append(captured.out + captured.err)
+        return code, captured.out, captured.err
+
+    yield run
+    for secret in (ACCOUNT, TOKEN, ITEM):
+        assert secret not in "".join(printed)
+
+
+def test_cli_report_and_write(db_session, cli):
+    conn = _connection(db_session)
+    _buy, sell = _negative(db_session)
+    _unplannable(db_session, "QQQX")
+    before, value = _ledger(db_session), _value(db_session, conn)
+
+    code, out, err = cli(conn)
+
+    command = f"confirm-residue --connection {conn.id} --symbol ZZZT --confirm {value}"
+    assert (code, err) == (0, "")
+    assert "  ZZZT ledger=-0.00004 source=0 bound=0.0001\n" in out
+    assert (
+        f"    planned: BUY 0.00004 at price 0 on 2026-03-09 (against ledger row {sell.id}) confirm={value}\n"
+        f"    to write it: {command}\n"
+    ) in out
+    assert "  QQQX ledger=0.00003 source=0 bound=0.0002\n    cannot be closed by one adjustment row: " in out
+    assert f'confirm-history --connection {conn.id} --accept-residue QQQX --reason "..."' in out
+    assert "--symbol QQQX" not in out and "write not available" not in out
+    assert _ledger(db_session) == before
+
+    code, out, err = cli(conn, *command.split()[3:])
+
+    db_session.expire_all()
+    row_id = _ledger(db_session)[-1][0]
+    assert (code, err) == (0, "")
+    assert out == f"connection {conn.id}: ZZZT BUY 0.00004 written as ledger row {row_id}\n"
+    assert len(_ledger(db_session)) == len(before) + 1
+    assert "ZZZT" not in cli(conn)[1]
+
+
+def test_cli_refusals(db_session, cli):
+    conn = _connection(db_session)
+    _positive(db_session)
+    before, value = _ledger(db_session), _value(db_session, conn)
+    for extra, message in (
+        (("--symbol", "ZZZT"), "--symbol needs --confirm"),
+        (("--confirm", value), "--confirm goes with --symbol"),
+        (("--symbol", "ZZZT", "--symbol", "QQQX", "--confirm", value), "one symbol per call"),
+    ):
+        code, out, err = cli(conn, *extra)
+        assert (code, out) == (2, "") and message in err
+    code, out, err = cli(conn, "--symbol", "ZZZT", "--confirm", "0" * 12)
+    assert (code, out) == (1, "") and "read the report again" in err
+    with connection_sync_lock(db_session, conn.id):
+        assert cli(conn, "--symbol", "ZZZT", "--confirm", value)[0] == 3
+    assert _ledger(db_session) == before
+
+
+def test_cli_on_a_sandbox_connection(db_session, cli):
+    conn = _connection(db_session, environment="sandbox")
+    _positive(db_session)
+    before, value = _ledger(db_session), _value(db_session, conn)
+    code, out, _err = cli(conn)
+    assert code == 0
+    assert "write not available: only a production connection may write to the ledger" in out
+    assert "planned: SELL 0.00005" in out and "to write it" not in out
+    code, _out, err = cli(conn, "--symbol", "ZZZT", "--confirm", value)
+    assert code == 1 and "only a production connection" in err
+    assert _ledger(db_session) == before
+
+
+def test_cli_report_with_nothing_to_show(db_session, cli):
+    without_fetch = _connection(db_session, fetched=False)
+    code, out, _err = cli(without_fetch)
+    assert code == 1 and "problem: no complete holdings fetch" in out
+    code, out, _err = cli(_connection(db_session))
+    assert code == 0 and "no open rounding residue" in out

@@ -1,0 +1,261 @@
+"""Report a connection's rounding residues, and write the one adjustment row the owner confirmed.
+
+Nothing is written without a report first: the write takes the confirmation value the report printed for
+exactly one symbol, and only on a production connection.
+"""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass
+from datetime import datetime
+from hashlib import sha256
+from typing import Sequence
+
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from app.models.broker_sync import BrokerConnection
+from app.models.portfolio import PositionSide, Transaction
+from app.services.portfolio_service import (
+    _load_adjusted_transactions,
+    _load_corp_actions_by_symbol,
+    _resolve_sort_trade_date,
+    _symbol_market_key,
+    _validate_symbol_ledger,
+    sanitize_symbol,
+)
+
+from .connections import BrokerSyncError, ConnectionBusy
+from .locks import connection_sync_lock
+from .positions import PositionLine, PositionReport, compare_positions
+from .residue import (
+    ResidueNotPlannable,
+    ResiduePlan,
+    build_adjustment_row,
+    plan_residue_adjustment,
+)
+from .tolerances import QUANTITY_EQUAL
+
+logger = logging.getLogger(__name__)
+
+_CONFIRMATION_LENGTH = 12
+
+
+class ResidueNotConfirmable(BrokerSyncError):
+    """Raised when a rounding residue cannot be closed with an adjustment row; nothing was written."""
+
+
+@dataclass(frozen=True)
+class ResidueProposal:
+    line: PositionLine
+    plan: ResiduePlan | None    # None: no single adjustment row can close it
+    problem: str | None         # why there is no plan
+
+    @property
+    def confirmation(self) -> str | None:
+        return confirmation_value(self.plan) if self.plan is not None else None
+
+
+@dataclass(frozen=True)
+class ResidueReport:
+    positions: PositionReport
+    residues: tuple[ResidueProposal, ...]   # one per open residue line of positions
+    write_problem: str | None               # why this connection may not write to the ledger
+
+
+def confirmation_value(plan: ResiduePlan) -> str:
+    """What the owner repeats to have exactly this row written.
+
+    The plan's fingerprint names the anchor only, so it stays the same when an earlier trade is corrected
+    and another quantity is planned against that anchor. The planned row is part of the value for that reason.
+    """
+    row = (
+        plan.fingerprint,
+        plan.type.value,
+        format(plan.quantity, "f"),
+        _resolve_sort_trade_date(plan.trade_date).isoformat(),
+    )
+    return sha256("|".join(row).encode("utf-8")).hexdigest()[:_CONFIRMATION_LENGTH]
+
+
+def propose_adjustments(
+    db: Session, connection: BrokerConnection, positions: PositionReport
+) -> tuple[ResidueProposal, ...]:
+    """For each open residue of ``positions``: the one adjustment row that closes it, or why there is none."""
+    lines = positions.open_residues()
+    if not lines:
+        return ()
+
+    rows_by_symbol: dict[str, list[Transaction]] = {}
+    for row in db.query(Transaction).filter(
+        Transaction.broker == connection.broker,
+        Transaction.position_side == PositionSide.LONG,
+    ):
+        rows_by_symbol.setdefault(sanitize_symbol(row.symbol).upper(), []).append(row)
+    actions_by_key = _load_corp_actions_by_symbol(db)
+
+    proposals = []
+    for line in lines:
+        rows = rows_by_symbol[line.symbol]
+        keys = {_symbol_market_key(row) for row in rows}
+        plan = problem = None
+        if len(keys) > 1:
+            problem = "its rows are not all of one market and symbol"
+        else:
+            try:
+                plan = plan_residue_adjustment(rows, actions_by_key.get(keys.pop(), []))
+                if plan is None:
+                    problem = "it is less than one storage step in the share units of the anchor's day"
+            except ResidueNotPlannable as exc:
+                problem = str(exc)
+        proposals.append(ResidueProposal(line=line, plan=plan, problem=problem))
+    return tuple(proposals)
+
+
+def _write_problem(connection: BrokerConnection) -> str | None:
+    if connection.environment != "production":
+        return f"only a production connection may write to the ledger (environment={connection.environment})"
+    if connection.status != "active":
+        return f"connection is not active (status={connection.status})"
+    return None
+
+
+def review_residues(db: Session, connection: BrokerConnection) -> ResidueReport:
+    """Read-only: every open residue with the row that would close it."""
+    positions = compare_positions(db, connection)
+    return ResidueReport(
+        positions=positions,
+        residues=propose_adjustments(db, connection, positions),
+        write_problem=_write_problem(connection),
+    )
+
+
+def _validate_stored_ledger(db: Session, key: tuple[str, str]) -> None:
+    """Walk the stored rows of one (symbol, market), every broker and both sides, through the ledger guard.
+
+    Quantities are split-adjusted, unlike in ``_validate_transaction_ledger``: a position sold after a split
+    would otherwise look oversold. What an odd ratio leaves below zero, under one storage step, is tolerated.
+    """
+    entries = [
+        {
+            "sort_trade_date": _resolve_sort_trade_date(row.trade_date),
+            "sort_id": row.id,
+            "type": row.type,
+            "position_side": row.position_side or PositionSide.LONG,
+            "quantity": row.quantity,
+        }
+        for row in _load_adjusted_transactions(db)
+        if _symbol_market_key(row) == key
+    ]
+    try:
+        _validate_symbol_ledger(key[0], entries, long_tolerance=QUANTITY_EQUAL)
+    except ValueError:
+        # The guard's message carries the symbol and quantities.
+        raise ResidueNotConfirmable(
+            "the ledger of that symbol, all brokers together, would still sell more than it holds; "
+            "nothing was written"
+        ) from None
+
+
+def write_adjustment_with_rows(
+    db: Session,
+    connection: BrokerConnection,
+    *,
+    symbol: str,
+    rows: Sequence[Transaction] = (),
+    confirm: str | None,
+) -> Transaction:
+    """Flush ``rows`` and the adjustment row their symbol then needs; the caller holds the lock and commits.
+
+    ``rows`` are unsaved LONG ledger rows of the connection's broker and of ``symbol``, with the source's own
+    quantities. They are flushed first and the adjustment is planned from the stored rows, theirs included, so
+    the plan has the anchor's id. ``confirm`` is the owner's confirmation value; None only when the caller
+    obtained the owner's confirmation in another way (the value depends on an id ``rows`` do not have yet).
+
+    On any failure the session's whole transaction is rolled back, so no part of it can be committed later.
+    """
+    try:
+        problem = _write_problem(connection)
+        if problem:
+            raise ResidueNotConfirmable(problem)
+        wanted = symbol.strip().upper()
+        for row in rows:
+            if (
+                row.id is not None
+                or row.broker != connection.broker
+                or sanitize_symbol(row.symbol).upper() != wanted
+                or (row.position_side or PositionSide.LONG) != PositionSide.LONG
+            ):
+                raise ValueError("rows must be new long rows of the connection's broker and of that symbol")
+        db.add_all(rows)
+        db.flush()
+        for row in rows:
+            db.refresh(row)  # plan from what the columns hold
+        exact_ids = frozenset(row.id for row in rows)
+
+        positions = compare_positions(db, connection, exact_ids=exact_ids)
+        if positions.problem:
+            raise ResidueNotConfirmable(positions.problem)
+        proposal = next(
+            (p for p in propose_adjustments(db, connection, positions) if p.line.symbol == wanted), None
+        )
+        if proposal is None:
+            raise ResidueNotConfirmable("that symbol has no open rounding residue")
+        if proposal.plan is None:
+            raise ResidueNotConfirmable(f"no single adjustment row can close that residue: {proposal.problem}")
+        if confirm is not None and confirm.strip().lower() != proposal.confirmation:
+            raise ResidueNotConfirmable(
+                "the confirmation value does not match the row planned now; read the report again"
+            )
+
+        adjustment = build_adjustment_row(proposal.plan)
+        db.add(adjustment)
+        db.flush()
+        _validate_stored_ledger(db, _symbol_market_key(adjustment))
+        after = compare_positions(db, connection, exact_ids=exact_ids)
+        if any(line.symbol == wanted and line.kind != "equal" for line in after.lines):
+            raise ResidueNotConfirmable("the adjustment would not close the residue; nothing was written")
+        return adjustment
+    except IntegrityError:
+        db.rollback()
+        # The database's message carries the row's values.
+        raise ResidueNotConfirmable(
+            "the database refused the row (that closing may have an adjustment already); nothing was written"
+        ) from None
+    except BaseException:
+        db.rollback()
+        raise
+
+
+def confirm_residue(
+    db: Session,
+    connection: BrokerConnection,
+    *,
+    symbol: str,
+    confirm: str,
+    now: datetime | None = None,
+) -> Transaction:
+    """Write the adjustment row the report showed for ``symbol``; returns the stored row.
+
+    The call owns the session's transaction: whatever was pending in it is rolled back first. ``now`` is
+    stored as the row's creation time; left out, the database sets it.
+    """
+    with connection_sync_lock(db, connection.id) as acquired:
+        if not acquired:
+            raise ConnectionBusy(
+                f"a sync of connection {connection.id} is running; "
+                "confirm the residue when it has finished"
+            )
+        db.rollback()  # also expires every row read before the lock was taken
+        db.refresh(connection)
+        row = write_adjustment_with_rows(db, connection, symbol=symbol, confirm=confirm or "")
+        if now is not None:
+            row.created_at = now
+        try:
+            db.commit()
+        except BaseException:
+            db.rollback()
+            raise
+        logger.info("connection %s: rounding adjustment stored as ledger row %s", connection.id, row.id)
+        return row

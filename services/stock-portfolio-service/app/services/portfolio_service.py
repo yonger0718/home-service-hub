@@ -429,7 +429,10 @@ def _ledger_guard_order(entry: Dict[str, object]) -> tuple:
     return (entry["sort_trade_date"], 0 if long_buy else 1, entry["sort_id"])
 
 
-def _validate_symbol_ledger(symbol: str, ledger_entries: List[Dict[str, object]]) -> None:
+def _validate_symbol_ledger(
+    symbol: str, ledger_entries: List[Dict[str, object]], *, long_tolerance: Decimal = Decimal("0")
+) -> None:
+    """Raise when a row sells or covers more than is open; LONG may end below zero by less than the tolerance."""
     long_qty = Decimal("0")
     short_qty = Decimal("0")
 
@@ -450,7 +453,7 @@ def _validate_symbol_ledger(symbol: str, ledger_entries: List[Dict[str, object]]
         if side is models.PositionSide.LONG:
             available = long_qty
             long_qty -= quantity
-            if long_qty >= 0:
+            if long_qty >= 0 or -long_qty < long_tolerance:
                 continue
             if available <= 0:
                 raise ValueError(
