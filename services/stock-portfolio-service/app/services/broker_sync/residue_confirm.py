@@ -6,9 +6,12 @@ exactly one symbol, and only on a production connection.
 
 from __future__ import annotations
 
+import json
 import logging
 from dataclasses import dataclass
 from datetime import datetime
+from decimal import Decimal
+from enum import Enum
 from hashlib import sha256
 from typing import Sequence
 
@@ -32,8 +35,10 @@ from .positions import PositionLine, PositionReport, compare_positions
 from .residue import (
     ResidueNotPlannable,
     ResiduePlan,
+    adjustment_values,
     build_adjustment_row,
     ledger_digest,
+    number_text,
     plan_residue_adjustment,
 )
 from .tolerances import QUANTITY_EQUAL
@@ -56,7 +61,7 @@ class ResidueProposal:
 
     @property
     def confirmation(self) -> str | None:
-        return confirmation_value(self.plan) if self.plan is not None else None
+        return confirmation_value(self.plan, self.ledger_digest) if self.plan is not None else None
 
 
 @dataclass(frozen=True)
@@ -66,19 +71,25 @@ class ResidueReport:
     write_problem: str | None               # why this connection may not write to the ledger
 
 
-def confirmation_value(plan: ResiduePlan) -> str:
-    """What the owner repeats to have exactly this row written.
+def _confirmed_text(value: object) -> str | None:
+    if isinstance(value, Enum):
+        return value.value
+    if isinstance(value, datetime):
+        return _resolve_sort_trade_date(value).isoformat()
+    if isinstance(value, Decimal):
+        return number_text(value)
+    return value if value is None else str(value)
 
-    The plan's fingerprint names the anchor only, so it stays the same when an earlier trade is corrected
-    and another quantity is planned against that anchor. The planned row is part of the value for that reason.
+
+def confirmation_value(plan: ResiduePlan, planned_on: str) -> str:
+    """What the owner repeats to have exactly this row written, on exactly the ledger it was planned on.
+
+    It covers every column of the row, also those copied from the anchor (name, currency, exchange rate), and
+    ``planned_on``, the digest of the symbol's rows and corporate actions.
     """
-    row = (
-        plan.fingerprint,
-        plan.type.value,
-        format(plan.quantity, "f"),
-        _resolve_sort_trade_date(plan.trade_date).isoformat(),
-    )
-    return sha256("|".join(row).encode("utf-8")).hexdigest()[:_CONFIRMATION_LENGTH]
+    row = {name: _confirmed_text(value) for name, value in adjustment_values(plan).items()}
+    text = json.dumps([planned_on, row], sort_keys=True)
+    return sha256(text.encode("utf-8")).hexdigest()[:_CONFIRMATION_LENGTH]
 
 
 def propose_adjustments(

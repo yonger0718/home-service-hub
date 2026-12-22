@@ -23,7 +23,7 @@ from app.services.broker_sync import residue_confirm
 from app.services.broker_sync.connections import ConnectionBusy, preflight
 from app.services.broker_sync.history_confirm import acknowledge_residue, review_history
 from app.services.broker_sync.locks import connection_sync_lock
-from app.services.broker_sync.residue import build_adjustment_row
+from app.services.broker_sync.residue import adjustment_values, build_adjustment_row
 from app.services.broker_sync.residue_confirm import (
     ResidueNotConfirmable,
     confirm_residue,
@@ -249,15 +249,73 @@ def test_a_wrong_confirmation_value_is_refused(db_session, wrong):
 def test_the_value_names_the_planned_type_quantity_and_time(db_session):
     conn = _connection(db_session)
     _positive(db_session)
-    plan = review_residues(db_session, conn).residues[0].plan
-    assert plan.type is SELL
+    [reported] = review_residues(db_session, conn).residues
+    plan, planned_on = reported.plan, reported.ledger_digest
+    assert plan.type is SELL and reported.confirmation == confirmation_value(plan, planned_on)
     values = {
-        confirmation_value(plan),
-        confirmation_value(replace(plan, type=BUY)),
-        confirmation_value(replace(plan, quantity=plan.quantity + Decimal("0.00000001"))),
-        confirmation_value(replace(plan, trade_date=_at(10))),
+        confirmation_value(plan, planned_on),
+        confirmation_value(replace(plan, type=BUY), planned_on),
+        confirmation_value(replace(plan, quantity=plan.quantity + Decimal("0.00000001")), planned_on),
+        confirmation_value(replace(plan, trade_date=_at(10)), planned_on),
+        confirmation_value(plan, "0" * 64),
     }
-    assert len(values) == 4
+    assert len(values) == 5
+
+
+def test_the_value_covers_every_column_the_row_sets(db_session, monkeypatch):
+    conn = _connection(db_session)
+    _positive(db_session)
+    [reported] = review_residues(db_session, conn).residues
+    row = build_adjustment_row(reported.plan)
+    columns = {name for name in Transaction.__table__.columns.keys() if getattr(row, name) is not None}
+    values = adjustment_values(reported.plan)
+    assert set(values) == columns
+    seen = {reported.confirmation}
+    for name in values:
+        changed = {**values, name: "something else"}
+        monkeypatch.setattr(residue_confirm, "adjustment_values", lambda _plan, changed=changed: changed)
+        seen.add(confirmation_value(reported.plan, reported.ledger_digest))
+    assert len(seen) == len(values) + 1
+
+
+def _change_the_anchor(**values):
+    def change(_db, _earlier, _buy, anchor):
+        for name, value in values.items():
+            setattr(anchor, name, value)
+    return change
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        _change_the_anchor(currency="EUR"),
+        _change_the_anchor(fx_rate_to_twd=Decimal("31")),
+        _change_the_anchor(name="Invented Holdings"),
+        lambda _db, earlier, _buy, _anchor: setattr(earlier[0], "quantity", Decimal("2.00001")),
+        lambda _db, earlier, _buy, _anchor: setattr(earlier[0], "trade_date", _at(1, 5)),
+        lambda _db, earlier, _buy, _anchor: [setattr(r, "type", t) for r, t in zip(earlier[1:], (SELL, BUY))],
+        lambda db, *_rows: db.add_all([_row(BUY, "1", _at(4)), _row(SELL, "1", _at(5))]),
+        lambda db, *_rows: _split(db, "2", date(2026, 3, 1)),
+    ],
+    ids=["currency", "fx rate", "name", "quantity", "time", "type", "rows added", "split before every trade"],
+)
+def test_a_value_from_before_any_such_change_is_refused(db_session, change):
+    """In all but the quantity case the same type, quantity and time are planned against the same sell."""
+    conn = _connection(db_session)
+    earlier = _store(
+        db_session, _row(BUY, "2", _at(1)), _row(BUY, "1", _at(1, 6)), _row(SELL, "1", _at(1, 6)),
+        _row(SELL, "2", _at(1, 8)),
+    )
+    buy, anchor = _positive(db_session)
+    value = _value(db_session, conn)
+
+    change(db_session, earlier, buy, anchor)
+    db_session.commit()
+
+    [now] = review_residues(db_session, conn).residues
+    assert now.plan is not None and now.plan.anchor.id == anchor.id
+    assert now.confirmation != value
+    _refused(db_session, conn, "read the report again", confirm=value)
 
 
 def test_a_value_from_before_a_later_trade_is_refused(db_session):

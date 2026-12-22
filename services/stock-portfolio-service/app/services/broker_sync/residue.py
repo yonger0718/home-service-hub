@@ -66,7 +66,8 @@ def adjustment_fingerprint(anchor: Transaction) -> str:
     return sha256(canonical.encode("utf-8")).hexdigest()
 
 
-def _number(value: Decimal) -> str:
+def number_text(value: Decimal) -> str:
+    """One text per value, whatever number of decimals the database returned."""
     return format(Decimal(value).normalize(), "f")
 
 
@@ -77,13 +78,13 @@ def ledger_digest(rows: Sequence[Transaction], actions: Sequence[CorporateAction
     """
     parts = [
         "|".join((
-            "row", str(row.id), row.type.value, _number(row.quantity),
+            "row", str(row.id), row.type.value, number_text(row.quantity),
             _resolve_sort_trade_date(row.trade_date).isoformat(), row.adjustment_kind or "",
         ))
         for row in sorted(rows, key=lambda row: row.id)
     ]
     parts += sorted(
-        "|".join(("action", action.effective_date.isoformat(), action.action_type, _number(action.ratio)))
+        "|".join(("action", action.effective_date.isoformat(), action.action_type, number_text(action.ratio)))
         for action in actions
     )
     return sha256("\n".join(parts).encode("utf-8")).hexdigest()
@@ -161,10 +162,10 @@ def plan_residue_adjustment(
     )
 
 
-def build_adjustment_row(plan: ResiduePlan) -> Transaction:
-    """The unsaved ledger row for ``plan``. The caller decides whether it may be written."""
+def adjustment_values(plan: ResiduePlan) -> dict[str, object]:
+    """Every column of the ledger row for ``plan``; the owner's confirmation value covers exactly these."""
     anchor = plan.anchor
-    return Transaction(
+    return dict(
         symbol=anchor.symbol,
         market=anchor.market,
         name=anchor.name,
@@ -181,3 +182,8 @@ def build_adjustment_row(plan: ResiduePlan) -> Transaction:
         import_fingerprint=plan.fingerprint,
         adjustment_kind=ROUNDING_RESIDUE,
     )
+
+
+def build_adjustment_row(plan: ResiduePlan) -> Transaction:
+    """The unsaved ledger row for ``plan``. The caller decides whether it may be written."""
+    return Transaction(**adjustment_values(plan))
