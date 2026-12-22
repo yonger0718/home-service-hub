@@ -1,0 +1,212 @@
+"""Allow-listed Plaid HTTP client with exact Decimal JSON parsing."""
+
+from __future__ import annotations
+
+import json
+import logging
+from dataclasses import dataclass
+from decimal import Decimal
+from typing import Any, Callable
+
+import requests
+
+logger = logging.getLogger(__name__)
+
+ALLOWED_PATHS = frozenset(
+    {
+        "/link/token/create",
+        "/link/token/get",
+        "/item/public_token/exchange",
+        "/item/get",
+        "/accounts/get",
+        "/investments/holdings/get",
+        "/investments/transactions/get",
+        "/institutions/get_by_id",
+    }
+)
+
+HOSTS = {
+    "sandbox": "https://sandbox.plaid.com",
+    "production": "https://production.plaid.com",
+}
+
+Transport = Callable[[str, dict[str, str], bytes, float], tuple[int, str]]
+
+
+class PlaidError(Exception):
+    """Base exception for Plaid client failures."""
+
+
+class EndpointNotAllowed(PlaidError):
+    """Raised when a caller attempts to invoke a path outside ALLOWED_PATHS."""
+
+
+class PlaidApiError(PlaidError):
+    """Structured non-200 error returned by Plaid."""
+
+    def __init__(
+        self,
+        status: int,
+        error_type: str,
+        error_code: str,
+        request_id: str | None = None,
+        *,
+        path: str = "",
+    ) -> None:
+        self.status = status
+        self.error_type = error_type
+        self.error_code = error_code
+        self.request_id = request_id
+        self.path = path
+        req = request_id or "unknown"
+        prefix = f"{path}: " if path else ""
+        super().__init__(
+            f"{prefix}HTTP {status} {error_type} {error_code} (request_id {req})"
+        )
+
+    @property
+    def is_transient(self) -> bool:
+        return (
+            self.status == 429
+            or self.status >= 500
+            or self.error_type in {"RATE_LIMIT_EXCEEDED", "API_ERROR"}
+        )
+
+
+class PlaidTransportError(PlaidError):
+    """Network, timeout, server, or unparseable-response failure."""
+
+    is_transient: bool = True
+
+    def __init__(self, path: str, kind: str) -> None:
+        self.path = path
+        self.kind = kind
+        super().__init__(f"{path}: transport error ({kind})")
+
+
+@dataclass(frozen=True)
+class PlaidResponse:
+    status: int
+    data: dict[str, Any]
+    text: str
+    request_id: str | None
+
+
+def _default_transport(
+    url: str,
+    headers: dict[str, str],
+    body_bytes: bytes,
+    timeout: float,
+) -> tuple[int, str]:
+    resp = requests.post(url, data=body_bytes, headers=headers, timeout=timeout)
+    return resp.status_code, resp.text
+
+
+class PlaidClient:
+    """Thin Plaid POST client enforcing an endpoint allow-list."""
+
+    def __init__(
+        self,
+        *,
+        env: str,
+        client_id: str,
+        secret: str,
+        transport: Transport | None = None,
+        timeout: float = 90,
+    ) -> None:
+        if env not in HOSTS:
+            raise ValueError(f"unsupported Plaid environment: {env!r}")
+        self.env = env
+        self._base_url = HOSTS[env]
+        self._client_id = client_id
+        self._secret = secret
+        self._transport = transport or _default_transport
+        self._timeout = timeout
+
+    def __repr__(self) -> str:
+        return f"PlaidClient(env={self.env!r})"
+
+    def post(self, path: str, body: dict[str, Any]) -> PlaidResponse:
+        if path not in ALLOWED_PATHS:
+            raise EndpointNotAllowed(f"endpoint not allowed: {path}")
+
+        url = f"{self._base_url}{path}"
+        headers = {
+            "Content-Type": "application/json",
+            "PLAID-CLIENT-ID": self._client_id,
+            "PLAID-SECRET": self._secret,
+        }
+        body_bytes = json.dumps(body).encode("utf-8")
+
+        try:
+            status, text = self._transport(url, headers, body_bytes, self._timeout)
+        except PlaidTransportError:
+            raise
+        except (requests.Timeout, TimeoutError):
+            self._log_call(path, None, None, "timeout")
+            raise PlaidTransportError(path, "timeout") from None
+        except (requests.RequestException, ConnectionError, OSError):
+            self._log_call(path, None, None, "connection")
+            raise PlaidTransportError(path, "connection") from None
+
+        try:
+            parsed = json.loads(text, parse_float=Decimal)
+        except (json.JSONDecodeError, TypeError):
+            kind = "server" if (status == 429 or status >= 500) else "bad_response"
+            self._log_call(path, status, None, kind)
+            raise PlaidTransportError(path, kind) from None
+
+        if not isinstance(parsed, dict):
+            kind = "server" if (status == 429 or status >= 500) else "bad_response"
+            self._log_call(path, status, None, kind)
+            raise PlaidTransportError(path, kind)
+
+        request_id = parsed.get("request_id")
+        if request_id is not None:
+            request_id = str(request_id)
+
+        if status == 200:
+            self._log_call(path, status, request_id, None)
+            return PlaidResponse(
+                status=status,
+                data=parsed,
+                text=text,
+                request_id=request_id,
+            )
+
+        error_type = parsed.get("error_type")
+        error_code = parsed.get("error_code")
+        if isinstance(error_type, str) and isinstance(error_code, str):
+            self._log_call(path, status, request_id, error_code)
+            raise PlaidApiError(
+                status,
+                error_type,
+                error_code,
+                request_id,
+                path=path,
+            )
+
+        kind = "server" if (status == 429 or status >= 500) else "bad_response"
+        self._log_call(path, status, request_id, kind)
+        raise PlaidTransportError(path, kind)
+
+    @staticmethod
+    def _log_call(
+        path: str,
+        status: int | None,
+        request_id: str | None,
+        error_code: str | None,
+    ) -> None:
+        logger.info(
+            "plaid.request path=%s status=%s request_id=%s error_code=%s",
+            path,
+            status,
+            request_id,
+            error_code,
+            extra={
+                "path": path,
+                "status": status,
+                "request_id": request_id,
+                "error_code": error_code,
+            },
+        )
