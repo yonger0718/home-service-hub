@@ -65,6 +65,10 @@ class Transaction(Base, TimestampMixin):
         CheckConstraint("price >= 0", name="ck_transactions_price_nonnegative"),
         CheckConstraint("coalesce(fee, 0) >= 0", name="ck_transactions_fee_nonnegative"),
         CheckConstraint("coalesce(tax, 0) >= 0", name="ck_transactions_tax_nonnegative"),
+        CheckConstraint(
+            "adjustment_kind IS NULL OR adjustment_kind = 'rounding_residue'",
+            name="ck_transactions_adjustment_kind",
+        ),
         UniqueConstraint("import_fingerprint", name="uq_transactions_import_fingerprint"),
         Index("ix_transactions_symbol_market_trade_date", "symbol", "market", "trade_date"),
     )
@@ -104,6 +108,9 @@ class Transaction(Base, TimestampMixin):
         default=False,
         server_default=expression.false(),
     )
+    # Set only on rows the service writes to close a rounding residue. Such a row is no trade:
+    # nothing may match it to one.
+    adjustment_kind = Column(String(24), nullable=True)
 
 class Dividend(Base, TimestampMixin):
     __tablename__ = "dividends"

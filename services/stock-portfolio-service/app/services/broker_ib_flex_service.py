@@ -300,7 +300,7 @@ def legacy_duplicates(db: Session, parsed: ParseResult, *, until: date, dry_run:
     old: dict[tuple, list[int]] = {}
     for r in (
         db.query(tx.id, tx.symbol, tx.market, tx.name, tx.type, tx.quantity, tx.price, tx.trade_date, tx.currency, tx.fee, tx.tax, tx.import_fingerprint)
-        .filter(tx.broker == broker)
+        .filter(tx.broker == broker, tx.adjustment_kind.is_(None))  # an adjustment is no trade
         .order_by(tx.id)
         .all()
     ):
