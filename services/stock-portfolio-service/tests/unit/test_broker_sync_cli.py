@@ -409,7 +409,28 @@ def test_cli_link_reminds_to_log_in_once(db_session, capsys):
     rc = main(["link", "--broker", "SCHWAB"], db_factory=_session_factory(db_session),
               source=_make_source(RecordingTransport()), cipher=cipher)
     assert rc == 0
-    assert "ONE time" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "ONE time" in out
+    assert "right after the login" in out and "30 minutes" in out
+
+
+def test_cli_refused_exchange_says_not_to_link_again(db_session, capsys):
+    cipher = TokenCipher(Fernet.generate_key())
+    factory = _session_factory(db_session)
+    assert main(["link", "--broker", "SCHWAB"], db_factory=factory,
+                source=_make_source(RecordingTransport()), cipher=cipher) == 0
+    conn = db_session.query(BrokerConnection).one()
+    capsys.readouterr()
+
+    rc = main(["complete", "--connection", str(conn.id)], db_factory=factory,
+              source=_make_source(RecordingTransport(fail_path="/item/public_token/exchange")), cipher=cipher)
+
+    err = capsys.readouterr().err
+    assert rc == 2
+    assert "INVALID_PRODUCT" in err                      # the code Plaid gave is shown as it is
+    assert "do not start a new link" in err
+    db_session.expire_all()
+    assert db_session.query(BrokerConnection).one().access_token_enc is None
 
 
 def test_cli_several_items_are_listed_then_one_is_chosen(db_session, capsys):

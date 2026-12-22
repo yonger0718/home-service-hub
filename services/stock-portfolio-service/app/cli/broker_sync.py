@@ -40,7 +40,9 @@ LOGIN_REMINDER = (
     'At the login page select the brokerage account(s) only. '
     'Leave every "additional information" box unchecked.\n'
     'Log in through this link ONE time only: each extra login in the same link creates another '
-    'Item, and every Item counts against the Item allowance.'
+    'Item, and every Item counts against the Item allowance.\n'
+    'Run `complete` right after the login: the Item exists (and counts) from the moment of the login, '
+    'and the one-time token that `complete` exchanges expires about 30 minutes later.'
 )
 
 
@@ -365,6 +367,15 @@ def main(
             f"error: {exc.path} {exc.error_type} {exc.error_code} (request_id {req})",
             file=sys.stderr,
         )
+        if exc.path == "/item/public_token/exchange":
+            # Nothing is retried here on purpose. If the one-time token has expired (about 30
+            # minutes after the login) the Item already exists at Plaid and cannot be picked up
+            # by a new link; stop and report this code instead of linking again.
+            print(
+                "  the token exchange was refused; do not start a new link (it would create another "
+                "Item). Report this error code first.",
+                file=sys.stderr,
+            )
         return 2
     except PlaidTransportError as exc:
         print(f"error: {exc.path} transport {exc.kind}", file=sys.stderr)
