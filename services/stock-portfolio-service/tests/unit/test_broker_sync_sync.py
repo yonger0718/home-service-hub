@@ -33,6 +33,7 @@ from app.services.broker_sync.connections import (
     consent_reminder_due,
     preflight,
     recheck_login_required,
+    send_consent_reminder,
     set_account_enabled,
     verify,
 )
@@ -40,12 +41,13 @@ from app.services.broker_sync.plaid_source import PAGINATION_INCONSISTENT, Plaid
 from app.services.broker_sync.source import HoldingsSnapshot, NotReady, RawPage, SourceHolding, TransactionsPage
 import app.services.broker_sync.sync as sync_module
 from app.services.broker_sync.source import SourceTransaction
-from app.services.broker_sync.sync import check_row, fetch_window
+from app.services.broker_sync.sync import _fits_numeric_38_18, check_row, fetch_window
 from app.services.broker_sync.sync import (
     FULL_WINDOW_DAYS,
     RECENT_WINDOW_DAYS,
     WAIT_STEPS,
     connection_sync_lock,
+    runs_proving_absence,
     runs_usable_for_absence,
     sync_all,
     sync_connection,
@@ -54,6 +56,12 @@ from app.services.broker_sync.sync import (
 ACCESS_TOKEN = "access-sandbox-sync-0001"
 ITEM_ID = "item-sync-0001"
 TODAY = date(2026, 12, 22)
+
+@pytest.fixture(autouse=True)
+def _stdout_is_a_terminal(monkeypatch):
+    """`link` and `relink` print the login address only to a terminal; the tests stand in for one."""
+    monkeypatch.setattr("app.cli.broker_sync._stdout_is_terminal", lambda: True)
+
 
 
 class FakeTransport:
@@ -416,7 +424,7 @@ def test_inconsistent_paging_leaves_history_untouched_and_unusable_for_absence(d
     assert conn.earliest_trade_date is None
     assert conn.total_transactions is None
     assert conn.last_error_code == PAGINATION_INCONSISTENT
-    assert runs_usable_for_absence(db_session, conn.id, "acct-inv-1") == []
+    assert _usable(db_session, conn.id, "acct-inv-1") == []
 
 
 # --- Row errors & recovery ---
@@ -876,11 +884,17 @@ def test_account_filtering_disable_and_unexpected_account_rows(db_session, caplo
     with caplog.at_level(logging.WARNING):
         res = sync_connection(db_session, source, cipher, conn, today=TODAY)
 
-    assert res.result == "ok"
+    # The answer holds a row of an account that was not asked for: nothing is staged for that
+    # account, the asked-for row is kept, and the run does not count as a complete read.
+    assert (res.result, res.error_code, res.complete_fetch) == ("error", "unexpected_account_rows", False)
     assert res.rows_seen == 1
+    assert [r.source_account_id for r in db_session.query(BrokerSourceTransaction).all()] == ["acct-inv-1"]
     assert all(c[1]["options"]["account_ids"] == ["acct-inv-1", "acct-inv-2"] for c in transport.calls)
     warn_recs = [r for r in caplog.records if "broker_sync.unexpected_account_rows" in r.getMessage()]
     assert len(warn_recs) == 1
+    db_session.refresh(conn)
+    assert conn.last_sync_at is None and conn.history_ready_at is None
+    assert _usable(db_session, conn.id, "acct-inv-1") == []
 
     # Disable acct-inv-2 -> next run sends only acct-inv-1
     set_account_enabled(db_session, conn, "acct-inv-2", False)
@@ -1316,9 +1330,10 @@ def test_absence_helper_needs_ok_and_complete_and_the_account(db_session):
     conn = _make_connection(db_session, cipher)
     asked = json.dumps(["acct-inv-1"])
 
-    def add(result, complete, kind="transactions", requested=asked):
+    def add(result, complete, kind="transactions", requested=asked,
+            window=(date(2026, 9, 23), date(2026, 12, 22))):
         run = BrokerSyncRun(connection_id=conn.id, kind=kind, result=result, complete_fetch=complete,
-                            requested_accounts=requested)
+                            requested_accounts=requested, window_start=window[0], window_end=window[1])
         db_session.add(run)
         db_session.commit()
         return run.id
@@ -1331,8 +1346,45 @@ def test_absence_helper_needs_ok_and_complete_and_the_account(db_session):
     add("ok", True, requested=json.dumps(["acct-inv-2"]))
     add("ok", True, requested=None)
     add("ok", True, requested="not json")
+    add("ok", True, window=(date(2026, 11, 4), date(2026, 12, 22)))     # the date was not asked for
+    add("ok", True, window=(date(2026, 8, 1), date(2026, 11, 2)))
+    add("ok", True, window=(None, None))
+    edge_a = add("ok", True, window=(date(2026, 11, 3), date(2026, 12, 22)))   # window edges count
+    edge_b = add("ok", True, window=(date(2026, 8, 1), date(2026, 11, 3)))
 
-    assert [r.id for r in runs_usable_for_absence(db_session, conn.id, "acct-inv-1")] == [good]
+    assert _usable(db_session, conn.id, "acct-inv-1") == [good, edge_a, edge_b]
+    assert _usable(db_session, conn.id, "acct-inv-1", after_run_id=good) == [edge_a, edge_b]
+    assert _usable(db_session, conn.id, "acct-inv-1", after_run_id=edge_b) == []
+
+
+def test_only_a_row_seen_in_a_complete_fetch_and_missing_from_a_later_one_counts_as_gone(db_session):
+    cipher = _make_cipher()
+    conn = _make_connection(db_session, cipher)
+    state = {"rows": [_raw_tx(1), _raw_tx(2)]}
+    source = _make_source(FakeTransport(lambda p, b: _default_sync_handler(state["rows"])(p, b)))
+    first = sync_connection(db_session, source, cipher, conn, today=TODAY)
+    row = db_session.query(BrokerSourceTransaction).filter_by(source_transaction_id="tx-0002").one()
+    assert runs_proving_absence(db_session, row) == []                 # nothing came after it yet
+
+    state["rows"] = [_raw_tx(1)]                                       # the source no longer returns tx 2
+    second = sync_connection(db_session, source, cipher, conn, today=TODAY)
+    db_session.refresh(row)
+    assert (first.result, second.result, row.last_seen_run_id) == ("ok", "ok", first.tx_run_id)
+    assert [r.id for r in runs_proving_absence(db_session, row)] == [second.tx_run_id]
+
+    # an error row, a row without a date, and a row whose own last sighting was not a complete read
+    row.state = "error"
+    assert runs_proving_absence(db_session, row) == []
+    row.state = "staged"
+    seen_in = db_session.get(BrokerSyncRun, first.tx_run_id)
+    seen_in.complete_fetch = False
+    db_session.flush()
+    assert runs_proving_absence(db_session, row) == []
+    seen_in.complete_fetch = True
+    seen_in.window_start = date(2026, 11, 4)                           # its date was outside that window
+    db_session.flush()
+    assert runs_proving_absence(db_session, row) == []
+    db_session.rollback()
 
 
 def test_holdings_rows_that_cannot_be_stored_are_counted_not_rounded(db_session):
@@ -1353,8 +1405,99 @@ def test_holdings_rows_that_cannot_be_stored_are_counted_not_rounded(db_session)
     assert res.result == "ok" and res.holdings_count == 1
     run = db_session.query(BrokerSyncRun).filter_by(id=res.holdings_run_id).one()
     assert (run.result, run.rows_seen, run.rows_error, run.complete_fetch) == ("ok", 1, 2, False)
-    assert db_session.query(BrokerSourceHolding).count() == 1
+    rows = db_session.query(BrokerSourceHolding).order_by(BrokerSourceHolding.id).all()
+    assert [r.state for r in rows] == ["staged", "error", "error"]
+    assert [r.reason for r in rows[1:]] == ["value does not fit: quantity", "value is not a number: quantity"]
+    # an error row holds the source's own row and nothing derived from it
+    assert all(r.quantity is None and r.currency is None and r.symbol is None for r in rows[1:])
+    assert "0.1234567890123456789" in rows[1].raw_json and '"ten"' in rows[2].raw_json
     assert "0.1234567890123456789" in db_session.query(BrokerSyncRaw).filter_by(run_id=run.id).one().body
+
+
+@pytest.mark.parametrize(
+    "change, reason",
+    [
+        ({"iso_currency_code": None}, "no currency"),
+        ({"iso_currency_code": "USDOLLARS"}, "text too long: currency"),
+        ({"quantity": None}, "no quantity"),
+        ({"institution_value": 1e21}, "value does not fit: institution_value"),
+    ],
+)
+def test_a_holding_that_cannot_be_stored_becomes_an_error_row_and_the_rest_is_kept(db_session, change, reason):
+    cipher = _make_cipher()
+    conn = _make_connection(db_session, cipher)
+    good = {"account_id": "acct-inv-1", "security_id": "sec-01", "quantity": 10, "cost_basis": 405,
+            "institution_price": 42, "institution_price_as_of": "2026-12-21", "institution_value": 420,
+            "iso_currency_code": "USD"}
+    source = _make_source(FakeTransport(_default_sync_handler([_raw_tx(1)], holdings=[good, {**good, **change}, good])))
+
+    res = sync_connection(db_session, source, cipher, conn, today=TODAY)
+
+    assert res.result == "ok" and res.holdings_count == 2          # the batch did not fail
+    run = db_session.query(BrokerSyncRun).filter_by(id=res.holdings_run_id).one()
+    assert (run.rows_seen, run.rows_error, run.complete_fetch) == (2, 1, False)
+    bad = db_session.query(BrokerSourceHolding).filter_by(state="error").one()
+    assert bad.reason == reason and bad.raw_json and bad.quantity is None
+
+
+@pytest.mark.parametrize(
+    "text, fits",
+    [
+        ("12345678901234567890.123456789012345678", True),       # 20 + 18 digits: the most that fits
+        ("12345678901234567890.1234567800000000001", False),     # a 19th decimal, past 28 digits in all
+        ("0.1234567890123456789", False),
+        ("123456789012345678901", False),                        # 21 digits before the point
+        ("1E+19", True),
+        ("1E+20", False),
+        ("1.2300000000000000000000000000000000", True),          # zeros at the end are not digits lost
+        ("0E-40", True),
+        ("-99999999999999999999.999999999999999999", True),
+        ("0.000000000000000001", True),
+        ("0.0000000000000000001", False),
+        ("NaN", False),
+        ("Infinity", False),
+    ],
+)
+def test_the_number_check_counts_every_digit_it_is_given(text, fits):
+    assert _fits_numeric_38_18(Decimal(text)) is fits
+
+
+def test_an_amount_with_more_digits_than_the_default_decimal_context_is_refused_not_rounded(db_session):
+    cipher = _make_cipher()
+    conn = _make_connection(db_session, cipher)
+    body_rows = [_raw_tx(1), _raw_tx(2, amount=0)]
+    base = _default_sync_handler(body_rows)
+
+    def handler(path, body):
+        status, text = base(path, body)
+        if path == "/investments/transactions/get":
+            text = text.replace('"amount": 0,', '"amount": 12345678901234567890.1234567800000000001,')
+        return status, text
+
+    res = sync_connection(db_session, _make_source(FakeTransport(handler)), cipher, conn, today=TODAY)
+
+    assert res.result == "ok" and res.rows_error == 1
+    bad = db_session.query(BrokerSourceTransaction).filter_by(source_transaction_id="tx-0002").one()
+    assert (bad.state, bad.reason, bad.amount) == ("error", "value does not fit: amount", None)
+    assert "12345678901234567890.1234567800000000001" in bad.raw_json
+
+
+def test_a_row_without_an_account_is_kept_as_an_error_row_and_the_run_proves_nothing(db_session, caplog):
+    cipher = _make_cipher()
+    conn = _make_connection(db_session, cipher)
+    orphan = _raw_tx(2)
+    orphan["account_id"] = None
+    source = _make_source(FakeTransport(_default_sync_handler([_raw_tx(1), orphan])))
+
+    with caplog.at_level(logging.WARNING):
+        res = sync_connection(db_session, source, cipher, conn, today=TODAY)
+
+    assert (res.result, res.error_code, res.complete_fetch) == ("error", "unexpected_account_rows", False)
+    kept = db_session.query(BrokerSourceTransaction).filter_by(source_transaction_id="tx-0002").one()
+    assert kept.state == "error" and kept.raw_json and "account" in kept.reason
+    db_session.refresh(conn)
+    assert conn.last_sync_at is None and conn.total_transactions is None
+    assert _usable(db_session, conn.id, "acct-inv-1") == []
 
 
 def test_a_run_says_nothing_about_an_account_it_did_not_ask_for(db_session):
@@ -1391,13 +1534,25 @@ def test_a_run_says_nothing_about_an_account_it_did_not_ask_for(db_session):
     assert json.loads(run1.requested_accounts) == ["acct-inv-1", "acct-inv-9"]
     assert json.loads(run2.requested_accounts) == ["acct-inv-1"]
     # the second run is complete, yet it may not be used to call the unshared account's rows gone
-    assert [r.id for r in runs_usable_for_absence(db_session, conn.id, "acct-inv-9")] == [run1.id]
-    assert [r.id for r in runs_usable_for_absence(db_session, conn.id, "acct-inv-1")] == [run1.id, run2.id]
+    assert _usable(db_session, conn.id, "acct-inv-9") == [run1.id]
+    assert _usable(db_session, conn.id, "acct-inv-1") == [run1.id, run2.id]
+    # ... and for a row last seen in run 1, only what came after it counts
+    assert _usable(db_session, conn.id, "acct-inv-9", after_run_id=run1.id) == []
+    assert _usable(db_session, conn.id, "acct-inv-1", after_run_id=run1.id) == [run2.id]
     kept = db_session.query(BrokerSourceTransaction).filter_by(source_transaction_id="tx-0002").one()
     assert (kept.state, kept.last_seen_run_id) == ("staged", run1.id)   # history stays as it was
 
 
 # --- consent expiry, reminders, login recheck, catch-up window ---
+
+
+def _usable(db, connection_id, account, *, posting_date=date(2026, 11, 3), after_run_id=0):
+    return [
+        r.id
+        for r in runs_usable_for_absence(
+            db, connection_id, account, posting_date=posting_date, after_run_id=after_run_id
+        )
+    ]
 
 
 def _warnings(caplog, name):
@@ -1665,3 +1820,224 @@ def test_more_than_24_months_since_the_last_success_is_reported_as_a_gap(db_sess
     assert rc == 0 and "GAP 2024-10-13..2024-12-2" in out and "more than 24 months" in out
     assert cli_main(["runs", "--connection", str(conn.id)], db_factory=factory) == 0
     assert "GAP=2024-10-13..2024-12-21" in capsys.readouterr().out
+
+
+# --- review round ---
+
+
+def test_a_failed_fetch_leaves_a_confirmed_history_alone_even_with_a_gap(db_session, caplog):
+    cipher = _make_cipher()
+    conn = _make_connection(db_session, cipher)
+    conn.history_status = "complete"
+    conn.last_sync_at = datetime(2024, 10, 13, 3, 0, tzinfo=timezone.utc)
+    db_session.commit()
+    failing = _make_source(FakeTransport(lambda p, b: (500, json.dumps(
+        {"error_type": "API_ERROR", "error_code": "INTERNAL_SERVER_ERROR", "request_id": "r-1"}))))
+
+    with caplog.at_level(logging.INFO):
+        res = sync_connection(db_session, failing, cipher, conn, today=TODAY)
+
+    assert res.result == "error" and res.gap_start == date(2024, 10, 13)     # the gap is still reported
+    db_session.refresh(conn)
+    assert conn.history_status == "complete"                                 # ... but nothing was changed
+    assert conn.last_sync_at.replace(tzinfo=timezone.utc) == datetime(2024, 10, 13, 3, 0, tzinfo=timezone.utc)
+    assert _warnings(caplog, "broker_sync.history_gap") == []
+    run = db_session.query(BrokerSyncRun).filter_by(id=res.tx_run_id).one()
+    assert (run.result, run.gap_start) == ("error", date(2024, 10, 13))
+
+    # the next run that works finds the same gap, and only then is the history set back
+    caplog.clear()
+    with caplog.at_level(logging.INFO):
+        ok = sync_connection(db_session, _make_source(FakeTransport(_default_sync_handler([_raw_tx(1)]))),
+                             cipher, conn, today=TODAY)
+    db_session.refresh(conn)
+    assert ok.result == "ok" and conn.history_status == "partial"
+    assert len(_warnings(caplog, "broker_sync.history_gap")) == 1
+
+
+def test_the_scheduled_sync_reads_automatic_again_once_it_holds_the_lock(db_session):
+    cipher = _make_cipher()
+    conn = _prod(db_session, cipher)
+    other = sessionmaker(bind=db_session.get_bind())()
+    base = _default_sync_handler([_raw_tx(1)])
+
+    def handler(path, body):
+        if path == "/item/get":
+            # while the job is busy with this connection, the owner takes "automatic" away
+            other.query(BrokerConnection).filter_by(id=conn.id).update({"automatic": False})
+            other.commit()
+        return base(path, body)
+
+    transport = FakeTransport(handler)
+    summary = sync_all(db_session, _make_source(transport, env="production"), cipher, today=TODAY)
+
+    assert [(r.result, r.reason) for r in summary.results] == [("skipped", "not_automatic")]
+    assert not any(c[0].startswith("/investments/") for c in transport.calls)
+    assert db_session.query(BrokerSyncRun).count() == 0
+    # asked for directly (the owner's own command) a non-automatic connection still syncs
+    direct = sync_connection(db_session, _make_source(transport, env="production"), cipher, conn, today=TODAY)
+    assert direct.result == "ok"
+
+
+def test_a_login_error_answer_from_the_item_check_stops_the_fetch(db_session, caplog):
+    cipher = _make_cipher()
+    conn = _prod(db_session, cipher)
+    base = _default_sync_handler([_raw_tx(1)])
+    transport = FakeTransport(lambda p, b: (400, json.dumps(
+        {"error_type": "ITEM_ERROR", "error_code": "ITEM_LOGIN_REQUIRED", "request_id": "r-2"}))
+        if p == "/item/get" else base(p, b))
+
+    with caplog.at_level(logging.INFO):
+        summary = sync_all(db_session, _make_source(transport, env="production"), cipher, today=TODAY)
+
+    assert [r.result for r in summary.results] == ["error"]
+    assert [c[0] for c in transport.calls] == ["/item/get"]
+    assert len(_warnings(caplog, "broker_sync.login_required")) == 1
+    db_session.refresh(conn)
+    assert conn.status == "login_required" and conn.last_error_code == "ITEM_LOGIN_REQUIRED"
+
+
+def test_any_other_error_from_the_item_check_lets_the_sync_report_for_itself(db_session):
+    cipher = _make_cipher()
+    conn = _prod(db_session, cipher)
+    base = _default_sync_handler([_raw_tx(1)])
+    transport = FakeTransport(lambda p, b: (500, json.dumps(
+        {"error_type": "API_ERROR", "error_code": "INTERNAL_SERVER_ERROR", "request_id": "r-3"}))
+        if p == "/item/get" else base(p, b))
+    summary = sync_all(db_session, _make_source(transport, env="production"), cipher, today=TODAY)
+    assert [r.result for r in summary.results] == ["ok"]
+    db_session.refresh(conn)
+    assert conn.status == "active"
+
+
+def test_a_connection_that_passes_verify_but_is_refused_at_the_fetch_warns_once_not_daily(db_session, caplog):
+    cipher = _make_cipher()
+    conn = _prod(db_session, cipher)
+    state = {"fetch_ok": False}
+    base = _default_sync_handler([_raw_tx(1)])
+
+    def handler(path, body):
+        if path == "/investments/transactions/get" and not state["fetch_ok"]:
+            return 400, json.dumps({"error_type": "ITEM_ERROR", "error_code": "ITEM_LOGIN_REQUIRED",
+                                    "request_id": "r-4"})
+        return base(path, body)
+
+    source = _make_source(FakeTransport(handler), env="production")
+    with caplog.at_level(logging.INFO):
+        for _day in range(4):                # the item check and verify pass each day, the fetch does not
+            summary = sync_all(db_session, source, cipher, today=TODAY)
+    assert summary.login_rechecks == ((conn.id, "restored"),)
+    assert len(_warnings(caplog, "broker_sync.login_required")) == 1
+    db_session.refresh(conn)
+    assert conn.status == "login_required" and conn.login_alerted_at is not None
+
+    # once a sync has worked the slate is clean, and a later failure is a new event
+    state["fetch_ok"] = True
+    sync_all(db_session, source, cipher, today=TODAY)
+    db_session.refresh(conn)
+    assert conn.status == "active" and conn.login_alerted_at is None
+    state["fetch_ok"] = False
+    with caplog.at_level(logging.INFO):
+        sync_all(db_session, source, cipher, today=TODAY)
+    assert len(_warnings(caplog, "broker_sync.login_required")) == 2
+
+
+def test_two_jobs_at_once_send_one_reminder(db_session, caplog):
+    cipher = _make_cipher()
+    conn = _prod(db_session, cipher)
+    conn.consent_expires_at = datetime(2027, 3, 1, tzinfo=timezone.utc)
+    db_session.commit()
+    other = sessionmaker(bind=db_session.get_bind())()
+    same_row = other.get(BrokerConnection, conn.id)          # the second job read the row before the first claimed
+    assert same_row.consent_reminder_days is None
+
+    with caplog.at_level(logging.INFO):
+        first = send_consent_reminder(db_session, conn, date(2027, 2, 22))
+        second = send_consent_reminder(other, same_row, date(2027, 2, 22))
+
+    assert (first, second) == (7, None)
+    assert len(_warnings(caplog, "broker_sync.consent_expiring")) == 1
+    other.close()
+
+
+def test_a_date_that_goes_missing_and_comes_back_does_not_start_the_reminders_again(db_session, caplog):
+    cipher = _make_cipher()
+    _prod(db_session, cipher)
+    src = lambda consent: _make_source(  # noqa: E731
+        FakeTransport(_default_sync_handler([_raw_tx(1)], consent=consent)), env="production")
+
+    def run(consent):
+        caplog.clear()
+        with caplog.at_level(logging.INFO):
+            sync_all(db_session, src(consent), cipher, today=date(2027, 2, 22))
+        return [r.threshold for r in _warnings(caplog, "broker_sync.consent_expiring")]
+
+    assert run("2027-03-01T00:00:00Z") == [7]
+    assert run(None) == []
+    assert run("2027-03-01T00:00:00Z") == []                # the same date again: already reminded
+    assert run("2027-03-01T08:00:00+08:00") == []           # the same moment written with another offset
+    assert run("2027-02-25T00:00:00Z") == [7]               # a different date is a new countdown
+
+
+def test_a_database_failure_that_is_not_about_the_row_fails_the_batch(db_session, monkeypatch):
+    from sqlalchemy.exc import OperationalError
+
+    cipher = _make_cipher()
+    conn = _make_connection(db_session, cipher)
+
+    def broken(*args, **kwargs):
+        raise OperationalError("INSERT ... VALUES (%s)", {"amount": "999.25"}, Exception("server closed the connection"))
+
+    monkeypatch.setattr(sync_module, "_stage_one", broken)
+    res = sync_connection(db_session, _make_source(FakeTransport(_default_sync_handler([_raw_tx(1)]))),
+                          cipher, conn, today=TODAY)
+
+    assert res.result == "error" and res.error_code.startswith("db_error:OperationalError")
+    assert res.complete_fetch is False
+    assert db_session.query(BrokerSourceTransaction).count() == 0     # not turned into "error rows"
+    db_session.refresh(conn)
+    assert conn.last_sync_at is None
+
+
+def test_a_lock_request_whose_answer_is_lost_never_returns_its_connection_to_the_pool():
+    events: list[str] = []
+
+    class Conn:
+        def execute(self, *a, **k):
+            events.append("execute")
+            raise RuntimeError("connection reset while waiting for the answer")
+
+        def commit(self):
+            events.append("commit")
+
+        def invalidate(self):
+            events.append("invalidate")
+
+        def close(self):
+            events.append("close")
+
+    class Engine:
+        class dialect:  # noqa: N801
+            name = "postgresql"
+
+        def connect(self):
+            return Conn()
+
+    class Sess:
+        def get_bind(self):
+            return Engine()
+
+    with pytest.raises(RuntimeError):
+        with connection_sync_lock(Sess(), 7):  # type: ignore[arg-type]
+            raise AssertionError("the block must not run")
+    assert events == ["execute", "invalidate", "close"]
+
+
+def test_days_are_days_of_the_ledger_time_zone():
+    # 2026-06-05 17:30 UTC is already 6 June in Taipei
+    late = datetime(2026, 6, 5, 17, 30, tzinfo=timezone.utc)
+    start, _end, _gap = fetch_window(TODAY, "complete", late)
+    assert start == date(2026, 6, 6) - timedelta(days=14)
+    naive = datetime(2026, 6, 5, 17, 30)                    # a value read back without its zone is UTC
+    assert fetch_window(TODAY, "complete", naive)[0] == start
+    assert sync_module.ledger_today() == datetime.now(sync_module.LEDGER_TZ).date()

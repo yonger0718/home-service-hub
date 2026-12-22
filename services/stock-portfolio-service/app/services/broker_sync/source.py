@@ -86,12 +86,14 @@ class SourceHolding:
     source_account_id: str
     symbol: str | None
     security_name: str | None
-    quantity: Decimal
+    quantity: Decimal | None
     cost_basis: Decimal | None
     institution_price: Decimal | None
     institution_value: Decimal | None
     institution_price_as_of: date | None
     currency: str | None
+    bad_fields: tuple[str, ...] = ()  # fields whose value was not a number
+    raw_json: str | None = None  # the row as the source sent it
 
 
 @dataclass(frozen=True)

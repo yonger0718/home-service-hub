@@ -49,6 +49,11 @@ def upgrade():
         sa.Column("consent_expires_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("consent_checked_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("consent_reminder_days", sa.Integer(), nullable=True),
+        sa.Column("consent_reminder_for", sa.DateTime(timezone=True), nullable=True),
+        sa.Column("login_alerted_at", sa.DateTime(timezone=True), nullable=True),
+        sa.Column("link_unresolved", sa.Integer(), nullable=True),
+        sa.Column("accounts_listed_at", sa.DateTime(timezone=True), nullable=True),
+        sa.Column("account_selection_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("created_at", sa.DateTime(timezone=True), server_default=func.now()),
         sa.Column("updated_at", sa.DateTime(timezone=True), server_default=func.now()),
         sa.CheckConstraint(
@@ -297,12 +302,20 @@ def upgrade():
         sa.Column("source_account_id", sa.String(length=128), nullable=False),
         sa.Column("symbol", sa.String(length=32), nullable=True),
         sa.Column("security_name", sa.Text(), nullable=True),
-        sa.Column("quantity", sa.Numeric(38, 18), nullable=False),
+        sa.Column("quantity", sa.Numeric(38, 18), nullable=True),
         sa.Column("cost_basis", sa.Numeric(38, 18), nullable=True),
         sa.Column("institution_price", sa.Numeric(38, 18), nullable=True),
         sa.Column("institution_value", sa.Numeric(38, 18), nullable=True),
         sa.Column("institution_price_as_of", sa.Date(), nullable=True),
         sa.Column("currency", sa.String(length=8), nullable=True),
+        sa.Column("state", sa.String(length=16), nullable=False, server_default="staged"),
+        sa.Column("reason", sa.Text(), nullable=True),
+        sa.Column("raw_json", sa.Text(), nullable=True),
+        sa.CheckConstraint("state IN ('staged', 'error')", name="ck_broker_source_holding_state"),
+        sa.CheckConstraint(
+            "state = 'error' OR (quantity IS NOT NULL AND currency IS NOT NULL)",
+            name="ck_broker_source_holding_complete",
+        ),
     )
 
 

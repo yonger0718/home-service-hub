@@ -15,6 +15,7 @@ from shared_lib.plaid_link.cipher import TokenCipher, generate_key_file
 from shared_lib.plaid_link.client import PlaidClient
 
 from app.cli.broker_sync import LOGIN_REMINDER, main
+from app.cli.broker_sync import _stdout_is_terminal as _real_terminal_check  # before the fixture replaces it
 from app.models.broker_sync import BrokerConnection, BrokerConnectionAccount
 from app.services.broker_sync.connections import preflight
 from app.services.broker_sync.plaid_source import PlaidSource
@@ -24,6 +25,12 @@ PUBLIC_TOKEN = "public-sandbox-test-0001"
 ACCESS_TOKEN = "access-sandbox-test-0001"
 ITEM_ID = "item-test-0001"
 HOSTED_URL = "https://hosted.plaid.com/link/test-session-cli-0001"
+
+@pytest.fixture(autouse=True)
+def _stdout_is_a_terminal(monkeypatch):
+    """`link` and `relink` print the login address only to a terminal; the tests stand in for one."""
+    monkeypatch.setattr("app.cli.broker_sync._stdout_is_terminal", lambda: True)
+
 
 
 class RecordingTransport:
@@ -544,3 +551,54 @@ def test_cli_relink_select_accounts_reminds_to_keep_old_accounts_then_verify_lis
 
     rc = main(["accounts", "--connection", str(conn.id)], db_factory=factory)
     assert "NO LONGER SHARED" in capsys.readouterr().out
+
+
+# --- review round: the login address goes to a terminal only
+
+
+def test_cli_link_refuses_when_its_output_is_not_a_terminal(db_session, capsys, monkeypatch):
+    monkeypatch.setattr("app.cli.broker_sync._stdout_is_terminal", lambda: False)
+    transport = RecordingTransport()
+    cipher = TokenCipher(Fernet.generate_key())
+
+    rc = main(["link", "--broker", "SCHWAB"], db_factory=_session_factory(db_session),
+              source=_make_source(transport), cipher=cipher)
+
+    captured = capsys.readouterr()
+    assert rc == 2 and "terminal only" in captured.err
+    assert "https://" not in captured.out + captured.err
+    assert transport.calls == []                                   # no link was created for nothing
+    assert db_session.query(BrokerConnection).count() == 0
+
+
+def test_cli_relink_refuses_when_its_output_is_not_a_terminal(db_session, capsys, monkeypatch):
+    cipher = TokenCipher(Fernet.generate_key())
+    conn = preflight(db_session, cipher, broker="SCHWAB", environment="sandbox")
+    conn.access_token_enc = cipher.encrypt("access-sandbox-test-0001")
+    conn.status = "active"
+    db_session.commit()
+    monkeypatch.setattr("app.cli.broker_sync._stdout_is_terminal", lambda: False)
+    transport = RecordingTransport()
+
+    rc = main(["relink", "--connection", str(conn.id), "--select-accounts"],
+              db_factory=_session_factory(db_session), source=_make_source(transport), cipher=cipher)
+
+    captured = capsys.readouterr()
+    assert rc == 2 and "terminal only" in captured.err and "https://" not in captured.out
+    assert transport.calls == []
+    db_session.refresh(conn)
+    assert conn.link_token_enc is None and conn.account_selection_at is None
+
+
+def test_the_terminal_check_itself(monkeypatch):
+    import io
+
+    class Terminal(io.StringIO):
+        def isatty(self):
+            return True
+
+    closed = io.StringIO()
+    closed.close()
+    for stream, expected in ((Terminal(), True), (io.StringIO(), False), (closed, False), (None, False)):
+        monkeypatch.setattr("sys.stdout", stream)
+        assert _real_terminal_check() is expected

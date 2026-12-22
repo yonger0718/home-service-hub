@@ -234,3 +234,42 @@ def test_non_finite_numbers_are_an_unreadable_answer(text):
     with pytest.raises(PlaidTransportError) as excinfo:
         client.post("/investments/holdings/get", {})
     assert excinfo.value.kind == "bad_response"
+
+
+@pytest.mark.parametrize(
+    "request_id, error_code, logged_id",
+    [
+        ("req-ok-0001", "ITEM_LOGIN_REQUIRED", "req-ok-0001"),
+        ("access-sandbox-test-0001 echoed back", "ITEM_LOGIN_REQUIRED", None),   # not an identifier
+        ("r" * 65, "ITEM_LOGIN_REQUIRED", None),
+        (12345, "ITEM_LOGIN_REQUIRED", None),
+    ],
+)
+def test_a_request_id_that_is_not_a_short_identifier_is_dropped(caplog, request_id, error_code, logged_id):
+    body = json.dumps({"error_type": "ITEM_ERROR", "error_code": error_code, "request_id": request_id})
+    client = PlaidClient(env="sandbox", client_id="client-test-0001", secret="secret-test-0001",
+                         transport=lambda url, headers, body_bytes, timeout: (400, body))
+    with caplog.at_level("INFO"), pytest.raises(PlaidApiError) as exc_info:
+        client.post("/item/get", {"access_token": "access-sandbox-test-0001"})
+    assert exc_info.value.request_id == logged_id
+    text = " ".join(r.getMessage() + repr(r.__dict__) for r in caplog.records) + str(exc_info.value)
+    assert "echoed back" not in text and "r" * 65 not in text
+
+
+def test_an_error_code_that_is_not_a_short_identifier_is_not_logged_or_raised_as_given(caplog):
+    echoed = "access-sandbox-test-0001 is not valid"
+    body = json.dumps({"error_type": "ITEM_ERROR", "error_code": echoed, "request_id": "req-ok-0002"})
+    client = PlaidClient(env="sandbox", client_id="client-test-0001", secret="secret-test-0001",
+                         transport=lambda url, headers, body_bytes, timeout: (400, body))
+    with caplog.at_level("INFO"), pytest.raises(PlaidTransportError) as exc_info:
+        client.post("/item/get", {"access_token": "access-sandbox-test-0001"})
+    assert exc_info.value.kind == "bad_response"
+    text = " ".join(r.getMessage() + repr(r.__dict__) for r in caplog.records) + str(exc_info.value)
+    assert "access-sandbox-test-0001" not in text
+
+
+def test_a_success_answer_keeps_only_a_well_formed_request_id():
+    body = json.dumps({"request_id": "x y z", "item": {}})
+    client = PlaidClient(env="sandbox", client_id="client-test-0001", secret="secret-test-0001",
+                         transport=lambda url, headers, body_bytes, timeout: (200, body))
+    assert client.post("/item/get", {"access_token": "access-sandbox-test-0001"}).request_id is None

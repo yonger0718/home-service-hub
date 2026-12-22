@@ -117,6 +117,16 @@ class BrokerConnection(Base, TimestampMixin):
     consent_checked_at = Column(DateTime(timezone=True), nullable=True)
     # The smallest reminder threshold (days before expiry) already sent for the current date.
     consent_reminder_days = Column(Integer, nullable=True)
+    # The consent end date that reminder was sent for; another date starts the reminders over.
+    consent_reminder_for = Column(DateTime(timezone=True), nullable=True)
+    # Set when the one "needs a login" warning was logged; cleared by the next complete sync.
+    login_alerted_at = Column(DateTime(timezone=True), nullable=True)
+    # Public tokens of the link session that could not be exchanged yet (several Items only).
+    link_unresolved = Column(Integer, nullable=True)
+    # When the accounts were first listed, and when account selection was last opened in update
+    # mode. Only a first listing with no account selection before it enables accounts by default.
+    accounts_listed_at = Column(DateTime(timezone=True), nullable=True)
+    account_selection_at = Column(DateTime(timezone=True), nullable=True)
 
     @validates("environment")
     def _validate_environment(self, _key: str, value: str) -> str:
@@ -342,9 +352,21 @@ class BrokerSourceHolding(Base):
     source_account_id = Column(String(128), nullable=False)
     symbol = Column(String(32), nullable=True)
     security_name = Column(Text, nullable=True)
-    quantity = Column(Numeric(38, 18), nullable=False)
+    quantity = Column(Numeric(38, 18), nullable=True)
     cost_basis = Column(Numeric(38, 18), nullable=True)
     institution_price = Column(Numeric(38, 18), nullable=True)
     institution_value = Column(Numeric(38, 18), nullable=True)
     institution_price_as_of = Column(Date, nullable=True)
     currency = Column(String(8), nullable=True)
+    # `error`: the row could not be stored as received; only raw_json holds it.
+    state = Column(String(16), nullable=False, default="staged", server_default="staged")
+    reason = Column(Text, nullable=True)
+    raw_json = Column(Text, nullable=True)
+
+    __table_args__ = (
+        CheckConstraint("state IN ('staged', 'error')", name="ck_broker_source_holding_state"),
+        CheckConstraint(
+            "state = 'error' OR (quantity IS NOT NULL AND currency IS NOT NULL)",
+            name="ck_broker_source_holding_complete",
+        ),
+    )

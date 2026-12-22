@@ -5,16 +5,15 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import threading
 import time
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 
-import sqlalchemy as sa
-from sqlalchemy.exc import SQLAlchemyError
+from zoneinfo import ZoneInfo
+
+from sqlalchemy.exc import DataError, IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from shared_lib.plaid_link.cipher import TokenCipher
@@ -38,8 +37,10 @@ from .connections import (
     record_consent,
     send_consent_reminder,
 )
+from .locks import _PG_LOCK_NAMESPACE, connection_sync_lock  # noqa: F401 - re-exported
 from .source import (
     BrokerSource,
+    SourceHolding,
     NotReady,
     RawPage,
     SourceTransaction,
@@ -52,12 +53,22 @@ WAIT_STEPS = (5, 10, 20, 30, 60, 60, 120, 120, 180)
 FULL_WINDOW_DAYS = 730  # the source keeps about 24 months; nothing older can be fetched
 RECENT_WINDOW_DAYS = 90
 CATCH_UP_OVERLAP_DAYS = 14  # how far before the last successful sync a fetch starts again
+# "Today" and "the day of the last successful sync" are both days of this zone, for the scheduled
+# job and for the command alike.
+LEDGER_TZ = ZoneInfo("Asia/Taipei")
+
+
+def ledger_today() -> date:
+    return datetime.now(LEDGER_TZ).date()
+
+
+def _ledger_day(moment: datetime) -> date:
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return moment.astimezone(LEDGER_TZ).date()
 
 # Signed 32-bit namespace key for PostgreSQL advisory locks on broker_connection syncs.
-_PG_LOCK_NAMESPACE = 0x32726B73
 
-_LOCAL_LOCKS_GUARD = threading.Lock()
-_LOCAL_LOCKS: dict[int, threading.Lock] = {}
 
 _MAX_NUMERIC_INT_DIGITS = 20
 _MAX_NUMERIC_FRAC_DIGITS = 18
@@ -150,12 +161,21 @@ def _fits_numeric_38_18(value: Decimal | None) -> bool:
         return False
     if value == 0:
         return True
-    tup = value.normalize().as_tuple()
-    exp = tup.exponent
+    # Count the digits as they are. Decimal.normalize() must not be used here: it rounds to the
+    # context precision (28 digits), which would hide exactly the digits this check is about.
+    _sign, digits_t, exp = value.as_tuple()
     if not isinstance(exp, int):
         return False
+    digits = list(digits_t)
+    while len(digits) > 1 and digits[0] == 0:
+        digits.pop(0)
+    while exp < 0 and len(digits) > 1 and digits[-1] == 0:
+        digits.pop()
+        exp += 1
+    if exp < 0 and digits == [0]:
+        return True
     frac_digits = max(0, -exp)
-    int_digits = max(0, len(tup.digits) + exp)
+    int_digits = max(0, len(digits) + exp)
     return frac_digits <= _MAX_NUMERIC_FRAC_DIGITS and int_digits <= _MAX_NUMERIC_INT_DIGITS
 
 
@@ -221,9 +241,10 @@ def fetch_window(
       that is further back (after an outage or a login that had to be repaired), so the fetch
       always overlaps what was read before. Rows are upserted by transaction id, so the overlap
       costs nothing.
-    - The source cannot go back more than 24 months. If the last successful sync is older than
-      that, the days between it and the start of the window are a gap; it is returned, never
-      hidden.
+    - The source cannot go back more than 24 months (counted as 730 days). If the last
+      successful sync is older than that, the days from that day (it was only read up to the
+      moment of the sync) to the day before the window are a gap; it is returned, never hidden.
+    Days are days of LEDGER_TZ.
     """
     limit = today - timedelta(days=FULL_WINDOW_DAYS)
     start = today - timedelta(
@@ -231,72 +252,11 @@ def fetch_window(
     )
     gap: tuple[date, date] | None = None
     if last_sync_at is not None:
-        last_ok = last_sync_at.date()
+        last_ok = _ledger_day(last_sync_at)
         start = min(start, last_ok - timedelta(days=CATCH_UP_OVERLAP_DAYS))
         if last_ok < limit:
             gap = (last_ok, limit - timedelta(days=1))
     return max(start, limit), today, gap
-
-
-@contextmanager
-def connection_sync_lock(db: Session, connection_id: int) -> Iterator[bool]:
-    """Acquire a non-blocking per-connection sync lock for the duration of the block."""
-    bind = db.get_bind()
-    engine = bind.engine if hasattr(bind, "engine") else bind
-    dialect_name = getattr(getattr(engine, "dialect", None), "name", None)
-
-    if dialect_name == "postgresql":
-        conn = engine.connect()
-        acquired = False
-        closed = False
-        try:
-            acquired = bool(
-                conn.execute(
-                    sa.text("SELECT pg_try_advisory_lock(:k1, :k2)"),
-                    {"k1": _PG_LOCK_NAMESPACE, "k2": connection_id},
-                ).scalar()
-            )
-            conn.commit()
-            if not acquired:
-                conn.close()
-                closed = True
-                yield False
-                return
-            yield True
-        finally:
-            if acquired:
-                try:
-                    conn.execute(
-                        sa.text("SELECT pg_advisory_unlock(:k1, :k2)"),
-                        {"k1": _PG_LOCK_NAMESPACE, "k2": connection_id},
-                    )
-                    conn.commit()
-                    conn.close()
-                    closed = True
-                except Exception:
-                    try:
-                        conn.invalidate()
-                    finally:
-                        try:
-                            conn.close()
-                        except Exception:
-                            pass
-            elif not closed:
-                try:
-                    conn.close()
-                except Exception:
-                    pass
-    else:
-        with _LOCAL_LOCKS_GUARD:
-            lock = _LOCAL_LOCKS.setdefault(connection_id, threading.Lock())
-        acquired = lock.acquire(blocking=False)
-        if not acquired:
-            yield False
-            return
-        try:
-            yield True
-        finally:
-            lock.release()
 
 
 def run_requested_account(run: BrokerSyncRun, source_account_id: str) -> bool:
@@ -309,15 +269,23 @@ def run_requested_account(run: BrokerSyncRun, source_account_id: str) -> bool:
 
 
 def runs_usable_for_absence(
-    db: Session, connection_id: int, source_account_id: str
+    db: Session,
+    connection_id: int,
+    source_account_id: str,
+    *,
+    posting_date: date,
+    after_run_id: int,
 ) -> list[BrokerSyncRun]:
     """The only runs from which "this transaction is gone from the source" may ever be concluded.
 
-    A run qualifies for an account when it finished `ok`, read every page consistently
-    (`complete_fetch`), AND asked for that account. A run that did not ask for the account (the
-    account was disabled, or the person stopped sharing it) says nothing about its transactions,
-    however complete it was. The caller must also stay inside the run's window
-    (`window_start` .. `window_end`): a transaction outside it was never asked for either.
+    A run qualifies for a transaction of an account when ALL of these hold:
+    - it is later than the run the transaction was last seen in (`after_run_id`);
+    - it finished `ok` and read every page consistently (`complete_fetch`), with no row it
+      could not attribute (see `_stage_transactions`);
+    - it asked for that account. A run that did not (the account was disabled, or the person
+      stopped sharing it) says nothing about its transactions, however complete it was;
+    - the transaction's posting date lies inside the run's window: a date outside it was never
+      asked for either.
     """
     runs = (
         db.query(BrokerSyncRun)
@@ -326,6 +294,9 @@ def runs_usable_for_absence(
             BrokerSyncRun.kind == "transactions",
             BrokerSyncRun.result == "ok",
             BrokerSyncRun.complete_fetch.is_(True),
+            BrokerSyncRun.id > after_run_id,
+            BrokerSyncRun.window_start <= posting_date,
+            BrokerSyncRun.window_end >= posting_date,
         )
         .order_by(BrokerSyncRun.id.asc())
         .all()
@@ -333,7 +304,42 @@ def runs_usable_for_absence(
     return [run for run in runs if run_requested_account(run, source_account_id)]
 
 
+def runs_proving_absence(db: Session, row: BrokerSourceTransaction) -> list[BrokerSyncRun]:
+    """Runs that prove a staged transaction is no longer at the source. Empty = nothing proven.
+
+    The row itself must have been returned by a complete fetch whose window held its posting
+    date, and must be a usable row (an error row or a row without a posting date proves nothing).
+    """
+    if row.state == "error" or row.posting_date is None or not row.source_account_id:
+        return []
+    seen_in = db.get(BrokerSyncRun, row.last_seen_run_id)
+    if (
+        seen_in is None
+        or seen_in.result != "ok"
+        or not seen_in.complete_fetch
+        or seen_in.window_start is None
+        or seen_in.window_end is None
+        or not (seen_in.window_start <= row.posting_date <= seen_in.window_end)
+    ):
+        return []
+    return runs_usable_for_absence(
+        db,
+        row.connection_id,
+        row.source_account_id,
+        posting_date=row.posting_date,
+        after_run_id=row.last_seen_run_id,
+    )
+
+
 def _log_login_required(connection: BrokerConnection, error_code: str) -> None:
+    """The one warning for the alert path. Not repeated until a complete sync has cleared it.
+
+    A connection can go back and forth (the daily look finds no error, `verify` passes, the fetch
+    is refused again): that must not turn into one warning a day. The caller commits.
+    """
+    if connection.login_alerted_at is not None:
+        return
+    connection.login_alerted_at = _utcnow()
     logger.warning(
         "broker_sync.login_required connection_id=%s broker=%s error_code=%s",
         connection.id,
@@ -449,7 +455,7 @@ def _stage_one(
             staged = BrokerSourceTransaction(
                 connection_id=connection.id,
                 source_transaction_id=row.source_transaction_id,
-                source_account_id=row.source_account_id,
+                source_account_id=_safe_text(row.source_account_id, 128) or "",
                 source_type=safe_source_type,
                 source_subtype=safe_source_subtype,
                 kind=row.kind,
@@ -586,7 +592,7 @@ def _stage_refused_row(
             )
             db.add(staged)
             db.flush()
-    except SQLAlchemyError:
+    except (DataError, IntegrityError):
         return False
     existing_by_id[row.source_transaction_id] = staged
     return True
@@ -598,10 +604,11 @@ def _stage_transactions(
     tx_run: BrokerSyncRun,
     page: TransactionsPage,
     enabled_account_ids: set[str],
-) -> tuple[int, int, int, int, date | None, bool]:
+) -> tuple[int, int, int, int, date | None, str | None]:
     """Upsert fetched rows into broker_source_transaction.
 
-    Returns (rows_seen, rows_new, rows_changed, rows_error, earliest_date_seen, unkeyed_row_seen).
+    Returns (rows_seen, rows_new, rows_changed, rows_error, earliest_date_seen, problem);
+    `problem` is None, or why the run must not count as a complete read.
     """
     existing_rows = (
         db.query(BrokerSourceTransaction)
@@ -619,7 +626,13 @@ def _stage_transactions(
     earliest_date_seen: date | None = None
 
     for row in page.transactions:
-        if row.source_account_id not in enabled_account_ids:
+        if not isinstance(row.source_account_id, str) or not row.source_account_id:
+            # No account: nobody can say which account this row belongs to, so this run cannot
+            # prove anything about any account. The row itself is kept as an error row below.
+            unexpected_account_rows += 1
+        elif row.source_account_id not in enabled_account_ids:
+            # An account that was not asked for. Nothing is staged for it; the answer is not
+            # what was requested, so the run does not count as a complete read.
             unexpected_account_rows += 1
             continue
 
@@ -642,7 +655,9 @@ def _stage_transactions(
                     db, connection, tx_run, row, existing_by_id
                 )
                 db.flush()
-        except SQLAlchemyError as exc:
+        except (DataError, IntegrityError) as exc:
+            # Only what the database says about THIS row's data. Any other database error
+            # (connection lost, timeout) is not a row problem and fails the batch.
             d_new, d_changed, d_error, posting_date = 0, 0, 1, None
             if not was_known:
                 existing_by_id.pop(row.source_transaction_id, None)
@@ -673,7 +688,13 @@ def _stage_transactions(
             },
         )
 
-    return rows_seen, rows_new, rows_changed, rows_error, earliest_date_seen, unkeyed_row_seen
+    # Truthy when this run must not count as a complete read, with the reason as its value.
+    problem: str | None = None
+    if unexpected_account_rows > 0:
+        problem = "unexpected_account_rows"
+    elif unkeyed_row_seen:
+        problem = "unkeyed_row"
+    return rows_seen, rows_new, rows_changed, rows_error, earliest_date_seen, problem
 
 
 def _finish_run_after_rollback(
@@ -698,6 +719,59 @@ def _finish_run_after_rollback(
         db.commit()
     except SQLAlchemyError:
         db.rollback()
+
+
+def check_holding(holding: SourceHolding) -> list[str]:
+    """Why a holding cannot be stored as received. Empty = it can."""
+    reasons: list[str] = []
+    for name in holding.bad_fields:
+        reasons.append(f"value is not a number: {name}")
+    if holding.quantity is None and "quantity" not in holding.bad_fields:
+        reasons.append("no quantity")
+    if not holding.currency:
+        reasons.append("no currency")
+    elif len(holding.currency) > 8:
+        reasons.append("text too long: currency")
+    for name in ("quantity", "cost_basis", "institution_price", "institution_value"):
+        if not _fits_numeric_38_18(getattr(holding, name)):
+            reasons.append(f"value does not fit: {name}")
+    if holding.symbol is not None and len(holding.symbol) > 32:
+        reasons.append("text too long: symbol")
+    for name in ("symbol", "security_name", "currency"):
+        value = getattr(holding, name)
+        if isinstance(value, str) and "\x00" in value:
+            reasons.append(f"text cannot be stored: {name}")
+    return reasons
+
+
+def _holding_row(
+    run_id: int, connection_id: int, holding: SourceHolding, reasons: list[str]
+) -> BrokerSourceHolding:
+    if reasons:
+        # Nothing is rounded or cut: the row holds the source's own row and the reasons only.
+        return BrokerSourceHolding(
+            run_id=run_id,
+            connection_id=connection_id,
+            source_account_id=holding.source_account_id[:128],
+            state="error",
+            reason="; ".join(reasons),
+            raw_json=holding.raw_json,
+        )
+    return BrokerSourceHolding(
+        run_id=run_id,
+        connection_id=connection_id,
+        source_account_id=holding.source_account_id,
+        symbol=holding.symbol,
+        security_name=holding.security_name,
+        quantity=holding.quantity,
+        cost_basis=holding.cost_basis,
+        institution_price=holding.institution_price,
+        institution_value=holding.institution_value,
+        institution_price_as_of=holding.institution_price_as_of,
+        currency=holding.currency,
+        state="staged",
+        raw_json=holding.raw_json,
+    )
 
 
 def _sync_holdings(
@@ -727,39 +801,23 @@ def _sync_holdings(
         unusable = snapshot.unusable_rows
         for holding in snapshot.holdings:
             if holding.source_account_id not in enabled_set:
+                unusable += 1  # not an account that was asked for: nothing is stored for it
                 continue
-            if (
-                not all(
-                    _fits_numeric_38_18(v)
-                    for v in (
-                        holding.quantity,
-                        holding.cost_basis,
-                        holding.institution_price,
-                        holding.institution_value,
-                    )
-                )
-                or len(holding.source_account_id) > 128
-                or (holding.symbol is not None and len(holding.symbol) > 32)
-            ):
-                # Not rounded and not cut: the row is left out and counted; the raw page holds it.
+            reasons = check_holding(holding)
+            row = _holding_row(run_id, connection.id, holding, reasons)
+            try:
+                with db.begin_nested():
+                    db.add(row)
+                    db.flush()
+            except (DataError, IntegrityError) as exc:
+                reasons = [f"database refused row: {type(exc).__name__}"]
+                with db.begin_nested():
+                    db.add(_holding_row(run_id, connection.id, holding, reasons))
+                    db.flush()
+            if reasons:
                 unusable += 1
-                continue
-            db.add(
-                BrokerSourceHolding(
-                    run_id=run_id,
-                    connection_id=connection.id,
-                    source_account_id=holding.source_account_id,
-                    symbol=holding.symbol,
-                    security_name=holding.security_name,
-                    quantity=holding.quantity,
-                    cost_basis=holding.cost_basis,
-                    institution_price=holding.institution_price,
-                    institution_value=holding.institution_value,
-                    institution_price_as_of=holding.institution_price_as_of,
-                    currency=holding.currency,
-                )
-            )
-            count += 1
+            else:
+                count += 1
         holdings_run.result = "ok"
         holdings_run.rows_seen = count
         holdings_run.rows_new = count
@@ -812,6 +870,7 @@ def sync_connection(
     *,
     today: date,
     wait: bool = False,
+    require_automatic: bool = False,
     sleep: Callable[[float], None] = time.sleep,
     on_wait: Callable[[int, int], None] | None = None,
 ) -> SyncResult:
@@ -831,6 +890,12 @@ def sync_connection(
                 connection_id=connection.id,
                 result="skipped",
                 reason=f"status={connection.status}",
+            )
+        if require_automatic and not connection.automatic:
+            # The scheduled job chose this connection before the lock was held; it may have
+            # stopped being the automatic source since.
+            return SyncResult(
+                connection_id=connection.id, result="skipped", reason="not_automatic"
             )
 
         enabled_accounts = (
@@ -865,23 +930,6 @@ def sync_connection(
             gap_end=gap[1] if gap else None,
         )
         db.add(tx_run)
-        if gap:
-            # The days in the gap can no longer be fetched, so the history is not complete,
-            # whatever was confirmed before. Only the owner sets it back to complete.
-            connection.history_status = "partial"
-            logger.warning(
-                "broker_sync.history_gap connection_id=%s broker=%s gap_start=%s gap_end=%s",
-                connection.id,
-                connection.broker,
-                gap[0].isoformat(),
-                gap[1].isoformat(),
-                extra={
-                    "connection_id": connection.id,
-                    "broker": connection.broker,
-                    "gap_start": gap[0].isoformat(),
-                    "gap_end": gap[1].isoformat(),
-                },
-            )
         db.commit()
         tx_run_id = tx_run.id
         window_info = {
@@ -955,11 +1003,30 @@ def sync_connection(
                 connection.total_transactions = rows_seen
                 connection.last_sync_at = now
                 connection.last_error_code = None
+                connection.login_alerted_at = None
+                if gap:
+                    # Only now, with a fetch that worked: the days in the gap can no longer be
+                    # fetched, so the history is not complete whatever was confirmed before.
+                    # Only the owner sets it back. A failed fetch changes nothing; the gap is
+                    # found again by the next run, since last_sync_at has not moved.
+                    connection.history_status = "partial"
                 db.commit()
+                if gap:
+                    logger.warning(
+                        "broker_sync.history_gap connection_id=%s broker=%s gap_start=%s gap_end=%s",
+                        connection.id,
+                        connection.broker,
+                        gap[0].isoformat(),
+                        gap[1].isoformat(),
+                        extra={
+                            "connection_id": connection.id,
+                            "broker": connection.broker,
+                            "gap_start": gap[0].isoformat(),
+                            "gap_end": gap[1].isoformat(),
+                        },
+                    )
             else:
-                err_code = fetch_res.error_code or (
-                    "unkeyed_row" if unkeyed_row_seen else "incomplete_fetch"
-                )
+                err_code = fetch_res.error_code or unkeyed_row_seen or "incomplete_fetch"
                 tx_run.result = "error"
                 tx_run.error_code = err_code[:64]
                 if err_code in LOGIN_REQUIRED_CODES:
@@ -1130,7 +1197,9 @@ def sync_all(
                     SyncResult(connection_id=conn_id, result="error", error_code=conn.last_error_code)
                 )
                 continue
-            res = sync_connection(db, src, cipher, conn, today=today, wait=False)
+            res = sync_connection(
+                db, src, cipher, conn, today=today, wait=False, require_automatic=True
+            )
             results.append(res)
         except Exception as exc:  # noqa: BLE001 - one connection must not stop the others
             db.rollback()
@@ -1166,13 +1235,19 @@ def _refresh_item_state(
     access_token = cipher.decrypt(connection.access_token_enc)
     try:
         status = src.item_status(access_token)
-    except (PlaidApiError, PlaidTransportError):
+    except PlaidApiError as exc:
+        if exc.error_code not in LOGIN_REQUIRED_CODES:
+            return True, False  # not a login matter: the sync runs and reports its own result
+        login_code: str | None = exc.error_code
+    except PlaidTransportError:
         return True, False
-    record_consent(connection, status)
-    if status.error_code in LOGIN_REQUIRED_CODES:
+    else:
+        record_consent(connection, status)
+        login_code = status.error_code if status.error_code in LOGIN_REQUIRED_CODES else None
+    if login_code is not None:
         connection.status = "login_required"
-        connection.last_error_code = status.error_code
-        _log_login_required(connection, status.error_code)
+        connection.last_error_code = login_code[:64]
+        _log_login_required(connection, login_code)
         db.commit()
         return False, False
     db.commit()

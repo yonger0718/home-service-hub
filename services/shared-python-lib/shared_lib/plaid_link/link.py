@@ -155,8 +155,15 @@ def item_status(client: PlaidClient, access_token: str) -> ItemStatus:
 
 def list_accounts(client: PlaidClient, access_token: str) -> list[LinkedAccount]:
     resp = client.post("/accounts/get", {"access_token": access_token})
+    raw_accounts = resp.data.get("accounts")
+    if not isinstance(raw_accounts, list):
+        # No list is not "no accounts": callers decide from this list which accounts are new and
+        # which are no longer shared.
+        raise PlaidTransportError("/accounts/get", "bad_response")
     accounts: list[LinkedAccount] = []
-    for acc in resp.data.get("accounts") or []:
+    for acc in raw_accounts:
+        if not isinstance(acc, dict):
+            raise PlaidTransportError("/accounts/get", "bad_response")
         accounts.append(
             LinkedAccount(
                 account_id=_required(acc, "account_id", "/accounts/get"),

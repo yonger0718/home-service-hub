@@ -9,6 +9,7 @@ from typing import Any, Callable
 import pytest
 import requests
 import sqlalchemy as sa
+import sqlalchemy.orm
 from cryptography.fernet import Fernet
 
 from shared_lib.plaid_link.cipher import KeyFileError, TokenCipher, generate_key_file
@@ -24,7 +25,9 @@ from app.services.broker_sync.connections import (
     AlreadyLinked,
     BrokerSyncError,
     ChoicePending,
+    LinkBusy,
     StoredTokenUnreadable,
+    UnexchangedTokens,
     choose_connection,
     ConnectionDisabled,
     EnvironmentMismatch,
@@ -1083,3 +1086,178 @@ def test_relink_is_refused_for_a_disabled_connection(db_session):
     with pytest.raises(ConnectionDisabled):
         start_relink(db_session, _make_source(transport), cipher, conn, select_accounts=True)
     assert transport.calls == []
+
+
+# --- review round: an unstored Item blocks the choice; one command at a time; accounts; item id
+
+
+def test_no_item_can_be_chosen_while_another_item_of_the_login_is_not_stored(db_session):
+    cipher = _make_cipher()
+    conn = preflight(db_session, cipher, broker="SCHWAB", environment="sandbox")
+    transport = FakeTransport(_multi_handler(ITEMS, fail_once=("public-sandbox-test-000b",)))
+    source = _make_source(transport)
+    start_link(db_session, source, cipher, conn)
+
+    first = complete_link(db_session, source, cipher, conn)
+    assert first.failed_exchanges == ("INTERNAL_SERVER_ERROR",)
+    db_session.refresh(conn)
+    assert conn.link_unresolved == 1
+
+    # choosing now would end the session and the third Item's token could never be stored
+    for row in _group(db_session, conn):
+        with pytest.raises(UnexchangedTokens):
+            choose_connection(db_session, row)
+    assert {r.status for r in _group(db_session, conn)} == {"choice_pending"}
+
+    second = complete_link(db_session, source, cipher, conn)          # the retry stores the missing one
+    assert second.failed_exchanges == ()
+    db_session.refresh(conn)
+    assert conn.link_unresolved == 0 and len(_group(db_session, conn)) == 3
+    disabled = choose_connection(db_session, conn)
+    assert len(disabled) == 2
+
+
+def test_the_owner_can_give_up_on_an_item_that_can_no_longer_be_stored(db_session):
+    cipher = _make_cipher()
+    conn = preflight(db_session, cipher, broker="SCHWAB", environment="sandbox")
+
+    def handler(path, body):
+        if path == "/item/public_token/exchange" and body["public_token"] == "public-sandbox-test-000b":
+            return _plaid_error("INVALID_PUBLIC_TOKEN", error_type="INVALID_INPUT")   # expired for good
+        return _multi_handler(ITEMS)(path, body)
+
+    source = _make_source(FakeTransport(handler))
+    start_link(db_session, source, cipher, conn)
+    complete_link(db_session, source, cipher, conn)
+    complete_link(db_session, source, cipher, conn)
+    db_session.refresh(conn)
+    assert conn.link_unresolved == 1
+    with pytest.raises(UnexchangedTokens):
+        choose_connection(db_session, conn)
+
+    disabled = choose_connection(db_session, conn, abandon_unexchanged=True)
+
+    db_session.refresh(conn)
+    assert conn.status == "unverified" and len(disabled) == 1
+    assert all(r.access_token_enc for r in _group(db_session, conn))
+
+
+def test_two_commands_cannot_work_on_one_link_session_at_once(db_session):
+    from app.services.broker_sync.locks import connection_sync_lock
+
+    cipher = _make_cipher()
+    conn = preflight(db_session, cipher, broker="SCHWAB", environment="sandbox")
+    transport = FakeTransport(_multi_handler(ITEMS))
+    source = _make_source(transport)
+    start_link(db_session, source, cipher, conn)
+    transport.calls.clear()
+
+    with connection_sync_lock(db_session, conn.id) as held:
+        assert held
+        with pytest.raises(LinkBusy):
+            complete_link(db_session, source, cipher, conn)
+    assert transport.calls == []                                   # nothing was read or exchanged
+    db_session.refresh(conn)
+    assert conn.access_token_enc is None and conn.status == "pending"
+
+    complete_link(db_session, source, cipher, conn)                # works once the other has finished
+    with connection_sync_lock(db_session, conn.id):
+        with pytest.raises(LinkBusy):
+            choose_connection(db_session, conn)
+    db_session.refresh(conn)
+    assert conn.status == "choice_pending"
+
+
+def test_complete_reads_the_row_again_under_the_lock(db_session):
+    """A token stored by another command since this one loaded the row is never overwritten."""
+    cipher = _make_cipher()
+    conn = preflight(db_session, cipher, broker="SCHWAB", environment="sandbox")
+    transport = FakeTransport(_default_handler())
+    source = _make_source(transport)
+    start_link(db_session, source, cipher, conn)
+    assert conn.access_token_enc is None and conn.status == "pending"   # this command's picture of the row
+    # another command (its own database session) finishes the link in the meantime
+    other = sa.orm.sessionmaker(bind=db_session.get_bind())()
+    other.execute(
+        sa.text("UPDATE broker_connection SET access_token_enc = :t, item_id_enc = :i, status = 'unverified' WHERE id = :id"),
+        {"t": cipher.encrypt("access-sandbox-test-other"), "i": cipher.encrypt("item-test-other"), "id": conn.id},
+    )
+    other.commit()
+    other.close()
+    assert sa.inspect(conn).attrs.access_token_enc.loaded_value is None   # still the old picture
+    transport.calls.clear()
+
+    with pytest.raises(AlreadyLinked):
+        complete_link(db_session, source, cipher, conn)
+
+    assert transport.calls == []
+    db_session.refresh(conn)
+    assert cipher.decrypt(conn.access_token_enc) == "access-sandbox-test-other"
+
+
+def _without_account_list(base):
+    def handler(path, body):
+        if path == "/accounts/get":
+            return _ok({"request_id": "req-test-0031"})             # no "accounts" at all
+        return base(path, body)
+    return handler
+
+
+def test_an_answer_without_an_account_list_changes_nothing(db_session):
+    cipher = _make_cipher()
+    conn = _verified(db_session, cipher, [_INV_1, _CHK])
+    before = {k: (r.enabled, r.unshared_at) for k, r in _accounts(db_session, conn).items()}
+
+    res = verify(db_session, _make_source(FakeTransport(_without_account_list(_default_handler()))), cipher, conn)
+
+    assert (res.status, res.error_code) == ("retry_later", "bad_response")
+    db_session.expire_all()
+    assert {k: (r.enabled, r.unshared_at) for k, r in _accounts(db_session, conn).items()} == before
+    assert conn.status == "active"
+
+
+def test_accounts_that_show_up_after_an_empty_first_listing_are_not_enabled_by_default(db_session):
+    cipher = _make_cipher()
+    conn = _linked(db_session, cipher, status="unverified")
+    first = verify(db_session, _make_source(FakeTransport(_default_handler(accounts=[]))), cipher, conn)
+    assert first.status == "active" and _accounts(db_session, conn) == {}
+    assert conn.accounts_listed_at is not None
+
+    second = verify(db_session, _make_source(FakeTransport(_default_handler(accounts=[_INV_1]))), cipher, conn)
+
+    assert second.status == "active"
+    assert _accounts(db_session, conn)["acct-inv-0001"].enabled is False
+    assert [(n[1], n[3]) for n in second.new_accounts] == [("1111", "investment")]
+
+
+def test_account_selection_before_the_first_listing_leaves_every_account_disabled(db_session):
+    cipher = _make_cipher()
+    conn = _linked(db_session, cipher, status="unverified")
+    # the first verify never got as far as the accounts
+    failed = verify(db_session, _make_source(FakeTransport(_item_get_with("ins_999"))), cipher, conn)
+    assert failed.status == "unverified" and conn.accounts_listed_at is None
+    source = _make_source(FakeTransport(_default_handler(accounts=[_INV_1, _INV_2])))
+
+    start_relink(db_session, source, cipher, conn, select_accounts=True)
+    res = verify(db_session, source, cipher, conn)
+
+    assert res.status == "active" and conn.account_selection_at is not None
+    assert [r.enabled for r in _accounts(db_session, conn).values()] == [False, False]
+    assert res.accounts_enabled == 0
+
+
+def test_a_plain_first_listing_still_enables_investment_accounts_only(db_session):
+    cipher = _make_cipher()
+    conn = _verified(db_session, cipher, [_INV_1, _CHK])
+    rows = _accounts(db_session, conn)
+    assert (rows["acct-inv-0001"].enabled, rows["acct-chk-0002"].enabled) == (True, False)
+
+
+def test_preflight_refuses_when_a_stored_item_id_cannot_be_read(db_session):
+    cipher = _make_cipher()
+    conn = _linked(db_session, cipher)
+    conn.item_id_enc = TokenCipher(Fernet.generate_key()).encrypt("item-test-other-key")
+    db_session.commit()
+    with pytest.raises(StoredTokenUnreadable):
+        preflight(db_session, cipher, broker="FIRSTRADE", environment="sandbox")
+    assert db_session.query(BrokerConnection).count() == 1

@@ -36,7 +36,7 @@ from app.services.broker_sync.settings import (
     build_client,
 )
 from app.services.broker_sync.source import BrokerSource
-from app.services.broker_sync.sync import sync_connection
+from app.services.broker_sync.sync import ledger_today, sync_connection
 
 LOGIN_REMINDER = (
     'At the login page select the brokerage account(s) only. '
@@ -78,6 +78,11 @@ def _build_parser() -> argparse.ArgumentParser:
         "choose", help="Pick one Item when a link session returned several; the others become disabled"
     )
     p_choose.add_argument("--connection", type=int, required=True)
+    p_choose.add_argument(
+        "--abandon-unexchanged",
+        action="store_true",
+        help="Choose although an Item of this login could not be stored (it still counts)",
+    )
 
     p_verify = sub.add_parser("verify", help="Verify a connection's products and accounts")
     p_verify.add_argument("--connection", type=int, required=True, help="Connection id")
@@ -157,12 +162,29 @@ def _print_verify_result(connection_id: int, res: VerifyResult) -> None:
     )
 
 
+NOT_A_TERMINAL = (
+    "error: the login address is shown on a terminal only. The output of this command is going "
+    "somewhere else (a file, a pipe, a log), so nothing was created. Run it directly in a terminal."
+)
+
+
+def _stdout_is_terminal() -> bool:
+    """Whether what this command prints is seen by a person at a terminal and stored nowhere."""
+    try:
+        return sys.stdout.isatty()
+    except (AttributeError, ValueError):
+        return False
+
+
 def _cmd_link(
     db: Session,
     args: argparse.Namespace,
     source: BrokerSource | None,
     cipher: TokenCipher | None,
 ) -> int:
+    if not _stdout_is_terminal():
+        print(NOT_A_TERMINAL, file=sys.stderr)
+        return 2
     active_cipher = cipher if cipher is not None else build_cipher()
     active_source = source if source is not None else PlaidSource(build_client())
     env = active_source.env
@@ -244,9 +266,16 @@ def _print_candidates(connection_id: int, result: CompleteResult) -> None:
     if result.failed_exchanges:
         print(
             f"  {len(result.failed_exchanges)} token exchange(s) failed "
-            f"({', '.join(result.failed_exchanges)}); run complete again to retry them"
+            f"({', '.join(result.failed_exchanges)}). Run complete again NOW: the tokens of this "
+            "login stop working about 30 minutes after it, and no Item can be chosen before "
+            "every one is stored."
         )
-    print("  pick one: choose --connection <id>  (the others become disabled; their tokens are kept)")
+        print(
+            "  only if that can no longer succeed: choose --connection <id> --abandon-unexchanged "
+            "(the Item that was not stored still exists and still counts)"
+        )
+    else:
+        print("  pick one: choose --connection <id>  (the others become disabled; their tokens are kept)")
     print("  reminder: log in through a link ONE time only; every Item counts against the Item allowance")
 
 
@@ -262,7 +291,7 @@ def _cmd_choose(
     # Read the chosen token with the key in use before anything is marked disabled.
     if conn.access_token_enc:
         active_cipher.decrypt(conn.access_token_enc)
-    disabled = choose_connection(db, conn)
+    disabled = choose_connection(db, conn, abandon_unexchanged=args.abandon_unexchanged)
     print(
         f"connection {conn.id}: chosen; disabled: "
         f"{', '.join(str(i) for i in disabled) or '-'} (tokens kept)"
@@ -302,6 +331,9 @@ def _cmd_relink(
     active_cipher = cipher if cipher is not None else build_cipher()
     active_source = source if source is not None else PlaidSource(build_client())
     conn = _get_connection(db, args.connection)
+    if not _stdout_is_terminal():
+        print(NOT_A_TERMINAL, file=sys.stderr)
+        return 2
     url = start_relink(db, active_source, active_cipher, conn, select_accounts=args.select_accounts)
     print(f"connection {conn.id} relink URL:")
     print(url)
@@ -404,7 +436,7 @@ def _cmd_sync(
         print(f"connection {conn.id}: not ready, waiting {seconds}s (step {step})...")
 
     kwargs: dict[str, object] = {
-        "today": today or date.today(),
+        "today": today or ledger_today(),
         "wait": bool(args.wait),
         "on_wait": _on_wait if args.wait else None,
     }

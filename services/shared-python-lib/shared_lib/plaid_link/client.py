@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import logging
 from dataclasses import dataclass
 from decimal import Decimal
@@ -108,6 +109,20 @@ def _reject_constant(name: str) -> None:
     raise ValueError(f"non-finite JSON constant: {name}")
 
 
+_SAFE_TOKEN = re.compile(r"[A-Za-z0-9_.-]{1,64}")
+
+
+def _safe_token(value: object) -> str | None:
+    """A request id or error code as the API documents them, or None.
+
+    These values go into log lines and exception text. Anything that does not look like a short
+    identifier (a response that echoes something else back, for example) is dropped, not logged.
+    """
+    if isinstance(value, str) and _SAFE_TOKEN.fullmatch(value):
+        return value
+    return None
+
+
 class PlaidClient:
     """Thin Plaid POST client enforcing an endpoint allow-list."""
 
@@ -171,9 +186,7 @@ class PlaidClient:
             self._log_call(path, status, None, kind)
             raise PlaidTransportError(path, kind)
 
-        request_id = parsed.get("request_id")
-        if request_id is not None:
-            request_id = str(request_id)
+        request_id = _safe_token(parsed.get("request_id"))
 
         if status == 200:
             self._log_call(path, status, request_id, None)
@@ -186,7 +199,12 @@ class PlaidClient:
 
         error_type = parsed.get("error_type")
         error_code = parsed.get("error_code")
-        if isinstance(error_type, str) and isinstance(error_code, str):
+        if (
+            isinstance(error_type, str)
+            and isinstance(error_code, str)
+            and _safe_token(error_type) is not None
+            and _safe_token(error_code) is not None
+        ):
             self._log_call(path, status, request_id, error_code)
             raise PlaidApiError(
                 status,

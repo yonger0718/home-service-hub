@@ -289,3 +289,24 @@ def test_update_mode_with_account_selection_sends_no_products():
     with pytest.raises(ValueError):
         create_hosted_link(client, purpose="brokerage", client_user_id="u", select_accounts=True)
     assert len(sent) == 2
+
+
+@pytest.mark.parametrize("payload", [{"request_id": "req-1"}, {"accounts": None, "request_id": "req-1"},
+                                     {"accounts": {"a": 1}, "request_id": "req-1"},
+                                     {"accounts": ["not a row"], "request_id": "req-1"}])
+def test_an_accounts_answer_without_a_list_of_rows_is_an_unreadable_answer(payload):
+    from shared_lib.plaid_link.link import list_accounts
+
+    client = PlaidClient(env="sandbox", client_id="client-test-0001", secret="secret-test-0001",
+                         transport=lambda url, headers, body, timeout: (200, json.dumps(payload)))
+    with pytest.raises(PlaidTransportError) as exc_info:
+        list_accounts(client, "access-sandbox-test-0001")
+    assert (exc_info.value.path, exc_info.value.kind) == ("/accounts/get", "bad_response")
+
+
+def test_an_empty_account_list_is_a_readable_answer():
+    from shared_lib.plaid_link.link import list_accounts
+
+    client = PlaidClient(env="sandbox", client_id="client-test-0001", secret="secret-test-0001",
+                         transport=lambda url, headers, body, timeout: (200, json.dumps({"accounts": [], "request_id": "r"})))
+    assert list_accounts(client, "access-sandbox-test-0001") == []

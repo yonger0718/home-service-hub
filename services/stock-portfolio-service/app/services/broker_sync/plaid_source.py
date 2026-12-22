@@ -427,9 +427,6 @@ class PlaidSource:
             cost_basis = _to_decimal(raw_row.get("cost_basis"), "cost_basis", bad)
             institution_price = _to_decimal(raw_row.get("institution_price"), "institution_price", bad)
             institution_value = _to_decimal(raw_row.get("institution_value"), "institution_value", bad)
-            if qty is None or bad:
-                unusable += 1
-                continue
             as_of = _parse_iso_date(raw_row.get("institution_price_as_of"))
             if as_of is not None and (latest_as_of is None or as_of > latest_as_of):
                 latest_as_of = as_of
@@ -446,6 +443,8 @@ class PlaidSource:
                     institution_value=institution_value,
                     institution_price_as_of=as_of,
                     currency=currency,
+                    bad_fields=tuple(bad),
+                    raw_json=json.dumps(raw_row, default=str, sort_keys=True),
                 )
             )
 

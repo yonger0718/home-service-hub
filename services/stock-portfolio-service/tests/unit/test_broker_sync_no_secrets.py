@@ -26,6 +26,12 @@ CLIENT_ID = "client-id-test-9001"
 CLIENT_SECRET = "client-secret-test-9001"
 HOSTED_URL = "https://hosted.plaid.com/link/test-secret-check-9001"
 
+@pytest.fixture(autouse=True)
+def _stdout_is_a_terminal(monkeypatch):
+    """`link` and `relink` print the login address only to a terminal; the tests stand in for one."""
+    monkeypatch.setattr("app.cli.broker_sync._stdout_is_terminal", lambda: True)
+
+
 
 def _make_transport(
     *,

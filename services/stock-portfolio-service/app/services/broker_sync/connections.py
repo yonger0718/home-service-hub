@@ -6,6 +6,7 @@ from dataclasses import dataclass
 import logging
 from datetime import date, datetime, timezone
 
+import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from shared_lib.plaid_link.cipher import TokenCipher, TokenDecryptError
@@ -20,6 +21,7 @@ from app.models.broker_sync import (
 from app.models.portfolio import Broker
 
 from .plaid_source import PlaidSource
+from .locks import connection_sync_lock
 from .source import BrokerSource, LinkedItem, LinkMode
 
 logger = logging.getLogger(__name__)
@@ -65,6 +67,14 @@ class ConnectionDisabled(BrokerSyncError):
 
 class StoredTokenUnreadable(BrokerSyncError):
     """Raised when a token already in the table cannot be read with the key now in use."""
+
+
+class LinkBusy(BrokerSyncError):
+    """Another command is working on the same link session right now."""
+
+
+class UnexchangedTokens(BrokerSyncError):
+    """An Item of the link session has no stored token yet, so no Item may be chosen."""
 
 
 class ChoicePending(BrokerSyncError):
@@ -136,7 +146,7 @@ def _parse_iso_datetime(value: str | None) -> datetime | None:
         return None
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)
-    return dt
+    return dt.astimezone(timezone.utc)
 
 
 def preflight(
@@ -189,6 +199,8 @@ def ensure_stored_tokens_readable(db: Session, cipher: TokenCipher) -> None:
     for row in rows:
         try:
             cipher.decrypt(row.access_token_enc)
+            if row.item_id_enc:
+                cipher.decrypt(row.item_id_enc)
         except TokenDecryptError:
             raise StoredTokenUnreadable(
                 f"the key in use cannot read the stored token of connection {row.id}; "
@@ -233,7 +245,22 @@ def complete_link(
     """Read public token, exchange, commit encrypted credentials, round-trip check, then verify."""
     src = _as_source(source)
     _ensure_env_matches(connection, src)
+    # Two `complete` commands for one link session must not both exchange and both write.
+    with connection_sync_lock(db, connection.link_group or connection.id) as acquired:
+        if not acquired:
+            raise LinkBusy(
+                f"another command is working on connection {connection.id}; run this again when it has finished"
+            )
+        db.refresh(connection)
+        return _complete_link_locked(db, src, cipher, connection)
 
+
+def _complete_link_locked(
+    db: Session,
+    src: BrokerSource,
+    cipher: TokenCipher,
+    connection: BrokerConnection,
+) -> CompleteResult:
     # A stored access token is never replaced: an exchange here could overwrite the only copy of
     # the token of an Item that cannot be linked again without using another slot.
     resuming_choice = connection.status == "choice_pending"
@@ -358,6 +385,13 @@ def _store_every_item(
             connection = stored
         stored_item_ids.add(exchanged.item_id)
 
+    # Remembered on the first row of the session: while a token of this login is still not
+    # exchanged, no Item may be chosen (see choose_connection).
+    leader = db.get(BrokerConnection, group_id)
+    if leader is not None:
+        leader.link_unresolved = len(failures)
+        db.commit()
+
     candidates = tuple(_describe_candidate(db, src, cipher, row) for row in _link_group_rows(db, group_id))
     return CompleteResult(
         status="multiple_items",
@@ -390,15 +424,40 @@ def _describe_candidate(
     )
 
 
-def choose_connection(db: Session, connection: BrokerConnection) -> list[int]:
+def choose_connection(
+    db: Session, connection: BrokerConnection, *, abandon_unexchanged: bool = False
+) -> list[int]:
     """Pick one Item of a link session that returned several; the others become disabled.
 
     Tokens of the disabled rows stay stored. Returns the ids that were disabled.
+
+    Refused while a public token of the session is still not exchanged: choosing ends the
+    session, and that Item's token could then never be stored although the Item exists and
+    counts. `complete` is run again first. Only when that is hopeless (the public token has
+    expired) may the owner pass `abandon_unexchanged`.
     """
+    with connection_sync_lock(db, connection.link_group or connection.id) as acquired:
+        if not acquired:
+            raise LinkBusy(
+                f"another command is working on connection {connection.id}; run this again when it has finished"
+            )
+        db.refresh(connection)
+        return _choose_locked(db, connection, abandon_unexchanged=abandon_unexchanged)
+
+
+def _choose_locked(
+    db: Session, connection: BrokerConnection, *, abandon_unexchanged: bool
+) -> list[int]:
     if connection.status != "choice_pending" or connection.link_group is None:
         raise BrokerSyncError(f"connection {connection.id} is not waiting for a choice")
     if not connection.access_token_enc:
         raise MissingTokenError(f"connection {connection.id} has no stored access token")
+    leader = db.get(BrokerConnection, connection.link_group)
+    unresolved = (leader.link_unresolved or 0) if leader is not None else 0
+    if unresolved and not abandon_unexchanged:
+        raise UnexchangedTokens(
+            f"{unresolved} Item(s) of this login are not stored yet; run complete again first"
+        )
     disabled: list[int] = []
     for row in _link_group_rows(db, connection.link_group):
         if row.id != connection.id and row.status == "choice_pending":
@@ -507,7 +566,11 @@ def verify(
     # person shared one more, or the broker opened one) is stored disabled: the owner looks at it
     # and enables it. An account the source no longer lists is disabled and marked; its row and
     # everything staged for it stay.
-    first_listing = not existing_rows
+    # "First" is a recorded fact, not "there are no rows yet": an empty first answer, or account
+    # selection opened before the first listing, must not make later accounts enabled by default.
+    first_listing = connection.accounts_listed_at is None and connection.account_selection_at is None
+    if connection.accounts_listed_at is None:
+        connection.accounts_listed_at = datetime.now(timezone.utc)
     listed: set[str] = set()
     added_rows: list[BrokerConnectionAccount] = []
     unshared_rows: list[BrokerConnectionAccount] = []
@@ -597,11 +660,11 @@ def record_consent(connection: BrokerConnection, status: ItemStatus) -> None:
     """Store when the person's consent ends, as the source reports it. Does not commit.
 
     No date from the source is stored as NULL with the time of the check. That is "not provided";
-    it is never read as "does not expire". A date that changed starts the reminders over.
+    it is never read as "does not expire". What was already reminded is kept with the date it
+    was for (`consent_reminder_for`), so a date that goes missing for a day and comes back the
+    same does not start the reminders again; a different date does.
     """
     expires = _parse_iso_datetime(status.consent_expiration_time)
-    if expires != _as_utc(connection.consent_expires_at):
-        connection.consent_reminder_days = None
     connection.consent_expires_at = expires
     connection.consent_checked_at = datetime.now(timezone.utc)
 
@@ -629,7 +692,8 @@ def consent_reminder_due(connection: BrokerConnection, today: date) -> tuple[int
     if not reached:
         return None
     threshold = min(reached)
-    sent = connection.consent_reminder_days
+    same_date = _as_utc(connection.consent_reminder_for) == expires
+    sent = connection.consent_reminder_days if same_date else None
     if sent is not None and sent <= threshold:
         return None
     return threshold, days_left
@@ -641,7 +705,29 @@ def send_consent_reminder(db: Session, connection: BrokerConnection, today: date
     if due is None:
         return None
     threshold, days_left = due
-    expires_on = _as_utc(connection.consent_expires_at).date().isoformat()  # type: ignore[union-attr]
+    expires = connection.consent_expires_at
+    expires_on = _as_utc(expires).date().isoformat()  # type: ignore[union-attr]
+    # Claim the reminder in the database first, in one statement: of two jobs running at once
+    # only one gets the row, and a reminder is logged only after its claim is committed. If the
+    # process dies between the commit and the log line this threshold is lost, never doubled.
+    claimed = db.execute(
+        sa.update(BrokerConnection)
+        .where(
+            BrokerConnection.id == connection.id,
+            sa.or_(
+                BrokerConnection.consent_reminder_for.is_(None),
+                BrokerConnection.consent_reminder_for != expires,
+                BrokerConnection.consent_reminder_days.is_(None),
+                BrokerConnection.consent_reminder_days > threshold,
+            ),
+        )
+        .values(consent_reminder_days=threshold, consent_reminder_for=expires)
+        .execution_options(synchronize_session=False)
+    )
+    db.commit()
+    db.refresh(connection)
+    if claimed.rowcount != 1:
+        return None
     logger.warning(
         "broker_sync.consent_expiring connection_id=%s broker=%s days_left=%s threshold=%s expires_on=%s",
         connection.id,
@@ -657,8 +743,6 @@ def send_consent_reminder(db: Session, connection: BrokerConnection, today: date
             "expires_on": expires_on,
         },
     )
-    connection.consent_reminder_days = threshold
-    db.commit()
     return threshold
 
 
@@ -740,6 +824,10 @@ def start_relink(
     )
     connection.link_token_enc = cipher.encrypt(session.link_token)
     connection.link_expires_at = _parse_iso_datetime(session.expiration)
+    if select_accounts:
+        # From here on an account that shows up is new by the person's own choice of accounts:
+        # it is stored disabled, also when no account was listed before.
+        connection.account_selection_at = datetime.now(timezone.utc)
     db.commit()
     return session.hosted_link_url
 
