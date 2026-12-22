@@ -420,14 +420,20 @@ def _recompute_day_trade_flags(
             row.is_day_trade = new_flag
 
 
+def _ledger_guard_order(entry: Dict[str, object]) -> tuple:
+    """LONG rows as ``_load_adjusted_transactions`` reads them: time, buys first, id. SHORT rows: time, id."""
+    long_buy = (
+        models.PositionSide(entry.get("position_side", models.PositionSide.LONG)) is models.PositionSide.LONG
+        and entry["type"] == models.TransactionType.BUY
+    )
+    return (entry["sort_trade_date"], 0 if long_buy else 1, entry["sort_id"])
+
+
 def _validate_symbol_ledger(symbol: str, ledger_entries: List[Dict[str, object]]) -> None:
     long_qty = Decimal("0")
     short_qty = Decimal("0")
 
-    for entry in sorted(
-        ledger_entries,
-        key=lambda item: (item["sort_trade_date"], item["sort_id"]),
-    ):
+    for entry in sorted(ledger_entries, key=_ledger_guard_order):
         quantity = Decimal(entry["quantity"])
         side = entry.get("position_side", models.PositionSide.LONG)
         if not isinstance(side, models.PositionSide):

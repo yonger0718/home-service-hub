@@ -462,16 +462,60 @@ def test_the_write_path_accepts_a_zero_price_row(db_session):
     assert TransactionResponse.model_validate(row).price == 0
 
 
-def test_the_ledger_guard_refuses_an_oversold_symbol_with_or_without_the_adjustment(db_session):
-    """Known limit, not a wish: the guard for hand-made rows sorts by time and id only, so it reads the later-stored
-    buy after the sell it was placed before. A service that writes a negative-residue row cannot call this guard."""
+def test_the_ledger_guard_accepts_an_oversold_symbol_once_its_adjustment_is_stored(db_session):
     _store(db_session, _row(BUY, "1.2345", _at(2)), _row(SELL, "1.23454", _at(9)))
     row = build_adjustment_row(_plan(db_session))
     later_trade = _as_payload(_row(BUY, "1", _at(20)))
 
-    for payload in (later_trade, _as_payload(row)):
-        with pytest.raises(ValueError, match="Cannot sell"):
-            portfolio_service._validate_transaction_ledger(db_session, payload)
-    _store(db_session, row)
     with pytest.raises(ValueError, match="Cannot sell"):
         portfolio_service._validate_transaction_ledger(db_session, later_trade)
+
+    portfolio_service._validate_transaction_ledger(db_session, _as_payload(row))  # the row itself may be written
+    _store(db_session, row)
+    portfolio_service._validate_transaction_ledger(db_session, later_trade)
+
+
+SHORT = PositionSide.SHORT
+
+
+def _guard(db, row):
+    portfolio_service._validate_transaction_ledger(db, _as_payload(row))
+
+
+def test_the_ledger_guard_reads_a_long_buy_before_a_sell_of_the_same_time(db_session, monkeypatch):
+    sell, buy = _store(db_session, _row(SELL, "5", _at(2)), _row(BUY, "5", _at(2)))
+    assert sell.id < buy.id
+    later_trade = _row(BUY, "1", _at(20))
+
+    _guard(db_session, later_trade)
+
+    monkeypatch.setattr(  # the order before this rule: time, id
+        portfolio_service, "_ledger_guard_order", lambda entry: (entry["sort_trade_date"], entry["sort_id"])
+    )
+    with pytest.raises(ValueError, match="Cannot sell 5 shares of ZZZT without holdings"):
+        _guard(db_session, later_trade)
+
+
+def test_the_ledger_guard_reads_short_rows_of_the_same_time_by_id(db_session):
+    """Unchanged: the opening sell stored first passes, the cover stored first is refused."""
+    _store(
+        db_session,
+        _row(SELL, "5", _at(2), position_side=SHORT), _row(BUY, "5", _at(2), position_side=SHORT),
+    )
+    _guard(db_session, _row(SELL, "1", _at(20), position_side=SHORT))
+
+    _store(
+        db_session,
+        _row(BUY, "5", _at(2), symbol="QQQX", position_side=SHORT),
+        _row(SELL, "5", _at(2), symbol="QQQX", position_side=SHORT),
+    )
+    with pytest.raises(ValueError, match="Cannot cover 5 shares of QQQX without open short"):
+        _guard(db_session, _row(SELL, "1", _at(20), symbol="QQQX", position_side=SHORT))
+
+
+def test_the_ledger_guard_still_refuses_a_sell_before_its_buy(db_session):
+    _store(db_session, _row(BUY, "5", _at(2, hour=15)))
+    with pytest.raises(ValueError, match="Cannot sell 5 shares of ZZZT without holdings"):
+        _guard(db_session, _row(SELL, "5", _at(2, hour=14)))
+    with pytest.raises(ValueError, match="Cannot sell 6 shares of ZZZT; only 5 available"):
+        _guard(db_session, _row(SELL, "6", _at(2, hour=15)))
