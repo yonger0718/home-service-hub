@@ -500,6 +500,25 @@ def test_backfill_sell_fees_applies_once_and_skips_rows_with_a_fee(db_session) -
     assert db_session.get(models.Transaction, priced.id).fee == Decimal("0.05")
 
 
+@pytest.mark.parametrize("marked", [True, False])
+def test_backfill_sell_fees_never_picks_an_adjustment_row(db_session, marked) -> None:
+    """Stored first with the content of the file's sell (at price zero, as adjustments are), so only the mark decides."""
+    first = _store_sell(db_session, fee=Decimal("0"))
+    trade = _store_sell(db_session, fee=Decimal("0"))
+    first.adjustment_kind = "rounding_residue" if marked else None
+    first.price = trade.price = Decimal("0")
+    db_session.commit()
+    parsed = broker_firstrade_service.parse(_csv(_FEE_SELL))
+    parsed.rows[0].payload["price"] = Decimal("0")
+
+    updates = broker_firstrade_service.backfill_sell_fees(db_session, [parsed], apply=True)
+
+    picked, left = (trade, first) if marked else (first, trade)
+    assert [u.transaction_id for u in updates] == [picked.id]
+    db_session.expire_all()
+    assert (picked.fee, left.fee) == (Decimal("0.03"), Decimal("0"))
+
+
 def test_backfill_sell_fees_pairs_identical_sells_one_to_one(db_session) -> None:
     first = _store_sell(db_session, fee=Decimal("0"))
     second = _store_sell(db_session, fee=Decimal("0"))

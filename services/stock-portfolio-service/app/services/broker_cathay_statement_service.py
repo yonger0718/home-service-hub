@@ -192,10 +192,12 @@ def _day_bounds(trade_date: date) -> tuple[datetime, datetime]:
 
 
 def _cathay_rows_on(db: Session, trade_date: date) -> list[models.Transaction]:
+    """The stored trades of the date. An adjustment row is no trade; ``_holdings_diff`` does count it."""
     start, end = _day_bounds(trade_date)
     return (
         db.query(models.Transaction)
         .filter(TW_CATHAY_FILTER)
+        .filter(models.Transaction.adjustment_kind.is_(None))
         .filter(models.Transaction.trade_date >= start, models.Transaction.trade_date < end)
         .all()
     )

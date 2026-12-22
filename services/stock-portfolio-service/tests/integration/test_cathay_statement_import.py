@@ -242,6 +242,60 @@ def test_tw_manual_row_ignored(db_session):
     assert db_session.query(models.Transaction).count() == 3
 
 
+def _add_adjustment(db, **over) -> models.Transaction:
+    row = _add_row(db, **{"quantity": Decimal("0.00004"), "price": "0", "fee": "0", "broker": "TW_CATHAY", **over})
+    row.adjustment_kind = "rounding_residue"
+    db.commit()
+    return row
+
+
+def _columns(row) -> list:
+    return [getattr(row, name) for name in models.Transaction.__table__.columns.keys()]
+
+
+def test_an_adjustment_row_alone_on_the_date_does_not_stop_the_import(db_session):
+    adjustment = _add_adjustment(db_session)
+    before = _columns(adjustment)
+
+    result = import_statement(db_session, _payload(), dry_run=False)
+
+    assert (result.outcome, result.counts["created"]) == ("imported", 2)
+    db_session.expire_all()
+    assert _columns(adjustment) == before
+
+
+def test_an_adjustment_row_beside_the_statements_trades_is_no_mismatch(db_session):
+    _add_row(db_session)
+    _add_row(db_session, symbol="9998", name="範例化學", quantity=2000, price="25", fee="21")
+    adjustment = _add_adjustment(db_session)
+    before = _columns(adjustment)
+
+    assert import_statement(db_session, _payload(), dry_run=False).outcome == "verified"
+
+    db_session.expire_all()
+    assert _columns(adjustment) == before
+
+
+def test_an_adjustment_row_with_a_lines_content_does_not_answer_for_it(db_session):
+    _add_adjustment(db_session, quantity=1000, price="12.3", fee="5")
+    _add_row(db_session, symbol="9998", name="範例化學", quantity=2000, price="25", fee="21")
+
+    result = import_statement(db_session, _payload(), dry_run=False)
+
+    assert result.outcome == "mismatch"
+    assert [g["symbol"] for g in _day(db_session).last_detail["portfolio_groups"]] == ["9998"]
+
+
+def test_an_adjustment_row_still_counts_in_the_holdings_comparison(db_session):
+    """It is no trade, but the shares it takes out are gone: without it the closed position would be reported."""
+    earlier = datetime(2026, 3, 2, tzinfo=timezone.utc)
+    _add_row(db_session, symbol="9997", name="範例航運", quantity=Decimal("0.00004"), price="10", broker="TW_CATHAY",
+             trade_date=earlier)
+    _add_adjustment(db_session, symbol="9997", name="範例航運", type_="SELL", trade_date=earlier)
+
+    assert import_statement(db_session, _payload(), dry_run=False).holdings_diff == []
+
+
 def test_dry_run_writes_nothing(db_session):
     result = import_statement(db_session, _payload(), dry_run=True)
 

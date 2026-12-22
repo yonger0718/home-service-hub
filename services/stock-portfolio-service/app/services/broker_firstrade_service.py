@@ -226,6 +226,7 @@ def backfill_sell_fees(
         db.query(models.Transaction)
         .filter(models.Transaction.broker == models.Broker.FIRSTRADE.value)
         .filter(models.Transaction.type == models.TransactionType.SELL)
+        .filter(models.Transaction.adjustment_kind.is_(None))  # an adjustment is no trade
         .order_by(models.Transaction.id)
     ):
         stored[
