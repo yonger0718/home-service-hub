@@ -283,6 +283,13 @@ def _cmd_verify(
     conn = _get_connection(db, args.connection)
     res = verify(db, active_source, active_cipher, conn)
     _print_verify_result(conn.id, res)
+    if res.status == "active":
+        print(f"  consent_expires={_consent_text(conn)}")
+    if res.restored_from_login_required:
+        print(
+            f"  the login is repaired. Next: sync --connection {conn.id}  (it starts 14 days before "
+            "the last successful sync and reports a gap if that is more than 24 months back)"
+        )
     return 0 if res.status == "active" else 1
 
 
@@ -307,6 +314,15 @@ def _cmd_relink(
     return 0
 
 
+def _consent_text(conn: BrokerConnection) -> str:
+    """The consent end date, or why there is none. No date is never shown as "does not expire"."""
+    if conn.consent_expires_at is not None:
+        return conn.consent_expires_at.date().isoformat()
+    if conn.consent_checked_at is not None:
+        return "not-provided(the source gave no date; this does not mean it never expires)"
+    return "not-checked-yet"
+
+
 def _cmd_status(db: Session) -> int:
     conns = list_connections(db)
     if not conns:
@@ -325,7 +341,8 @@ def _cmd_status(db: Session) -> int:
             f"id={conn.id} broker={conn.broker} environment={conn.environment} "
             f"purpose={conn.purpose} status={conn.status} automatic={conn.automatic} "
             f"history={conn.history_status} last_sync={last_sync} "
-            f"last_error={last_err} accounts={enabled}/{len(accounts)}"
+            f"last_error={last_err} accounts={enabled}/{len(accounts)} "
+            f"consent_expires={_consent_text(conn)}"
         )
     return 0
 
@@ -399,6 +416,14 @@ def _cmd_sync(
         print(f"sync already running for connection {conn.id}")
         return 3
 
+    if res.window_start and res.window_end:
+        print(f"connection {conn.id}: window {res.window_start.isoformat()}..{res.window_end.isoformat()}")
+    if res.gap_start and res.gap_end:
+        print(
+            f"connection {conn.id}: GAP {res.gap_start.isoformat()}..{res.gap_end.isoformat()} "
+            "cannot be fetched: the last successful sync is more than 24 months back. "
+            "History is set to partial; fill the gap from broker statements."
+        )
     earliest = res.earliest_date_seen.isoformat() if res.earliest_date_seen else "-"
     err_note = f" error_code={res.error_code}" if res.error_code else ""
     reason_note = f" reason={res.reason}" if res.reason else ""
@@ -439,6 +464,7 @@ def _cmd_runs(db: Session, args: argparse.Namespace) -> int:
             f"result={run.result or '-'} error={run.error_code or '-'} "
             f"seen={run.rows_seen} new={run.rows_new} changed={run.rows_changed} "
             f"errors={run.rows_error} earliest={earliest} complete_fetch={run.complete_fetch}"
+            + (f" GAP={run.gap_start.isoformat()}..{run.gap_end.isoformat()}" if run.gap_start and run.gap_end else "")
         )
     return 0
 

@@ -45,6 +45,8 @@ class ItemStatus:
     billed_products: tuple[str, ...]
     consented_products: tuple[str, ...]
     error_code: str | None
+    # As received from /item/get. None means the source gave no date, NOT that consent never ends.
+    consent_expiration_time: str | None = None
 
 
 @dataclass(frozen=True)
@@ -143,6 +145,11 @@ def item_status(client: PlaidClient, access_token: str) -> ItemStatus:
         billed_products=tuple(item.get("billed_products") or ()),
         consented_products=tuple(item.get("consented_products") or ()),
         error_code=str(error_code) if error_code is not None else None,
+        consent_expiration_time=(
+            item.get("consent_expiration_time")
+            if isinstance(item.get("consent_expiration_time"), str)
+            else None
+        ),
     )
 
 

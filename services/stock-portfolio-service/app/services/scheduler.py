@@ -347,6 +347,9 @@ def run_broker_sync(session_factory: Callable[[], ContextManager]) -> dict:
         "not_ready_count": result.not_ready_count,
         "already_running_count": result.already_running_count,
         "error_count": result.error_count,
+        "login_rechecked": len(result.login_rechecks),
+        "login_restored": sum(1 for _id, outcome in result.login_rechecks if outcome == "restored"),
+        "consent_reminders": result.reminders_sent,
     }
     logger.info("broker_sync.finished", extra=summary)
     return summary

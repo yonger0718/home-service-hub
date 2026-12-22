@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timezone
+import logging
+from datetime import date, datetime, timezone
 
 from sqlalchemy.orm import Session
 
 from shared_lib.plaid_link.cipher import TokenCipher, TokenDecryptError
 from shared_lib.plaid_link.client import PlaidApiError, PlaidClient, PlaidTransportError
-from shared_lib.plaid_link.link import check_purpose, products_for
+from shared_lib.plaid_link.link import ItemStatus, check_purpose, products_for
 
 from app.models.broker_sync import (
     CONNECTION_ENVIRONMENTS,
@@ -20,6 +21,8 @@ from app.models.portfolio import Broker
 
 from .plaid_source import PlaidSource
 from .source import BrokerSource, LinkedItem, LinkMode
+
+logger = logging.getLogger(__name__)
 
 _VALID_BROKERS = frozenset(b.value for b in Broker)
 _EXCHANGE_RETRY_KINDS = frozenset({"timeout", "connection"})
@@ -84,6 +87,7 @@ class VerifyResult:
     automatic_reason: str | None = None
     error_code: str | None = None
     new_accounts: tuple[tuple[int, str, str, str], ...] = ()  # (row, mask, name, type), disabled
+    restored_from_login_required: bool = False
     unshared_accounts: tuple[tuple[int, str, str, str], ...] = ()  # no longer listed, disabled
 
 
@@ -444,6 +448,7 @@ def verify(
         return _not_usable(db, connection, exc.error_code)
 
     connection.institution_id = status.institution_id
+    record_consent(connection, status)
     if status.error_code:
         # /item/get answered, but the Item itself reports an error (login needed, for example).
         connection.last_error_code = status.error_code
@@ -534,6 +539,7 @@ def verify(
             row.unshared_at = datetime.now(timezone.utc)
             unshared_rows.append(row)
 
+    restored = connection.status == "login_required"
     connection.status = "active"
     automatic_reason: str | None = None
     if connection.environment != "production":
@@ -573,6 +579,7 @@ def verify(
         accounts_total=len(all_accounts),
         automatic=connection.automatic,
         automatic_reason=automatic_reason,
+        restored_from_login_required=restored,
         new_accounts=tuple(_account_note(row) for row in added_rows),
         unshared_accounts=tuple(_account_note(row) for row in unshared_rows),
     )
@@ -581,6 +588,110 @@ def verify(
 def _account_note(row: BrokerConnectionAccount) -> tuple[int, str, str, str]:
     """(row number, mask, name, type): enough to recognise an account, never its source id."""
     return (row.id, row.mask or "-", row.name or "-", row.type or "-")
+
+
+CONSENT_REMINDER_DAYS = (30, 7, 1)
+
+
+def record_consent(connection: BrokerConnection, status: ItemStatus) -> None:
+    """Store when the person's consent ends, as the source reports it. Does not commit.
+
+    No date from the source is stored as NULL with the time of the check. That is "not provided";
+    it is never read as "does not expire". A date that changed starts the reminders over.
+    """
+    expires = _parse_iso_datetime(status.consent_expiration_time)
+    if expires != _as_utc(connection.consent_expires_at):
+        connection.consent_reminder_days = None
+    connection.consent_expires_at = expires
+    connection.consent_checked_at = datetime.now(timezone.utc)
+
+
+def _as_utc(value: datetime | None) -> datetime | None:
+    if value is None:
+        return None
+    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
+
+
+def consent_reminder_due(connection: BrokerConnection, today: date) -> tuple[int, int] | None:
+    """(threshold, days left) when a reminder is due today, else None.
+
+    One reminder per threshold in CONSENT_REMINDER_DAYS for one expiry date. A threshold that was
+    skipped (the job did not run that day) is caught up by the next smaller-or-equal check; a
+    threshold already sent, or a larger one, is never sent again.
+    """
+    expires = _as_utc(connection.consent_expires_at)
+    if expires is None:
+        return None
+    days_left = (expires.date() - today).days
+    if days_left < 0:
+        return None
+    reached = [t for t in CONSENT_REMINDER_DAYS if days_left <= t]
+    if not reached:
+        return None
+    threshold = min(reached)
+    sent = connection.consent_reminder_days
+    if sent is not None and sent <= threshold:
+        return None
+    return threshold, days_left
+
+
+def send_consent_reminder(db: Session, connection: BrokerConnection, today: date) -> int | None:
+    """Log the reminder for the alert path, once per threshold. Returns the threshold sent."""
+    due = consent_reminder_due(connection, today)
+    if due is None:
+        return None
+    threshold, days_left = due
+    expires_on = _as_utc(connection.consent_expires_at).date().isoformat()  # type: ignore[union-attr]
+    logger.warning(
+        "broker_sync.consent_expiring connection_id=%s broker=%s days_left=%s threshold=%s expires_on=%s",
+        connection.id,
+        connection.broker,
+        days_left,
+        threshold,
+        expires_on,
+        extra={
+            "connection_id": connection.id,
+            "broker": connection.broker,
+            "days_left": days_left,
+            "threshold": threshold,
+            "expires_on": expires_on,
+        },
+    )
+    connection.consent_reminder_days = threshold
+    db.commit()
+    return threshold
+
+
+def recheck_login_required(
+    db: Session,
+    source: BrokerSource | PlaidClient,
+    cipher: TokenCipher,
+    connection: BrokerConnection,
+) -> str:
+    """Look again at a connection that needs a login. Never alerts, never fetches data.
+
+    The warning for the alert path was logged once, when the connection went to
+    `login_required`. Here: if /item/get no longer reports an error, `verify` runs, and only a
+    verify that passes makes the connection `active` again. Anything else leaves it as it is.
+    Returns "restored", "still_login_required" or "unknown" (the source could not be asked).
+    """
+    src = _as_source(source)
+    _ensure_env_matches(connection, src)
+    if connection.status != "login_required" or not connection.access_token_enc:
+        return "unknown"
+    access_token = cipher.decrypt(connection.access_token_enc)
+    try:
+        status = src.item_status(access_token)
+    except (PlaidApiError, PlaidTransportError):
+        return "unknown"
+    record_consent(connection, status)
+    if status.error_code:
+        connection.last_error_code = status.error_code
+        db.commit()
+        return "still_login_required"
+    db.commit()
+    result = verify(db, src, cipher, connection)
+    return "restored" if result.status == "active" else "still_login_required"
 
 
 def _not_usable(db: Session, connection: BrokerConnection, error_code: str) -> VerifyResult:

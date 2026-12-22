@@ -111,6 +111,12 @@ class BrokerConnection(Base, TimestampMixin):
     history_confirmed_at = Column(DateTime(timezone=True), nullable=True)
     last_sync_at = Column(DateTime(timezone=True), nullable=True)
     last_error_code = Column(String(64), nullable=True)
+    # When the person's consent at the institution ends, as /item/get reports it. NULL with
+    # consent_checked_at set means "the source gave no date"; it never means "does not expire".
+    consent_expires_at = Column(DateTime(timezone=True), nullable=True)
+    consent_checked_at = Column(DateTime(timezone=True), nullable=True)
+    # The smallest reminder threshold (days before expiry) already sent for the current date.
+    consent_reminder_days = Column(Integer, nullable=True)
 
     @validates("environment")
     def _validate_environment(self, _key: str, value: str) -> str:
@@ -244,6 +250,10 @@ class BrokerSyncRun(Base):
     # JSON list of the source account ids this run asked for. A run says nothing about an account
     # that is not in this list.
     requested_accounts = Column(Text, nullable=True)
+    # Set when the last successful sync is further back than the source can deliver: the days
+    # from gap_start to gap_end could not be fetched.
+    gap_start = Column(Date, nullable=True)
+    gap_end = Column(Date, nullable=True)
     earliest_date_seen = Column(Date, nullable=True)
     complete_fetch = Column(
         Boolean,

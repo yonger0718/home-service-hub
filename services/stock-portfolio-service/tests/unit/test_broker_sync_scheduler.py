@@ -63,7 +63,9 @@ def test_run_broker_sync_success_logs_started_and_finished(monkeypatch, caplog):
         results=(
             SyncResult(connection_id=1, result="ok"),
             SyncResult(connection_id=2, result="already_running"),
-        )
+        ),
+        login_rechecks=((3, "restored"), (4, "still_login_required")),
+        reminders_sent=1,
     )
     monkeypatch.setattr("app.services.broker_sync.settings.build_cipher", lambda: MagicMock())
     monkeypatch.setattr("app.services.broker_sync.settings.build_client", lambda: MagicMock())
@@ -79,6 +81,9 @@ def test_run_broker_sync_success_logs_started_and_finished(monkeypatch, caplog):
         "not_ready_count": 0,
         "already_running_count": 1,
         "error_count": 0,
+        "login_rechecked": 2,
+        "login_restored": 1,
+        "consent_reminders": 1,
     }
     msgs = [r.getMessage() for r in caplog.records]
     assert "broker_sync.started" in msgs

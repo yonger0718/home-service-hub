@@ -34,6 +34,9 @@ from .connections import (
     MissingTokenError,
     _as_source,
     _ensure_env_matches,
+    recheck_login_required,
+    record_consent,
+    send_consent_reminder,
 )
 from .source import (
     BrokerSource,
@@ -46,8 +49,9 @@ from .source import (
 logger = logging.getLogger(__name__)
 
 WAIT_STEPS = (5, 10, 20, 30, 60, 60, 120, 120, 180)
-FULL_WINDOW_DAYS = 730
+FULL_WINDOW_DAYS = 730  # the source keeps about 24 months; nothing older can be fetched
 RECENT_WINDOW_DAYS = 90
+CATCH_UP_OVERLAP_DAYS = 14  # how far before the last successful sync a fetch starts again
 
 # Signed 32-bit namespace key for PostgreSQL advisory locks on broker_connection syncs.
 _PG_LOCK_NAMESPACE = 0x32726B73
@@ -86,11 +90,18 @@ class SyncResult:
     holdings_result: str | None = None
     holdings_error_code: str | None = None
     holdings_count: int = 0
+    window_start: date | None = None
+    window_end: date | None = None
+    # Days that could not be fetched because the last successful sync is too far back.
+    gap_start: date | None = None
+    gap_end: date | None = None
 
 
 @dataclass(frozen=True)
 class SyncAllResult:
     results: tuple[SyncResult, ...]
+    login_rechecks: tuple[tuple[int, str], ...] = ()  # (connection id, outcome)
+    reminders_sent: int = 0
 
     @property
     def total(self) -> int:
@@ -198,6 +209,33 @@ def check_row(row: SourceTransaction) -> list[str]:
             errors.append(f"text cannot be stored: {field}")
 
     return errors
+
+
+def fetch_window(
+    today: date, history_status: str, last_sync_at: datetime | None
+) -> tuple[date, date, tuple[date, date] | None]:
+    """The dates to ask for, and the days that cannot be asked for any more (the gap), if any.
+
+    - History not confirmed (`partial`): the whole 24 months, every time.
+    - History confirmed: the last 90 days, or from 14 days before the last successful sync when
+      that is further back (after an outage or a login that had to be repaired), so the fetch
+      always overlaps what was read before. Rows are upserted by transaction id, so the overlap
+      costs nothing.
+    - The source cannot go back more than 24 months. If the last successful sync is older than
+      that, the days between it and the start of the window are a gap; it is returned, never
+      hidden.
+    """
+    limit = today - timedelta(days=FULL_WINDOW_DAYS)
+    start = today - timedelta(
+        days=FULL_WINDOW_DAYS if history_status == "partial" else RECENT_WINDOW_DAYS
+    )
+    gap: tuple[date, date] | None = None
+    if last_sync_at is not None:
+        last_ok = last_sync_at.date()
+        start = min(start, last_ok - timedelta(days=CATCH_UP_OVERLAP_DAYS))
+        if last_ok < limit:
+            gap = (last_ok, limit - timedelta(days=1))
+    return max(start, limit), today, gap
 
 
 @contextmanager
@@ -812,11 +850,9 @@ def sync_connection(
         access_token = cipher.decrypt(connection.access_token_enc)
 
         enabled_account_ids = [acc.source_account_id for acc in enabled_accounts]
-        window_days = (
-            FULL_WINDOW_DAYS if connection.history_status == "partial" else RECENT_WINDOW_DAYS
+        window_start, window_end, gap = fetch_window(
+            today, connection.history_status, connection.last_sync_at
         )
-        window_start = today - timedelta(days=window_days)
-        window_end = today
 
         tx_run = BrokerSyncRun(
             connection_id=connection.id,
@@ -825,10 +861,35 @@ def sync_connection(
             window_end=window_end,
             started_at=_utcnow(),
             requested_accounts=json.dumps(sorted(enabled_account_ids)),
+            gap_start=gap[0] if gap else None,
+            gap_end=gap[1] if gap else None,
         )
         db.add(tx_run)
+        if gap:
+            # The days in the gap can no longer be fetched, so the history is not complete,
+            # whatever was confirmed before. Only the owner sets it back to complete.
+            connection.history_status = "partial"
+            logger.warning(
+                "broker_sync.history_gap connection_id=%s broker=%s gap_start=%s gap_end=%s",
+                connection.id,
+                connection.broker,
+                gap[0].isoformat(),
+                gap[1].isoformat(),
+                extra={
+                    "connection_id": connection.id,
+                    "broker": connection.broker,
+                    "gap_start": gap[0].isoformat(),
+                    "gap_end": gap[1].isoformat(),
+                },
+            )
         db.commit()
         tx_run_id = tx_run.id
+        window_info = {
+            "window_start": window_start,
+            "window_end": window_end,
+            "gap_start": gap[0] if gap else None,
+            "gap_end": gap[1] if gap else None,
+        }
 
         try:
             fetch_res = src.fetch_transactions(
@@ -856,6 +917,7 @@ def sync_connection(
                     result="not_ready",
                     error_code=fetch_res.reason,
                     tx_run_id=tx_run_id,
+                **window_info,
                     complete_fetch=False,
                 )
 
@@ -910,6 +972,7 @@ def sync_connection(
                     result="error",
                     error_code=err_code,
                     tx_run_id=tx_run_id,
+                **window_info,
                     rows_seen=rows_seen,
                     rows_new=rows_new,
                     rows_changed=rows_changed,
@@ -932,6 +995,7 @@ def sync_connection(
                 result="error",
                 error_code=exc.error_code,
                 tx_run_id=tx_run_id,
+                **window_info,
                 complete_fetch=False,
             )
         except PlaidTransportError as exc:
@@ -946,6 +1010,7 @@ def sync_connection(
                 result="error",
                 error_code=exc.kind,
                 tx_run_id=tx_run_id,
+                **window_info,
                 complete_fetch=False,
             )
         except SQLAlchemyError as exc:
@@ -963,6 +1028,7 @@ def sync_connection(
                 result="error",
                 error_code=code,
                 tx_run_id=tx_run_id,
+                **window_info,
                 complete_fetch=False,
             )
         except Exception as exc:
@@ -979,6 +1045,7 @@ def sync_connection(
             connection_id=connection.id,
             result="ok",
             tx_run_id=tx_run_id,
+                **window_info,
             holdings_run_id=holdings_run_id,
             rows_seen=rows_seen,
             rows_new=rows_new,
@@ -999,34 +1066,111 @@ def sync_all(
     *,
     today: date,
 ) -> SyncAllResult:
-    """Sync every automatic + active connection sequentially with wait=False."""
+    """The daily job: look again at connections that need a login, then sync the automatic ones.
+
+    Only connections of the client's own environment are touched. Order, per run:
+    1. every `login_required` connection is looked at again (`recheck_login_required`): it comes
+       back to `active` only through a `verify` that passes; otherwise nothing is fetched for it
+       and no further warning is logged;
+    2. every `automatic` + `active` connection: /item/get is read for the consent date (a
+       reminder is logged 30, 7 and 1 days before it, once each), then the sync runs, `wait=False`.
+    One connection failing never stops the next.
+    """
+    src = _as_source(source)
+    rechecks: list[tuple[int, str]] = []
+    waiting = (
+        db.query(BrokerConnection)
+        .filter(
+            BrokerConnection.status == "login_required",
+            BrokerConnection.environment == src.env,
+        )
+        .order_by(BrokerConnection.id.asc())
+        .all()
+    )
+    for conn in waiting:
+        conn_id = conn.id
+        try:
+            outcome = recheck_login_required(db, src, cipher, conn)
+        except SQLAlchemyError:
+            db.rollback()
+            outcome = "unknown"
+        except Exception:  # noqa: BLE001 - one connection must not stop the others
+            db.rollback()
+            outcome = "unknown"
+        rechecks.append((conn_id, outcome))
+        logger.info(
+            "broker_sync.login_recheck connection_id=%s outcome=%s",
+            conn_id,
+            outcome,
+            extra={"connection_id": conn_id, "outcome": outcome},
+        )
+
     connections = (
         db.query(BrokerConnection)
         .filter(
             BrokerConnection.automatic.is_(True),
             BrokerConnection.status == "active",
+            BrokerConnection.environment == src.env,
         )
         .order_by(BrokerConnection.id.asc())
         .all()
     )
     results: list[SyncResult] = []
+    reminders = 0
     for conn in connections:
+        conn_id = conn.id
         try:
-            res = sync_connection(db, source, cipher, conn, today=today, wait=False)
+            usable, sent = _refresh_item_state(db, src, cipher, conn, today)
+            reminders += 1 if sent else 0
+            if not usable:
+                results.append(
+                    SyncResult(connection_id=conn_id, result="error", error_code=conn.last_error_code)
+                )
+                continue
+            res = sync_connection(db, src, cipher, conn, today=today, wait=False)
             results.append(res)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - one connection must not stop the others
+            db.rollback()
             code = type(exc).__name__
             logger.error(
                 "broker_sync.connection_failed connection_id=%s error=%s",
-                conn.id,
+                conn_id,
                 code,
-                extra={"connection_id": conn.id, "error": code},
+                extra={"connection_id": conn_id, "error": code},
             )
-            results.append(
-                SyncResult(
-                    connection_id=conn.id,
-                    result="error",
-                    error_code=code,
-                )
-            )
-    return SyncAllResult(results=tuple(results))
+            results.append(SyncResult(connection_id=conn_id, result="error", error_code=code))
+    return SyncAllResult(
+        results=tuple(results), login_rechecks=tuple(rechecks), reminders_sent=reminders
+    )
+
+
+def _refresh_item_state(
+    db: Session,
+    src: BrokerSource,
+    cipher: TokenCipher,
+    connection: BrokerConnection,
+    today: date,
+) -> tuple[bool, bool]:
+    """Before a scheduled sync: read /item/get, store the consent date, send a due reminder.
+
+    Returns (usable, reminder sent). When the Item itself says a login is needed the connection
+    goes to `login_required` with the one warning for the alert path and nothing is fetched.
+    If /item/get cannot be read at all the sync still runs and reports its own result.
+    """
+    if not connection.access_token_enc:
+        return True, False
+    access_token = cipher.decrypt(connection.access_token_enc)
+    try:
+        status = src.item_status(access_token)
+    except (PlaidApiError, PlaidTransportError):
+        return True, False
+    record_consent(connection, status)
+    if status.error_code in LOGIN_REQUIRED_CODES:
+        connection.status = "login_required"
+        connection.last_error_code = status.error_code
+        _log_login_required(connection, status.error_code)
+        db.commit()
+        return False, False
+    db.commit()
+    sent = send_consent_reminder(db, connection, today) is not None
+    return True, sent

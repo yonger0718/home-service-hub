@@ -28,12 +28,19 @@ from app.models.broker_sync import (
     BrokerSyncRun,
 )
 from app.models.portfolio import BrokerCashFlow, Dividend, Transaction
-from app.services.broker_sync.connections import EnvironmentMismatch, preflight, set_account_enabled
+from app.services.broker_sync.connections import (
+    EnvironmentMismatch,
+    consent_reminder_due,
+    preflight,
+    recheck_login_required,
+    set_account_enabled,
+    verify,
+)
 from app.services.broker_sync.plaid_source import PAGINATION_INCONSISTENT, PlaidSource
 from app.services.broker_sync.source import HoldingsSnapshot, NotReady, RawPage, SourceHolding, TransactionsPage
 import app.services.broker_sync.sync as sync_module
 from app.services.broker_sync.source import SourceTransaction
-from app.services.broker_sync.sync import check_row
+from app.services.broker_sync.sync import check_row, fetch_window
 from app.services.broker_sync.sync import (
     FULL_WINDOW_DAYS,
     RECENT_WINDOW_DAYS,
@@ -172,6 +179,7 @@ def _default_sync_handler(
     tx_rows: list[dict[str, Any]],
     *,
     holdings: list[dict[str, Any]] | None = None,
+    consent: str | None = None,
 ) -> Callable[[str, dict[str, Any]], tuple[int, str]]:
     securities = [
         {"security_id": "sec-01", "ticker_symbol": "ACME", "name": "Acme Test Corp"},
@@ -215,9 +223,28 @@ def _default_sync_handler(
                     "request_id": "req-hold",
                 }
             )
+        if path == "/item/get":
+            return 200, json.dumps({"item": _item_ok(consent=consent), "request_id": "req-item"})
+        if path == "/accounts/get":
+            return 200, json.dumps({"accounts": [_ACCOUNT_INV_1], "request_id": "req-acct"})
         raise AssertionError(f"unexpected path: {path}")
 
     return handler
+
+
+_ACCOUNT_INV_1 = {"account_id": "acct-inv-1", "mask": "1001", "name": "Brokerage 1", "type": "investment",
+                  "subtype": "brokerage"}
+
+
+def _item_ok(*, consent: str | None = None, error: str | None = None, institution: str = "ins_11") -> dict[str, Any]:
+    return {
+        "institution_id": institution,
+        "products": ["investments"],
+        "billed_products": ["investments"],
+        "consented_products": ["investments"],
+        "consent_expiration_time": consent,
+        "error": {"error_type": "ITEM_ERROR", "error_code": error} if error else None,
+    }
 
 
 # --- Full pagination, raw sha256, no existing table changes, log hygiene ---
@@ -1368,3 +1395,255 @@ def test_a_run_says_nothing_about_an_account_it_did_not_ask_for(db_session):
     assert [r.id for r in runs_usable_for_absence(db_session, conn.id, "acct-inv-1")] == [run1.id, run2.id]
     kept = db_session.query(BrokerSourceTransaction).filter_by(source_transaction_id="tx-0002").one()
     assert (kept.state, kept.last_seen_run_id) == ("staged", run1.id)   # history stays as it was
+
+
+# --- consent expiry, reminders, login recheck, catch-up window ---
+
+
+def _warnings(caplog, name):
+    return [r for r in caplog.records if r.levelno == logging.WARNING and r.getMessage().startswith(name)]
+
+
+def _prod(db_session, cipher, **kw):
+    kw.setdefault("environment", "production")
+    kw.setdefault("automatic", True)
+    return _make_connection(db_session, cipher, **kw)
+
+
+def test_verify_stores_the_consent_date_and_no_date_is_not_never(db_session, capsys):
+    cipher = _make_cipher()
+    conn = _make_connection(db_session, cipher, status="unverified")
+    src = _make_source(FakeTransport(_default_sync_handler([], consent="2027-03-01T00:00:00Z")))
+    assert verify(db_session, src, cipher, conn).status == "active"
+    db_session.refresh(conn)
+    assert conn.consent_expires_at.date() == date(2027, 3, 1) and conn.consent_checked_at is not None
+
+    factory = sessionmaker(autocommit=False, autoflush=False, bind=db_session.get_bind())
+    assert cli_main(["status"], db_factory=factory) == 0
+    assert "consent_expires=2027-03-01" in capsys.readouterr().out
+
+    src_none = _make_source(FakeTransport(_default_sync_handler([], consent=None)))
+    verify(db_session, src_none, cipher, conn)
+    db_session.refresh(conn)
+    assert conn.consent_expires_at is None and conn.consent_checked_at is not None
+    assert cli_main(["status"], db_factory=factory) == 0
+    out = capsys.readouterr().out
+    assert "consent_expires=not-provided" in out and "does not mean it never expires" in out
+    assert "consent_expires=never" not in out and "consent_expires=-" not in out
+
+
+def test_status_says_not_checked_yet_before_any_item_get(db_session, capsys):
+    cipher = _make_cipher()
+    _make_connection(db_session, cipher)
+    factory = sessionmaker(autocommit=False, autoflush=False, bind=db_session.get_bind())
+    assert cli_main(["status"], db_factory=factory) == 0
+    assert "consent_expires=not-checked-yet" in capsys.readouterr().out
+
+
+def test_consent_reminders_go_out_once_at_30_7_and_1_days(db_session, caplog):
+    cipher = _make_cipher()
+    conn = _prod(db_session, cipher)
+    expiry = date(2027, 3, 1)
+    source = _make_source(FakeTransport(_default_sync_handler([_raw_tx(1)], consent="2027-03-01T00:00:00Z")),
+                          env="production")
+    sent_on: list[tuple[int, int]] = []
+    for days_left in range(33, -2, -1):          # one run a day, from 33 days before to the day after
+        caplog.clear()
+        with caplog.at_level(logging.INFO):
+            summary = sync_all(db_session, source, cipher, today=expiry - timedelta(days=days_left))
+        records = _warnings(caplog, "broker_sync.consent_expiring")
+        assert len(records) == summary.reminders_sent
+        for rec in records:
+            sent_on.append((days_left, rec.threshold))
+            assert (rec.connection_id, rec.broker, rec.expires_on) == (conn.id, "SCHWAB", "2027-03-01")
+
+    assert sent_on == [(30, 30), (7, 7), (1, 1)]
+
+
+def test_a_missed_day_still_sends_that_reminder_once_and_a_new_date_starts_over(db_session, caplog):
+    cipher = _make_cipher()
+    conn = _prod(db_session, cipher)
+    src = lambda consent: _make_source(  # noqa: E731
+        FakeTransport(_default_sync_handler([_raw_tx(1)], consent=consent)), env="production")
+
+    def run(today, consent="2027-03-01T00:00:00Z"):
+        caplog.clear()
+        with caplog.at_level(logging.INFO):
+            sync_all(db_session, src(consent), cipher, today=today)
+        return [r.threshold for r in _warnings(caplog, "broker_sync.consent_expiring")]
+
+    assert run(date(2027, 1, 10)) == []          # 50 days left
+    assert run(date(2027, 2, 24)) == [7]         # the job did not run for weeks: 5 days left -> the 7-day one
+    assert run(date(2027, 2, 25)) == []          # not repeated; the 30-day one is not sent late
+    assert run(date(2027, 2, 28)) == [1]
+    assert run(date(2027, 2, 28)) == []          # a second run the same day
+    # consent renewed: a new date, the three reminders are due again in their time
+    assert run(date(2027, 3, 2), consent="2028-03-01T00:00:00Z") == []
+    assert run(date(2028, 2, 1), consent="2028-03-01T00:00:00Z") == [30]
+    # no date from the source: no reminder, and nothing is assumed
+    assert run(date(2028, 2, 20), consent=None) == []
+    db_session.refresh(conn)
+    assert conn.consent_expires_at is None and consent_reminder_due(conn, date(2028, 2, 20)) is None
+
+
+def test_daily_job_looks_again_at_login_required_and_restores_only_through_verify(db_session, caplog):
+    cipher = _make_cipher()
+    conn = _prod(db_session, cipher, status="login_required")
+    conn.last_error_code = "ITEM_LOGIN_REQUIRED"
+    db_session.commit()
+    state = {"error": "ITEM_LOGIN_REQUIRED", "institution": "ins_11"}
+    base = _default_sync_handler([_raw_tx(1)])
+
+    def handler(path, body):
+        if path == "/item/get":
+            return 200, json.dumps({"item": _item_ok(error=state["error"], institution=state["institution"]),
+                                    "request_id": "req-item"})
+        return base(path, body)
+
+    transport = FakeTransport(handler)
+    source = _make_source(transport, env="production")
+
+    # day 1: still broken -> one /item/get, no fetch, no new warning
+    with caplog.at_level(logging.INFO):
+        day1 = sync_all(db_session, source, cipher, today=TODAY)
+    assert day1.login_rechecks == ((conn.id, "still_login_required"),) and day1.total == 0
+    assert [c[0] for c in transport.calls] == ["/item/get"]
+    assert _warnings(caplog, "broker_sync.login_required") == []
+    db_session.refresh(conn)
+    assert conn.status == "login_required"
+
+    # day 2: the error is gone but the Item is the wrong institution -> verify does not pass, no fetch
+    transport.calls.clear()
+    state.update(error=None, institution="ins_120188")
+    day2 = sync_all(db_session, source, cipher, today=TODAY)
+    assert day2.login_rechecks == ((conn.id, "still_login_required"),) and day2.total == 0
+    assert not any(c[0].startswith("/investments/") for c in transport.calls)
+    db_session.refresh(conn)
+    assert conn.status == "unverified" and conn.automatic is False
+
+    # day 3 (set back to the repaired case): error gone, verify passes -> active again and synced in the same run
+    conn.status = "login_required"
+    conn.automatic = True
+    db_session.commit()
+    transport.calls.clear()
+    caplog.clear()
+    state.update(error=None, institution="ins_11")
+    with caplog.at_level(logging.INFO):
+        day3 = sync_all(db_session, source, cipher, today=TODAY)
+    assert day3.login_rechecks == ((conn.id, "restored"),)
+    assert [r.result for r in day3.results] == ["ok"]
+    assert "/item/public_token/exchange" not in [c[0] for c in transport.calls]
+    assert _warnings(caplog, "broker_sync.login_required") == []
+    db_session.refresh(conn)
+    assert conn.status == "active" and cipher.decrypt(conn.access_token_enc) == ACCESS_TOKEN
+
+
+def test_recheck_leaves_the_connection_alone_when_the_source_cannot_be_asked(db_session, caplog):
+    cipher = _make_cipher()
+    conn = _prod(db_session, cipher, status="login_required")
+    transport = FakeTransport(lambda p, b: (500, json.dumps(
+        {"error_type": "API_ERROR", "error_code": "INTERNAL_SERVER_ERROR", "request_id": "r"})))
+    with caplog.at_level(logging.INFO):
+        outcome = recheck_login_required(db_session, _make_source(transport, env="production"), cipher, conn)
+    assert outcome == "unknown"
+    db_session.refresh(conn)
+    assert conn.status == "login_required"
+    assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []
+
+
+def test_daily_job_stops_before_fetching_when_the_item_itself_needs_a_login(db_session, caplog):
+    cipher = _make_cipher()
+    conn = _prod(db_session, cipher)
+    base = _default_sync_handler([_raw_tx(1)])
+    transport = FakeTransport(lambda p, b: (200, json.dumps({"item": _item_ok(error="ITEM_LOGIN_REQUIRED"),
+                                                             "request_id": "r"})) if p == "/item/get" else base(p, b))
+    source = _make_source(transport, env="production")
+
+    with caplog.at_level(logging.INFO):
+        first = sync_all(db_session, source, cipher, today=TODAY)
+        second = sync_all(db_session, source, cipher, today=TODAY)
+
+    assert [r.result for r in first.results] == ["error"] and second.total == 0
+    assert not any(c[0].startswith("/investments/") for c in transport.calls)
+    assert len(_warnings(caplog, "broker_sync.login_required")) == 1      # once, not every day
+    db_session.refresh(conn)
+    assert conn.status == "login_required" and conn.last_sync_at is None
+    assert cipher.decrypt(conn.access_token_enc) == ACCESS_TOKEN
+
+
+@pytest.mark.parametrize(
+    "history, days_since_last_ok, expected_start_days_back, gap",
+    [
+        ("partial", None, 730, None),                 # never synced: the whole 24 months
+        ("partial", 3, 730, None),
+        ("complete", None, 90, None),
+        ("complete", 3, 90, None),                    # normal day: the 90-day window is the wider one
+        ("complete", 76, 90, None),                   # 76 + 14 = 90
+        ("complete", 77, 91, None),                   # from here the catch-up start is further back
+        ("complete", 200, 214, None),                 # after an outage: 14 days before the last success
+        ("complete", 716, 730, None),                 # 716 + 14 = 730: just reaches, no gap
+        ("complete", 730, 730, None),                 # overlap cut short, but the last good day is still inside
+        ("complete", 731, 730, (731, 731)),           # one day cannot be fetched any more
+        ("complete", 800, 730, (800, 731)),
+    ],
+)
+def test_fetch_window_catches_up_from_14_days_before_the_last_success(history, days_since_last_ok,
+                                                                      expected_start_days_back, gap):
+    last = None if days_since_last_ok is None else datetime(2026, 12, 22, 9, 0, tzinfo=timezone.utc) - timedelta(
+        days=days_since_last_ok)
+    start, end, found = fetch_window(TODAY, history, last)
+    assert (start, end) == (TODAY - timedelta(days=expected_start_days_back), TODAY)
+    expected_gap = None if gap is None else (TODAY - timedelta(days=gap[0]), TODAY - timedelta(days=gap[1]))
+    assert found == expected_gap
+
+
+def test_a_sync_after_a_long_outage_asks_from_14_days_before_the_last_success_and_upserts(db_session):
+    cipher = _make_cipher()
+    conn = _make_connection(db_session, cipher)
+    transport = FakeTransport(_default_sync_handler([_raw_tx(1), _raw_tx(2)]))
+    source = _make_source(transport)
+    assert sync_connection(db_session, source, cipher, conn, today=TODAY).result == "ok"
+    conn.history_status = "complete"
+    conn.last_sync_at = datetime(2026, 6, 5, 3, 0, tzinfo=timezone.utc)      # 200 days before TODAY
+    db_session.commit()
+    transport.calls.clear()
+
+    res = sync_connection(db_session, source, cipher, conn, today=TODAY)
+
+    assert res.result == "ok" and (res.rows_new, res.rows_changed) == (0, 0)   # same ids: nothing doubled
+    assert (res.window_start, res.gap_start) == (date(2026, 5, 22), None)
+    tx_call = next(c for c in transport.calls if c[0] == "/investments/transactions/get")
+    assert (tx_call[1]["start_date"], tx_call[1]["end_date"]) == ("2026-05-22", "2026-12-22")
+    assert db_session.query(BrokerSourceTransaction).count() == 2
+    db_session.refresh(conn)
+    assert conn.history_status == "complete"
+
+
+def test_more_than_24_months_since_the_last_success_is_reported_as_a_gap(db_session, caplog, capsys):
+    cipher = _make_cipher()
+    conn = _make_connection(db_session, cipher)
+    conn.history_status = "complete"
+    conn.last_sync_at = datetime(2024, 10, 13, 3, 0, tzinfo=timezone.utc)     # 800 days before TODAY
+    db_session.commit()
+    transport = FakeTransport(_default_sync_handler([_raw_tx(1)]))
+    source = _make_source(transport)
+
+    with caplog.at_level(logging.INFO):
+        res = sync_connection(db_session, source, cipher, conn, today=TODAY)
+
+    assert res.result == "ok"
+    assert (res.window_start, res.gap_start, res.gap_end) == (date(2024, 12, 22), date(2024, 10, 13), date(2024, 12, 21))
+    run = db_session.query(BrokerSyncRun).filter_by(id=res.tx_run_id).one()
+    assert (run.gap_start, run.gap_end) == (date(2024, 10, 13), date(2024, 12, 21))
+    assert len(_warnings(caplog, "broker_sync.history_gap")) == 1
+    db_session.refresh(conn)
+    assert conn.history_status == "partial"            # no longer complete; only the owner sets it back
+
+    factory = sessionmaker(autocommit=False, autoflush=False, bind=db_session.get_bind())
+    conn.last_sync_at = datetime(2024, 10, 13, 3, 0, tzinfo=timezone.utc)
+    db_session.commit()
+    rc = cli_main(["sync", "--connection", str(conn.id)], db_factory=factory, source=source, cipher=cipher)
+    out = capsys.readouterr().out
+    assert rc == 0 and "GAP 2024-10-13..2024-12-2" in out and "more than 24 months" in out
+    assert cli_main(["runs", "--connection", str(conn.id)], db_factory=factory) == 0
+    assert "GAP=2024-10-13..2024-12-21" in capsys.readouterr().out
