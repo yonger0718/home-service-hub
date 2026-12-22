@@ -1,6 +1,6 @@
 # Broker sync through Plaid — design
 
-Date: 2026-12-22 (rev 6). Status: draft for owner review. Service: `stock-portfolio-service`.
+Date: 2026-12-22 (rev 7). Status: draft for owner review. Service: `stock-portfolio-service`.
 
 ## Intent
 
@@ -130,24 +130,34 @@ back.
 ### Tables (one migration)
 
 - `broker_connection` — one per linked Item: purpose, ledger broker value, source name, encrypted access token,
-  encrypted item id, institution id, `status` (`pending` / `unverified` / `active` / `login_required` / `disabled`),
-  `automatic` flag, `history_status` (`partial` / `complete`), `history_ready_at`, `earliest_trade_date`,
-  `total_transactions`, `history_confirmed_at`, last sync time, last error code.
+  encrypted item id, institution id, `status` (`pending` / `choice_pending` / `unverified` / `active` /
+  `login_required` / `disabled`), `automatic` flag, `history_status` (`partial` / `complete`),
+  `history_ready_at`, `earliest_trade_date`, `total_transactions`, `history_confirmed_at`, last sync time, last
+  error code, the consent end date with the time it was last read, the reminder already sent and the date it
+  was sent for, when the one "needs a login" warning was logged, when the accounts were first listed and when
+  account selection was last opened, and, for a link session that returned several Items, its link group and
+  how many of its Items are not stored yet.
   A partial unique index allows one `automatic` connection per ledger broker.
   The row also carries its `environment` (`sandbox` / `production`); see "Sandbox and production".
 - `broker_connection_account` — the source's accounts under a connection (source account id, mask, name, type,
   subtype) and an `enabled` flag. Only accounts of type `investment` are enabled by default; depository, credit
   and loan accounts on the same login are stored disabled and nothing is fetched or staged for them unless the
-  owner enables one.
-- `broker_sync_run` — one per fetch: kind, window, start / end time, result, error code, row counts, earliest
-  date seen, and whether every page was read (`complete_fetch`).
+  owner enables one. That default applies to the first listing only: an account that appears later is stored
+  disabled whatever its type, and an account the source stops listing is disabled and marked `unshared_at`
+  (see "Accounts of a connection").
+- `broker_sync_run` — one per fetch: kind, window, start / end time, result, error code, row counts (seen, new,
+  changed, error), earliest date seen, whether every page was read (`complete_fetch`), the source account ids
+  the run asked for, and the gap dates when part of the wanted range could no longer be fetched.
 - `broker_sync_raw` — the response bodies of a run, stored as text exactly as received, with a SHA-256.
 - `broker_source_transaction` — one per source transaction, unique on (connection, source transaction id).
-  Numeric columns are `Numeric(28, 10)`. Carries the source account id, `posting_date`, `transaction_datetime`
+  Numeric columns are `Numeric(38, 18)`. Carries the source account id, `posting_date`, `transaction_datetime`
   (nullable), the `trade_date` (matched, proposed or confirmed) with `trade_date_source`, first / last seen run, a `state`
   (`staged` / `matched_existing` / `posted` / `ignored` / `review` / `error`), a reason, and nullable links to
-  the ledger row it became or matched.
-- `broker_source_holding` — holdings per run (quantity, cost basis, institution price and its date).
+  the ledger row it became or matched. Amount, currency and posting date may be NULL only in state `error`
+  (CHECK); such a row keeps the source's own row in `raw_json`.
+- `broker_source_holding` — holdings per run (quantity, cost basis, institution price and its date), with the
+  same `state` / `reason` / `raw_json` error-row rule as transactions (quantity and currency may be NULL only
+  in state `error`).
 
 Raw bodies and staged rows hold real account data. They live in the database only.
 
@@ -181,12 +191,13 @@ hang on that.
 
 ### Linking (ops command line)
 
-`python -m app.cli.broker_sync link|complete|verify|relink|status|accounts|confirm-history|confirm-trade-dates|`
-`confirm-residue`.
+`python -m app.cli.broker_sync link|complete|choose|verify|relink|status|accounts|sync|runs|confirm-history|`
+`confirm-trade-dates|confirm-residue` (the three `confirm-*` commands come with the posting change).
 
 - **Preflight, before any link token is created**: the key file is readable with the right mode; a value
-  encrypts and decrypts back to itself; the database accepts a write (the `pending` connection row that will
-  carry this link session is inserted and committed). Any failure stops the command before Plaid is called.
+  encrypts and decrypts back to itself; every access token already stored decrypts with the key in use; the
+  database accepts a write (the `pending` connection row that will carry this link session is inserted and
+  committed). Any failure stops the command before Plaid is called.
 - Link config: the products of the connection's purpose (`["investments"]` for a brokerage), Hosted Link. The
   command prints the URL; a person opens it and logs in.
 - At the login page the operator selects the brokerage account(s) only and leaves every "additional
@@ -206,11 +217,141 @@ hang on that.
   and the same access token both times.)
 - `complete` never replaces a stored access token: asked again for a connection that already holds one, it
   refuses before any call.
-- `verify` also checks that the Item really has `investments` among its products and that no product outside
-  the purpose was billed. Otherwise the connection stays `unverified` and the command reports what it found.
-- `relink` creates an update-mode link token from the stored access token. It never creates an Item.
+- The public token expires 30 minutes after the login, and the Item exists (and counts) from the login on. The
+  `link` output says to run `complete` right away. A refused exchange is reported with its code and the
+  command says not to start another link.
+- **Several Items from one link session.** The person is told to log in once. If the session still returns more
+  than one public token, every one is exchanged and stored encrypted, one commit per Item, and none is used: the
+  rows wait in `choice_pending` (the first row plus one new row per extra Item, same broker and environment).
+  `complete` may be run again and stores only what is missing (an Item is recognised by its item id). The
+  command lists each candidate by row number, institution and account masks. `choose --connection N` makes that
+  one `unverified` and runs `verify`; the others become `disabled` with their tokens kept, since each Item
+  counts against the allowance whether it is used or not. While a token of the session could not be exchanged,
+  `choose` is refused: choosing ends the session, and that Item could then never be stored. `complete` is run
+  again first (at once: the tokens stop working 30 minutes after the login). Only when that can no longer
+  succeed does the owner pass `--abandon-unexchanged`; the Item that was not stored still counts. The session
+  is marked unresolved in the same commit that makes it `choice_pending`, before the first exchange, and the
+  mark is lowered only at the end of a whole round; a command that stops midway therefore leaves a session
+  that cannot be chosen from. No number on record counts as unresolved.
+- One command at a time per link session: `complete` and `choose` take the connection's lock, read the row
+  again under it and refuse (`LinkBusy`) when another command holds it.
+- A request id or error code from an answer goes into log lines and exception text only if it is a short
+  identifier (an error type or code: upper-case words joined by underscores), is not shaped like one of the
+  API's tokens, and does not echo anything that was sent in the request. The comparison ignores case and works
+  in both directions. A secret (the credentials, and the token fields of the body) is matched by any 6
+  characters of its secret part, so a piece, a piece inside something longer and a re-cased copy are all
+  caught; every other string of the body is matched whole. Otherwise the value is dropped. Fewer than 6
+  characters of a secret cannot be ruled out and are of no use to anyone.
+- The login address is shown on a terminal only. `link` and `relink` check that their output is a terminal
+  before anything is created and refuse otherwise, so the address cannot end up in a file or a log by
+  redirection.
+- What is left open: if writing the exchanged token fails (the database goes away between the exchange and the
+  commit), the token exists nowhere. The row is still `pending` with its link token, so `complete` run again
+  within the 30 minutes exchanges the same public token again, which returns the same Item and token.
+- `verify` checks, in this order: the Item reports no error (a login-type error sets `login_required`); the
+  Item's institution is the one on record for the ledger broker (SCHWAB `ins_11`, FIRSTRADE `ins_120188`; a
+  different one, none, or a broker without an entry leaves the connection `unverified` and not automatic, with
+  expected and actual printed); the Item has `investments` among its products and no product outside the
+  purpose was billed. Whatever the outcome, the stored token is never cleared.
+- `relink` creates an update-mode link token from the stored access token. It never creates an Item, nothing is
+  exchanged afterwards and the access token stays the same; the next step is `verify`, and `complete` refuses.
 - A Link failure is reported with Plaid's error code and the command exits. Nothing retries on its own, and no
   other product set is tried in its place.
+
+### Accounts of a connection
+
+- Every fetch names the enabled accounts in the request (`options.account_ids`); a request without the list
+  cannot be built. Nothing is asked for an account that is not enabled.
+- `relink --select-accounts` opens update mode with `update.account_selection_enabled = true` and no
+  `products`, for sharing one more account of the same login. The command reminds the person to keep every
+  account that is already shared ticked: an account left unticked stops being shared.
+- `verify` then lists the accounts again. An account that was not there before is stored **disabled**,
+  investment account or not; the owner enables it with `accounts --enable`. An account that is no longer
+  listed is disabled and marked `unshared_at`; its row, its staged transactions and its holdings stay, and it
+  cannot be enabled again until the source lists it again.
+- "First listing" is a recorded fact (`accounts_listed_at`), not "there are no rows yet". The default that
+  enables investment accounts applies only to a first listing with no account selection opened before it. An
+  empty first answer, or `relink --select-accounts` before the first listing, leaves every later account
+  disabled.
+- An answer without an account list is an unreadable answer (`verify` says to try later and changes nothing);
+  it is never read as "no accounts".
+- A run records which accounts it asked for. A run says nothing about an account it did not ask for.
+
+### Authorization and token lifecycle
+
+**Consent end date.**
+- `/item/get` carries `consent_expiration_time`. `verify` and the daily job read it and store it on the
+  connection together with the time of the check.
+- `status` shows the date. No date from the source is shown as "not provided"; it is never treated or shown as
+  "does not expire". A connection whose Item has never been read shows "not checked yet".
+- Reminders: 30, 7 and 1 days before the date the daily job logs one warning line
+  (`broker_sync.consent_expiring`: connection, broker, days left, date) for the existing alert path. One per
+  threshold per date: the connection remembers the smallest threshold already sent and the date it was for. If
+  the job missed days, the threshold now reached is sent once and the larger ones are not sent late. A
+  different date starts over; a date that goes missing for a day and comes back the same does not.
+- A reminder is claimed in the database first, in one conditional update, and logged only after that claim is
+  committed. Two jobs at once send one. If the process dies between the commit and the log line that one
+  threshold is lost; it is never sent twice. The claim holds only while the stored date is still the one the
+  job read, so a job overtaken by another that stored a newer date cannot put the old one back.
+  Every `active` connection is covered, also one that is not the automatic source.
+- The three warning lines of this feature (`broker_sync.consent_expiring`, `broker_sync.login_required`,
+  `broker_sync.history_gap`) reach the owner only through alert rules that match them, and the first one is
+  written only by the daily job. Adding the three rules and turning the job on are deploy steps; until both
+  are done nothing is sent.
+
+**A connection that needs a login.**
+- Going to `login_required` logs the one warning line for the alert path, and marks the connection
+  (`login_alerted_at`). While the mark is set no further warning is logged, also when the connection comes
+  back through `verify` and is refused again at the fetch the same day. A complete sync clears the mark. The
+  mark is set with one conditional update and the line is logged only by the job that set it.
+- Each day, before anything else, the job looks at every `login_required` connection again: one `/item/get`.
+  If the Item still reports an error nothing more happens: no fetch, no second warning. If the error is gone,
+  `verify` runs in full, and only a `verify` that passes makes the connection `active`; it is then synced in the
+  same run.
+- For an `active` connection the daily `/item/get` comes before the fetch; a login error there, reported in
+  the Item or as the answer itself, sends the connection to `login_required` and nothing is fetched. Any other
+  failure of that call lets the sync run and report its own result.
+
+**Catching up after a repair.**
+- Order after `relink`: `verify`, then `sync`.
+- The fetch window starts 14 days before the last successful sync when that is further back than the normal
+  window (90 days once the history is confirmed, 24 months before), and ends today. Rows are upserted by source
+  transaction id, so the overlap adds nothing twice.
+- The source keeps about 24 months, counted as 730 days. If the last successful sync is older than that, the
+  days from that day to the day before the window cannot be fetched: every run records them as a gap and
+  `sync` prints it. The gap is never silently skipped.
+- The connection changes only when a fetch with a gap **succeeds**: then `history_status` goes back to
+  `partial` and one warning line is logged (`broker_sync.history_gap`). A failed fetch changes nothing; the
+  next run finds the same gap, because the last successful sync has not moved. Only the owner sets the history
+  back to `complete`, after filling the gap from statements.
+- "Today" and "the day of the last successful sync" are days of Asia/Taipei, for the scheduled job and for the
+  command alike.
+
+**A leaked access token** (designed, not built).
+- `/item/access_token/invalidate` returns a new access token for the same Item and makes the old one useless at
+  once. It is not on the allow-list of the normal client.
+- A separate `rotate-token --connection N` command builds its own client whose allow-list holds that one path
+  and nothing else; no other code path can reach it.
+- Order: preflight (key file, round trip, the stored token decrypts) → take the connection's sync lock → call
+  invalidate → encrypt the new token, write it, commit, read it back and decrypt it → `verify`.
+- The dangerous moment is between the answer and the commit: the old token is already dead and the new one
+  exists only in memory. So the new token is first written to a second column (`pending_token_enc`) and
+  committed, then moved over the old one in a second commit; a crash in between leaves the new token readable
+  and the command, run again, finishes the move instead of calling Plaid again. Nothing is retried blindly: a
+  timeout on the invalidate call itself is reported as "state unknown", and the next step is `verify` with the
+  stored token to find out which token is live.
+- The item id does not change. No Item is created or removed.
+
+**Changing the encryption key** (designed, not built).
+- The cipher accepts a list of keys (`MultiFernet`): it encrypts with the first and decrypts with any.
+  `BROKER_TOKEN_KEY_FILE` names the new key and `BROKER_TOKEN_OLD_KEY_FILES` the old ones, each with the same
+  file checks as today.
+- `rekey` re-encrypts every stored value (access tokens, item ids, link tokens, a pending token) with the new
+  key, one connection per commit, then reads every value back and decrypts it with the NEW KEY ALONE. Only when
+  all of them pass does it print that the old key file may be removed. It never deletes a key file itself.
+- While a value under the old key remains, the preflight of `link` still passes (both keys are loaded); once
+  the old key is taken out of the configuration, the existing preflight check ("every stored token decrypts
+  with the key in use") is what catches a re-encryption that was not finished.
 
 ### History status
 
@@ -222,12 +363,38 @@ hang on that.
   Each run records count and earliest date.
 - `confirm-history` prints, for the last runs, the earliest date, the total count and the holdings differences
   (see "Validation"). Only the owner's confirmation on that output sets `complete`.
+- **`earliest_trade_date` and `total_transactions` are written only by a complete fetch of the whole 24
+  months.** Once the history is `complete` the daily fetch reads a recent window; what those days hold says
+  nothing about how far the history goes or how much there is, so it leaves both fields (and
+  `history_ready_at`) alone. Each run still records its own count and earliest date. The two fields are the
+  evidence the owner confirmed against; taking them from a full fetch keeps them exactly that. (Counting the
+  staging table instead was considered and not chosen: it would also count rows of accounts that were since
+  disabled, error rows, and rows older than the window, none of which the source would return today.)
+- **A confirmed history holds for the accounts it was confirmed with.** An account's history counts as
+  complete only when a complete fetch of the whole 24 months asked for it and every complete fetch since then
+  asked for it too. An account enabled later was never in a full fetch; one that was disabled for a while was
+  left out of fetches, and a recent-window fetch does not fill those days.
+  - Enabling an account whose history is not complete in this sense sets the connection back to `partial` at
+    once, and the command says so. The next sync reads the whole window for every enabled account. Only the
+    owner's confirmation sets `complete` again.
+  - Disabling an account changes nothing. Switching one off and on again with no fetch in between changes
+    nothing either.
+  - Enabling and disabling take the same lock as the sync and read the rows again under it. While a sync of
+    the connection is running the command is refused and nothing changes: a sync that started without the
+    account must not finish as a complete run beside an account that was enabled in the meantime.
+  - The same rule is applied by the sync itself for an account that became enabled any other way: it reads
+    the whole window, and sets the connection back to `partial` when that fetch succeeded (a failed fetch
+    changes nothing).
+  - `confirm-history` (posting change) must refuse while an enabled account has no complete history; it is
+    listed under "Tests" as required for that change.
 
 ### Numbers
 
 - Responses are parsed with `json.loads(..., parse_float=Decimal)`; integers are converted with `Decimal(int)`.
   No value passes through `float`.
-- Staging keeps full precision (`Numeric(28, 10)`); raw text keeps the original digits.
+- Staging keeps full precision (`Numeric(38, 18)`, wide enough for every digit a JSON float can carry in a
+  money or share value); raw text keeps the original digits. A value that still does not fit is never rounded:
+  the row is staged in state `error` with the source's own row kept beside it, and the rest of the batch goes on.
 - The ledger stores share quantity at four decimals today. A separate change widens
   `transactions.quantity` and `dividends.quantity_at_record_date` to `Numeric(24, 8)`. Code that assumes four
   decimals and must be revisited there: `TransactionCreate.quantity`, `import_service._as_stored` and the content
@@ -396,6 +563,20 @@ fetch; a later complete fetch of the same connection and the same source account
 posting date lies inside the date windows of both fetches. An incomplete run, another account, or a date outside
 the overlap proves nothing. The flag puts the row in `review`; posted ledger rows are not deleted automatically.
 
+A fetch is complete only when every page reported the same total, the number of rows read equals that total and
+no transaction id came twice. A total that moves while paging, too few or too many rows, a repeated id or a row
+without an id ends the run as `pagination_inconsistent` (not complete); its rows stay staged, but it changes no
+history field and is never a basis for "missing". The same holds for a run whose answer contains a row with no
+account, or a row of an account that was not asked for: such an answer is not what was requested (the row
+without an account is kept as an error row; nothing is staged for the other account). A complete run is a basis
+only for the accounts it asked for: when an account is disabled or no longer shared, later runs do not ask for
+it and say nothing about its transactions.
+
+`runs_proving_absence(row)` is the one place that decides this, and the only thing the posting change may use.
+It returns the runs that are later than the run the row was last seen in, complete, asked for the row's
+account, and whose window holds the row's posting date; and nothing at all unless the row itself was last seen
+in a complete fetch whose window held that date, has a posting date, and is not an error row.
+
 ### Validation
 
 Runs as a dry run and prints a report; posting is a second, explicit step.
@@ -412,11 +593,27 @@ a review brief or a fixture; those get counts and invented examples only.
 
 ### Daily job and failures
 
-- A scheduler job (off unless `BROKER_SYNC_ENABLED=true`) fetches holdings and transactions once a day: the full
-  window while the history is `partial`, a recent window afterwards.
+- A scheduler job (off unless `BROKER_SYNC_ENABLED=true`) runs once a day, for connections of its own
+  environment only: first the look at `login_required` connections; then the consent date of every `active`
+  connection, automatic or not; then the fetch of transactions and holdings, for `automatic` connections only
+  (see "Authorization and token lifecycle" for the window).
 - `ITEM_LOGIN_REQUIRED` and similar set `status = login_required`, log one warning line for the existing alert
   path, and stop. Repair is `relink` (update mode).
 - One attempt per run; the next scheduled run is the retry.
+- A failed or incomplete run never moves `last_sync_at`, `history_ready_at`, `earliest_trade_date` or
+  `total_transactions`.
+- One sync per connection at a time: a PostgreSQL advisory lock taken on its own database connection and held
+  until the sync ends, so commits on the working session do not release it and a dead process does. The second
+  caller (manual against scheduled) exits at once with `already_running`. The connection's status is read again
+  once the lock is held.
+- Row problems stay row problems: a row with no currency, a number that does not fit the column, a field that is
+  not a number, or a row the database refuses for its data (a data or integrity error) is staged in state
+  `error` with its original kept, in its own savepoint, and the batch goes on. Nothing is rounded: digits are
+  counted as received, never through a rounding step. Holdings follow the same rule (`state`, `reason`,
+  `raw_json` on the holdings row). Any other database error is not a row problem and fails the batch.
+- The scheduled sync reads `automatic` again once it holds the lock, together with the status.
+- A database error is recorded and logged by its class name (and SQLSTATE) only: the message carries the
+  statement's parameters, which are real trades.
 
 ## Delivery
 
@@ -440,6 +637,9 @@ The first production connection is decided by the owner and needs an explicit go
   tables are unchanged, with every other condition for posting met; the same staged rows under a production
   connection post; the rounding adjustment is refused for a Sandbox connection too; changing `environment` on an
   existing row fails in the model and in the database; `automatic` on a Sandbox row violates the constraint.
+- History per account (required for the posting change): `confirm-history` is refused while an enabled account
+  has no complete 24-month fetch behind it; "missing from the source" is decided only through
+  `runs_proving_absence`.
 - Matching: exact one-to-one; posting date one and two market days after the trade day, across a weekend and a
   holiday; a near miss becomes an error and not a new trade; every ledger origin (CSV, Flex, manual, earlier
   connection) is a candidate.

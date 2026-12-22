@@ -1,0 +1,592 @@
+"""Ops command line for broker sync connections (linking, verification, status, accounts)."""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from collections import Counter
+from datetime import date
+from typing import Callable, Sequence
+
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session
+
+from shared_lib.plaid_link.cipher import KeyFileError, TokenCipher, TokenDecryptError
+from shared_lib.plaid_link.client import PlaidApiError, PlaidTransportError
+from shared_lib.plaid_link.link import PurposeNotImplemented
+
+from app.models.broker_sync import BrokerConnection, BrokerConnectionAccount, BrokerSyncRun
+from app.services.broker_sync.connections import (
+    BrokerSyncError,
+    CompleteResult,
+    VerifyResult,
+    choose_connection,
+    complete_link,
+    list_connections,
+    preflight,
+    set_account_enabled,
+    start_link,
+    start_relink,
+    verify,
+)
+from app.services.broker_sync.plaid_source import PlaidSource
+from app.services.broker_sync.settings import (
+    BrokerSyncConfigError,
+    build_cipher,
+    build_client,
+)
+from app.services.broker_sync.source import BrokerSource
+from app.services.broker_sync.sync import ledger_today, sync_connection
+
+LOGIN_REMINDER = (
+    'At the login page select the brokerage account(s) only. '
+    'Leave every "additional information" box unchecked.\n'
+    'Log in through this link ONE time only: each extra login in the same link creates another '
+    'Item, and every Item counts against the Item allowance.\n'
+    'Run `complete` right after the login: the Item exists (and counts) from the moment of the login, '
+    'and the one-time token that `complete` exchanges expires about 30 minutes later.'
+)
+
+
+SELECT_ACCOUNTS_REMINDER = (
+    'At the account selection keep EVERY account that is already shared ticked and add the new one. '
+    'An account left unticked stops being shared.\n'
+    'Leave every "additional information" box unchecked.'
+)
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="python -m app.cli.broker_sync",
+        description="Manage broker sync connections.",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_link = sub.add_parser("link", help="Start a new Hosted Link session")
+    p_link.add_argument("--broker", required=True, help="Ledger broker value (e.g. SCHWAB)")
+    p_link.add_argument("--purpose", default="brokerage", help="Connection purpose (default: brokerage)")
+    p_link.add_argument(
+        "--new-production-item",
+        action="store_true",
+        help="Confirm creation of a new production Plaid Item",
+    )
+
+    p_complete = sub.add_parser("complete", help="Complete a Hosted Link session")
+    p_complete.add_argument("--connection", type=int, required=True, help="Connection id")
+
+    p_choose = sub.add_parser(
+        "choose", help="Pick one Item when a link session returned several; the others become disabled"
+    )
+    p_choose.add_argument("--connection", type=int, required=True)
+    p_choose.add_argument(
+        "--abandon-unexchanged",
+        action="store_true",
+        help="Choose although an Item of this login could not be stored (it still counts)",
+    )
+
+    p_verify = sub.add_parser("verify", help="Verify a connection's products and accounts")
+    p_verify.add_argument("--connection", type=int, required=True, help="Connection id")
+
+    p_relink = sub.add_parser("relink", help="Create an update-mode Hosted Link URL")
+    p_relink.add_argument("--connection", type=int, required=True, help="Connection id")
+    p_relink.add_argument(
+        "--select-accounts",
+        action="store_true",
+        help="Show the account selection again (to share one more account of the same login)",
+    )
+
+    sub.add_parser("status", help="Show all connections")
+
+    p_accounts = sub.add_parser("accounts", help="List or toggle accounts on a connection")
+    p_accounts.add_argument("--connection", type=int, required=True, help="Connection id")
+    toggle = p_accounts.add_mutually_exclusive_group()
+    toggle.add_argument("--enable", dest="enable_id", type=int, help="Enable the account with this row number")
+    toggle.add_argument("--disable", dest="disable_id", type=int, help="Disable the account with this row number")
+
+    p_sync = sub.add_parser("sync", help="Fetch transactions and holdings into staging tables")
+    p_sync.add_argument("--connection", type=int, required=True, help="Connection id")
+    p_sync.add_argument(
+        "--wait",
+        action="store_true",
+        help="Wait and retry while Plaid answers PRODUCT_NOT_READY",
+    )
+
+    p_runs = sub.add_parser("runs", help="Show recent sync runs for a connection")
+    p_runs.add_argument("--connection", type=int, required=True, help="Connection id")
+    p_runs.add_argument("--limit", type=int, default=10, help="Maximum number of runs to show (default: 10)")
+
+    return parser
+
+
+def _get_connection(db: Session, connection_id: int) -> BrokerConnection:
+    conn = (
+        db.query(BrokerConnection)
+        .filter(BrokerConnection.id == connection_id)
+        .first()
+    )
+    if conn is None:
+        raise LookupError(f"connection {connection_id} not found")
+    return conn
+
+
+def _print_verify_result(connection_id: int, res: VerifyResult) -> None:
+    if res.status == "retry_later":
+        print(
+            f"connection {connection_id}: transient error ({res.error_code}); "
+            "stored token kept, status remains unverified; run verify later"
+        )
+        return
+    if res.status in ("unverified", "login_required"):
+        print(f"connection {connection_id}: {res.status}; stored token kept")
+        for problem in res.problems:
+            print(f"  problem: {problem}")
+        if res.status == "login_required":
+            print("  repair: relink, let the person log in again, then verify")
+        return
+    for row_id, mask, name, kind in res.new_accounts:
+        print(
+            f"  new account {row_id}: mask={mask} {name} ({kind}) stored DISABLED; "
+            f"enable it with: accounts --connection {connection_id} --enable {row_id}"
+        )
+    for row_id, mask, name, kind in res.unshared_accounts:
+        print(
+            f"  account {row_id}: mask={mask} {name} ({kind}) is no longer shared; "
+            "disabled, its history is kept"
+        )
+    auto_note = f" ({res.automatic_reason})" if res.automatic_reason else ""
+    print(
+        f"connection {connection_id}: status={res.status} "
+        f"institution_id={res.institution_id or '-'} "
+        f"accounts={res.accounts_enabled}/{res.accounts_total} "
+        f"automatic={res.automatic}{auto_note}"
+    )
+
+
+NOT_A_TERMINAL = (
+    "error: the login address is shown on a terminal only. The output of this command is going "
+    "somewhere else (a file, a pipe, a log), so nothing was created. Run it directly in a terminal."
+)
+
+
+def _stdout_is_terminal() -> bool:
+    """Whether what this command prints is seen by a person at a terminal and stored nowhere."""
+    try:
+        return sys.stdout.isatty()
+    except (AttributeError, ValueError):
+        return False
+
+
+def _cmd_link(
+    db: Session,
+    args: argparse.Namespace,
+    source: BrokerSource | None,
+    cipher: TokenCipher | None,
+) -> int:
+    if not _stdout_is_terminal():
+        print(NOT_A_TERMINAL, file=sys.stderr)
+        return 2
+    active_cipher = cipher if cipher is not None else build_cipher()
+    active_source = source if source is not None else PlaidSource(build_client())
+    env = active_source.env
+
+    if env == "production" and not args.new_production_item:
+        # Refused before the preflight, so not even a pending row is left behind.
+        print(
+            "error: a production link creates a new Item; pass --new-production-item to confirm",
+            file=sys.stderr,
+        )
+        return 2
+    if env == "production":
+        existing = list_connections(db)
+        by_env = Counter(c.environment for c in existing)
+        print(
+            f"existing connections: total={len(existing)} "
+            f"sandbox={by_env.get('sandbox', 0)} "
+            f"production={by_env.get('production', 0)}"
+        )
+
+    conn = preflight(
+        db,
+        active_cipher,
+        broker=args.broker,
+        purpose=args.purpose,
+        environment=env,
+    )
+    url = start_link(
+        db,
+        active_source,
+        active_cipher,
+        conn,
+        new_production_item=args.new_production_item,
+    )
+    print(f"connection {conn.id} ({conn.broker}, {conn.environment}):")
+    print(url)
+    print(LOGIN_REMINDER)
+    return 0
+
+
+def _cmd_complete(
+    db: Session,
+    args: argparse.Namespace,
+    source: BrokerSource | None,
+    cipher: TokenCipher | None,
+) -> int:
+    active_cipher = cipher if cipher is not None else build_cipher()
+    active_source = source if source is not None else PlaidSource(build_client())
+    conn = _get_connection(db, args.connection)
+    result = complete_link(db, active_source, active_cipher, conn)
+    if result.status == "not_finished":
+        print(f"connection {conn.id}: link session not finished yet")
+        return 0
+    if result.status == "multiple_items":
+        _print_candidates(conn.id, result)
+        return 1
+    assert result.verify is not None
+    _print_verify_result(conn.id, result.verify)
+    return 0 if result.verify.status == "active" else 1
+
+
+def _print_candidates(connection_id: int, result: CompleteResult) -> None:
+    print(
+        f"connection {connection_id}: the link session returned more than one Item. "
+        "Every token is stored; none is in use yet."
+    )
+    for cand in result.candidates:
+        if not cand.has_token:
+            print(f"  connection={cand.connection_id}: no token stored yet")
+            continue
+        if cand.error_code:
+            print(f"  connection={cand.connection_id}: token stored; details unavailable ({cand.error_code})")
+            continue
+        accounts = "; ".join(f"mask={mask} {name} ({kind})" for mask, name, kind in cand.accounts) or "-"
+        print(
+            f"  connection={cand.connection_id} institution={cand.institution_id or '-'} "
+            f"accounts: {accounts}"
+        )
+    if result.failed_exchanges:
+        print(
+            f"  {len(result.failed_exchanges)} token exchange(s) failed "
+            f"({', '.join(result.failed_exchanges)}). Run complete again NOW: the tokens of this "
+            "login stop working about 30 minutes after it, and no Item can be chosen before "
+            "every one is stored."
+        )
+        print(
+            "  only if that can no longer succeed: choose --connection <id> --abandon-unexchanged "
+            "(the Item that was not stored still exists and still counts)"
+        )
+    else:
+        print("  pick one: choose --connection <id>  (the others become disabled; their tokens are kept)")
+    print("  reminder: log in through a link ONE time only; every Item counts against the Item allowance")
+
+
+def _cmd_choose(
+    db: Session,
+    args: argparse.Namespace,
+    source: BrokerSource | None,
+    cipher: TokenCipher | None,
+) -> int:
+    active_cipher = cipher if cipher is not None else build_cipher()
+    active_source = source if source is not None else PlaidSource(build_client())
+    conn = _get_connection(db, args.connection)
+    # Read the chosen token with the key in use before anything is marked disabled.
+    if conn.access_token_enc:
+        active_cipher.decrypt(conn.access_token_enc)
+    disabled = choose_connection(db, conn, abandon_unexchanged=args.abandon_unexchanged)
+    print(
+        f"connection {conn.id}: chosen; disabled: "
+        f"{', '.join(str(i) for i in disabled) or '-'} (tokens kept)"
+    )
+    res = verify(db, active_source, active_cipher, conn)
+    _print_verify_result(conn.id, res)
+    return 0 if res.status == "active" else 1
+
+
+def _cmd_verify(
+    db: Session,
+    args: argparse.Namespace,
+    source: BrokerSource | None,
+    cipher: TokenCipher | None,
+) -> int:
+    active_cipher = cipher if cipher is not None else build_cipher()
+    active_source = source if source is not None else PlaidSource(build_client())
+    conn = _get_connection(db, args.connection)
+    res = verify(db, active_source, active_cipher, conn)
+    _print_verify_result(conn.id, res)
+    if res.status == "active":
+        print(f"  consent_expires={_consent_text(conn)}")
+    if res.restored_from_login_required:
+        print(
+            f"  the login is repaired. Next: sync --connection {conn.id}  (it starts 14 days before "
+            "the last successful sync and reports a gap if that is more than 24 months back)"
+        )
+    return 0 if res.status == "active" else 1
+
+
+def _cmd_relink(
+    db: Session,
+    args: argparse.Namespace,
+    source: BrokerSource | None,
+    cipher: TokenCipher | None,
+) -> int:
+    active_cipher = cipher if cipher is not None else build_cipher()
+    active_source = source if source is not None else PlaidSource(build_client())
+    conn = _get_connection(db, args.connection)
+    if not _stdout_is_terminal():
+        print(NOT_A_TERMINAL, file=sys.stderr)
+        return 2
+    url = start_relink(db, active_source, active_cipher, conn, select_accounts=args.select_accounts)
+    print(f"connection {conn.id} relink URL:")
+    print(url)
+    if args.select_accounts:
+        print(SELECT_ACCOUNTS_REMINDER)
+    print(
+        f"When the login is done run: verify --connection {conn.id}  "
+        "(no new Item is created and the stored token stays the same; do not run complete)"
+    )
+    return 0
+
+
+def _consent_text(conn: BrokerConnection) -> str:
+    """The consent end date, or why there is none. No date is never shown as "does not expire"."""
+    if conn.consent_expires_at is not None:
+        return conn.consent_expires_at.date().isoformat()
+    if conn.consent_checked_at is not None:
+        return "not-provided(the source gave no date; this does not mean it never expires)"
+    return "not-checked-yet"
+
+
+def _cmd_status(db: Session) -> int:
+    conns = list_connections(db)
+    if not conns:
+        print("no broker connections")
+        return 0
+    for conn in conns:
+        accounts = (
+            db.query(BrokerConnectionAccount)
+            .filter(BrokerConnectionAccount.connection_id == conn.id)
+            .all()
+        )
+        enabled = sum(1 for a in accounts if a.enabled)
+        last_sync = conn.last_sync_at.isoformat() if conn.last_sync_at else "-"
+        last_err = conn.last_error_code or "-"
+        print(
+            f"id={conn.id} broker={conn.broker} environment={conn.environment} "
+            f"purpose={conn.purpose} status={conn.status} automatic={conn.automatic} "
+            f"history={conn.history_status} last_sync={last_sync} "
+            f"last_error={last_err} accounts={enabled}/{len(accounts)} "
+            f"consent_expires={_consent_text(conn)}"
+        )
+    return 0
+
+
+def _cmd_accounts(db: Session, args: argparse.Namespace) -> int:
+    conn = _get_connection(db, args.connection)
+    row_id = args.enable_id if args.enable_id is not None else args.disable_id
+    if row_id is not None:
+        # Accounts are addressed by their row number here; the source's account id is never printed.
+        row = (
+            db.query(BrokerConnectionAccount)
+            .filter(
+                BrokerConnectionAccount.connection_id == conn.id,
+                BrokerConnectionAccount.id == row_id,
+            )
+            .first()
+        )
+        if row is None:
+            raise LookupError(f"account {row_id} not found on connection {conn.id}")
+        history_before = conn.history_status
+        acc = set_account_enabled(db, conn, row.source_account_id, args.enable_id is not None)
+        print(
+            f"connection {conn.id} account {acc.id} mask={acc.mask or '-'} "
+            f"name={acc.name} type={acc.type} enabled={acc.enabled}"
+        )
+        if history_before == "complete" and conn.history_status == "partial":
+            print(
+                f"connection {conn.id}: history is set back to partial. This account has no complete "
+                "24-month fetch behind it; the next sync reads the whole window, and the history "
+                "has to be confirmed again after that."
+            )
+        return 0
+
+    accounts = (
+        db.query(BrokerConnectionAccount)
+        .filter(BrokerConnectionAccount.connection_id == conn.id)
+        .order_by(BrokerConnectionAccount.id.asc())
+        .all()
+    )
+    if not accounts:
+        print(f"connection {conn.id}: no accounts")
+        return 0
+    for acc in accounts:
+        print(
+            f"account={acc.id} mask={acc.mask or '-'} "
+            f"name={acc.name} type={acc.type} subtype={acc.subtype or '-'} "
+            f"enabled={acc.enabled}{'' if acc.unshared_at is None else ' NO LONGER SHARED'}"
+        )
+    return 0
+
+
+def _cmd_sync(
+    db: Session,
+    args: argparse.Namespace,
+    source: BrokerSource | None,
+    cipher: TokenCipher | None,
+    *,
+    today: date | None = None,
+    sleep: Callable[[float], None] | None = None,
+) -> int:
+    active_cipher = cipher if cipher is not None else build_cipher()
+    active_source = source if source is not None else PlaidSource(build_client())
+    conn = _get_connection(db, args.connection)
+
+    def _on_wait(step: int, seconds: int) -> None:
+        print(f"connection {conn.id}: not ready, waiting {seconds}s (step {step})...")
+
+    kwargs: dict[str, object] = {
+        "today": today or ledger_today(),
+        "wait": bool(args.wait),
+        "on_wait": _on_wait if args.wait else None,
+    }
+    if sleep is not None:
+        kwargs["sleep"] = sleep
+
+    res = sync_connection(db, active_source, active_cipher, conn, **kwargs)  # type: ignore[arg-type]
+    if res.result == "already_running":
+        print(f"sync already running for connection {conn.id}")
+        return 3
+
+    if res.window_start and res.window_end:
+        print(f"connection {conn.id}: window {res.window_start.isoformat()}..{res.window_end.isoformat()}")
+    if res.gap_start and res.gap_end:
+        print(
+            f"connection {conn.id}: GAP {res.gap_start.isoformat()}..{res.gap_end.isoformat()} "
+            "cannot be fetched: the last successful sync is more than 24 months back. "
+            "History is set to partial; fill the gap from broker statements."
+        )
+    earliest = res.earliest_date_seen.isoformat() if res.earliest_date_seen else "-"
+    err_note = f" error_code={res.error_code}" if res.error_code else ""
+    reason_note = f" reason={res.reason}" if res.reason else ""
+    holdings_note = f" holdings={res.holdings_count}"
+    if res.holdings_result and res.holdings_result != "ok":
+        holdings_note += f" (holdings_error={res.holdings_error_code or res.holdings_result})"
+    print(
+        f"connection {conn.id}: result={res.result}{err_note}{reason_note} "
+        f"rows_seen={res.rows_seen} rows_new={res.rows_new} rows_changed={res.rows_changed} "
+        f"rows_error={res.rows_error} earliest_date={earliest} "
+        f"complete_fetch={res.complete_fetch}{holdings_note}"
+    )
+    return 0 if res.result == "ok" else 1
+
+
+def _cmd_runs(db: Session, args: argparse.Namespace) -> int:
+    conn = _get_connection(db, args.connection)
+    limit = max(1, int(args.limit))
+    runs = (
+        db.query(BrokerSyncRun)
+        .filter(BrokerSyncRun.connection_id == conn.id)
+        .order_by(BrokerSyncRun.id.desc())
+        .limit(limit)
+        .all()
+    )
+    if not runs:
+        print(f"connection {conn.id}: no sync runs")
+        return 0
+    for run in runs:
+        if run.window_start and run.window_end:
+            window = f"{run.window_start.isoformat()}..{run.window_end.isoformat()}"
+        else:
+            window = "-"
+        started = run.started_at.isoformat() if run.started_at else "-"
+        earliest = run.earliest_date_seen.isoformat() if run.earliest_date_seen else "-"
+        print(
+            f"run={run.id} kind={run.kind} window={window} started={started} "
+            f"result={run.result or '-'} error={run.error_code or '-'} "
+            f"seen={run.rows_seen} new={run.rows_new} changed={run.rows_changed} "
+            f"errors={run.rows_error} earliest={earliest} complete_fetch={run.complete_fetch}"
+            + (f" GAP={run.gap_start.isoformat()}..{run.gap_end.isoformat()}" if run.gap_start and run.gap_end else "")
+        )
+    return 0
+
+
+def main(
+    argv: Sequence[str] | None = None,
+    *,
+    db_factory: Callable[[], Session] | None = None,
+    source: BrokerSource | None = None,
+    cipher: TokenCipher | None = None,
+    today: date | None = None,
+    sleep: Callable[[float], None] | None = None,
+) -> int:
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+
+    if db_factory is None:
+        from app.database import SessionLocal
+
+        db_factory = SessionLocal
+
+    db = db_factory()
+    try:
+        if args.command == "link":
+            return _cmd_link(db, args, source, cipher)
+        if args.command == "complete":
+            return _cmd_complete(db, args, source, cipher)
+        if args.command == "choose":
+            return _cmd_choose(db, args, source, cipher)
+        if args.command == "verify":
+            return _cmd_verify(db, args, source, cipher)
+        if args.command == "relink":
+            return _cmd_relink(db, args, source, cipher)
+        if args.command == "status":
+            return _cmd_status(db)
+        if args.command == "accounts":
+            return _cmd_accounts(db, args)
+        if args.command == "sync":
+            return _cmd_sync(db, args, source, cipher, today=today, sleep=sleep)
+        if args.command == "runs":
+            return _cmd_runs(db, args)
+        parser.error(f"unknown command: {args.command}")
+        return 2
+    except PlaidApiError as exc:
+        req = exc.request_id or "unknown"
+        print(
+            f"error: {exc.path} {exc.error_type} {exc.error_code} (request_id {req})",
+            file=sys.stderr,
+        )
+        if exc.path == "/item/public_token/exchange":
+            # Nothing is retried here on purpose. If the one-time token has expired (about 30
+            # minutes after the login) the Item already exists at Plaid and cannot be picked up
+            # by a new link; stop and report this code instead of linking again.
+            print(
+                "  the token exchange was refused; do not start a new link (it would create another "
+                "Item). Report this error code first.",
+                file=sys.stderr,
+            )
+        return 2
+    except PlaidTransportError as exc:
+        print(f"error: {exc.path} transport {exc.kind}", file=sys.stderr)
+        return 2
+    except SQLAlchemyError as exc:
+        # The message of a database error carries the statement's parameters (real values);
+        # print the kind of error only.
+        db.rollback()
+        code = getattr(getattr(exc, "orig", None), "pgcode", None)
+        print(f"error: database error ({type(exc).__name__}{', ' + code if code else ''})", file=sys.stderr)
+        return 2
+    except (
+        KeyFileError,
+        TokenDecryptError,
+        BrokerSyncConfigError,
+        BrokerSyncError,
+        PurposeNotImplemented,
+        ValueError,
+        LookupError,
+    ) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    finally:
+        db.close()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
