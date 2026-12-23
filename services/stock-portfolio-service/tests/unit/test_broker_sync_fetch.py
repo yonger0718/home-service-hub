@@ -473,7 +473,7 @@ _TYPED_SECURITIES = [
     {"security_id": "sec-cash", "ticker_symbol": "CUR:USD", "name": "US Dollar", "type": "cash"},
     {"security_id": "sec-gbp", "ticker_symbol": "CUR:GBP", "name": "Pound", "type": "cash"},
     {"security_id": "sec-mmf", "ticker_symbol": "VVVT", "name": "Invented Money Fund", "type": "cash"},
-    {"security_id": "sec-etf", "ticker_symbol": "QQQX", "name": "Invented Index ETF", "type": "etf"},
+    {"security_id": "sec-etf", "ticker_symbol": "QQQXZZ", "name": "Invented Index ETF", "type": "etf"},
     {"security_id": "sec-cur-etf", "ticker_symbol": "CUR:USD", "name": "Oddly Named ETF", "type": "etf"},
     {"security_id": "sec-notype", "ticker_symbol": "CUR:USD", "name": "No Type", "type": None},
     {"security_id": "sec-numtype", "ticker_symbol": "CUR:USD", "name": "Type Is A Number", "type": 7},
@@ -503,7 +503,7 @@ def _transfer(**overrides: Any) -> dict[str, Any]:
     [
         ("sec-cash", "cash", "CUR:USD"),
         ("sec-mmf", "cash", "VVVT"),
-        ("sec-etf", "etf", "QQQX"),
+        ("sec-etf", "etf", "QQQXZZ"),
         ("sec-notype", None, "CUR:USD"),
         ("sec-numtype", None, "CUR:USD"),     # not text: not taken over, not guessed
         ("sec-missing", None, None),
@@ -579,7 +579,7 @@ def test_holdings_carry_the_type_of_their_security():
     snap = _make_source(FakeTransport(lambda path, _body: (200, body))).fetch_holdings(ACCESS_TOKEN, ["acct-inv-1"])
 
     assert [(h.symbol, h.security_type) for h in snap.holdings] == [
-        ("CUR:USD", "cash"), ("VVVT", "cash"), ("QQQX", "etf"), ("CUR:USD", None), ("CUR:USD", None),
+        ("CUR:USD", "cash"), ("VVVT", "cash"), ("QQQXZZ", "etf"), ("CUR:USD", None), ("CUR:USD", None),
         (None, None), (None, None),
     ]
 

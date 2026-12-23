@@ -1,11 +1,12 @@
-"""Ops command line for broker sync connections (linking, verification, status, accounts)."""
+"""Ops command line for broker sync connections (linking, verification, status, accounts, posting)."""
 
 from __future__ import annotations
 
 import argparse
 import sys
 from collections import Counter
-from datetime import date
+from datetime import date, datetime
+from enum import Enum
 from decimal import Decimal
 from typing import Callable, Sequence
 
@@ -40,6 +41,17 @@ from app.services.broker_sync.history_confirm import (
 )
 from app.services.broker_sync.plaid_source import PlaidSource
 from app.services.broker_sync.positions import PositionReport, compare_positions
+from app.services.broker_sync.posting import (
+    NotPostable,
+    NotUndoable,
+    PostingReport,
+    RealizedChange,
+    Snapshot,
+    post,
+    review_posting,
+    review_undo,
+    undo,
+)
 from app.services.broker_sync.residue_confirm import (
     AdjustmentNotRemovable,
     ResidueNotConfirmable,
@@ -205,6 +217,33 @@ def _build_parser() -> argparse.ArgumentParser:
     p_remove.add_argument("--id", dest="row_id", type=int, required=True, help="Ledger row id of the adjustment")
     p_remove.add_argument(
         "--confirm", default=None, metavar="VALUE", help="Delete the row; the confirmation value the report shows"
+    )
+
+    p_post = sub.add_parser(
+        "post",
+        help="Report what the staged buys, sells and deposits would write to the ledger, or write that batch",
+    )
+    p_post.add_argument("--connection", type=int, required=True, help="Connection id")
+    p_post.add_argument(
+        "--accept",
+        dest="accept",
+        metavar="ROW",
+        type=int,
+        action="append",
+        default=None,
+        help="Staged row id that is a trade of its own although a ledger row looks like it (repeat per row)",
+    )
+    p_post.add_argument(
+        "--confirm", default=None, metavar="VALUE", help="Write the batch; the confirmation value the report shows"
+    )
+
+    p_undo = sub.add_parser(
+        "undo-post", help="Show what undoing the connection's newest batch would remove, or undo it"
+    )
+    p_undo.add_argument("--connection", type=int, required=True, help="Connection id")
+    p_undo.add_argument("--batch", dest="batch_id", type=int, default=None, help="Batch id the report shows")
+    p_undo.add_argument(
+        "--confirm", default=None, metavar="VALUE", help="Undo the batch; the confirmation value the report shows"
     )
 
     return parser
@@ -622,6 +661,21 @@ def _fmt_qty(value: Decimal) -> str:
     return format(value.normalize(), "f")
 
 
+def _fmt_value(value: object) -> str:
+    """One ledger value for the report."""
+    if value is None:
+        return "-"
+    if isinstance(value, Decimal):
+        return _fmt_qty(value)
+    if isinstance(value, Enum):
+        return str(value.value)
+    if isinstance(value, datetime):
+        return value.isoformat()
+    if isinstance(value, date):
+        return value.isoformat()
+    return str(value)
+
+
 def _print_position_report(conn: BrokerConnection, report: PositionReport) -> None:
     run_text = str(report.holdings_run_id) if report.holdings_run_id is not None else "-"
     print(f"connection {conn.id} ({conn.broker}): holdings_run={run_text}")
@@ -876,6 +930,165 @@ def _cmd_remove_residue_adjustment(db: Session, args: argparse.Namespace) -> int
     return 0
 
 
+_ACCOUNTING_TEXT = {
+    "matched": "a transfer in of the same amount",
+    "amount_differs": "a transfer in of another amount",
+    "not_found": "no transfer in near that day",
+    "not_configured": "not looked up",
+    "unavailable": "could not be looked up",
+}
+
+
+def _print_snapshots(before: Snapshot, after: Snapshot, changes: Sequence[RealizedChange], broker: str) -> None:
+    """Positions, cash and realized P&L, before and after. Real figures: for the terminal only."""
+    was = {line.symbol: line for line in before.positions.lines}
+    print("positions (ledger before -> after, against the source):")
+    for line in after.positions.lines:
+        earlier = was.pop(line.symbol, None)
+        print(
+            f"  {line.symbol} ledger={_fmt_qty(earlier.ledger_quantity) if earlier else '0'} -> "
+            f"{_fmt_qty(line.ledger_quantity)} source={_fmt_qty(line.source_quantity)} kind={line.kind}"
+        )
+    for symbol, earlier in sorted(was.items()):
+        print(f"  {symbol} ledger={_fmt_qty(earlier.ledger_quantity)} -> 0 source=0 kind=equal")
+    if not after.positions.lines and not was:
+        print("  (none held on either side)")
+    cash = after.cash
+    if cash.compared:
+        print(
+            f"cash {cash.currency}: ledger={_fmt_qty(before.cash.ledger)} -> {_fmt_qty(cash.ledger)} "
+            f"source={_fmt_qty(cash.source)} source_rounding={_fmt_qty(cash.rounding)} "
+            f"not_in_ledger={_fmt_qty(cash.unposted)} difference={_fmt_qty(cash.difference)} "
+            f"allowed={_fmt_qty(cash.allowed)} {'agrees' if cash.agrees else 'DIFFERS'}"
+        )
+    else:
+        print(
+            f"cash {cash.currency}: ledger={_fmt_qty(before.cash.ledger)} -> {_fmt_qty(cash.ledger)} "
+            f"source={_fmt_qty(cash.source)} (not compared: the source counts the rows that wait again)"
+        )
+    print(
+        f"realized P&L, every broker: {_fmt_qty(before.realized.total)} -> {_fmt_qty(after.realized.total)} "
+        f"(events {before.realized.events} -> {after.realized.events}); "
+        f"{broker}: {_fmt_qty(before.realized.broker_total)} -> {_fmt_qty(after.realized.broker_total)} "
+        f"(events {before.realized.broker_events} -> {after.realized.broker_events})"
+    )
+    for change in changes:
+        print(
+            f"  {change.trade_date.isoformat()} {change.symbol} {change.broker or '-'} "
+            f"quantity={_fmt_qty(change.quantity)}: "
+            f"{_fmt_qty(change.before) if change.before is not None else '-'} -> "
+            f"{_fmt_qty(change.after) if change.after is not None else '-'}"
+        )
+
+
+def _print_posting_report(conn: BrokerConnection, report: PostingReport) -> None:
+    runs = (report.transactions_run_id, report.holdings_run_id)
+    print(
+        f"connection {conn.id} ({conn.broker}): transactions_run={runs[0] if runs[0] is not None else '-'} "
+        f"holdings_run={runs[1] if runs[1] is not None else '-'}"
+    )
+    print(f"to post: {len(report.rows)} row(s)")
+    for row in report.rows:
+        # Every column the ledger row gets, by its name, then what the source said about the row.
+        written = " ".join(f"{name}={_fmt_value(value)}" for name, value in row.values.items())
+        basis = f" basis={row.trade_day_basis}" if row.trade_day_basis else ""
+        print(
+            f"  row {row.staged_id} {row.kind} -> {row.target}: {written} | "
+            f"source: posting_date={row.posting_date.isoformat()}{basis} amount={_fmt_qty(row.source_amount)}"
+        )
+    print(f"to review: {len(report.review)} row(s)")
+    for row in report.review:
+        print(f"  row {row.staged_id} {row.kind}: {row.reason}")
+        if row.lookalike_only:
+            print(f"    if it is a trade of its own: post --connection {conn.id} --accept {row.staged_id}")
+    if report.left_alone:
+        print(f"note: {report.left_alone} waiting row(s) belong to accounts that are not enabled; left alone")
+    if report.posted_source_changed:
+        print(f"note: the source changed {report.posted_source_changed} row(s) after they were posted")
+    if report.posted_gone:
+        print(f"note: a later complete fetch no longer returned {report.posted_gone} posted row(s)")
+    if report.before is not None and report.after is not None:
+        _print_snapshots(report.before, report.after, report.realized_changes, report.broker)
+    for line in report.accounting:
+        text = _ACCOUNTING_TEXT.get(line.outcome, line.outcome)
+        extra = ""
+        if line.entry_date is not None:
+            extra += f", entry of {line.entry_date.isoformat()}"
+        if line.difference is not None:
+            extra += f", accounting minus deposit {_fmt_qty(line.difference)}"
+        if line.detail:
+            extra += f" ({line.detail})"
+        account = f"account {line.account_id}" if line.account_id is not None else "no account"
+        print(f"accounting, read only: row {line.staged_id}: {text} ({account}{extra})")
+
+
+def _cmd_post(db: Session, args: argparse.Namespace, accounting_fetch) -> int:
+    conn = _get_connection(db, args.connection)
+    accept = args.accept or ()
+    if args.confirm is not None:
+        try:
+            report = post(db, conn, confirm=args.confirm, accept=accept)
+        except ConnectionBusy as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 3
+        except NotPostable as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+        batch = f"batch {report.batch_id}" if report.batch_id is not None else "no batch"
+        print(
+            f"connection {conn.id}: {batch}, {len(report.rows)} row(s) written to the ledger, "
+            f"{len(report.review)} row(s) sent to review"
+        )
+        _print_snapshots(report.before, report.after, report.realized_changes, report.broker)
+        return 0
+
+    report = review_posting(db, conn, accept=accept, accounting_fetch=accounting_fetch)
+    _print_posting_report(conn, report)
+    for blocker in report.blockers:
+        print(f"blocked: {blocker}")
+    if report.blockers:
+        return 1
+    if report.confirmation is None:
+        print("nothing to post")
+        return 0
+    accepted = "".join(f" --accept {row_id}" for row_id in accept)
+    print(f"confirm={report.confirmation}")
+    print(f"  to write it: post --connection {conn.id}{accepted} --confirm {report.confirmation}")
+    return 0
+
+
+def _cmd_undo_post(db: Session, args: argparse.Namespace) -> int:
+    if (args.confirm is None) != (args.batch_id is None) and args.confirm is not None:
+        print("error: --confirm needs --batch", file=sys.stderr)
+        return 2
+    conn = _get_connection(db, args.connection)
+    try:
+        if args.confirm is not None:
+            report = undo(db, conn, batch_id=args.batch_id, confirm=args.confirm)
+        else:
+            report = review_undo(db, conn, batch_id=args.batch_id)
+    except ConnectionBusy as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 3
+    except NotUndoable as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    made = report.created_at.date().isoformat() if report.created_at is not None else "-"
+    print(
+        f"connection {conn.id} ({conn.broker}): batch {report.batch_id} of {made}: "
+        f"{report.transactions} trade(s) and {report.cash_flows} cash flow(s) "
+        f"{'removed from the ledger; their source rows wait again' if report.undone else 'would be removed'}"
+    )
+    _print_snapshots(report.before, report.after, report.realized_changes, conn.broker)
+    if not report.undone:
+        print(f"confirm={report.confirmation}")
+        print(
+            f"  to undo it: undo-post --connection {conn.id} --batch {report.batch_id} "
+            f"--confirm {report.confirmation}"
+        )
+    return 0
+
+
 def main(
     argv: Sequence[str] | None = None,
     *,
@@ -884,6 +1097,7 @@ def main(
     cipher: TokenCipher | None = None,
     today: date | None = None,
     sleep: Callable[[float], None] | None = None,
+    accounting_fetch=None,
 ) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
@@ -921,6 +1135,10 @@ def main(
             return _cmd_confirm_residue(db, args)
         if args.command == "remove-residue-adjustment":
             return _cmd_remove_residue_adjustment(db, args)
+        if args.command == "post":
+            return _cmd_post(db, args, accounting_fetch)
+        if args.command == "undo-post":
+            return _cmd_undo_post(db, args)
         parser.error(f"unknown command: {args.command}")
         return 2
     except PlaidApiError as exc:

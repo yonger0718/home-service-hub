@@ -378,7 +378,7 @@ def test_a_position_never_sold_is_refused(db_session):
 
 @pytest.mark.parametrize(
     "other",
-    [dict(broker="FIRSTRADE"), dict(symbol="QQQX"), dict(market="LSE"), dict(position_side=PositionSide.SHORT)],
+    [dict(broker="FIRSTRADE"), dict(symbol="QQQXZZ"), dict(market="LSE"), dict(position_side=PositionSide.SHORT)],
     ids=lambda over: next(iter(over)),
 )
 def test_rows_of_more_than_one_long_position_are_refused(db_session, other):
@@ -527,11 +527,11 @@ def test_the_ledger_guard_reads_short_rows_of_the_same_time_by_id(db_session):
 
     _store(
         db_session,
-        _row(BUY, "5", _at(2), symbol="QQQX", position_side=SHORT),
-        _row(SELL, "5", _at(2), symbol="QQQX", position_side=SHORT),
+        _row(BUY, "5", _at(2), symbol="QQQXZZ", position_side=SHORT),
+        _row(SELL, "5", _at(2), symbol="QQQXZZ", position_side=SHORT),
     )
-    with pytest.raises(ValueError, match="Cannot cover 5 shares of QQQX without open short"):
-        _guard(db_session, _row(SELL, "1", _at(20), symbol="QQQX", position_side=SHORT))
+    with pytest.raises(ValueError, match="Cannot cover 5 shares of QQQXZZ without open short"):
+        _guard(db_session, _row(SELL, "1", _at(20), symbol="QQQXZZ", position_side=SHORT))
 
 
 def test_the_ledger_guard_still_refuses_a_sell_before_its_buy(db_session):

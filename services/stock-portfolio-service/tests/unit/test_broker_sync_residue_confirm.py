@@ -159,14 +159,14 @@ def test_other_brokers_and_other_symbols_are_left_alone(db_session):
     conn = _connection(db_session)
     _store(db_session, _row(BUY, "7.5", _at(1), broker="FIRSTRADE"))
     _negative(db_session)
-    _positive(db_session, "QQQX")
+    _positive(db_session, "QQQXZZ")
     before = _ledger(db_session)
 
     confirm_residue(db_session, conn, symbol="ZZZT", confirm=_value(db_session, conn))
 
     assert _ledger(db_session)[:-1] == before
     assert _holding_of_zzzt(db_session) == Decimal("7.5")
-    assert [r.line.symbol for r in review_residues(db_session, conn).residues] == ["QQQX"]
+    assert [r.line.symbol for r in review_residues(db_session, conn).residues] == ["QQQXZZ"]
 
 
 def _holding_of_zzzt(db) -> Decimal:
@@ -403,13 +403,13 @@ def test_a_residue_the_rounded_row_would_not_close_counts_as_one_row_cannot_clos
     "bought, held, kind", [("10", "4", "difference"), ("10", "10.00003", "rounding"), ("10", "10", "equal")]
 )
 def test_a_symbol_without_a_residue_line_is_refused(db_session, bought, held, kind):
-    conn = _connection(db_session, holdings=[("QQQX", held)])
+    conn = _connection(db_session, holdings=[("QQQXZZ", held)])
     _positive(db_session)
-    _store(db_session, _row(BUY, bought, _at(2), symbol="QQQX"))
+    _store(db_session, _row(BUY, bought, _at(2), symbol="QQQXZZ"))
     lines = {line.symbol: line.kind for line in review_residues(db_session, conn).positions.lines}
-    assert lines == {"QQQX": kind, "ZZZT": "residue"}
+    assert lines == {"QQQXZZ": kind, "ZZZT": "residue"}
     value = _value(db_session, conn)
-    for symbol in ("QQQX", "NOPE", "*", "all", "", "ZZZT,QQQX"):
+    for symbol in ("QQQXZZ", "NOPE", "*", "all", "", "ZZZT,QQQXZZ"):
         _refused(db_session, conn, "no open rounding residue", symbol=symbol, confirm=value)
 
 
@@ -666,7 +666,7 @@ def test_rows_with_an_adjustment_are_refused_on_a_sandbox_connection_and_for_ano
         write_adjustment_with_rows(
             db_session, sandbox, symbol="ZZZT", rows=[_row(SELL, "1.23454", _at(9))], confirm=None
         )
-    for other in (dict(broker="FIRSTRADE"), dict(symbol="QQQX")):
+    for other in (dict(broker="FIRSTRADE"), dict(symbol="QQQXZZ")):
         rows = [_row(SELL, "1.23454", _at(9)), _row(SELL, "1", _at(9), **other)]
         with pytest.raises(ValueError, match="new long rows"):
             write_adjustment_with_rows(db_session, conn, symbol="ZZZT", rows=rows, confirm=None)
@@ -721,8 +721,8 @@ def test_the_api_still_changes_and_deletes_ordinary_rows_and_cannot_mark_one(cli
 
 def test_removing_an_adjustment_deletes_exactly_that_row(db_session, caplog):
     conn = _connection(db_session)
-    _positive(db_session, "QQQX")
-    confirm_residue(db_session, conn, symbol="QQQX", confirm=_value(db_session, conn, "QQQX"))
+    _positive(db_session, "QQQXZZ")
+    confirm_residue(db_session, conn, symbol="QQQXZZ", confirm=_value(db_session, conn, "QQQXZZ"))
     row_id = _adjusted(db_session, conn).id
     before, connection_before = _ledger(db_session), _stored(conn)
     value = removal_value(review_removal(db_session, conn, row_id=row_id))
@@ -820,7 +820,7 @@ def cli(db_session, capsys):
 def test_cli_report_and_write(db_session, cli):
     conn = _connection(db_session)
     _buy, sell = _negative(db_session)
-    _unplannable(db_session, "QQQX")
+    _unplannable(db_session, "QQQXZZ")
     before, value = _ledger(db_session), _value(db_session, conn)
 
     code, out, err = cli(conn)
@@ -832,9 +832,9 @@ def test_cli_report_and_write(db_session, cli):
         f"    planned: BUY 0.00004 at price 0 on 2026-03-09 (against ledger row {sell.id}) confirm={value}\n"
         f"    to write it: {command}\n"
     ) in out
-    assert "  QQQX ledger=0.00003 source=0 bound=0.0002\n    cannot be closed by one adjustment row: " in out
-    assert f'confirm-history --connection {conn.id} --accept-residue QQQX --reason "..."' in out
-    assert "--symbol QQQX" not in out and "write not available" not in out
+    assert "  QQQXZZ ledger=0.00003 source=0 bound=0.0002\n    cannot be closed by one adjustment row: " in out
+    assert f'confirm-history --connection {conn.id} --accept-residue QQQXZZ --reason "..."' in out
+    assert "--symbol QQQXZZ" not in out and "write not available" not in out
     assert _ledger(db_session) == before
 
     code, out, err = cli(conn, *command.split()[3:])
@@ -854,7 +854,7 @@ def test_cli_refusals(db_session, cli):
     for extra, message in (
         (("--symbol", "ZZZT"), "--symbol needs --confirm"),
         (("--confirm", value), "--confirm goes with --symbol"),
-        (("--symbol", "ZZZT", "--symbol", "QQQX", "--confirm", value), "one symbol per call"),
+        (("--symbol", "ZZZT", "--symbol", "QQQXZZ", "--confirm", value), "one symbol per call"),
     ):
         code, out, err = cli(conn, *extra)
         assert (code, out) == (2, "") and message in err
@@ -962,7 +962,7 @@ def test_nothing_is_written_while_a_source_holding_has_no_type_yet(db_session):
     conn = _connection(db_session, fetched=False)
     run = _add_holdings_run(db_session, conn, requested_accounts=[ACCOUNT])
     # another symbol's row, stored before the type was kept
-    _add_holding(db_session, conn, run, symbol="QQQX", quantity=Decimal("5"), security_type=None, account_id=ACCOUNT)
+    _add_holding(db_session, conn, run, symbol="QQQXZZ", quantity=Decimal("5"), security_type=None, account_id=ACCOUNT)
     _positive(db_session)
     report = review_residues(db_session, conn)
     assert report.positions.type_unknown == 1 and [r.line.symbol for r in report.residues] == ["ZZZT"]

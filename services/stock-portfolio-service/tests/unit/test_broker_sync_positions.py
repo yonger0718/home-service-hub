@@ -198,8 +198,8 @@ def test_equal_source_only_and_plain_difference(db_session):
     _add_tx(db_session, symbol="ZZZT", quantity=Decimal("10"))
     _add_holding(db_session, conn, run, symbol="zzzt", quantity=Decimal("10"), cost_basis=Decimal("100"))
 
-    # QQQX: source_only (ledger has no row, source holds 5)
-    _add_holding(db_session, conn, run, symbol="QQQX", quantity=Decimal("5"), cost_basis=Decimal("250"))
+    # QQQXZZ: source_only (ledger has no row, source holds 5)
+    _add_holding(db_session, conn, run, symbol="QQQXZZ", quantity=Decimal("5"), cost_basis=Decimal("250"))
 
     # XXXY: plain difference (ledger 12 vs source 10)
     _add_tx(db_session, symbol="XXXY", quantity=Decimal("12"))
@@ -213,25 +213,25 @@ def test_equal_source_only_and_plain_difference(db_session):
     assert report.problem is None
     assert report.holdings_run_id == run.id
     assert report.uncomparable == 0
-    assert [line.symbol for line in report.lines] == ["QQQX", "XXXY", "ZZZT"]
+    assert [line.symbol for line in report.lines] == ["QQQXZZ", "XXXY", "ZZZT"]
 
     by_sym = {line.symbol: line for line in report.lines}
     assert by_sym["ZZZT"].kind == "equal"
     assert by_sym["ZZZT"].difference == Decimal("0")
     assert by_sym["ZZZT"].source_cost_basis == Decimal("100")
 
-    assert by_sym["QQQX"].kind == "source_only"
-    assert by_sym["QQQX"].ledger_quantity == Decimal("0")
-    assert by_sym["QQQX"].source_quantity == Decimal("5")
-    assert by_sym["QQQX"].difference == Decimal("-5")
-    assert by_sym["QQQX"].ledger_rows == 0
+    assert by_sym["QQQXZZ"].kind == "source_only"
+    assert by_sym["QQQXZZ"].ledger_quantity == Decimal("0")
+    assert by_sym["QQQXZZ"].source_quantity == Decimal("5")
+    assert by_sym["QQQXZZ"].difference == Decimal("-5")
+    assert by_sym["QQQXZZ"].ledger_rows == 0
 
     assert by_sym["XXXY"].kind == "difference"
     assert by_sym["XXXY"].difference == Decimal("2")
     assert by_sym["XXXY"].ledger_rows == 1
 
     assert report.open_residues() == ()
-    assert [line.symbol for line in report.differences()] == ["QQQX", "XXXY"]
+    assert [line.symbol for line in report.differences()] == ["QQQXZZ", "XXXY"]
 
 
 def test_rounding_residue_and_beyond_bound_and_rounding_while_held(db_session):
@@ -243,9 +243,9 @@ def test_rounding_residue_and_beyond_bound_and_rounding_while_held(db_session):
     sell_zzzt = _add_tx(db_session, symbol="ZZZT", tx_type=TransactionType.SELL, quantity=Decimal("0.47445"))
     _mark_posted_by_source(db_session, conn, sell_zzzt, source_tx_id="src-sell-zzzt")
 
-    # QQQX: 1 four-decimal buy leaving 0.0002 (> bound 0.00005), source holds 0 -> difference
-    _add_tx(db_session, symbol="QQQX", tx_type=TransactionType.BUY, quantity=Decimal("0.4745"))
-    sell_qqqx = _add_tx(db_session, symbol="QQQX", tx_type=TransactionType.SELL, quantity=Decimal("0.4743"))
+    # QQQXZZ: 1 four-decimal buy leaving 0.0002 (> bound 0.00005), source holds 0 -> difference
+    _add_tx(db_session, symbol="QQQXZZ", tx_type=TransactionType.BUY, quantity=Decimal("0.4745"))
+    sell_qqqx = _add_tx(db_session, symbol="QQQXZZ", tx_type=TransactionType.SELL, quantity=Decimal("0.4743"))
     _mark_posted_by_source(db_session, conn, sell_qqqx, source_tx_id="src-sell-qqqx")
 
     # XXXY: source still holds 10.00000, ledger has 10.00004 (diff 0.00004 <= bound 0.00005) -> rounding
@@ -261,7 +261,7 @@ def test_rounding_residue_and_beyond_bound_and_rounding_while_held(db_session):
     assert zzzt.bound == Decimal("0.00005")
     assert zzzt.ledger_rows == 2
 
-    qqqx = by_sym["QQQX"]
+    qqqx = by_sym["QQQXZZ"]
     assert qqqx.kind == "difference"
     assert qqqx.difference == Decimal("0.0002")
     assert qqqx.bound == Decimal("0.00005")
@@ -272,7 +272,7 @@ def test_rounding_residue_and_beyond_bound_and_rounding_while_held(db_session):
     assert xxxy.bound == Decimal("0.00005")
 
     assert [line.symbol for line in report.open_residues()] == ["ZZZT"]
-    assert [line.symbol for line in report.differences()] == ["QQQX"]
+    assert [line.symbol for line in report.differences()] == ["QQQXZZ"]
 
 
 def test_split_multiplies_bound_and_posted_row_adds_nothing(db_session):
@@ -325,7 +325,7 @@ def test_other_broker_and_short_side_ignored(db_session):
 
     _add_tx(db_session, broker="SCHWAB", symbol="ZZZT", quantity=Decimal("5"))
     _add_tx(db_session, broker="FIRSTRADE", symbol="ZZZT", quantity=Decimal("99"))
-    _add_tx(db_session, broker="FIRSTRADE", symbol="QQQX", quantity=Decimal("50"))
+    _add_tx(db_session, broker="FIRSTRADE", symbol="QQQXZZ", quantity=Decimal("50"))
     _add_tx(
         db_session,
         broker="SCHWAB",
@@ -360,7 +360,7 @@ def test_disabled_account_ignored_and_error_or_empty_symbol_uncomparable(db_sess
 
     _add_holding(db_session, conn, run, symbol="ZZZT", quantity=Decimal("5"), account_id="acct-inv-1")
     # Disabled account row is ignored (not in lines, not counted in uncomparable)
-    _add_holding(db_session, conn, run, symbol="QQQX", quantity=Decimal("9"), account_id="acct-chk-2")
+    _add_holding(db_session, conn, run, symbol="QQQXZZ", quantity=Decimal("9"), account_id="acct-chk-2")
     # Error state row on enabled account -> uncomparable
     _add_holding(
         db_session,
@@ -462,7 +462,7 @@ def test_cli_positions_ok_and_problem(db_session, capsys):
         db_session,
         conn,
         run,
-        symbol="QQQX",
+        symbol="QQQXZZ",
         quantity=Decimal("2.50000000"),
         cost_basis=Decimal("125.5000"),
         account_id="acct-secret-id-99",
@@ -472,7 +472,7 @@ def test_cli_positions_ok_and_problem(db_session, capsys):
     out_ok = capsys.readouterr()
     assert rc_ok == 0
     assert "ZZZT" not in out_ok.out  # equal lines are not printed individually
-    assert "QQQX ledger=0 source=2.5 difference=-2.5 bound=0 kind=source_only" in out_ok.out
+    assert "QQQXZZ ledger=0 source=2.5 difference=-2.5 bound=0 kind=source_only" in out_ok.out
     assert "equal=1" in out_ok.out
     assert "source_only=1" in out_ok.out
     assert "uncomparable=0 cash=0 type_unknown=0" in out_ok.out
@@ -483,7 +483,7 @@ def test_cli_positions_ok_and_problem(db_session, capsys):
 def test_an_error_holding_is_never_a_position_even_when_it_carries_a_quantity(db_session):
     conn = _make_connection(db_session)
     run = _add_holdings_run(db_session, conn)
-    _add_holding(db_session, conn, run, symbol="QQQX", quantity=Decimal("5"), state="error")
+    _add_holding(db_session, conn, run, symbol="QQQXZZ", quantity=Decimal("5"), state="error")
 
     report = compare_positions(db_session, conn)
 
@@ -514,7 +514,7 @@ def test_cash_the_source_lists_is_shown_and_not_compared(db_session):
     "symbol, security_type",
     [
         ("VVVT", "cash"),            # a money market fund: the source's type is cash too, the ticker is a fund's
-        ("QQQX", "etf"),
+        ("QQQXZZ", "etf"),
         ("CUR:USD", "etf"),          # the ticker alone does not make it cash
         ("CUR:USD", "equity"),
         ("CUR:USD", "Cash"),         # the type as the source writes it, nothing else
@@ -556,7 +556,7 @@ def test_a_holding_without_a_type_is_neither_cash_nor_a_difference(db_session):
     _add_holding(db_session, conn, run, symbol="CUR:USD", quantity=Decimal("50"), security_type=None)
     _add_tx(db_session, symbol="ZZZT", quantity=Decimal("10"))
     _add_holding(db_session, conn, run, symbol="ZZZT", quantity=Decimal("4"), security_type=None)
-    _add_holding(db_session, conn, run, symbol="QQQX", quantity=Decimal("5"), security_type=None)
+    _add_holding(db_session, conn, run, symbol="QQQXZZ", quantity=Decimal("5"), security_type=None)
     _add_holding(db_session, conn, run, symbol=None, quantity=Decimal("1"), security_type=None)
     # a symbol with a known type next to them is still compared
     _add_tx(db_session, symbol="XXXY", quantity=Decimal("3"))
@@ -567,7 +567,7 @@ def test_a_holding_without_a_type_is_neither_cash_nor_a_difference(db_session):
     assert report.problem is None
     assert report.type_unknown == 4
     assert report.cash == ()
-    assert [(line.symbol, line.kind) for line in report.lines] == [("XXXY", "equal")]   # ZZZT, QQQX: no line
+    assert [(line.symbol, line.kind) for line in report.lines] == [("XXXY", "equal")]   # ZZZT, QQQXZZ: no line
     assert report.differences() == () and report.open_residues() == ()
     assert report.uncomparable == 0
 
@@ -601,7 +601,7 @@ def test_cash_in_a_disabled_account_is_left_out(db_session):
     run = _add_holdings_run(db_session, conn)
     _add_holding(db_session, conn, run, symbol="CUR:USD", quantity=Decimal("9"), security_type="cash",
                  account_id="acct-chk-2")
-    _add_holding(db_session, conn, run, symbol="QQQX", quantity=Decimal("9"), security_type=None,
+    _add_holding(db_session, conn, run, symbol="QQQXZZ", quantity=Decimal("9"), security_type=None,
                  account_id="acct-chk-2")
 
     report = compare_positions(db_session, conn)
@@ -614,7 +614,7 @@ def test_cli_positions_lists_cash_apart_and_says_when_types_are_missing(db_sessi
     factory = sessionmaker(autocommit=False, autoflush=False, bind=db_session.get_bind())
     run = _add_holdings_run(db_session, conn)
     _add_holding(db_session, conn, run, symbol="CUR:USD", quantity=Decimal("321.50"), security_type="cash")
-    _add_holding(db_session, conn, run, symbol="QQQX", quantity=Decimal("5"), security_type=None)
+    _add_holding(db_session, conn, run, symbol="QQQXZZ", quantity=Decimal("5"), security_type=None)
 
     assert cli_main(["positions", "--connection", str(conn.id)], db_factory=factory) == 0
     out = capsys.readouterr().out
@@ -622,4 +622,4 @@ def test_cli_positions_lists_cash_apart_and_says_when_types_are_missing(db_sessi
     assert "  CUR:USD source=321.5 kind=cash (not compared)" in out
     assert "difference=0 source_only=0 uncomparable=0 cash=1 type_unknown=1" in out
     assert "note: 1 source holding(s) have no security type yet and are not compared; run sync first" in out
-    assert "QQQX" not in out
+    assert "QQQXZZ" not in out

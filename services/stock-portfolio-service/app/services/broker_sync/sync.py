@@ -61,6 +61,12 @@ CATCH_UP_OVERLAP_DAYS = 14  # how far before the last successful sync a fetch st
 # "Today" and "the day of the last successful sync" are both days of this zone, for the scheduled
 # job and for the command alike.
 LEDGER_TZ = ZoneInfo("Asia/Taipei")
+# States of a readable staged row that nothing in the ledger stands for yet: the source's values replace the stored ones.
+_NOT_IN_LEDGER = ("staged", "review")
+# Set by an undo of a posting batch on a row the source changed while the row was posted: staging still holds
+# the values that were posted. The next sync that returns the row settles it: it takes the source's values, or
+# finds them the same again, and the row waits.
+STALE_AFTER_UNDO = "the source changed this row while it was posted; sync before it is posted again"
 
 
 def ledger_today() -> date:
@@ -501,7 +507,7 @@ def _stage_one(
             # transaction disappeared from a run whose complete_fetch is False; callers must
             # use runs_usable_for_absence().
             existing.last_seen_run_id = tx_run.id
-            if existing.state in ("staged", "error"):
+            if existing.state in (*_NOT_IN_LEDGER, "error"):
                 if (
                     existing.state != "error"
                     or existing.reason != reason
@@ -575,17 +581,25 @@ def _stage_one(
             d_changed = 1
         elif _source_fields_differ(existing, row, posting_date):
             d_changed = 1
-            if existing.state == "staged":
+            if existing.state in _NOT_IN_LEDGER:
+                # A review decided on the old values says nothing about the new ones: the row waits again.
                 _apply_clean_fields(existing, row, posting_date)
+                existing.state = "staged"
+                existing.reason = None
             else:
                 existing.reason = "source changed"
         else:
             # The same source row. A type learnt now fills an empty one without counting as a change, whatever
-            # the row's state. The kind follows what is known now only while nothing was done with the row.
+            # the row's state. The kind follows what is known now only while the row is not in the ledger.
             if existing.security_type is None and row.security_type is not None:
                 existing.security_type = row.security_type
-            if existing.state == "staged":
+            if existing.state in _NOT_IN_LEDGER:
                 existing.kind = row.kind
+            if existing.state == "review" and existing.reason == STALE_AFTER_UNDO:
+                # The source says again what staging holds: the row is not out of date any more.
+                existing.state = "staged"
+                existing.reason = None
+                d_changed = 1
     return d_new, d_changed, d_error, posting_date
 
 

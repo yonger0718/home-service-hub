@@ -24,10 +24,11 @@ class LedgerBusy(RuntimeError):
     """Something else is writing to the ledger table; the caller has to roll its transaction back."""
 
 
-def lock_ledger_for_write(db: Session) -> None:
+def lock_ledger_for_write(db: Session, *, cash_flows: bool = False) -> None:
     """Keep every other writer out of ``transactions`` and ``corporate_actions`` until this session's transaction ends.
 
     Both tables are what an adjustment is planned from: a trade or a split committed in between would change it.
+    ``cash_flows`` adds ``broker_cash_flows``, for a write that books cash too.
 
     PostgreSQL: SHARE ROW EXCLUSIVE lets readers through and waits for writers, five seconds at most. Under READ
     COMMITTED every statement after it sees what those writers committed. Objects the session loaded before keep
@@ -39,7 +40,8 @@ def lock_ledger_for_write(db: Session) -> None:
         return
     try:
         db.execute(sa.text(f"SET LOCAL lock_timeout = '{_LEDGER_LOCK_TIMEOUT}'"))
-        db.execute(sa.text("LOCK TABLE transactions, corporate_actions IN SHARE ROW EXCLUSIVE MODE"))
+        tables = "transactions, corporate_actions" + (", broker_cash_flows" if cash_flows else "")
+        db.execute(sa.text(f"LOCK TABLE {tables} IN SHARE ROW EXCLUSIVE MODE"))
     except DBAPIError as exc:
         code = getattr(exc.orig, "sqlstate", None) or getattr(exc.orig, "pgcode", None)
         if code not in _PG_BUSY:
