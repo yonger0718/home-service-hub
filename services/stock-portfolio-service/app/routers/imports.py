@@ -16,6 +16,7 @@ triggered manually via ``POST /api/portfolio/imports/recalc``.
 from __future__ import annotations
 
 import json
+import logging
 from dataclasses import asdict
 from datetime import date as dt_date, datetime, timedelta, timezone
 from typing import Literal, Optional
@@ -29,9 +30,11 @@ from ..database import SessionLocal, get_db
 from ..models import portfolio as portfolio_models
 from ..schemas.cathay_statement import StatementPayload
 from ..schemas.sinopac_futures_statement import FuturesPayload
+from ..services.broker_sync import upload_guard
 from ..services import broker_cathay_service, broker_cathay_statement_service, broker_ib_flex_service, import_service, sinopac_futures_statement_service, per_date_verify, post_import_orchestrator
 
 router = APIRouter(prefix="/api/portfolio/imports", tags=["Portfolio Imports"])
+logger = logging.getLogger(__name__)
 
 _MAX_CSV_BYTES = 5 * 1024 * 1024  # 5 MiB — manual upload, not bulk pipeline
 
@@ -44,6 +47,27 @@ def _read_upload(file: UploadFile) -> bytes:
             detail=f"CSV exceeds {_MAX_CSV_BYTES} bytes",
         )
     return raw
+
+
+# The ledger broker a detected file format books under; a file of no known broker is booked as a manual entry.
+_FORMAT_BROKER = {"cathay": portfolio_models.Broker.TW_CATHAY.value, "generic": portfolio_models.Broker.TW_MANUAL.value}
+
+
+def _refuse_synced_brokers(db: Session, brokers, *, route: str, dry_run: bool) -> None:
+    """409 when broker sync feeds one of ``brokers`` (also for a dry run: its counts would promise an import)."""
+    found = upload_guard.refusals(db, brokers)
+    if not found:
+        return
+    for refusal in found:
+        logger.warning(
+            "file upload refused: route=%s broker=%s connection=%s cause=%s dry_run=%s",
+            route, refusal.broker, refusal.connection_id, refusal.cause, dry_run,
+        )
+    raise HTTPException(status_code=409, detail=" ".join(refusal.message for refusal in found))
+
+
+def _row_brokers(parsed: import_service.ParseResult) -> set:
+    return {row.payload.get("broker") for row in parsed.rows} - {None}
 
 
 def _serialize_parse(parsed: import_service.ParseResult) -> list[dict]:
@@ -187,6 +211,7 @@ def import_transactions(
 ) -> dict:
     raw = _read_upload(file)
     csv_format = import_service.detect_csv_format(raw)
+    _refuse_synced_brokers(db, {_FORMAT_BROKER.get(csv_format, csv_format)}, route="transactions", dry_run=dry_run)
     try:
         overrides_dict = json.loads(name_overrides) if name_overrides.strip() else None
     except json.JSONDecodeError as exc:
@@ -232,6 +257,7 @@ def import_transactions(
             )
         else:
             parsed = import_service.parse_transactions_csv(raw, has_header=has_header)
+            _refuse_synced_brokers(db, _row_brokers(parsed), route="transactions", dry_run=dry_run)
             result = import_service.commit_transactions(db, parsed, dry_run=dry_run)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -444,10 +470,12 @@ def import_ib_flex(
     db: Session = Depends(get_db),
 ) -> dict:
     raw = _read_upload(file)
+    _refuse_synced_brokers(db, {portfolio_models.Broker.IB.value}, route="ib-flex", dry_run=dry_run)
     try:
         original = broker_ib_flex_service.parse(raw)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    _refuse_synced_brokers(db, _row_brokers(original), route="ib-flex", dry_run=dry_run)
     # Same market override + re-hash the commit applies, so the legacy pass and the commit see one fingerprint.
     import_service.apply_market_overrides(db, original)
     legacy = (

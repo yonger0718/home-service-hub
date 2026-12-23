@@ -40,6 +40,15 @@ def is_broker_sync_enabled(environ: Mapping[str, str] | None = None) -> bool:
     return raw in {"1", "true", "yes", "on"}
 
 
+def file_upload_allowed_brokers(environ: Mapping[str, str] | None = None) -> frozenset[str]:
+    """Brokers whose file uploads stay open although broker sync feeds them (``upload_guard``).
+
+    ``BROKER_FILE_UPLOAD_ALLOWED`` is a comma-separated list of ledger broker names; empty or unset means none.
+    """
+    raw = _env_map(environ).get("BROKER_FILE_UPLOAD_ALLOWED") or ""
+    return frozenset(name.strip().upper() for name in raw.split(",") if name.strip())
+
+
 def get_key_file_path(environ: Mapping[str, str] | None = None) -> str:
     return _require_env("BROKER_TOKEN_KEY_FILE", environ)
 
