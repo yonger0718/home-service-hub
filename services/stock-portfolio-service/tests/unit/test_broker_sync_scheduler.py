@@ -47,7 +47,7 @@ def test_run_broker_sync_missing_key_file_returns_failed_without_raising(
         result = sched.run_broker_sync(MagicMock())
 
     assert result == {"status": "failed", "error": "KeyFileError"}
-    failed = [r for r in caplog.records if r.getMessage() == "broker_sync.failed"]
+    failed = [r for r in caplog.records if r.getMessage() == "broker_sync.failed error=KeyFileError"]
     assert len(failed) == 1
     assert failed[0].exc_info is None
     assert getattr(failed[0], "error", None) == "KeyFileError"
@@ -61,7 +61,7 @@ def test_run_broker_sync_success_logs_started_and_finished(monkeypatch, caplog):
 
     fake_summary = SyncAllResult(
         results=(
-            SyncResult(connection_id=1, result="ok"),
+            SyncResult(connection_id=1, result="ok", complete_fetch=True, holdings_result="ok"),
             SyncResult(connection_id=2, result="already_running"),
         ),
         login_rechecks=((3, "restored"), (4, "still_login_required")),
@@ -70,6 +70,8 @@ def test_run_broker_sync_success_logs_started_and_finished(monkeypatch, caplog):
     monkeypatch.setattr("app.services.broker_sync.settings.build_cipher", lambda: MagicMock())
     monkeypatch.setattr("app.services.broker_sync.settings.build_client", lambda: MagicMock())
     monkeypatch.setattr("app.services.broker_sync.sync.sync_all", lambda *a, **kw: fake_summary)
+    monkeypatch.setattr("app.services.broker_sync.notices.failure_lines", lambda db, results: [])
+    monkeypatch.setattr("app.services.broker_sync.notices.waiting_lines", lambda db, results, environment: [])
 
     with caplog.at_level(logging.INFO):
         result = sched.run_broker_sync(factory)
@@ -87,4 +89,4 @@ def test_run_broker_sync_success_logs_started_and_finished(monkeypatch, caplog):
     }
     msgs = [r.getMessage() for r in caplog.records]
     assert "broker_sync.started" in msgs
-    assert "broker_sync.finished" in msgs
+    assert "broker_sync.finished total=2 ok=1 failed=0 waiting_lines=0" in msgs

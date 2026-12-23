@@ -328,6 +328,7 @@ def run_broker_sync(session_factory: Callable[[], ContextManager]) -> dict:
     """Sync all automatic active broker connections into staging tables."""
     logger.info("broker_sync.started")
     try:
+        from .broker_sync import notices
         from .broker_sync.plaid_source import PlaidSource
         from .broker_sync.settings import build_cipher, build_client
         from .broker_sync.sync import sync_all
@@ -336,10 +337,18 @@ def run_broker_sync(session_factory: Callable[[], ContextManager]) -> dict:
         source = PlaidSource(build_client())
         with session_factory() as db:
             result = sync_all(db, source, cipher, today=_today_tw())
+            # The alert rules read these lines; the values are in the text because `extra` is not printed.
+            failures = notices.failure_lines(db, result.results)
+            whole = notices.whole_count(result.results)
+            waiting = notices.waiting_lines(db, result.results, environment=source.env)
     except Exception as exc:  # noqa: BLE001 — scheduler must not die
         err_name = type(exc).__name__
-        logger.error("broker_sync.failed", extra={"error": err_name})
+        logger.error("broker_sync.failed error=%s", err_name, extra={"error": err_name})
         return {"status": "failed", "error": err_name}
+    for line in failures:
+        logger.warning(line)
+    for line in waiting:
+        logger.info(line)
     summary = {
         "status": "ok",
         "total": result.total,
@@ -351,7 +360,10 @@ def run_broker_sync(session_factory: Callable[[], ContextManager]) -> dict:
         "login_restored": sum(1 for _id, outcome in result.login_rechecks if outcome == "restored"),
         "consent_reminders": result.reminders_sent,
     }
-    logger.info("broker_sync.finished", extra=summary)
+    logger.info(
+        "broker_sync.finished total=%s ok=%s failed=%s waiting_lines=%s",
+        result.total, whole, len(failures), len(waiting), extra=summary,
+    )
     return summary
 
 
