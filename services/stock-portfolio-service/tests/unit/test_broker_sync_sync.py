@@ -2413,21 +2413,49 @@ def test_a_type_learnt_later_fills_the_row_and_is_not_a_source_change(db_session
     assert (third.rows_new, third.rows_changed) == (0, 0)
 
 
-def test_the_kind_of_a_row_that_is_no_longer_staged_is_left_as_it_was(db_session):
+@pytest.mark.parametrize("state, kind", [("review", "deposit"), ("posted", "unknown"), ("ignored", "unknown")])
+def test_the_kind_follows_a_type_learnt_later_only_while_the_row_is_not_in_the_ledger(db_session, state, kind):
+    """A row in review is judged again by every posting report, so it has to carry the kind known now. What a
+    posted row was posted as stays."""
     cipher = _make_cipher()
     conn = _make_connection(db_session, cipher)
     rows = [_raw_tx(1, security_id="sec-cash", tx_type="transfer", subtype="transfer", quantity=0, price=0,
                     amount=-90)]
     _typed_sync(db_session, cipher, conn, rows, _UNTYPED)
     row = _staged(db_session, "tx-0001")
-    row.state = "review"
+    row.state = state
+    row.reason = "decided earlier" if state == "review" else None
     db_session.commit()
 
     res = _typed_sync(db_session, cipher, conn, rows, _TYPED)
 
     row = _staged(db_session, "tx-0001")
     assert res.rows_changed == 0
-    assert (row.security_type, row.kind, row.state, row.reason) == ("cash", "unknown", "review", None)
+    assert (row.security_type, row.kind, row.state) == ("cash", kind, state)
+    assert row.reason == ("decided earlier" if state == "review" else None)
+
+
+def test_a_review_row_the_source_changed_waits_again_with_the_new_values(db_session):
+    """The review was decided on the old values. A posted row keeps its values and is only marked."""
+    cipher = _make_cipher()
+    conn = _make_connection(db_session, cipher)
+    _typed_sync(db_session, cipher, conn, [_raw_tx(1, amount=100), _raw_tx(2, amount=200)], _TYPED)
+    review, posted = _staged(db_session, "tx-0001"), _staged(db_session, "tx-0002")
+    review.state, review.reason = "review", "price x quantity and fees do not give the amount"
+    posted.state = "posted"
+    db_session.commit()
+
+    same = _typed_sync(db_session, cipher, conn, [_raw_tx(1, amount=100), _raw_tx(2, amount=200)], _TYPED)
+    review = _staged(db_session, "tx-0001")
+    assert same.rows_changed == 0
+    assert (review.state, review.reason) == ("review", "price x quantity and fees do not give the amount")
+
+    res = _typed_sync(db_session, cipher, conn, [_raw_tx(1, amount=105), _raw_tx(2, amount=205)], _TYPED)
+
+    review, posted = _staged(db_session, "tx-0001"), _staged(db_session, "tx-0002")
+    assert res.rows_changed == 2
+    assert (review.amount, review.state, review.reason) == (Decimal("105"), "staged", None)
+    assert (posted.amount, posted.state, posted.reason) == (Decimal("200"), "posted", "source changed")
 
 
 @pytest.mark.parametrize("later", ["etf", None])

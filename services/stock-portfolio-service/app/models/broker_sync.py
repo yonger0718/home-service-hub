@@ -340,6 +340,8 @@ class BrokerSourceTransaction(Base, TimestampMixin):
     raw_json = Column(Text, nullable=True)
     ledger_transaction_id = Column(Integer, nullable=True)
     ledger_cash_flow_id = Column(Integer, nullable=True)
+    # The batch that wrote the row to the ledger; cleared again when that batch is undone.
+    posting_batch_id = Column(Integer, nullable=True)
 
 
 class BrokerSourceHolding(Base):
@@ -401,3 +403,23 @@ class BrokerResidueAcknowledgement(Base):
     holdings_run_id = Column(Integer, ForeignKey("broker_sync_run.id"), nullable=False)
     reason = Column(Text, nullable=False)
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
+class BrokerPostingBatch(Base):
+    """One confirmed write of staged rows to the ledger: everything in it was written together, or nothing was.
+
+    The rows of a batch are the staged rows that carry its id. A batch is undone as a whole and only while it is
+    the connection's newest one; ``undone_at`` then records when.
+    """
+
+    __tablename__ = "broker_posting_batch"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    connection_id = Column(Integer, ForeignKey("broker_connection.id"), nullable=False)
+    # The fetches the batch was planned from.
+    transactions_run_id = Column(Integer, ForeignKey("broker_sync_run.id"), nullable=False)
+    holdings_run_id = Column(Integer, ForeignKey("broker_sync_run.id"), nullable=False)
+    confirmation = Column(String(64), nullable=False)   # the value the owner repeated
+    rows_posted = Column(Integer, nullable=False)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    undone_at = Column(DateTime(timezone=True), nullable=True)
