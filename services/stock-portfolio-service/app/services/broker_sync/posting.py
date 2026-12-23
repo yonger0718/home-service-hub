@@ -901,10 +901,14 @@ def _build_plan(db: Session, connection: BrokerConnection, accepted: frozenset[i
     planned: list[PlannedRow] = []
     review: list[ReviewRow] = []
     no_rate: set[date] = set()
+    out_of_date = 0
     for row in waiting:
         if runs_proving_absence(db, row):
             result = _RowPlan(doubts=("a later complete fetch no longer returned the row",), gone=True)
         elif row.state == "review" and row.reason == STALE_AFTER_UNDO:
+            # Staging holds values the source has replaced. They are not posted, and they may not explain a
+            # difference in cash or in a position either: no batch is planned around such a row.
+            out_of_date += 1
             result = _RowPlan(doubts=(STALE_AFTER_UNDO,))
         elif row.kind not in POSTABLE_KINDS:
             result = _RowPlan(doubts=(f"kind {row.kind} is not posted in this version",))
@@ -926,6 +930,11 @@ def _build_plan(db: Session, connection: BrokerConnection, accepted: frozenset[i
                 in_ledger=result.in_ledger,
                 gone=result.gone,
             ))
+    if out_of_date:
+        blockers.append(
+            f"{out_of_date} row(s) hold values from before the source changed them (an undo put them back); "
+            "run sync before anything is posted"
+        )
     if no_rate:
         blockers.append(
             f"no {currency} exchange rate is stored for {len(no_rate)} day(s) "

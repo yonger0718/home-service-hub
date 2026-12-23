@@ -597,7 +597,8 @@ produces. A report leaves no row behind; it does use up values of the id sequenc
 `history_status = complete`, of a broker that has a ledger mapping (`BROKER_LEDGER`: market and currency; only
 Schwab → US, USD). Its latest transactions fetch and its latest holdings fetch must both be complete and must
 have asked for exactly the enabled accounts. Further blockers: a staged row in state `error`; a posted row
-whose ledger row no longer exists; a day without a stored exchange rate; an accepted id that names no waiting
+whose ledger row no longer exists; a row an undo left with values the source has since replaced (see "Undo");
+a day without a stored exchange rate; an accepted id that names no waiting
 row or a row without an acceptable look-alike. `BROKER_SYNC_ENABLED` plays no part: it only switches the
 scheduled job.
 
@@ -686,7 +687,9 @@ the look-alike rules above, and the ledger does not change. The fingerprint's un
 (ledger link, trade day and batch id cleared) and the batch gets `undone_at`. A row the source changed while it
 was posted goes to `review` instead: staging still holds the values that were posted, and the row is not
 offered again until a sync has returned it: that sync takes the source's values, or finds them the same as
-staging again, and the row waits. Only the newest batch that is
+staging again, and the row waits. Until then **no batch is planned for the connection at all** (a blocker):
+the row's out-of-date symbol and amount must not be taken to explain a difference in a position or in cash.
+Only the newest batch that is
 not undone can be undone. It is refused when a ledger row of the batch is missing or is no longer what was
 written, when a rounding adjustment rests on a symbol of the batch, and when other rows of the broker would
 then sell more than they hold. "What was written" is `posted_digest`, taken over the row as the database

@@ -193,6 +193,16 @@ def _refused(db, conn, match, *, confirm="0" * 12, accept=()):
     assert db.query(BrokerPostingBatch).count() == 0
 
 
+def _refused_after_batches(db, conn, match, *, confirm):
+    """Like ``_refused`` when batches exist already: the write is refused and leaves everything as it was."""
+    ledger, states, batches = _ledger(db), _states(db, conn), db.query(BrokerPostingBatch).count()
+    with pytest.raises(NotPostable, match=match):
+        post(db, conn, confirm=confirm)
+    db.commit()
+    assert _ledger(db) == ledger and _states(db, conn) == states
+    assert db.query(BrokerPostingBatch).count() == batches
+
+
 def _value(db, conn, accept=()) -> str:
     """The value of the batch planned now, also when the report withholds it because of a blocker."""
     db.rollback()
@@ -1175,10 +1185,43 @@ def test_a_row_the_source_changed_while_posted_is_not_offered_again_with_the_old
     report = review_posting(db_session, conn)
     assert [row.staged_id for row in report.review] == [buy.id] and len(report.rows) == 3
     assert report.review[0].reason == posting.STALE_AFTER_UNDO and not report.review[0].lookalike_only
+    # Nothing at all is posted until a sync has settled the row: no value is given, and none fits.
+    assert report.confirmation is None
+    assert report.blockers == (
+        "1 row(s) hold values from before the source changed them (an undo put them back); "
+        "run sync before anything is posted",
+    )
+    _refused_after_batches(db_session, conn, "run sync before anything is posted", confirm=_value(db_session, conn))
     # The next sync takes the source's values and lets the row wait again (see the sync tests); then it posts.
     buy.state, buy.reason = "staged", None
     db_session.commit()
     assert len(review_posting(db_session, conn).rows) == 4
+
+
+def test_values_the_source_has_replaced_excuse_no_difference(db_session):
+    """The source corrected the symbol of a posted row; the batch was undone before a sync took the correction.
+    The row still names the old symbol. Without the stop, a position difference on that symbol and the row's
+    cash would be taken as explained by it."""
+    conn, _run_, (_deposit_, buy, _buy2, _sell) = _scenario(db_session)
+    first = _post(db_session, conn)
+    buy.reason = "source changed"   # the source now says another symbol; staging keeps the posted values
+    db_session.commit()
+    undo(db_session, conn, batch_id=first.batch_id, confirm=review_undo(db_session, conn).confirmation)
+    # What the source holds now: nothing of the old symbol, the shares under the corrected one.
+    _holdings(db_session, conn, {"VVVT": "10"}, "884.75")
+
+    report = review_posting(db_session, conn)
+
+    assert report.confirmation is None
+    assert any("run sync before anything is posted" in blocker for blocker in report.blockers)
+    _refused_after_batches(db_session, conn, "run sync before anything is posted", confirm=_value(db_session, conn))
+
+    # The sync takes the correction: the row waits with the new symbol, and the batch is planned on that.
+    buy.symbol, buy.state, buy.reason = "VVVT", "staged", None
+    db_session.commit()
+    report = review_posting(db_session, conn)
+    assert report.blockers == () and len(report.rows) == 4 and report.review == ()
+    assert [(line.symbol, line.kind) for line in report.after.positions.lines] == [("VVVT", "equal")]
 
 
 def test_only_the_newest_batch_can_be_undone(db_session):
