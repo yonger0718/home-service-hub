@@ -599,8 +599,10 @@ the new values, and lets the kind of a `review` row follow a type learnt later.
 
 - kind other than buy, sell, deposit;
 - a later complete fetch no longer returned it (`runs_proving_absence`);
-- a trade: no symbol; security type missing or not `equity` / `etf`; currency not the broker's; quantity,
-  price or amount missing or with the wrong sign; no trade day by the broker's rule; a look-alike;
+- a trade: no symbol; a ticker with a dot (the ledger's readers group rows by the ticker up to its first dot,
+  so such a ticker is neither posted nor ever written cut short); security type missing or not `equity` /
+  `etf`; currency not the broker's; quantity, price or amount missing or with the wrong sign; no trade day by
+  the broker's rule; a look-alike;
 - a number with more decimals than the ledger column keeps (quantity 8, price 4, fees 2, deposit amount 4):
   nothing is rounded on the way in;
 - price × quantity ± fees differing from the amount by more than half a cent (`AMOUNT_HALF_CENT`);
@@ -648,7 +650,9 @@ change. The fingerprint's unique constraint stops whatever would get past them.
 
 **Undo.** `undo-post --connection N` reports what undoing the connection's newest batch removes;
 `--batch B --confirm VALUE` does it: the batch's ledger rows are deleted, its staged rows go back to `staged`
-(ledger link, trade day and batch id cleared) and the batch gets `undone_at`. Only the newest batch that is
+(ledger link, trade day and batch id cleared) and the batch gets `undone_at`. A row the source changed while it
+was posted goes to `review` instead: staging still holds the values that were posted, and the row is not
+offered again until a sync has taken the source's. Only the newest batch that is
 not undone can be undone. It is refused when a ledger row of the batch is missing or no longer equals what
 was written (someone edited it), when a rounding adjustment rests on a symbol of the batch, and when other
 rows of the broker would then sell more than they hold. Same lock, same single transaction. An undone batch

@@ -455,6 +455,8 @@ def test_every_other_kind_goes_to_review_and_its_cash_is_counted_as_not_in_the_l
         ({"security_type": "mutual fund"}, "security type mutual fund is not posted"),
         ({"security_type": "derivative"}, "security type derivative is not posted"),
         ({"symbol": None}, "the row names no symbol"),
+        ({"symbol": "  "}, "the row names no symbol"),
+        ({"symbol": "ZZZ.T"}, "a ticker with a dot is not posted in this version"),
         ({"currency": "CAD"}, "currency CAD is not the USD"),
         ({"quantity": "10.123456789", "amount": "126.54"}, "more decimals than the ledger keeps"),
         ({"price": "12.50001", "amount": "125"}, "more decimals than the ledger keeps"),
@@ -502,6 +504,18 @@ def test_a_deposit_that_raises_a_doubt_goes_to_review(db_session, kwargs, reason
     [review] = review_posting(db_session, conn).review
 
     assert review.staged_id == row.id and reason in review.reason
+
+
+def test_the_ticker_is_written_as_the_source_gives_it_apart_from_case_and_spaces(db_session):
+    conn = _connection(db_session)
+    _rates(db_session)
+    run = _run(db_session, conn, "transactions")
+    _staged(db_session, conn, run, "buy", symbol=" zzzt ")
+    _holdings(db_session, conn, {"ZZZT": "10"}, "-125")
+
+    _post(db_session, conn)
+
+    assert [row.symbol for row in db_session.query(Transaction)] == ["ZZZT"]
 
 
 def test_a_trade_day_on_a_market_holiday_is_not_guessed(db_session):
@@ -941,6 +955,25 @@ def test_undoing_the_newest_batch_removes_its_ledger_rows_and_the_rows_wait_agai
 
     again = _post(db_session, conn)  # and the rows can be posted again, as a new batch
     assert again.batch_id != first.batch_id and db_session.query(Transaction).count() == 4
+
+
+def test_a_row_the_source_changed_while_posted_is_not_offered_again_with_the_old_values(db_session):
+    conn, _run_, (_deposit_, buy, _buy2, _sell) = _scenario(db_session)
+    first = _post(db_session, conn)
+    buy.reason = "source changed"  # what a sync writes on a posted row whose source row differs
+    db_session.commit()
+
+    undo(db_session, conn, batch_id=first.batch_id, confirm=review_undo(db_session, conn).confirmation)
+
+    db_session.refresh(buy)
+    assert (buy.state, buy.reason, buy.ledger_transaction_id) == ("review", posting.STALE_AFTER_UNDO, None)
+    report = review_posting(db_session, conn)
+    assert [row.staged_id for row in report.review] == [buy.id] and len(report.rows) == 3
+    assert report.review[0].reason == posting.STALE_AFTER_UNDO and not report.review[0].lookalike_only
+    # The next sync takes the source's values and lets the row wait again (see the sync tests); then it posts.
+    buy.state, buy.reason = "staged", None
+    db_session.commit()
+    assert len(review_posting(db_session, conn).rows) == 4
 
 
 def test_only_the_newest_batch_can_be_undone(db_session):

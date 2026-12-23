@@ -84,6 +84,9 @@ _QUANTITY_STEP = Decimal("0.00000001")   # transactions.quantity is Numeric(24, 
 _PRICE_STEP = Decimal("0.0001")          # transactions.price and broker_cash_flows.amount are Numeric(18, 4)
 _FEE_STEP = Decimal("0.01")              # transactions.fee is Numeric(12, 2)
 _DEPOSIT_NOTE = "broker sync"
+# Set by an undo on a row the source changed while it was posted: staging still holds the values that were
+# posted, not the source's. The next sync that sees the difference takes the new values and lets the row wait.
+STALE_AFTER_UNDO = "the source changed this row while it was posted; sync before it is posted again"
 
 
 class NotPostable(BrokerSyncError):
@@ -404,8 +407,13 @@ def _plan_trade(
     doubts: list[str] = []
 
     symbol = _symbol(row.symbol)
+    ticker = (row.symbol or "").strip().upper()
     if not symbol:
         doubts.append("the row names no symbol")
+    elif symbol != ticker:
+        # The ledger's readers group rows by the ticker up to its first dot. A ticker they would not read back
+        # as written is not posted, and is never written cut short.
+        doubts.append("a ticker with a dot is not posted in this version")
     if row.security_type is None:
         doubts.append("the security's type is not known")
     elif row.security_type not in POSTABLE_SECURITY_TYPES:
@@ -460,7 +468,7 @@ def _plan_trade(
     if rate is None:
         return _RowPlan(acceptable=acceptable, missing_rate=day.day)
     values = dict(
-        symbol=_normalize_symbol_for_market(symbol, market),
+        symbol=_normalize_symbol_for_market(ticker, market),
         market=market,
         name=row.security_name,
         type=type_,
@@ -753,6 +761,8 @@ def _build_plan(db: Session, connection: BrokerConnection, accepted: frozenset[i
     for row in waiting:
         if runs_proving_absence(db, row):
             result = _RowPlan(doubts=("a later complete fetch no longer returned the row",))
+        elif row.state == "review" and row.reason == STALE_AFTER_UNDO:
+            result = _RowPlan(doubts=(STALE_AFTER_UNDO,))
         elif row.kind not in POSTABLE_KINDS:
             result = _RowPlan(doubts=(f"kind {row.kind} is not posted in this version",))
         else:
@@ -877,6 +887,8 @@ def _after_problems(db: Session, connection: BrokerConnection, plan: _Plan, afte
     problems = []
     if after.positions.problem:
         problems.append(after.positions.problem)
+    elif after.positions.holdings_run_id != plan.fetches.holdings_run_id:
+        problems.append("the positions were not compared with the holdings fetch the batch was planned from")
     if after.positions.type_unknown:
         problems.append(
             f"{after.positions.type_unknown} source holding(s) have no security type yet; run sync first"
@@ -1170,8 +1182,8 @@ def _undo(db: Session, connection: BrokerConnection, *, batch_id: int | None, co
     days = sorted({(row.symbol, _trade_calendar_date(row.trade_date)) for row in trades})
     for staged, ledger_row in zip(staged_rows, ledger_rows):
         db.delete(ledger_row)
-        staged.state = "staged"
-        staged.reason = None
+        # A row the source changed since is not offered again with the values that were posted.
+        staged.state, staged.reason = ("review", STALE_AFTER_UNDO) if staged.reason else ("staged", None)
         staged.ledger_transaction_id = None
         staged.ledger_cash_flow_id = None
         staged.trade_date = None
@@ -1219,7 +1231,8 @@ def undo(db: Session, connection: BrokerConnection, *, batch_id: int, confirm: s
     """Delete every ledger row of the connection's newest batch and let its staged rows wait again.
 
     The ledger rows have to be what the batch wrote: one that was edited or deleted since stops the undo, and so
-    does any other row of the broker that would then sell more than is held.
+    does any other row of the broker that would then sell more than is held. A row the source changed while it
+    was posted goes to review instead of waiting: staging still holds what was posted.
     """
     with connection_sync_lock(db, connection.id) as acquired:
         if not acquired:
