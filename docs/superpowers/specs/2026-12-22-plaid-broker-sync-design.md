@@ -908,6 +908,22 @@ a review brief or a fixture; those get counts and invented examples only.
 - `ITEM_LOGIN_REQUIRED` and similar set `status = login_required`, log one warning line for the existing alert
   path, and stop. Repair is `relink` (update mode).
 - One attempt per run; the next scheduled run is the retry.
+- The job stages and reports; it never posts, and it never loads the posting module (a test holds that).
+- What the job says about its own run is in the text of its log lines (`event key=value ...`; the log format
+  does not print `extra`), for alert rules that read the service log:
+  - `broker_sync.sync_failed connection_id= broker= state= error_code=`: one warning line per automatic
+    connection whose sync did not end with a complete transactions fetch and a holdings fetch (`state`: the
+    run's result, `incomplete`, or `holdings_<result>`). A sync that found another one running is not a failure;
+  - `broker_sync.rows_waiting connection_id= broker= waiting= other= error= posted_changed= new=`: one line per
+    automatic connection of the job's environment with a count above zero, every day while there is one.
+    `waiting`: staged trades and deposits; `other`: staged rows of other kinds and rows a posting left in
+    `review`; `error`: rows staging could not read; `posted_changed`: posted rows the source changed
+    afterwards; `new`: rows this run saw for the first time;
+  - `broker_sync.failed error=`: the job could not run at all (the exception's class name only);
+  - `broker_sync.finished total= ok= failed= waiting_lines=`: every run that got to its end. A rule that sees
+    none for 26 hours reports a job that did not run.
+  These lines carry ids, the ledger broker name, codes and counts: no symbol, quantity, amount, account id or
+  token.
 - A failed or incomplete run never moves `last_sync_at`, `history_ready_at`, `earliest_trade_date` or
   `total_transactions`.
 - One sync per connection at a time: a PostgreSQL advisory lock taken on its own database connection and held
