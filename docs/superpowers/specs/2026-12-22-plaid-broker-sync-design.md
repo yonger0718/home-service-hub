@@ -581,10 +581,43 @@ Source transaction ids are a second guard, not the first: posted rows carry
 `sha256("plaid" | "cash" | broker | source transaction id)`), but a new Item issues new ids for the same
 trades, so the content check above always runs before an insert.
 
-Later versions: linking a staged row to the one ledger row it equals (`matched_existing`), the finer rules for
-near misses, and a warning on a CSV upload for a broker that has an automatic connection. None of that is
-built. Until then a CSV upload of trades that broker sync has posted would add them a second time; the file
-importers do not know the source's fingerprints.
+Later versions: linking a staged row to the one ledger row it equals (`matched_existing`) and the finer rules
+for near misses. Neither is built.
+
+#### File uploads for a synced broker
+
+The file importers do not know the source's fingerprints: a file with trades that broker sync has posted, or
+will post, would add them a second time. So a broker has one way in. The upload routes for trade files
+(`POST /api/portfolio/imports/csv`, `/imports/transactions`, `/imports/ib-flex`) answer 409 and read nothing
+into the ledger when the file's broker
+
+- has an automatic connection, whatever the connection's status (an expired login is repaired with `relink`,
+  not bridged with a file), or
+- has rows that broker sync fetched through a production connection, in whatever state (waiting, posted, set
+  aside), also when that connection is no longer the automatic one. This is the rule that holds while things
+  change: a posting under way, or a connection that loses `automatic` in the middle of one, leaves the
+  fetched rows where they are.
+
+The broker is the one the file format books under (a Cathay export: `TW_CATHAY`; a file of no known broker:
+`TW_MANUAL`) and, after parsing, every broker a row is stamped with. A dry run is refused like a real upload:
+its counts would promise an import. Each refusal is one warning log line (route, broker, connection id, cause;
+nothing from the file).
+
+The check and the switch to broker sync cannot overlap. An import takes its broker's way-in lock (shared, a
+PostgreSQL advisory lock on a connection of its own) before the check and keeps it until its last commit;
+`verify` makes a connection automatic only while it holds that lock exclusively, and otherwise leaves it
+manual with the reason "a file of broker X is being imported right now; run verify again when it is done".
+So by the time a connection is automatic, every file that passed the check is in the ledger, where the
+look-alike check of the posting sees its rows. A file that arrives during the switch gets 409 "is being
+switched to broker sync right now". Neither side waits.
+
+`BROKER_FILE_UPLOAD_ALLOWED` (comma-separated ledger broker names, unset by default) lifts the refusal for the
+brokers it names. It is read from the service's environment; no request parameter and no API token can lift
+it. With it set, the look-alike check above is the only guard left: rows from the file put the source's
+matching rows into `review`.
+
+Not covered: the dividend file route (dividend rows carry no broker), the statement importers for the Taiwan
+brokers (automatic sources of their own, no connection), and a trade entered by hand through the API.
 
 ### Posting
 
@@ -934,7 +967,7 @@ a review brief or a fixture; those get counts and invented examples only.
    - posting of buys, sells and cash deposits with the report, the confirmation value, the look-alike rule and
      the undo: this change. Verified on a database clone with the first production fetch before any
      production write;
-   - later: dividends, interest, tax and fees; linking to existing ledger rows; the CSV upload warning.
+   - later: dividends, interest, tax and fees; linking to existing ledger rows.
 
 The first production connection is decided by the owner and needs an explicit go each time.
 
@@ -1080,8 +1113,9 @@ The first production connection is decided by the owner and needs an explicit go
   report only) is set when real rows are available.
 - Rows left in `review` have no command that settles them yet (book as, ignore, link to a ledger row). They
   are listed by every posting report and counted in the cash check until a later version adds one.
-- A CSV upload for a broker with an automatic connection is not warned about and not checked against posted
-  rows (see "Look-alikes in the ledger"). Until that is built, files of such a broker are not uploaded.
+- A file upload for a synced broker is refused as a whole (see "File uploads for a synced broker"); the rows
+  of a file are not compared with posted rows one by one. A trade entered by hand for such a broker is not
+  refused.
 - The cash check takes the source's cent rounding out row by row for rows that broker sync posted. Trades of
   the broker that came into the ledger another way (a file import) have no source amount to compare with; a
   broker that has both would need those rows' rounding settled first. Schwab has none.

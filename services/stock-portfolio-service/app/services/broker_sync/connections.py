@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import ExitStack
 from dataclasses import dataclass
 import logging
 from datetime import date, datetime, timezone
@@ -22,7 +23,7 @@ from app.models.portfolio import Broker
 
 from .plaid_source import PlaidSource
 from .history import account_history_covered
-from .locks import connection_sync_lock
+from .locks import broker_way_in_lock, connection_sync_lock
 from .source import BrokerSource, LinkedItem, LinkMode
 
 logger = logging.getLogger(__name__)
@@ -637,14 +638,25 @@ def verify(
             )
             .first()
         )
-        if other_auto is None:
-            connection.automatic = True
-        else:
+        if other_auto is not None:
             connection.automatic = False
             automatic_reason = (
                 f"broker {connection.broker} already has an automatic connection "
                 f"(id={other_auto.id})"
             )
+        else:
+            # From this commit on the broker's files are refused (`upload_guard`). The switch waits for a file
+            # that is on its way into the ledger: the posting checks must see its rows.
+            with ExitStack() as way_in:
+                if way_in.enter_context(broker_way_in_lock(db, connection.broker, exclusive=True)):
+                    connection.automatic = True
+                else:
+                    connection.automatic = False
+                    automatic_reason = (
+                        f"a file of broker {connection.broker} is being imported right now; "
+                        "run verify again when it is done"
+                    )
+                db.commit()
 
     db.commit()
 

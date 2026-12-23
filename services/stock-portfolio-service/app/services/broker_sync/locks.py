@@ -1,8 +1,10 @@
-"""One piece of work per broker connection at a time, and a short lock on the ledger table for one write."""
+"""One piece of work per broker connection at a time, a short lock on the ledger table for one write, and one way
+into the ledger per broker."""
 
 from __future__ import annotations
 
 import threading
+import zlib
 from collections.abc import Iterator
 from contextlib import contextmanager
 
@@ -13,11 +15,16 @@ from sqlalchemy.orm import Session
 # First key of the two-key advisory lock; the second key is the connection id.
 _PG_LOCK_NAMESPACE = 0x32726B73
 
+# First key of the per-broker lock; the second key is a checksum of the ledger broker name.
+_PG_BROKER_NAMESPACE = 0x32726B62
+
 _LEDGER_LOCK_TIMEOUT = "5s"
 _PG_BUSY = {"55P03", "40P01"}  # lock_not_available, deadlock_detected
 
 _LOCAL_LOCKS_GUARD = threading.Lock()
 _LOCAL_LOCKS: dict[int, threading.Lock] = {}
+# Per broker, inside this process (tests): the number of shared holders, or -1 while held exclusively.
+_LOCAL_WAY_IN: dict[str, int] = {}
 
 
 class LedgerBusy(RuntimeError):
@@ -106,6 +113,74 @@ def connection_sync_lock(db: Session, connection_id: int) -> Iterator[bool]:
     finally:
         try:
             conn.execute(sa.text("SELECT pg_advisory_unlock(:k1, :k2)"), keys)
+            conn.commit()
+            conn.close()
+        except Exception:  # noqa: BLE001 - whatever went wrong, the lock must not outlive the block
+            _discard(conn)
+
+
+def _broker_key(broker: str) -> int:
+    """The broker name as a signed 32-bit key."""
+    value = zlib.crc32(broker.strip().upper().encode())
+    return value - (1 << 32) if value >= (1 << 31) else value
+
+
+@contextmanager
+def broker_way_in_lock(db: Session, broker: str, *, exclusive: bool) -> Iterator[bool]:
+    """The lock that keeps a file import and the switch to broker sync apart; yields whether it was taken.
+
+    A file import holds it shared from before its check until its last commit (several imports of one broker may
+    run side by side). Making a connection the broker's automatic source needs it exclusively, so that switch
+    cannot happen while a file of that broker is on its way into the ledger, and no file passes the check while
+    the switch is being made. Never waits.
+
+    PostgreSQL: a session-level advisory lock on a database connection of its own, with the same care as
+    ``connection_sync_lock``. Other databases (tests): a counter inside this process.
+    """
+    name = broker.strip().upper()
+    bind = db.get_bind()
+    engine = bind.engine if hasattr(bind, "engine") else bind
+    dialect_name = getattr(getattr(engine, "dialect", None), "name", None)
+
+    if dialect_name != "postgresql":
+        with _LOCAL_LOCKS_GUARD:
+            held = _LOCAL_WAY_IN.get(name, 0)
+            acquired = held == 0 if exclusive else held >= 0
+            if acquired:
+                _LOCAL_WAY_IN[name] = -1 if exclusive else held + 1
+        if not acquired:
+            yield False
+            return
+        try:
+            yield True
+        finally:
+            with _LOCAL_LOCKS_GUARD:
+                left = 0 if exclusive else _LOCAL_WAY_IN[name] - 1
+                if left:
+                    _LOCAL_WAY_IN[name] = left
+                else:
+                    _LOCAL_WAY_IN.pop(name, None)
+        return
+
+    suffix = "" if exclusive else "_shared"
+    keys = {"k1": _PG_BROKER_NAMESPACE, "k2": _broker_key(name)}
+    conn = engine.connect()
+    try:
+        acquired = bool(conn.execute(sa.text(f"SELECT pg_try_advisory_lock{suffix}(:k1, :k2)"), keys).scalar())
+        conn.commit()
+    except BaseException:
+        # The server may have granted the lock although the answer was lost.
+        _discard(conn)
+        raise
+    if not acquired:
+        conn.close()
+        yield False
+        return
+    try:
+        yield True
+    finally:
+        try:
+            conn.execute(sa.text(f"SELECT pg_advisory_unlock{suffix}(:k1, :k2)"), keys)
             conn.commit()
             conn.close()
         except Exception:  # noqa: BLE001 - whatever went wrong, the lock must not outlive the block
