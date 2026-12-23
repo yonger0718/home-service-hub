@@ -259,7 +259,7 @@ def test_refused_when_enabled_account_lacks_full_history(db_session):
 def test_refused_with_open_residue_but_allowed_with_plain_difference(db_session):
     conn = _make_connection(db_session)
     full_run = _add_tx_run(db_session, conn)
-    _add_holdings_run(db_session, conn, holdings=[("QQQX", Decimal("5"), "acct-inv-1")])
+    _add_holdings_run(db_session, conn, holdings=[("QQQXZZ", Decimal("5"), "acct-inv-1")])
 
     # Open residue on ZZZT: 4-decimal buy 0.4745, posted 8-decimal sell 0.47445, source 0
     db_session.add(
@@ -310,7 +310,7 @@ def test_refused_with_open_residue_but_allowed_with_plain_difference(db_session)
     with pytest.raises(HistoryNotConfirmable, match="open rounding residue for 1 symbol"):
         confirm_history(db_session, conn, confirm_run_id=full_run.id)
 
-    # Now close ZZZT completely (plain difference on QQQX remains as source_only)
+    # Now close ZZZT completely (plain difference on QQQXZZ remains as source_only)
     db_session.add(
         Transaction(
             broker="SCHWAB",
@@ -605,13 +605,13 @@ def test_an_acknowledgement_needs_a_reason(db_session, reason):
     [("10", "4", "difference"), ("10", "10.00003", "rounding"), ("10", "10", "equal"), (None, None, None)],
 )
 def test_a_symbol_without_a_residue_line_cannot_be_acknowledged(db_session, bought, held, kind):
-    conn, _run = _ready_connection(db_session, holdings=[("QQQX", held)] if held else [])
+    conn, _run = _ready_connection(db_session, holdings=[("QQQXZZ", held)] if held else [])
     _unplannable(db_session)
     if bought:
-        _trade(db_session, BUY, bought, 2, symbol="QQQX")
+        _trade(db_session, BUY, bought, 2, symbol="QQQXZZ")
     kinds = {line.symbol: line.kind for line in review_history(db_session, conn).positions.lines}
-    assert (kinds["ZZZT"], kinds.get("QQQX")) == ("residue", kind)
-    for symbol in ("QQQX", "*", "all", "", "ZZZT,QQQX"):
+    assert (kinds["ZZZT"], kinds.get("QQQXZZ")) == ("residue", kind)
+    for symbol in ("QQQXZZ", "*", "all", "", "ZZZT,QQQXZZ"):
         with pytest.raises(ResidueNotAcknowledgeable, match="no open rounding residue"):
             acknowledge_residue(db_session, conn, symbol=symbol, reason="invented reason")
     assert _acknowledgements(db_session) == []
@@ -649,11 +649,11 @@ def test_a_covered_residue_is_not_acknowledged_twice_but_a_changed_one_is(db_ses
 def test_every_symbol_needs_its_own_acknowledgement(db_session):
     conn, run = _ready_connection(db_session)
     _unplannable(db_session)
-    _unplannable(db_session, "QQQX")
+    _unplannable(db_session, "QQQXZZ")
     acknowledge_residue(db_session, conn, symbol="ZZZT", reason="invented reason")
     with pytest.raises(HistoryNotConfirmable, match=r"for 1 symbol\(s\) that one adjustment row cannot close"):
         confirm_history(db_session, conn, confirm_run_id=run.id)
-    acknowledge_residue(db_session, conn, symbol="QQQX", reason="invented reason")
+    acknowledge_residue(db_session, conn, symbol="QQQXZZ", reason="invented reason")
     assert confirm_history(db_session, conn, confirm_run_id=run.id).confirmed is True
 
 
@@ -875,7 +875,7 @@ def test_an_acknowledgement_keeps_covering_when_other_things_change(db_session):
     _unplannable(db_session)
     acknowledge_residue(db_session, conn, symbol="ZZZT", reason="invented reason")
 
-    _trade(db_session, BUY, "3", 9, symbol="QQQX")                          # another symbol
+    _trade(db_session, BUY, "3", 9, symbol="QQQXZZ")                          # another symbol
     db_session.query(Transaction).filter_by(symbol="ZZZT").first().name = "Invented Co"
     db_session.add(                                                         # another broker's row of the symbol
         Transaction(
@@ -895,7 +895,7 @@ def test_cli_accept_residue_and_the_three_report_states(db_session, capsys):
     run = _add_tx_run(db_session, conn, requested_accounts=[secret])
     _add_holdings_run(db_session, conn, requested_accounts=[secret])
     _unplannable(db_session)
-    _plannable(db_session, "QQQX")
+    _plannable(db_session, "QQQXZZ")
     factory = sessionmaker(autocommit=False, autoflush=False, bind=db_session.get_bind())
     printed = []
 
@@ -907,18 +907,18 @@ def test_cli_accept_residue_and_the_three_report_states(db_session, capsys):
 
     code, out, _err = cli()
     assert code == 0
-    assert "  QQQX plannable (needs an adjustment row)\n" in out
+    assert "  QQQXZZ plannable (needs an adjustment row)\n" in out
     assert "  ZZZT not plannable, needs acknowledgement\n" in out
 
     for extra, message in (
         (("--accept-residue", "ZZZT"), "needs --reason"),
         (("--reason", "text"), "goes with --accept-residue"),
         (("--accept-residue", "ZZZT", "--reason", "text", "--confirm-run", str(run.id)), "cannot be combined"),
-        (("--accept-residue", "ZZZT", "--accept-residue", "QQQX", "--reason", "text"), "one symbol per call"),
+        (("--accept-residue", "ZZZT", "--accept-residue", "QQQXZZ", "--reason", "text"), "one symbol per call"),
     ):
         code, out, err = cli(*extra)
         assert (code, out) == (2, "") and message in err
-    code, _out, err = cli("--accept-residue", "QQQX", "--reason", "text")
+    code, _out, err = cli("--accept-residue", "QQQXZZ", "--reason", "text")
     assert code == 1 and "one adjustment row can close" in err
     code, _out, err = cli("--accept-residue", "ZZZT", "--reason", " ")
     assert code == 1 and "a reason is required" in err
@@ -931,7 +931,7 @@ def test_cli_accept_residue_and_the_three_report_states(db_session, capsys):
     [stored] = _acknowledgements(db_session)
     code, out, _err = cli()
     assert f"  ZZZT not plannable, acknowledged {stored.created_at.date().isoformat()}: invented reason\n" in out
-    assert "  QQQX plannable (needs an adjustment row)\n" in out
+    assert "  QQQXZZ plannable (needs an adjustment row)\n" in out
     assert "cannot be confirmed yet" in out
     db_session.refresh(conn)
     assert conn.history_status == "partial"

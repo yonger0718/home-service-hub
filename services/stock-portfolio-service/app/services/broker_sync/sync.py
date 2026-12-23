@@ -63,6 +63,10 @@ CATCH_UP_OVERLAP_DAYS = 14  # how far before the last successful sync a fetch st
 LEDGER_TZ = ZoneInfo("Asia/Taipei")
 # States of a readable staged row that nothing in the ledger stands for yet: the source's values replace the stored ones.
 _NOT_IN_LEDGER = ("staged", "review")
+# Set by an undo of a posting batch on a row the source changed while the row was posted: staging still holds
+# the values that were posted. The next sync that returns the row settles it: it takes the source's values, or
+# finds them the same again, and the row waits.
+STALE_AFTER_UNDO = "the source changed this row while it was posted; sync before it is posted again"
 
 
 def ledger_today() -> date:
@@ -591,6 +595,11 @@ def _stage_one(
                 existing.security_type = row.security_type
             if existing.state in _NOT_IN_LEDGER:
                 existing.kind = row.kind
+            if existing.state == "review" and existing.reason == STALE_AFTER_UNDO:
+                # The source says again what staging holds: the row is not out of date any more.
+                existing.state = "staged"
+                existing.reason = None
+                d_changed = 1
     return d_new, d_changed, d_error, posting_date
 
 

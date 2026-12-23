@@ -73,7 +73,11 @@ def test_years_outside_the_table_are_not_guessed():
 
 
 @pytest.mark.parametrize(
-    "when", ["2026-06-08T00:00:00Z", "2026-06-08T23:59:59+00:00", "2026-06-08T20:00:00-04:00", "2026-06-08", " 2026-06-08 "]
+    "when",
+    [
+        "2026-06-08T00:00:00Z", "2026-06-08T23:59:59+00:00", "2026-06-08T20:00:00-04:00", "2026-06-08 00:00:00",
+        "2026-06-08T00:00", "2026-06-08T00:00:00.000Z", " 2026-06-08T00:00:00Z ",
+    ],
 )
 def test_the_date_part_is_taken_as_written_whatever_the_time_and_zone_say(when):
     found = date_part_before_posting_day(date(2026, 6, 9), when)
@@ -87,8 +91,15 @@ def test_the_date_part_is_taken_as_written_whatever_the_time_and_zone_say(when):
         (date(2026, 6, 9), None, "the source gave no transaction datetime"),
         (date(2026, 6, 9), "", "the source gave no transaction datetime"),
         (None, "2026-06-08T00:00:00Z", "the row has no posting date"),
-        (date(2026, 6, 9), "08/06/2026", "the transaction datetime is not a date"),
-        (date(2026, 6, 9), "2026-13-40T00:00:00Z", "the transaction datetime is not a date"),
+        (date(2026, 6, 9), "08/06/2026", "the transaction datetime is not a date and time"),
+        (date(2026, 6, 9), "2026-13-40T00:00:00Z", "the transaction datetime is not a date and time"),
+        # A date alone, or a date with something that is no time of day, is not what the checked source sends.
+        (date(2026, 6, 9), "2026-06-08", "the transaction datetime is not a date and time"),
+        (date(2026, 6, 9), "2026-06-08T", "the transaction datetime is not a date and time"),
+        (date(2026, 6, 9), "2026-06-08Tgarbage", "the transaction datetime is not a date and time"),
+        (date(2026, 6, 9), "2026-06-08T25:61:00Z", "the transaction datetime is not a date and time"),
+        (date(2026, 6, 9), "2026-06-08T00:00:00Z trailing", "the transaction datetime is not a date and time"),
+        (date(2026, 6, 9), "2026-06-08T00:00:00+99:99", "the transaction datetime is not a date and time"),
         (date(2026, 6, 9), "2026-06-09T00:00:00Z", "the market day before the posting date 2026-06-09 is 2026-06-08"),
         (date(2026, 6, 9), "2026-06-05T00:00:00Z", "the transaction datetime says 2026-06-05"),
         (date(2026, 6, 8), "2026-06-07T00:00:00Z", "is 2026-06-05"),           # a Sunday is no trade day
@@ -101,6 +112,20 @@ def test_a_row_the_rule_does_not_explain_gets_no_trade_day(posting, when, proble
 
     assert found.day is None and found.basis is None
     assert problem in found.problem
+
+
+@pytest.mark.parametrize("day", [date(2031, 1, 1), date(2031, 1, 2), date(2021, 12, 31), date.min, date.max])
+def test_the_day_asked_about_has_to_be_in_the_table_too(day):
+    """The first day after the table would otherwise get the last day of the table, and the first date of all
+    would fall off the calendar."""
+    with pytest.raises(CalendarNotCovered):
+        previous_market_day(day)
+
+
+def test_the_first_market_day_of_the_table_has_no_day_before_it():
+    with pytest.raises(CalendarNotCovered):
+        previous_market_day(date(2022, 1, 3))
+    assert previous_market_day(date(2022, 1, 4)) == date(2022, 1, 3)
 
 
 def test_the_rule_is_set_for_one_broker_only():

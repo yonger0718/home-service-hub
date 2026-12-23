@@ -118,7 +118,15 @@ def test_a_failed_request_or_an_unreadable_answer_is_reported_and_never_raised(e
 def test_a_token_file_that_cannot_be_read_or_is_empty(environ, tmp_path):
     empty = tmp_path / "empty"
     empty.write_text("\n")
-    for path, detail in ((str(tmp_path / "missing"), "token file: FileNotFoundError"), (str(empty), "token file is empty")):
+    not_text = tmp_path / "not-text"
+    not_text.write_bytes(b"\xff\xfe\x00\x80")
+    cases = (
+        (str(tmp_path / "missing"), "token file: FileNotFoundError"),
+        (str(empty), "token file is empty"),
+        (str(not_text), "token file: UnicodeDecodeError"),
+        (str(tmp_path), "token file: IsADirectoryError"),
+    )
+    for path, detail in cases:
         environ["BROKER_ACCOUNTING_TOKEN_FILE"] = path
         [line] = check_deposits("SCHWAB", [DEPOSIT], environ=environ, fetch=_answer())
         assert (line.outcome, line.detail) == ("unavailable", detail)

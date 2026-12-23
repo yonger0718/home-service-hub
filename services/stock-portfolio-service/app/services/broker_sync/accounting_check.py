@@ -115,7 +115,7 @@ def check_deposits(
     try:
         with open(token_file, encoding="utf-8") as handle:
             token = handle.read().strip()
-    except OSError as exc:
+    except (OSError, ValueError) as exc:  # ValueError: the file is not text
         return every(UNAVAILABLE, f"token file: {type(exc).__name__}")
     if not token:
         return every(UNAVAILABLE, "token file is empty")

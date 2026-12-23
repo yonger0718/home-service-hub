@@ -2458,6 +2458,25 @@ def test_a_review_row_the_source_changed_waits_again_with_the_new_values(db_sess
     assert (posted.amount, posted.state, posted.reason) == (Decimal("200"), "posted", "source changed")
 
 
+@pytest.mark.parametrize("amount_now", [105, 100])
+def test_a_row_an_undo_left_out_of_date_waits_again_after_the_next_sync(db_session, amount_now):
+    """With the source's new values, or with the old ones when the source says those again."""
+    from app.services.broker_sync.sync import STALE_AFTER_UNDO
+
+    cipher = _make_cipher()
+    conn = _make_connection(db_session, cipher)
+    _typed_sync(db_session, cipher, conn, [_raw_tx(1, amount=100)], _TYPED)
+    row = _staged(db_session, "tx-0001")
+    row.state, row.reason = "review", STALE_AFTER_UNDO
+    db_session.commit()
+
+    res = _typed_sync(db_session, cipher, conn, [_raw_tx(1, amount=amount_now)], _TYPED)
+
+    row = _staged(db_session, "tx-0001")
+    assert res.rows_changed == 1
+    assert (row.amount, row.state, row.reason) == (Decimal(amount_now), "staged", None)
+
+
 @pytest.mark.parametrize("later", ["etf", None])
 def test_a_type_that_turns_into_another_is_a_source_change(db_session, later):
     cipher = _make_cipher()
@@ -2480,7 +2499,7 @@ def test_an_error_row_keeps_the_type_and_a_type_too_long_sets_the_row_aside(db_s
     cipher = _make_cipher()
     conn = _make_connection(db_session, cipher)
     rows = [_raw_tx(1, iso_currency_code=None), _raw_tx(2, security_id="sec-long")]
-    long_type = {"security_id": "sec-long", "ticker_symbol": "QQQX", "name": "Invented", "type": "t" * 33}
+    long_type = {"security_id": "sec-long", "ticker_symbol": "QQQXZZ", "name": "Invented", "type": "t" * 33}
     holdings = [dict(_HELD, security_id="sec-01"), dict(_HELD, security_id="sec-long")]
 
     res = _typed_sync(db_session, cipher, conn, rows, _TYPED + [long_type], holdings)

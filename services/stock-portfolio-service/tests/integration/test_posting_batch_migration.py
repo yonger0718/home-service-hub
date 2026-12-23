@@ -62,13 +62,14 @@ def test_upgrade_creates_what_the_models_describe_and_leaves_rows_alone(before):
         ("transactions_run_id", "broker_sync_run"),
         ("holdings_run_id", "broker_sync_run"),
     }
-    column = BrokerSourceTransaction.__table__.columns["posting_batch_id"]
-    assert _columns(conn, "broker_source_transaction")["posting_batch_id"] == (str(column.type), True)
-    assert column.nullable is True and column.server_default is None
+    for name in ("posting_batch_id", "posted_digest"):
+        column = BrokerSourceTransaction.__table__.columns[name]
+        assert _columns(conn, "broker_source_transaction")[name] == (str(column.type), True)
+        assert column.nullable is True and column.server_default is None
     # the row that was there keeps its values and belongs to no batch
-    assert conn.execute(sa.text("SELECT id, symbol, posting_batch_id FROM broker_source_transaction")).all() == [
-        (1, "ZZZT", None)
-    ]
+    assert conn.execute(
+        sa.text("SELECT id, symbol, posting_batch_id, posted_digest FROM broker_source_transaction")
+    ).all() == [(1, "ZZZT", None, None)]
     assert conn.execute(sa.text("SELECT count(*) FROM broker_posting_batch")).scalar_one() == 0
 
 
@@ -99,4 +100,4 @@ def test_downgrade_is_refused_once_a_batch_exists_even_an_undone_one(before, und
         migration.downgrade()
 
     assert "broker_posting_batch" in sa.inspect(conn).get_table_names()
-    assert "posting_batch_id" in _columns(conn, "broker_source_transaction")
+    assert {"posting_batch_id", "posted_digest"} <= set(_columns(conn, "broker_source_transaction"))

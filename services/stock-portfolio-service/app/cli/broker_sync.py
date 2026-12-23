@@ -5,7 +5,8 @@ from __future__ import annotations
 import argparse
 import sys
 from collections import Counter
-from datetime import date
+from datetime import date, datetime
+from enum import Enum
 from decimal import Decimal
 from typing import Callable, Sequence
 
@@ -660,6 +661,21 @@ def _fmt_qty(value: Decimal) -> str:
     return format(value.normalize(), "f")
 
 
+def _fmt_value(value: object) -> str:
+    """One ledger value for the report."""
+    if value is None:
+        return "-"
+    if isinstance(value, Decimal):
+        return _fmt_qty(value)
+    if isinstance(value, Enum):
+        return str(value.value)
+    if isinstance(value, datetime):
+        return value.isoformat()
+    if isinstance(value, date):
+        return value.isoformat()
+    return str(value)
+
+
 def _print_position_report(conn: BrokerConnection, report: PositionReport) -> None:
     run_text = str(report.holdings_run_id) if report.holdings_run_id is not None else "-"
     print(f"connection {conn.id} ({conn.broker}): holdings_run={run_text}")
@@ -938,12 +954,18 @@ def _print_snapshots(before: Snapshot, after: Snapshot, changes: Sequence[Realiz
     if not after.positions.lines and not was:
         print("  (none held on either side)")
     cash = after.cash
-    print(
-        f"cash {cash.currency}: ledger={_fmt_qty(before.cash.ledger)} -> {_fmt_qty(cash.ledger)} "
-        f"source={_fmt_qty(cash.source)} not_in_ledger={_fmt_qty(cash.unposted)} "
-        f"difference={_fmt_qty(cash.difference)} allowed={_fmt_qty(cash.bound)} "
-        f"{'agrees' if cash.agrees else 'DIFFERS'}"
-    )
+    if cash.compared:
+        print(
+            f"cash {cash.currency}: ledger={_fmt_qty(before.cash.ledger)} -> {_fmt_qty(cash.ledger)} "
+            f"source={_fmt_qty(cash.source)} source_rounding={_fmt_qty(cash.rounding)} "
+            f"not_in_ledger={_fmt_qty(cash.unposted)} difference={_fmt_qty(cash.difference)} "
+            f"allowed={_fmt_qty(cash.allowed)} {'agrees' if cash.agrees else 'DIFFERS'}"
+        )
+    else:
+        print(
+            f"cash {cash.currency}: ledger={_fmt_qty(before.cash.ledger)} -> {_fmt_qty(cash.ledger)} "
+            f"source={_fmt_qty(cash.source)} (not compared: the source counts the rows that wait again)"
+        )
     print(
         f"realized P&L, every broker: {_fmt_qty(before.realized.total)} -> {_fmt_qty(after.realized.total)} "
         f"(events {before.realized.events} -> {after.realized.events}); "
@@ -967,20 +989,13 @@ def _print_posting_report(conn: BrokerConnection, report: PostingReport) -> None
     )
     print(f"to post: {len(report.rows)} row(s)")
     for row in report.rows:
-        values = row.values
-        if row.target == "transactions":
-            print(
-                f"  row {row.staged_id} {row.kind} {values['symbol']} quantity={_fmt_qty(values['quantity'])} "
-                f"price={_fmt_qty(values['price'])} fee={_fmt_qty(values['fee'])} "
-                f"trade_date={values['trade_date'].date().isoformat()} posting_date={row.posting_date.isoformat()} "
-                f"basis={row.trade_day_basis} source_amount={_fmt_qty(row.source_amount)} "
-                f"rate={_fmt_qty(values['fx_rate_to_twd'])}"
-            )
-        else:
-            print(
-                f"  row {row.staged_id} {row.kind} amount={_fmt_qty(values['amount'])} {values['currency']} "
-                f"date={values['date'].isoformat()} rate={_fmt_qty(values['fx_rate_to_twd'])}"
-            )
+        # Every column the ledger row gets, by its name, then what the source said about the row.
+        written = " ".join(f"{name}={_fmt_value(value)}" for name, value in row.values.items())
+        basis = f" basis={row.trade_day_basis}" if row.trade_day_basis else ""
+        print(
+            f"  row {row.staged_id} {row.kind} -> {row.target}: {written} | "
+            f"source: posting_date={row.posting_date.isoformat()}{basis} amount={_fmt_qty(row.source_amount)}"
+        )
     print(f"to review: {len(report.review)} row(s)")
     for row in report.review:
         print(f"  row {row.staged_id} {row.kind}: {row.reason}")

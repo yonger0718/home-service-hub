@@ -170,8 +170,8 @@ back.
   (nullable), `security_type` (nullable, added by migration `k6sectype`), the `trade_date` (set when the row is
   posted) with `trade_date_source`, first / last seen run, a `state`
   (`staged` / `matched_existing` / `posted` / `ignored` / `review` / `error`), a reason, nullable links to
-  the ledger row it became or matched, and `posting_batch_id` (nullable, added by migration `l7postbatch`), the
-  batch that posted it. Amount, currency and posting date may be NULL only in state `error`
+  the ledger row it became or matched, and (both nullable, added by migration `l7postbatch`) `posting_batch_id`,
+  the batch that posted it, and `posted_digest`, a SHA-256 over the columns of the ledger row as it was written. Amount, currency and posting date may be NULL only in state `error`
   (CHECK); such a row keeps the source's own row in `raw_json`.
 - `broker_posting_batch` (migration `l7postbatch`) — one per confirmed write to the ledger: connection, the
   transactions fetch and the holdings fetch it was planned from, the confirmation value, the number of rows
@@ -452,7 +452,10 @@ time** (`trade_dates.TRADE_DAY_RULES`). A broker without a rule gets no trade da
   date, never to produce one.
 - **Schwab** (the only rule so far): the trade day is the date part of `transaction_datetime`, exactly as
   written, with no time-zone conversion. It must equal the market day before `date`, by the calendar. A row
-  where it does not, or a row without a datetime, goes to `review`; nothing is estimated.
+  where it does not, or a row without a datetime, goes to `review`; nothing is estimated. The value has to be
+  a date with a time of day and nothing else (an optional zone); a date alone, or a date followed by anything
+  that is not a time, is not what was checked and gives no trade day. Both the posting day and the day before
+  it must be in the years the calendar covers.
   - Checked by the owner against the broker's own trade confirmations: the date part is the trade date.
   - **Not checked, inferred:** that `date` is the settlement day. That follows from the one-market-day
     settlement cycle and from the source's documentation; the broker's site does not show it. The rule only
@@ -550,10 +553,18 @@ wrong broker, or by hand without one, is a duplicate too. What a look-alike mean
 
 | The look-alike ledger row | Meaning | Result |
 |---|---|---|
-| was written by broker sync for another source row of this connection, and that source row is still at the source as far as the fetches can tell | two source ids are two trades (a buy of the same size two days running) | not a look-alike; the row is posted |
-| was written by broker sync for a source row that a later complete fetch no longer returned (`runs_proving_absence`) | the source handed out a new id for the same trade | `review`; cannot be accepted |
+| was written by broker sync for another source row of this connection, **and one complete fetch returned that source row and the waiting row together** | two ids in one answer are two trades (a buy of the same size two days running) | not a look-alike; the row is posted |
+| was written by broker sync for a source row of this connection that no complete fetch returned together with the waiting row | the source may have handed out a new id for the same trade | `review`; cannot be accepted |
 | was written by broker sync for a row of another connection | the account was linked again | `review`; cannot be accepted |
 | any other row: file import, hand entry, any broker | may be the same trade entered another way, or a coincidence | `review`; the owner may accept the staged row as a trade of its own (`post --accept ROW`) |
+
+"Returned together" is read from the two fetches known to have returned each row, its first and its last
+(`first_seen_run_id`, `last_seen_run_id`): the rows share one, and that fetch is a complete transactions fetch
+of the connection. That the posted row was *not proven gone* is deliberately not enough. Nothing is ever proven
+about a row an incomplete fetch returned last, or about a date outside the later windows; a round trip that
+came back under new ids would then be posted a second time, and since its shares and cash can add up to
+nothing, no later check would see it. The price is a delay in one case: a second trade alike that the latest
+complete fetch did not return together with the first waits in review until a complete fetch returns both.
 
 A staged row whose fingerprint is already in the ledger is the same source id written before: `review`, not
 acceptable. The ledger's unique constraint on the fingerprint is the last guard behind all of this.
@@ -599,12 +610,14 @@ the new values, and lets the kind of a `review` row follow a type learnt later.
 
 - kind other than buy, sell, deposit;
 - a later complete fetch no longer returned it (`runs_proving_absence`);
+- an undo put it back while the source had changed it (see "Undo");
 - a trade: no symbol; a ticker with a dot (the ledger's readers group rows by the ticker up to its first dot,
   so such a ticker is neither posted nor ever written cut short); security type missing or not `equity` /
   `etf`; currency not the broker's; quantity, price or amount missing or with the wrong sign; no trade day by
   the broker's rule; a look-alike;
-- a number with more decimals than the ledger column keeps (quantity 8, price 4, fees 2, deposit amount 4):
-  nothing is rounded on the way in;
+- a number with more digits than the ledger column keeps, after the point (quantity 8, price 4, fees 2,
+  deposit amount 4) or before it: nothing is rounded on the way in, and a value the column would refuse does
+  not fail the whole batch at the write;
 - price × quantity ± fees differing from the amount by more than half a cent (`AMOUNT_HALF_CENT`);
 - a deposit: amount not negative, a quantity, currency not the broker's, a look-alike.
 
@@ -615,8 +628,10 @@ id. One `broker_posting_batch` row records the connection, both fetches, the con
 Rows that go to review get state `review` and their reason in the same transaction. Day-trade flags of the
 touched symbols and days are recomputed as every other write does.
 
-**The report** shows, on the terminal only: every row to write with all its values; every row to review with
-its reason; per symbol the ledger position before and after against the source; the broker's cash before and
+**The report** shows, on the terminal only: every row to write with every column the ledger row gets, by
+name (symbol, market, name, side, quantity, price, currency, exchange rate, trade day, fees, tax, broker,
+fingerprint), followed by the source's posting date, the basis of the trade day and the source's amount; every
+row to review with its reason; per symbol the ledger position before and after against the source; the broker's cash before and
 after against the source's cash; realized P&L before and after, for the broker and for all brokers, and every
 realized event that appears or gets another figure. Realized cost is pooled per symbol across brokers, so a
 buy posted here can change the figure of a sale at another broker; those events are listed with their broker.
@@ -624,47 +639,75 @@ buy posted here can change the figure of a sale at another broker; those events 
 **Checks on the ledger the batch leaves** (a report shows a failed one as a blocker and prints no confirmation
 value; a write is rolled back):
 
-- every position line of the connection is `equal`, except symbols that a row left in review moves shares of;
-- cash: `source cash − (ledger cash + cash of rows left in review)` is within the allowed difference. Ledger
-  cash is the broker's `broker_cash_flows` plus price × quantity ∓ fees of its trades, the figure the cash
-  account shows. The source rounds each trade's amount to the cent and the ledger does not, so the allowed
-  difference is **half a cent per trade of the broker in the ledger**, not zero. Rows left in review count with
-  the source's own amount;
+- every position line of the connection is `equal`, except symbols that a row left in review moves shares of.
+  The comparison has to be with the holdings fetch the batch was planned from;
+- cash: `source cash − (ledger cash + source rounding + cash of rows left in review)` is zero. Ledger cash is
+  the broker's `broker_cash_flows` plus price × quantity ∓ fees of its trades, the figure the cash account
+  shows. The source rounds each trade's amount to the cent and the ledger does not; **source rounding** is that
+  difference, summed row by row over the posted rows (the source's amount minus what the ledger makes of the
+  row). With it taken out the two sides are the same number, and the allowed difference (`CASH_EQUAL`, a
+  hundredth of a cent) does not grow with the number of trades: one cent of real difference stops the batch
+  whatever the history. A posted row whose ledger row gives an amount more than half a cent from the source's
+  (it was edited) stops the batch by itself;
+- which rows count as "left in review" for those two checks: rows the source still returns and the ledger
+  lacks. A row that a later complete fetch no longer returned is not in the source's figures and excuses
+  nothing. A row in another currency moved another balance and is not added to this one. A row taken to be in
+  the ledger already (a look-alike among this broker's rows) is not added either; each such row allows half a
+  cent more, because the ledger row it stands for was not written from the source's figures;
 - for each symbol of the batch, this broker's own rows never sell more than they hold (split-adjusted);
 - the positions fetch is usable: no holding without a type, none that could not be read.
 
-**The confirmation value** is twelve hex digits of a SHA-256 over: the connection, both fetch ids, every column
-of every row to write, every review decision, the accepted ids, and a digest of the ledger the plan was made
-from (every trade of the broker; trades and corporate actions of the batch's symbols at every broker; every
-cash flow in the broker's currency). A new fetch, a changed source row, or a ledger change in any of that makes
-the value stale; the write then refuses and the report has to be read again.
+**The confirmation value** is twelve hex digits of a SHA-256 over everything the plan and its checks read:
+
+- the connection, both fetch ids, the accepted ids;
+- every row to write: every ledger column, the posting date, the basis of the trade day, the source's amount;
+- every row to review: its kind, its reasons, whether it counts as in the ledger, whether it is gone;
+- the ledger, **every stored column** of: every trade of the broker; every trade and corporate action of the
+  batch's symbols at every broker (look-alikes are sought among them and realized P&L pools them — side,
+  currency, exchange rate and fingerprint included); every cash flow in the broker's currency;
+- the source: every column of every staged row of the connection (so a changed amount, quantity or symbol of
+  a row that stays in review counts), the posted rows of other connections, the connection's transactions
+  fetches, and every holding of the fetch the positions and the cash are compared with.
+
+A new fetch, a changed source row, a changed holding under the same fetch id, or a ledger change in any of
+that makes the value stale; the write then refuses and the report has to be read again.
 
 **All or nothing.** The write takes the connection's sync lock, rolls back whatever the session held, reads the
 connection again, locks `transactions` and `broker_cash_flows` against other writers, plans again, compares the
 value, writes, checks, commits. Any failure — a refused row, a failed check, an error — rolls the whole
 transaction back: no ledger row, no state change, no batch row.
 
-**Never twice.** Running again finds no waiting row. A fetch that returns the same trades under new ids, and a
-second connection of the same broker, end in `review` by the look-alike rules above and the ledger does not
-change. The fingerprint's unique constraint stops whatever would get past them.
+**Never twice.** Running again finds no waiting row. A fetch that returns the same trades under new ids —
+whether or not the old ids were proven gone — and a second connection of the same broker end in `review` by
+the look-alike rules above, and the ledger does not change. The fingerprint's unique constraint stops whatever would get past them.
 
 **Undo.** `undo-post --connection N` reports what undoing the connection's newest batch removes;
 `--batch B --confirm VALUE` does it: the batch's ledger rows are deleted, its staged rows go back to `staged`
 (ledger link, trade day and batch id cleared) and the batch gets `undone_at`. A row the source changed while it
 was posted goes to `review` instead: staging still holds the values that were posted, and the row is not
-offered again until a sync has taken the source's. Only the newest batch that is
-not undone can be undone. It is refused when a ledger row of the batch is missing or no longer equals what
-was written (someone edited it), when a rounding adjustment rests on a symbol of the batch, and when other
-rows of the broker would then sell more than they hold. Same lock, same single transaction. An undone batch
-stays in the table as a record; its rows can be posted again as a new batch. Migration `l7postbatch`
-(the batch table and `broker_source_transaction.posting_batch_id`) refuses to downgrade once a batch exists.
+offered again until a sync has returned it: that sync takes the source's values, or finds them the same as
+staging again, and the row waits. Only the newest batch that is
+not undone can be undone. It is refused when a ledger row of the batch is missing or is no longer what was
+written, when a rounding adjustment rests on a symbol of the batch, and when other rows of the broker would
+then sell more than they hold. "What was written" is `posted_digest`, taken over the row as the database
+returned it at the write: symbol, market, name, type, side, quantity, price, currency, exchange rate, the
+full trade timestamp, fees, tax, broker, fingerprint and the adjustment marks of a trade; broker, date, type,
+amount, currency, exchange rate, note and fingerprint of a cash flow. An edit of any of them stops the undo
+(the day-trade flag is left out: other rows of the day set it). The undo's confirmation value covers the
+batch, those digests and the same ledger rows a posting value covers, so a report made before a ledger change
+cannot be used after it. An undo report shows the broker's cash before and after and compares it with
+nothing: once the rows wait again the source counts what the ledger no longer holds. Same lock, same single
+transaction. An undone batch stays in the table as a record; its rows can be posted again as a new batch.
+Migration `l7postbatch` (the batch table, `posting_batch_id` and `posted_digest`) refuses to downgrade once a
+batch exists.
 
 **Accounting cross-check, read only.** For each deposit in a report the accounting service is asked for
 transfers into the account that stands for the broker (`GET /entries?account_id=…&kind=transfer_in` within
 five days). The report says: a transfer of the same amount, one of another amount (with the difference), none,
 not configured, or not reachable. It decides nothing: amounts are not expected to be equal (the money was
 converted from another currency and may have paid fees on the way), and the confirmation value does not
-depend on the answer. The write does not call it. It is off unless `BROKER_ACCOUNTING_URL`,
+depend on the answer. The write does not call it. A token file that is missing, empty or not text is reported
+the same way and never ends the report. It is off unless `BROKER_ACCOUNTING_URL`,
 `BROKER_ACCOUNTING_TOKEN_FILE` (a token with read scope) and `BROKER_ACCOUNTING_ACCOUNTS` (`BROKER:account id`
 pairs) are all set. Only `GET` is ever sent; an error is reported by its class name.
 
@@ -906,10 +949,12 @@ The first production connection is decided by the owner and needs an explicit go
   has no complete 24-month fetch behind it; "missing from the source" is decided only through
   `runs_proving_absence`.
 - Market calendar: the weekday closures of four years equal the published lists; the day before across a
-  weekend, an observed holiday and the turn of the year; a year outside the table raises.
+  weekend, an observed holiday and the turn of the year; a year outside the table raises, also for the day
+  asked about (the first day after the table, the first date of all).
 - Trade dates: the date part is taken as written whatever time and zone follow it; a missing or unreadable
-  datetime, a date that is not the market day before the posting date (a weekend, a holiday, the same day) and
-  a broker without a rule each give no trade day.
+  datetime, a date alone, a date followed by something that is no time, a date that is not the market day
+  before the posting date (a weekend, a holiday, the same day) and a broker without a rule each give no trade
+  day.
 - Posting, the report: writes nothing; lists every row with its values; positions, cash and realized P&L before
   and after; the write then produces exactly that. Realized events of another broker that get another figure
   are listed.
@@ -919,14 +964,21 @@ The first production connection is decided by the owner and needs an explicit go
 - Posting, review: every other kind; each doubt about a trade and about a deposit; a row the source no longer
   returns; a row in review is posted once its doubt is gone; rows of a disabled account are left alone.
 - Posting, the value: a wrong value, a value from before a ledger change and one from before a new fetch each
-  write nothing; a value made without `--accept` does not write with it.
+  write nothing; a value made without `--accept` does not write with it. The value changes with the side,
+  currency, exchange rate, fingerprint or market of another broker's row in a symbol of the batch; with the
+  amount, currency, symbol or quantity of a row that stays in review; with the source's amount of a row to
+  post; and with a holding's quantity or type under the same fetch id.
 - Posting, checks: a position or cash that would not equal the source's, and a sell of more than this broker's
-  rows hold, stop the batch; half a cent per trade is allowed and more is not; a symbol with a row in review
-  is not required to be equal and that row's cash is counted.
+  rows hold, stop the batch; the source's cent rounding is taken out row by row, and one cent of real
+  difference stops a batch with ten rounded trades behind it; a posted row whose ledger row no longer gives
+  the source's amount stops the batch; a symbol with a row in review is not required to be equal and that
+  row's cash is counted; a row the source no longer returns excuses no position and no cash; a row in another
+  currency explains no difference in this one.
 - Look-alikes: a row of another broker sends the trade to review until accepted; four days away, another
   quantity, the other side, another symbol and an adjustment row do not; a look-alike among this broker's rows
   counts as in the ledger; a cash flow of the same amount nearby sends the deposit to review; two source rows
-  alike are two trades.
+  alike are two trades once one complete fetch returned both, and not before; rows last seen in an incomplete
+  fetch do not hide the same trades under new ids.
 - Never twice: a second run posts nothing; the same rows under new ids, the same id under a second connection
   and new ids under a second connection are not posted and cannot be accepted, and the ledger is unchanged;
   a fingerprint that is already in the ledger refuses the whole batch.
@@ -1027,8 +1079,9 @@ The first production connection is decided by the owner and needs an explicit go
   are listed by every posting report and counted in the cash check until a later version adds one.
 - A CSV upload for a broker with an automatic connection is not warned about and not checked against posted
   rows (see "Look-alikes in the ledger"). Until that is built, files of such a broker are not uploaded.
-- The cash check allows half a cent per trade in the ledger. With many trades the allowance grows; whether to
-  book the source's cent rounding instead is open.
+- The cash check takes the source's cent rounding out row by row for rows that broker sync posted. Trades of
+  the broker that came into the ledger another way (a file import) have no source amount to compare with; a
+  broker that has both would need those rows' rounding settled first. Schwab has none.
 - The trade-day rule rests on one inference (the posting date is the settlement day, see "Dates").
 - The accounting cross-check needs a read-scope token of the accounting service on the host; without it the
   report says "not looked up". Showing a broker's market value in the accounting service is a separate

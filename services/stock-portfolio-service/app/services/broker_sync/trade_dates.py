@@ -9,13 +9,14 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 
 from .us_market_calendar import CalendarNotCovered, previous_market_day
 
 SOURCE_DATETIME_DATE = "source_datetime_date"
 
-_DATE_PART = re.compile(r"(\d{4}-\d{2}-\d{2})(?:[T ].*)?")
+# A date and a time of day, as the source writes them; a date alone or anything after the time is not one.
+_DATETIME = re.compile(r"(\d{4}-\d{2}-\d{2})[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?(?:Z|[+-]\d{2}:\d{2})?")
 
 
 @dataclass(frozen=True)
@@ -40,13 +41,15 @@ def date_part_before_posting_day(posting_date: date | None, transaction_datetime
         return _refused("the row has no posting date")
     if not transaction_datetime:
         return _refused("the source gave no transaction datetime")
-    match = _DATE_PART.fullmatch(transaction_datetime.strip())
+    text = transaction_datetime.strip()
+    match = _DATETIME.fullmatch(text)
     if match is None:
-        return _refused("the transaction datetime is not a date")
+        return _refused("the transaction datetime is not a date and time")
     try:
+        datetime.fromisoformat(text)    # the whole value is a real moment, not only its date part
         day = date.fromisoformat(match.group(1))
     except ValueError:
-        return _refused("the transaction datetime is not a date")
+        return _refused("the transaction datetime is not a date and time")
     try:
         expected = previous_market_day(posting_date)
     except CalendarNotCovered as exc:

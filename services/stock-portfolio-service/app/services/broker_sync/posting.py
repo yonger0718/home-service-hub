@@ -31,6 +31,7 @@ from app.models.broker_sync import (
     BrokerConnection,
     BrokerConnectionAccount,
     BrokerPostingBatch,
+    BrokerSourceHolding,
     BrokerSourceTransaction,
     BrokerSyncRun,
 )
@@ -60,8 +61,8 @@ from .accounting_check import AccountingLine, Deposit, check_deposits
 from .connections import BrokerSyncError, ConnectionBusy
 from .locks import LedgerBusy, connection_sync_lock, lock_ledger_for_write
 from .positions import PositionReport, compare_positions
-from .sync import runs_proving_absence
-from .tolerances import AMOUNT_HALF_CENT, QUANTITY_EQUAL
+from .sync import STALE_AFTER_UNDO, runs_proving_absence
+from .tolerances import AMOUNT_HALF_CENT, CASH_EQUAL, QUANTITY_EQUAL
 from .trade_dates import trade_day
 
 logger = logging.getLogger(__name__)
@@ -80,13 +81,19 @@ _CANDIDATE_STATES = ("staged", "review")
 _CONFIRMATION_LENGTH = 12
 _ALL_TIME = date.max
 _ZERO = Decimal("0")
-_QUANTITY_STEP = Decimal("0.00000001")   # transactions.quantity is Numeric(24, 8)
-_PRICE_STEP = Decimal("0.0001")          # transactions.price and broker_cash_flows.amount are Numeric(18, 4)
-_FEE_STEP = Decimal("0.01")              # transactions.fee is Numeric(12, 2)
+# Smallest step and first value that no longer fits, per ledger column.
+_QUANTITY_STEP, _QUANTITY_LIMIT = Decimal("0.00000001"), Decimal(10) ** 16   # transactions.quantity Numeric(24, 8)
+_PRICE_STEP, _PRICE_LIMIT = Decimal("0.0001"), Decimal(10) ** 14             # price, cash flow amount Numeric(18, 4)
+_FEE_STEP, _FEE_LIMIT = Decimal("0.01"), Decimal(10) ** 10                   # transactions.fee Numeric(12, 2)
+# What a ledger row is, for telling whether it still is what a batch wrote. Not the id, not the timestamps, and
+# not the day-trade flag: other rows of the day set that one.
+_TRADE_COLUMNS = (
+    "symbol", "market", "name", "instrument_type", "type", "position_side", "quantity", "price", "currency",
+    "fx_rate_to_twd", "trade_date", "fee", "tax", "broker", "broker_day_trade_marker", "import_fingerprint",
+    "paid_with_points", "adjustment_kind",
+)
+_FLOW_COLUMNS = ("broker", "date", "type", "amount", "currency", "fx_rate_to_twd", "note", "import_fingerprint")
 _DEPOSIT_NOTE = "broker sync"
-# Set by an undo on a row the source changed while it was posted: staging still holds the values that were
-# posted, not the source's. The next sync that sees the difference takes the new values and lets the row wait.
-STALE_AFTER_UNDO = "the source changed this row while it was posted; sync before it is posted again"
 
 
 class NotPostable(BrokerSyncError):
@@ -115,23 +122,38 @@ class ReviewRow:
     reason: str
     lookalike_only: bool            # the one doubt is a look-alike in the ledger: the owner may accept the row
     in_ledger: bool = False         # taken to be in this broker's ledger already, as the row it looks like
+    gone: bool = False              # a later complete fetch no longer returned it: the source does not count it
+
+    @property
+    def open(self) -> bool:
+        """Whether the source counts the row and the ledger does not: its cash and shares are missing there."""
+        return not (self.in_ledger or self.gone)
 
 
 @dataclass(frozen=True)
 class CashFigures:
+    """The broker's cash in one currency, ledger against source.
+
+    The source rounds the amount of each trade to the cent; the ledger keeps price and quantity. ``rounding`` is
+    that difference summed over the posted rows, so the comparison itself needs no allowance.
+    """
+
     currency: str
     ledger: Decimal         # the broker's cash as the ledger computes it
     source: Decimal         # plain cash the source lists among the holdings; 0 when it lists none
     unposted: Decimal       # what source rows that are not in the ledger changed the source's cash by
-    bound: Decimal          # half a cent per trade of the broker in the ledger
+    rounding: Decimal       # the source's amounts of the posted rows minus what the ledger makes of those rows
+    allowed: Decimal = CASH_EQUAL   # plus half a cent per waiting row that is counted as a ledger row it looks like
+    out_of_step: int = 0    # posted rows whose ledger row differs from the source's amount by more than half a cent
+    compared: bool = True   # False: shown only (an undo report)
 
     @property
     def difference(self) -> Decimal:
-        return self.source - (self.ledger + self.unposted)
+        return self.source - (self.ledger + self.rounding + self.unposted)
 
     @property
     def agrees(self) -> bool:
-        return abs(self.difference) <= self.bound
+        return abs(self.difference) <= self.allowed
 
 
 @dataclass(frozen=True)
@@ -220,8 +242,21 @@ def _text(value: object) -> str | None:
     return str(value)
 
 
-def _fits(value: Decimal, step: Decimal) -> bool:
-    return value == value.quantize(step)
+def _fits(value: Decimal, step: Decimal, limit: Decimal) -> bool:
+    """Whether the ledger column keeps the value digit for digit: no finer than its step, below its limit."""
+    return abs(value) < limit and value == value.quantize(step)
+
+
+def _row_digest(row: object) -> str:
+    """One value for what a ledger row is (see ``_TRADE_COLUMNS``)."""
+    columns = _TRADE_COLUMNS if isinstance(row, Transaction) else _FLOW_COLUMNS
+    return sha256(json.dumps([_text(getattr(row, name)) for name in columns]).encode("utf-8")).hexdigest()
+
+
+def _columns_text(row: object, skip: tuple[str, ...] = ()) -> str:
+    """Every stored column of a row but the timestamps, as text."""
+    names = [c.name for c in row.__table__.columns if c.name not in ("created_at", "updated_at", *skip)]
+    return json.dumps([[name, _text(getattr(row, name))] for name in names], default=str)
 
 
 def _four_decimals(value: object) -> Decimal:
@@ -320,22 +355,43 @@ class _Ledger:
 
     A ledger row that broker sync wrote is one of two things to a waiting row of this connection:
 
-    - *accounted*: written for another source row of this connection that the source still returns as far as the
-      fetches can tell. Two source ids are two trades, so it is not a look-alike at all;
-    - *synced*: written for a source row that a later complete fetch no longer returned, or for a row of another
-      connection. A waiting row that looks like it may be the same trade under a new id; the owner cannot accept
-      that away.
+    - *another trade*: it was written for a source row of this connection, and one complete fetch returned that
+      source row and the waiting row together. Two ids in one answer are two trades, so the ledger row is not a
+      look-alike at all;
+    - *possibly the same trade*: there is no such fetch (the source may have handed out a new id), or the ledger
+      row was written for a row of another connection. The owner cannot accept that away.
+
+    That a row was not proven gone is not enough to tell the two apart: nothing is ever proven about a row last
+    seen in an incomplete fetch, or about a date outside the later windows.
     """
 
     trades: tuple[Transaction, ...]
     flows: tuple[BrokerCashFlow, ...]
-    accounted_trades: frozenset[int]
-    accounted_flows: frozenset[int]
-    synced_trades: frozenset[int]
-    synced_flows: frozenset[int]
+    own_trades: Mapping[int, BrokerSourceTransaction]   # ledger trade id -> this connection's posted row
+    own_flows: Mapping[int, BrokerSourceTransaction]
+    other_trades: frozenset[int]                        # written for a row of another connection
+    other_flows: frozenset[int]
+    complete_runs: frozenset[int]                       # this connection's complete transactions fetches
     trade_fingerprints: frozenset[str]
     flow_fingerprints: frozenset[str]
     posted_gone: int
+
+    def _returned_together(self, posted: BrokerSourceTransaction, waiting: BrokerSourceTransaction) -> bool:
+        # A row's first and last run are the two fetches that are known to have returned it.
+        shared = {posted.first_seen_run_id, posted.last_seen_run_id} & {
+            waiting.first_seen_run_id, waiting.last_seen_run_id
+        }
+        return bool(shared & self.complete_runs)
+
+    def another_trade(self, ledger_row: object, waiting: BrokerSourceTransaction) -> bool:
+        own = self.own_trades if isinstance(ledger_row, Transaction) else self.own_flows
+        posted = own.get(ledger_row.id)
+        return posted is not None and self._returned_together(posted, waiting)
+
+    def from_sync(self, ledger_row: object) -> bool:
+        if isinstance(ledger_row, Transaction):
+            return ledger_row.id in self.own_trades or ledger_row.id in self.other_trades
+        return ledger_row.id in self.own_flows or ledger_row.id in self.other_flows
 
 
 @dataclass(frozen=True)
@@ -344,48 +400,50 @@ class _RowPlan:
     doubts: tuple[str, ...] = ()
     acceptable: bool = False        # a look-alike was found that the owner may accept
     in_ledger: bool = False
+    gone: bool = False
     missing_rate: date | None = None
 
 
 def _trade_lookalikes(
-    ledger: _Ledger, symbol: str, type_: TransactionType, quantity: Decimal, day: date
+    ledger: _Ledger, waiting: BrokerSourceTransaction, symbol: str, type_: TransactionType, quantity: Decimal,
+    day: date,
 ) -> list[Transaction]:
     wanted = _four_decimals(quantity)
     return [
         row
         for row in ledger.trades
-        if row.id not in ledger.accounted_trades
-        and not row.adjustment_kind
+        if not row.adjustment_kind
         and row.type == type_
         and _symbol(row.symbol) == symbol
         and abs((_trade_calendar_date(row.trade_date) - day).days) <= LOOKALIKE_DAYS
         and _four_decimals(row.quantity) == wanted
+        and not ledger.another_trade(row, waiting)
     ]
 
 
 def _flow_lookalikes(
-    ledger: _Ledger, type_: str, currency: str, amount: Decimal, day: date
+    ledger: _Ledger, waiting: BrokerSourceTransaction, type_: str, currency: str, amount: Decimal, day: date
 ) -> list[BrokerCashFlow]:
     return [
         row
         for row in ledger.flows
-        if row.id not in ledger.accounted_flows
-        and row.type == type_
+        if row.type == type_
         and (row.currency or "").upper() == currency
         and abs((row.date - day).days) <= LOOKALIKE_DAYS
         and _four_decimals(row.amount) == _four_decimals(amount)
+        and not ledger.another_trade(row, waiting)
     ]
 
 
 def _lookalike_doubt(
-    found: list, synced: frozenset[int], broker: str, accepted: bool, what: str
+    ledger: _Ledger, found: list, broker: str, accepted: bool, what: str
 ) -> tuple[str | None, bool, bool]:
     """The doubt look-alikes raise (None: none), whether the owner may accept it, whether the row counts as in
     this broker's ledger already."""
     if not found:
         return None, False, False
     in_ledger = any(row.broker == broker for row in found)
-    from_sync = sum(1 for row in found if row.id in synced)
+    from_sync = sum(1 for row in found if ledger.from_sync(row))
     if from_sync:
         return (
             f"{from_sync} ledger row(s) that broker sync wrote look like this {what}; "
@@ -436,8 +494,12 @@ def _plan_trade(
         if price < 0 or fees < 0:
             doubts.append("price or fees is negative")
             numbers_ok = False
-        if not (_fits(quantity, _QUANTITY_STEP) and _fits(price, _PRICE_STEP) and _fits(fees, _FEE_STEP)):
-            doubts.append("quantity, price or fees has more decimals than the ledger keeps")
+        if not (
+            _fits(quantity, _QUANTITY_STEP, _QUANTITY_LIMIT)
+            and _fits(price, _PRICE_STEP, _PRICE_LIMIT)
+            and _fits(fees, _FEE_STEP, _FEE_LIMIT)
+        ):
+            doubts.append("quantity, price or fees has more digits than the ledger keeps")
             numbers_ok = False
         if numbers_ok:
             # What the ledger takes the trade's cash to be, against what the source says it was.
@@ -455,9 +517,9 @@ def _plan_trade(
         doubts.append("the ledger already holds a row written for this source id")
         in_ledger = True
     elif symbol and numbers_ok and day.day is not None:
-        found = _trade_lookalikes(ledger, symbol, type_, abs(quantity), day.day)
+        found = _trade_lookalikes(ledger, row, symbol, type_, abs(quantity), day.day)
         doubt, acceptable, in_ledger = _lookalike_doubt(
-            found, ledger.synced_trades, connection.broker, accepted, "trade (same symbol, side and quantity nearby)"
+            ledger, found, connection.broker, accepted, "trade (same symbol, side and quantity nearby)"
         )
         if doubt:
             doubts.append(doubt)
@@ -504,8 +566,8 @@ def _plan_deposit(
     if amount is None or amount >= 0:
         doubts.append("the amount does not have the sign of money received")
         numbers_ok = False
-    elif not _fits(amount, _PRICE_STEP):
-        doubts.append("the amount has more decimals than the ledger keeps")
+    elif not _fits(amount, _PRICE_STEP, _PRICE_LIMIT):
+        doubts.append("the amount has more digits than the ledger keeps")
         numbers_ok = False
     if row.quantity is not None and Decimal(row.quantity) != 0:
         doubts.append("a deposit carries no quantity")
@@ -519,9 +581,9 @@ def _plan_deposit(
         doubts.append("the ledger already holds a row written for this source id")
         in_ledger = True
     elif numbers_ok:
-        found = _flow_lookalikes(ledger, type_, currency, -amount, row.posting_date)
+        found = _flow_lookalikes(ledger, row, type_, currency, -amount, row.posting_date)
         doubt, acceptable, in_ledger = _lookalike_doubt(
-            found, ledger.synced_flows, connection.broker, accepted, "deposit (same amount nearby)"
+            ledger, found, connection.broker, accepted, "deposit (same amount nearby)"
         )
         if doubt:
             doubts.append(doubt)
@@ -595,20 +657,55 @@ def _ledger_cash(db: Session, broker: str, currency: str) -> Decimal:
     return _ZERO
 
 
-def _snapshot(db: Session, connection: BrokerConnection, events: list, unposted: Decimal) -> Snapshot:
+def _source_rounding(db: Session, broker: str, currency: str) -> tuple[Decimal, int]:
+    """What the source's own amounts of the posted rows add up to, minus what the ledger makes of those rows.
+
+    Per row the two differ by the source's rounding to the cent, half a cent at most; the second figure counts
+    the rows that differ by more (a ledger row edited after it was posted). Rows of every connection of the
+    broker count: they are all in its ledger cash.
+    """
+    total, out_of_step = _ZERO, 0
+    posted = db.query(BrokerSourceTransaction).filter(BrokerSourceTransaction.state == "posted").all()
+    for row in posted:
+        if row.amount is None or (row.currency or "").upper() != currency:
+            continue
+        if row.ledger_transaction_id:
+            trade = db.get(Transaction, row.ledger_transaction_id)
+            if trade is None or trade.broker != broker or (trade.currency or "").upper() != currency:
+                continue
+            gross = Decimal(trade.quantity) * Decimal(trade.price)
+            costs = Decimal(trade.fee or 0) + Decimal(trade.tax or 0)
+            in_ledger = -(gross + costs) if trade.type is TransactionType.BUY else gross - costs
+        elif row.ledger_cash_flow_id:
+            flow = db.get(BrokerCashFlow, row.ledger_cash_flow_id)
+            if flow is None or flow.broker != broker or (flow.currency or "").upper() != currency:
+                continue
+            in_ledger = Decimal(flow.amount)
+        else:
+            continue
+        gap = -Decimal(row.amount) - in_ledger
+        total += gap
+        if abs(gap) > AMOUNT_HALF_CENT:
+            out_of_step += 1
+    return total, out_of_step
+
+
+def _snapshot(
+    db: Session, connection: BrokerConnection, events: list, unposted: Decimal, *, counted_as_ledger: int = 0,
+    compared: bool = True,
+) -> Snapshot:
     _market, currency = BROKER_LEDGER[connection.broker]
     positions = compare_positions(db, connection)
-    trades = (
-        db.query(Transaction)
-        .filter(Transaction.broker == connection.broker, Transaction.adjustment_kind.is_(None))
-        .count()
-    )
+    rounding, out_of_step = _source_rounding(db, connection.broker, currency)
     cash = CashFigures(
         currency=currency,
         ledger=_ledger_cash(db, connection.broker, currency),
         source=sum((held.quantity for held in positions.cash if held.currency == currency), _ZERO),
         unposted=unposted,
-        bound=AMOUNT_HALF_CENT * trades,
+        rounding=rounding,
+        allowed=CASH_EQUAL + AMOUNT_HALF_CENT * counted_as_ledger,
+        out_of_step=out_of_step,
+        compared=compared,
     )
     return Snapshot(positions=positions, cash=cash, realized=_realized_figures(events, connection.broker))
 
@@ -646,68 +743,114 @@ class _Plan:
     posted_source_changed: int
     posted_gone: int
     blockers: tuple[str, ...]
-    unposted_cash: Decimal                  # of rows in review after this plan that are not in the ledger
+    unposted_cash: Decimal                  # of rows in review after this plan that the ledger lacks
     open_symbols: frozenset[str]            # symbols such a row moves shares of
+    counted_as_ledger: int                  # rows in review that are counted as the ledger row they look like
     ledger_digest: str
 
 
 def _ledger_for(db: Session, connection: BrokerConnection) -> _Ledger:
-    posted = db.query(BrokerSourceTransaction).filter(BrokerSourceTransaction.state == "posted").all()
-    accounted_trades, accounted_flows, synced_trades, synced_flows = set(), set(), set(), set()
+    posted = (
+        db.query(BrokerSourceTransaction)
+        .filter(BrokerSourceTransaction.state == "posted")
+        .order_by(BrokerSourceTransaction.id)
+        .all()
+    )
+    own_trades: dict[int, BrokerSourceTransaction] = {}
+    own_flows: dict[int, BrokerSourceTransaction] = {}
+    other_trades: set[int] = set()
+    other_flows: set[int] = set()
     gone = 0
     for row in posted:
-        still_there = row.connection_id == connection.id and not runs_proving_absence(db, row)
-        if row.connection_id == connection.id and not still_there:
+        own = row.connection_id == connection.id
+        if own and runs_proving_absence(db, row):
             gone += 1
         if row.ledger_transaction_id:
-            (accounted_trades if still_there else synced_trades).add(row.ledger_transaction_id)
+            if own:
+                own_trades[row.ledger_transaction_id] = row
+            else:
+                other_trades.add(row.ledger_transaction_id)
         if row.ledger_cash_flow_id:
-            (accounted_flows if still_there else synced_flows).add(row.ledger_cash_flow_id)
+            if own:
+                own_flows[row.ledger_cash_flow_id] = row
+            else:
+                other_flows.add(row.ledger_cash_flow_id)
+    complete_runs = frozenset(
+        run_id
+        for (run_id,) in db.query(BrokerSyncRun.id).filter(
+            BrokerSyncRun.connection_id == connection.id,
+            BrokerSyncRun.kind == "transactions",
+            BrokerSyncRun.result == "ok",
+            BrokerSyncRun.complete_fetch.is_(True),
+        )
+    )
     trades = tuple(db.query(Transaction).order_by(Transaction.id).all())
     flows = tuple(db.query(BrokerCashFlow).order_by(BrokerCashFlow.id).all())
     return _Ledger(
         trades=trades,
         flows=flows,
-        accounted_trades=frozenset(accounted_trades),
-        accounted_flows=frozenset(accounted_flows),
-        synced_trades=frozenset(synced_trades),
-        synced_flows=frozenset(synced_flows),
+        own_trades=own_trades,
+        own_flows=own_flows,
+        other_trades=frozenset(other_trades),
+        other_flows=frozenset(other_flows),
+        complete_runs=complete_runs,
         trade_fingerprints=frozenset(row.import_fingerprint for row in trades if row.import_fingerprint),
         flow_fingerprints=frozenset(row.import_fingerprint for row in flows if row.import_fingerprint),
         posted_gone=gone,
     )
 
 
-def _digest(db: Session, ledger: _Ledger, broker: str, symbols: frozenset[str], currency: str) -> str:
-    """One value for everything in the ledger a plan was made from: it changes when any of it does.
-
-    Every trade of the broker; trades and corporate actions of the plan's symbols, of every broker (look-alikes
-    are looked for among all of them, and realized P&L pools them); every cash flow in the broker's currency.
-    """
-    parts = [
-        "|".join((
-            "trade", str(row.id), str(row.broker), _symbol(row.symbol), str(row.market), row.type.value,
-            _text(Decimal(row.quantity)), _text(Decimal(row.price)), _text(row.trade_date),
-            _text(Decimal(row.fee or 0)), _text(Decimal(row.tax or 0)), row.adjustment_kind or "",
-        ))
-        for row in ledger.trades
-        if row.broker == broker or _symbol(row.symbol) in symbols
-    ]
+def _ledger_parts(
+    db: Session, trades, flows, broker: str, symbols: frozenset[str], currency: str
+) -> list[str]:
+    """Every column of the ledger rows a batch of ``symbols`` at ``broker`` is planned from or measured with."""
+    parts = ["trade" + _columns_text(row) for row in trades if row.broker == broker or _symbol(row.symbol) in symbols]
     parts += [
-        "|".join((
-            "action", str(action.id), _symbol(action.symbol), str(action.market),
-            action.effective_date.isoformat(), action.action_type, _text(Decimal(action.ratio)),
-        ))
+        "action" + _columns_text(action, skip=("raw_payload",))
         for action in db.query(CorporateAction).order_by(CorporateAction.id)
         if _symbol(action.symbol) in symbols
     ]
+    parts += ["flow" + _columns_text(row) for row in flows if (row.currency or "").upper() == currency]
+    return parts
+
+
+def _digest(
+    db: Session, connection: BrokerConnection, ledger: _Ledger, fetches: _Fetches, symbols: frozenset[str],
+    currency: str,
+) -> str:
+    """One value for everything a plan and its checks read: it changes when any of it does.
+
+    - the ledger: every column of every trade of the broker, of every trade and corporate action of the plan's
+      symbols at every broker (look-alikes are looked for among all of them, and realized P&L pools them), and of
+      every cash flow in the broker's currency;
+    - the source: every column of every staged row of the connection, the posted rows of other connections, the
+      connection's transactions fetches, and the holdings of the fetch the positions are compared with.
+    """
+    parts = _ledger_parts(db, ledger.trades, ledger.flows, connection.broker, symbols, currency)
+    staged = db.query(BrokerSourceTransaction).order_by(BrokerSourceTransaction.id).all()
     parts += [
-        "|".join((
-            "flow", str(row.id), str(row.broker), row.date.isoformat(), str(row.type), _text(Decimal(row.amount)),
-        ))
-        for row in ledger.flows
-        if (row.currency or "").upper() == currency
+        "staged" + _columns_text(row, skip=("raw_json",))
+        for row in staged
+        if row.connection_id == connection.id or row.state == "posted"
     ]
+    runs = (
+        db.query(BrokerSyncRun)
+        .filter(BrokerSyncRun.connection_id == connection.id, BrokerSyncRun.kind == "transactions")
+        .order_by(BrokerSyncRun.id)
+    )
+    parts += [
+        "run" + json.dumps([
+            run.id, run.result, bool(run.complete_fetch), _text(run.window_start), _text(run.window_end),
+            run.requested_accounts,
+        ])
+        for run in runs
+    ]
+    holdings = (
+        db.query(BrokerSourceHolding)
+        .filter(BrokerSourceHolding.run_id == fetches.holdings_run_id)
+        .order_by(BrokerSourceHolding.id)
+    )
+    parts += ["holding" + _columns_text(row, skip=("raw_json",)) for row in holdings]
     return sha256("\n".join(parts).encode("utf-8")).hexdigest()
 
 
@@ -732,7 +875,7 @@ def _build_plan(db: Session, connection: BrokerConnection, accepted: frozenset[i
         return _Plan(
             fetches=fetches, rows=(), review=(), staged={}, left_alone=0,
             posted_source_changed=posted_source_changed, posted_gone=0, blockers=tuple(blockers),
-            unposted_cash=_ZERO, open_symbols=frozenset(), ledger_digest="",
+            unposted_cash=_ZERO, open_symbols=frozenset(), counted_as_ledger=0, ledger_digest="",
         )
 
     _market, currency = BROKER_LEDGER[connection.broker]
@@ -760,7 +903,7 @@ def _build_plan(db: Session, connection: BrokerConnection, accepted: frozenset[i
     no_rate: set[date] = set()
     for row in waiting:
         if runs_proving_absence(db, row):
-            result = _RowPlan(doubts=("a later complete fetch no longer returned the row",))
+            result = _RowPlan(doubts=("a later complete fetch no longer returned the row",), gone=True)
         elif row.state == "review" and row.reason == STALE_AFTER_UNDO:
             result = _RowPlan(doubts=(STALE_AFTER_UNDO,))
         elif row.kind not in POSTABLE_KINDS:
@@ -781,6 +924,7 @@ def _build_plan(db: Session, connection: BrokerConnection, accepted: frozenset[i
                 reason="; ".join(result.doubts),
                 lookalike_only=result.acceptable and len(result.doubts) == 1,
                 in_ledger=result.in_ledger,
+                gone=result.gone,
             ))
     if no_rate:
         blockers.append(
@@ -789,8 +933,16 @@ def _build_plan(db: Session, connection: BrokerConnection, accepted: frozenset[i
         )
 
     by_id = {row.id: row for row in waiting}
-    open_rows = [by_id[item.staged_id] for item in review if not item.in_ledger]
-    unposted_cash = sum((-Decimal(row.amount) for row in open_rows if row.amount is not None), _ZERO)
+    # What the source counts and the ledger does not. A row in another currency moved another cash balance.
+    open_rows = [by_id[item.staged_id] for item in review if item.open]
+    unposted_cash = sum(
+        (
+            -Decimal(row.amount)
+            for row in open_rows
+            if row.amount is not None and (row.currency or "").upper() == currency
+        ),
+        _ZERO,
+    )
     open_symbols = frozenset(
         _symbol(row.symbol) for row in open_rows if row.quantity is not None and Decimal(row.quantity) != 0
     )
@@ -808,7 +960,12 @@ def _build_plan(db: Session, connection: BrokerConnection, accepted: frozenset[i
         blockers=tuple(blockers),
         unposted_cash=unposted_cash,
         open_symbols=open_symbols,
-        ledger_digest=_digest(db, ledger, connection.broker, symbols, currency),
+        counted_as_ledger=sum(
+            1
+            for item in review
+            if item.in_ledger and not item.gone and (by_id[item.staged_id].currency or "").upper() == currency
+        ),
+        ledger_digest=_digest(db, connection, ledger, fetches, symbols, currency),
     )
 
 
@@ -824,10 +981,13 @@ def confirmation_value(connection: BrokerConnection, plan: _Plan, accepted: froz
             plan.fetches.transactions.id,
             plan.fetches.holdings_run_id,
             [
-                [row.staged_id, row.target, {name: _text(value) for name, value in sorted(row.values.items())}]
+                [
+                    row.staged_id, row.target, {name: _text(value) for name, value in sorted(row.values.items())},
+                    _text(row.posting_date), row.trade_day_basis, _text(row.source_amount),
+                ]
                 for row in plan.rows
             ],
-            [[row.staged_id, row.reason, row.in_ledger] for row in plan.review],
+            [[row.staged_id, row.kind, row.reason, row.in_ledger, row.gone] for row in plan.review],
             sorted(accepted),
             plan.ledger_digest,
         ],
@@ -859,6 +1019,7 @@ def _apply(db: Session, connection: BrokerConnection, plan: _Plan, confirmation:
             ledger_row = Transaction(**item.values)
             db.add(ledger_row)
             db.flush()
+            db.refresh(ledger_row)
             staged.ledger_transaction_id = ledger_row.id
             staged.trade_date = _trade_calendar_date(ledger_row.trade_date)
             staged.trade_date_source = OWNER_CONFIRMED
@@ -867,10 +1028,12 @@ def _apply(db: Session, connection: BrokerConnection, plan: _Plan, confirmation:
             ledger_row = BrokerCashFlow(**item.values)
             db.add(ledger_row)
             db.flush()
+            db.refresh(ledger_row)
             staged.ledger_cash_flow_id = ledger_row.id
         staged.state = "posted"
         staged.reason = None
         staged.posting_batch_id = batch.id
+        staged.posted_digest = _row_digest(ledger_row)  # as the database returns the row, for the undo
     for item in plan.review:
         staged = plan.staged[item.staged_id]
         staged.state = "review"
@@ -900,6 +1063,10 @@ def _after_problems(db: Session, connection: BrokerConnection, plan: _Plan, afte
     )
     if unequal:
         problems.append(f"{unequal} position(s) would not equal the source's after the batch")
+    if after.cash.out_of_step:
+        problems.append(
+            f"{after.cash.out_of_step} posted row(s) differ from their ledger row by more than half a cent"
+        )
     if not after.cash.agrees:
         problems.append(f"the broker's {after.cash.currency} cash would not equal the source's after the batch")
     market, _currency = BROKER_LEDGER[connection.broker]
@@ -968,7 +1135,9 @@ def _run(
 
     events_before = _realized_events(db)
     # Rows that are in review already count as unposted on both sides of the comparison.
-    before = _snapshot(db, connection, events_before, plan.unposted_cash)
+    before = _snapshot(
+        db, connection, events_before, plan.unposted_cash, counted_as_ledger=plan.counted_as_ledger
+    )
     try:
         batch = _apply(db, connection, plan, confirmation or "") if confirmation is not None else None
     except IntegrityError:
@@ -982,7 +1151,9 @@ def _run(
         )
     db.expire_all()
     events_after = _realized_events(db)
-    after = _snapshot(db, connection, events_after, plan.unposted_cash)
+    after = _snapshot(
+        db, connection, events_after, plan.unposted_cash, counted_as_ledger=plan.counted_as_ledger
+    )
     blockers = tuple(_after_problems(db, connection, plan, after))
     if blockers and confirm is not None:
         raise NotPostable("; ".join(blockers))
@@ -1083,29 +1254,33 @@ def _newest_batch(db: Session, connection: BrokerConnection) -> BrokerPostingBat
     return batch
 
 
-def _matches(ledger_row: object, staged: BrokerSourceTransaction, broker: str) -> bool:
-    """Whether a ledger row still is what the batch wrote for ``staged``: nothing edited it since."""
-    if isinstance(ledger_row, Transaction):
-        fees = Decimal(staged.fees) if staged.fees is not None else _ZERO
-        return (
-            ledger_row.broker == broker
-            and ledger_row.adjustment_kind is None
-            and ledger_row.import_fingerprint == transaction_fingerprint(broker, staged.source_transaction_id)
-            and ledger_row.type == _TRADE_TYPES.get(staged.kind)
-            and _symbol(ledger_row.symbol) == _symbol(staged.symbol)
-            and Decimal(ledger_row.quantity) == abs(Decimal(staged.quantity))
-            and Decimal(ledger_row.price) == Decimal(staged.price)
-            and Decimal(ledger_row.fee or 0) == fees
-            and Decimal(ledger_row.tax or 0) == 0
-            and _trade_calendar_date(ledger_row.trade_date) == staged.trade_date
-        )
-    return (
-        ledger_row.broker == broker
-        and ledger_row.import_fingerprint == cash_flow_fingerprint(broker, staged.source_transaction_id)
-        and ledger_row.type == BrokerCashFlowType.DEPOSIT.value
-        and Decimal(ledger_row.amount) == -Decimal(staged.amount)
-        and ledger_row.date == staged.posting_date
-    )
+def _unchanged(ledger_row: object, staged: BrokerSourceTransaction) -> bool:
+    """Whether a ledger row still is what the batch wrote for ``staged``: nothing edited it since.
+
+    Every column that says what the row is counts (see ``_TRADE_COLUMNS``), so an edit of the currency, the
+    exchange rate, the time of day or the note stops an undo as an edit of the amount does.
+    """
+    return bool(staged.posted_digest) and _row_digest(ledger_row) == staged.posted_digest
+
+
+def _undo_confirmation(
+    db: Session, connection: BrokerConnection, batch: BrokerPostingBatch, staged_rows: list
+) -> str:
+    """The value that names one undo: the batch, what its rows are, and the ledger the report was measured on."""
+    _market, currency = BROKER_LEDGER[connection.broker]
+    symbols = frozenset(_symbol(row.symbol) for row in staged_rows if row.ledger_transaction_id)
+    trades = db.query(Transaction).order_by(Transaction.id).all()
+    flows = db.query(BrokerCashFlow).order_by(BrokerCashFlow.id).all()
+    return sha256(
+        json.dumps([
+            "undo", connection.id, batch.id, batch.confirmation,
+            [
+                [row.id, row.ledger_transaction_id, row.ledger_cash_flow_id, row.posted_digest, bool(row.reason)]
+                for row in staged_rows
+            ],
+            _ledger_parts(db, trades, flows, connection.broker, symbols, currency),
+        ]).encode("utf-8")
+    ).hexdigest()[:_CONFIRMATION_LENGTH]
 
 
 def _undo(db: Session, connection: BrokerConnection, *, batch_id: int | None, confirm: str | None) -> UndoReport:
@@ -1137,7 +1312,7 @@ def _undo(db: Session, connection: BrokerConnection, *, batch_id: int | None, co
             ledger_row = db.get(Transaction, staged.ledger_transaction_id)
         else:
             ledger_row = db.get(BrokerCashFlow, staged.ledger_cash_flow_id) if staged.ledger_cash_flow_id else None
-        if ledger_row is None or not _matches(ledger_row, staged, connection.broker):
+        if ledger_row is None or not _unchanged(ledger_row, staged):
             raise NotUndoable(
                 "a ledger row of the batch is missing or was changed since; nothing was changed"
             )
@@ -1154,30 +1329,13 @@ def _undo(db: Session, connection: BrokerConnection, *, batch_id: int | None, co
             "a rounding adjustment rests on a symbol of the batch; remove the adjustment first"
         )
 
-    confirmation = sha256(
-        json.dumps([
-            "undo", connection.id, batch.id, batch.confirmation,
-            sorted(row.id for row in trades),
-            sorted(row.id for row in ledger_rows if isinstance(row, BrokerCashFlow)),
-        ]).encode("utf-8")
-    ).hexdigest()[:_CONFIRMATION_LENGTH]
+    confirmation = _undo_confirmation(db, connection, batch, staged_rows)
     if confirm is not None and confirm.strip().lower() != confirmation:
         raise NotUndoable("the confirmation value does not match that batch; read the report again")
 
-    # What the batch left in review stays there, before and after: it is counted on both sides.
-    unposted = sum(
-        (
-            -Decimal(row.amount)
-            for row in db.query(BrokerSourceTransaction).filter(
-                BrokerSourceTransaction.connection_id == connection.id,
-                BrokerSourceTransaction.state == "review",
-            )
-            if row.amount is not None
-        ),
-        _ZERO,
-    )
+    # Cash is shown, not compared: after an undo the source counts rows the ledger no longer holds.
     events_before = _realized_events(db)
-    before = _snapshot(db, connection, events_before, unposted)
+    before = _snapshot(db, connection, events_before, _ZERO, compared=False)
 
     days = sorted({(row.symbol, _trade_calendar_date(row.trade_date)) for row in trades})
     for staged, ledger_row in zip(staged_rows, ledger_rows):
@@ -1189,6 +1347,7 @@ def _undo(db: Session, connection: BrokerConnection, *, batch_id: int | None, co
         staged.trade_date = None
         staged.trade_date_source = None
         staged.posting_batch_id = None
+        staged.posted_digest = None
     batch.undone_at = datetime.now(timezone.utc)
     db.flush()
     for symbol, day in days:
@@ -1200,8 +1359,7 @@ def _undo(db: Session, connection: BrokerConnection, *, batch_id: int | None, co
             "other ledger rows of this broker sell what the batch bought; nothing was changed"
         )
     events_after = _realized_events(db)
-    unposted_after = unposted + sum((-Decimal(row.amount) for row in staged_rows), _ZERO)
-    after = _snapshot(db, connection, events_after, unposted_after)
+    after = _snapshot(db, connection, events_after, _ZERO, compared=False)
     return UndoReport(
         connection_id=connection.id,
         batch_id=batch.id,

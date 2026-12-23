@@ -342,6 +342,9 @@ class BrokerSourceTransaction(Base, TimestampMixin):
     ledger_cash_flow_id = Column(Integer, nullable=True)
     # The batch that wrote the row to the ledger; cleared again when that batch is undone.
     posting_batch_id = Column(Integer, nullable=True)
+    # What the ledger row was when the batch wrote it (a digest of its columns). An undo deletes the ledger row
+    # only while it still is that; cleared with the batch id.
+    posted_digest = Column(String(64), nullable=True)
 
 
 class BrokerSourceHolding(Base):

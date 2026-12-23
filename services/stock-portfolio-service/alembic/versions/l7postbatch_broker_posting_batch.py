@@ -30,6 +30,7 @@ def upgrade():
     )
     # Nullable and without a default: no row is rewritten.
     op.add_column("broker_source_transaction", sa.Column("posting_batch_id", sa.Integer(), nullable=True))
+    op.add_column("broker_source_transaction", sa.Column("posted_digest", sa.String(length=64), nullable=True))
 
 
 def downgrade():
@@ -47,5 +48,6 @@ def downgrade():
             f"cannot downgrade l7postbatch: broker_posting_batch holds {count} batch(es); "
             "the record of what was posted would be lost"
         )
+    op.drop_column("broker_source_transaction", "posted_digest")
     op.drop_column("broker_source_transaction", "posting_batch_id")
     op.drop_table("broker_posting_batch")

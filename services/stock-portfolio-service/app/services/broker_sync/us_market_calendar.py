@@ -84,7 +84,9 @@ def is_market_day(day: date) -> bool:
 
 
 def previous_market_day(day: date) -> date:
-    """The last market day before ``day``."""
+    """The last market day before ``day``. Both days must be in the years the calendar covers."""
+    if day.year not in COVERED_YEARS:
+        raise CalendarNotCovered(f"the market calendar does not cover {day.year}")
     current = day - timedelta(days=1)
     while not is_market_day(current):
         current -= timedelta(days=1)
