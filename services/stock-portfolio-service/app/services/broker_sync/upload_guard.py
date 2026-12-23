@@ -6,7 +6,12 @@ broker
 
 - has an automatic connection (whatever the connection's status: an expired login is repaired with ``relink``,
   not bridged with a file), or
-- has rows that broker sync posted into the ledger, also when the connection is no longer the automatic one.
+- has rows that broker sync fetched through a production connection, in whatever state (waiting, posted,
+  set aside), also when that connection is not the automatic one any more.
+
+The second rule is what holds while things change: a posting that is under way, or a connection that loses
+``automatic`` in the middle of one, leaves the fetched rows where they are, so the file is refused before and
+after.
 
 ``BROKER_FILE_UPLOAD_ALLOWED`` (see ``settings.file_upload_allowed_brokers``) lifts the refusal for the brokers it
 names. It is read from the service's environment only; no request can set it.
@@ -28,21 +33,21 @@ from ...models.broker_sync import BrokerConnection, BrokerSourceTransaction
 from .settings import file_upload_allowed_brokers
 
 AUTOMATIC = "automatic"
-POSTED = "posted"
+FETCHED = "fetched"
 
 
 @dataclass(frozen=True)
 class Refusal:
     broker: str
     connection_id: int
-    cause: str  # AUTOMATIC or POSTED
+    cause: str  # AUTOMATIC or FETCHED
 
     @property
     def message(self) -> str:
         if self.cause == AUTOMATIC:
             why = f"comes in through broker sync (connection {self.connection_id})"
         else:
-            why = f"has ledger rows that broker sync posted (connection {self.connection_id})"
+            why = f"has rows that broker sync fetched (connection {self.connection_id})"
         return (
             f"{self.broker} {why}; a file upload would book the same trades a second time. "
             "No ledger entries were written."
@@ -75,15 +80,15 @@ def refusals(
     for broker, connection_id in automatic:
         if _name(broker) in wanted:
             found.setdefault(_name(broker), Refusal(_name(broker), connection_id, AUTOMATIC))
-    posted = (
+    fetched = (
         db.query(BrokerConnection.broker, BrokerConnection.id)
         .join(BrokerSourceTransaction, BrokerSourceTransaction.connection_id == BrokerConnection.id)
-        .filter(BrokerSourceTransaction.state == "posted")
+        .filter(BrokerConnection.environment == "production")
         .distinct()
         .order_by(BrokerConnection.id)
         .all()
     )
-    for broker, connection_id in posted:
+    for broker, connection_id in fetched:
         if _name(broker) in wanted:
-            found.setdefault(_name(broker), Refusal(_name(broker), connection_id, POSTED))
+            found.setdefault(_name(broker), Refusal(_name(broker), connection_id, FETCHED))
     return [found[broker] for broker in sorted(found)]

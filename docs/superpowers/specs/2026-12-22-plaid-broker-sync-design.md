@@ -593,7 +593,10 @@ into the ledger when the file's broker
 
 - has an automatic connection, whatever the connection's status (an expired login is repaired with `relink`,
   not bridged with a file), or
-- has rows that broker sync posted, also when its connection is no longer the automatic one.
+- has rows that broker sync fetched through a production connection, in whatever state (waiting, posted, set
+  aside), also when that connection is no longer the automatic one. This is the rule that holds while things
+  change: a posting under way, or a connection that loses `automatic` in the middle of one, leaves the
+  fetched rows where they are.
 
 The broker is the one the file format books under (a Cathay export: `TW_CATHAY`; a file of no known broker:
 `TW_MANUAL`) and, after parsing, every broker a row is stamped with. A dry run is refused like a real upload:

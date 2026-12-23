@@ -29,14 +29,15 @@ def _connection(db, broker="SCHWAB", *, automatic=True, environment="production"
     return conn
 
 
-def _posted_row(db, conn) -> None:
+def _fetched_row(db, conn, state="posted") -> None:
     run = BrokerSyncRun(connection_id=conn.id, kind="transactions", result="ok", complete_fetch=True)
     db.add(run)
     db.flush()
     db.add(BrokerSourceTransaction(
         connection_id=conn.id, source_transaction_id="src-invented-1", source_account_id="acct-invented-1",
         source_type="buy", kind="buy", amount=Decimal("125"), currency="USD", posting_date=date(2026, 6, 9),
-        first_seen_run_id=run.id, last_seen_run_id=run.id, state="posted",
+        first_seen_run_id=run.id, last_seen_run_id=run.id, state=state,
+        raw_json="{}" if state == "error" else None,
     ))
     db.commit()
 
@@ -111,26 +112,54 @@ def test_a_connection_that_feeds_nothing_leaves_uploads_open(client, db_session,
     assert response.json()["created"] > 0
 
 
-def test_rows_that_broker_sync_posted_keep_uploads_shut_after_the_connection_stops_being_automatic(client, db_session):
+@pytest.mark.parametrize("state", ["staged", "posted", "review", "error", "ignored", "matched_existing"])
+def test_rows_broker_sync_fetched_keep_uploads_shut_after_the_connection_stops_being_automatic(
+    client, db_session, state
+):
     _rates(db_session)
     conn = _connection(db_session, automatic=False, status="unverified")
-    _posted_row(db_session, conn)
+    _fetched_row(db_session, conn, state)
 
     response = _upload(client)
 
     assert response.status_code == 409
-    assert "broker sync posted" in _reason(response) and f"connection {conn.id}" in _reason(response)
+    assert "broker sync fetched" in _reason(response) and f"connection {conn.id}" in _reason(response)
     assert _ledger_rows(db_session) == (0, 0)
 
 
-def test_staged_rows_alone_do_not_shut_uploads(client, db_session):
+def test_rows_fetched_through_a_sandbox_connection_do_not_shut_uploads(client, db_session):
     _rates(db_session)
-    conn = _connection(db_session, automatic=False, status="unverified")
-    _posted_row(db_session, conn)
-    db_session.query(BrokerSourceTransaction).update({"state": "staged"})
-    db_session.commit()
+    conn = _connection(db_session, automatic=False, environment="sandbox")
+    _fetched_row(db_session, conn, "staged")
 
     assert _upload(client).status_code == 200
+
+
+def test_rows_fetched_for_another_broker_do_not_shut_uploads(client, db_session):
+    _rates(db_session)
+    conn = _connection(db_session, broker="IB", automatic=False)
+    _fetched_row(db_session, conn, "staged")
+
+    assert _upload(client).status_code == 200
+    assert _upload(client, "ib_sample.csv").status_code == 409
+
+
+def test_a_first_posting_under_way_and_a_connection_that_loses_automatic_still_leave_the_file_refused(
+    client, db_session
+):
+    """Review case: the first batch is being posted (nothing committed as posted yet), `verify` takes `automatic`
+    away in the middle, a file arrives. The rows the posting works on are fetched rows: the file is refused."""
+    _rates(db_session)
+    conn = _connection(db_session)
+    _fetched_row(db_session, conn, "staged")          # what the posting in flight is about to book
+    conn.automatic = False                             # verify found another institution and committed
+    conn.status = "unverified"
+    db_session.commit()
+
+    response = _upload(client)
+
+    assert response.status_code == 409 and "broker sync fetched" in _reason(response)
+    assert _ledger_rows(db_session) == (0, 0)
 
 
 @pytest.mark.parametrize("value", ["SCHWAB", " schwab ", "IB, Schwab,"])
@@ -398,6 +427,34 @@ def test_a_flex_import_holds_and_gives_back_its_brokers_lock(client, db_session,
     assert done.status_code == 200, done.text
     assert seen == {"free_during": False}
     assert _lock_free(db_session, "IB") is True
+
+
+@pytest.mark.parametrize("route", ["csv", "ib-flex"])
+def test_the_lock_is_given_back_by_the_handler_itself_not_by_garbage_collection(client, db_session, monkeypatch, route):
+    from app.routers import imports as imports_router
+
+    _rates(db_session)
+    kept = []
+
+    class Kept(imports_router._WayIn):
+        def __init__(self):
+            super().__init__()
+            kept.append(self)  # a strong reference outlives the request
+
+    monkeypatch.setattr(imports_router, "_WayIn", Kept)
+    if route == "csv":
+        assert _upload(client).status_code == 200
+        broker = "SCHWAB"
+    else:
+        raw = (FIXTURES / "ib_flex_sample.xml").read_bytes()
+        response = client.post(
+            "/api/portfolio/imports/ib-flex", files={"file": ("flex.xml", BytesIO(raw), "application/xml")}
+        )
+        assert response.status_code == 200, response.text
+        broker = "IB"
+
+    assert len(kept) == 1 and kept[0].brokers == {broker}
+    assert _lock_free(db_session, broker) is True
 
 
 def test_two_imports_of_one_broker_do_not_shut_each_other_out(client, db_session, monkeypatch):
