@@ -600,6 +600,14 @@ The broker is the one the file format books under (a Cathay export: `TW_CATHAY`;
 its counts would promise an import. Each refusal is one warning log line (route, broker, connection id, cause;
 nothing from the file).
 
+The check and the switch to broker sync cannot overlap. An import takes its broker's way-in lock (shared, a
+PostgreSQL advisory lock on a connection of its own) before the check and keeps it until its last commit;
+`verify` makes a connection automatic only while it holds that lock exclusively, and otherwise leaves it
+manual with the reason "a file of broker X is being imported right now; run verify again when it is done".
+So by the time a connection is automatic, every file that passed the check is in the ledger, where the
+look-alike check of the posting sees its rows. A file that arrives during the switch gets 409 "is being
+switched to broker sync right now". Neither side waits.
+
 `BROKER_FILE_UPLOAD_ALLOWED` (comma-separated ledger broker names, unset by default) lifts the refusal for the
 brokers it names. It is read from the service's environment; no request parameter and no API token can lift
 it. With it set, the look-alike check above is the only guard left: rows from the file put the source's

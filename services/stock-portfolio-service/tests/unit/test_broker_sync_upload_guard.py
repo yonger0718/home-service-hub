@@ -35,7 +35,7 @@ def test_one_refusal_per_synced_broker_in_name_order(db_session):
     assert [(r.broker, r.connection_id, r.cause) for r in found] == [
         ("IB", ib.id, upload_guard.AUTOMATIC), ("SCHWAB", schwab.id, upload_guard.AUTOMATIC),
     ]
-    assert all("Nothing was read from the file." in r.message for r in found)
+    assert all("No ledger entries were written." in r.message for r in found)
 
 
 def test_the_allow_list_takes_a_broker_out(db_session):

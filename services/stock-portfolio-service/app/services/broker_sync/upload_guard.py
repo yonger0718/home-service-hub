@@ -10,6 +10,11 @@ broker
 
 ``BROKER_FILE_UPLOAD_ALLOWED`` (see ``settings.file_upload_allowed_brokers``) lifts the refusal for the brokers it
 names. It is read from the service's environment only; no request can set it.
+
+The check alone would leave a gap: a file passes it, a connection of its broker becomes automatic, sync and
+posting run, and only then the file's rows are committed, unseen by the posting checks. ``locks.broker_way_in_lock``
+closes it: an import holds the broker's lock shared from before the check until its last commit, and a connection
+becomes automatic only under the exclusive lock.
 """
 
 from __future__ import annotations
@@ -40,8 +45,13 @@ class Refusal:
             why = f"has ledger rows that broker sync posted (connection {self.connection_id})"
         return (
             f"{self.broker} {why}; a file upload would book the same trades a second time. "
-            "Nothing was read from the file."
+            "No ledger entries were written."
         )
+
+
+def name(broker: object) -> str:
+    """A broker (enum or text) as the upper-case ledger name; empty when there is none."""
+    return _name(broker)
 
 
 def _name(broker: object) -> str:

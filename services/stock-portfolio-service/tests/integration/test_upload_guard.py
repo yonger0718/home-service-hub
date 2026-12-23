@@ -75,7 +75,7 @@ def test_a_file_of_a_broker_with_an_automatic_connection_is_refused(client, db_s
 
     assert response.status_code == 409
     detail = _reason(response)
-    assert "SCHWAB" in detail and f"connection {conn.id}" in detail and "Nothing was read" in detail
+    assert "SCHWAB" in detail and f"connection {conn.id}" in detail and "No ledger entries were written" in detail
     assert _ledger_rows(db_session) == (0, 0)
 
 
@@ -271,3 +271,149 @@ def test_an_unreadable_flex_file_of_a_synced_broker_gets_the_refusal_not_a_parse
     )
 
     assert response.status_code == 409
+
+
+# --- the way-in lock: a file import and the switch to broker sync never overlap ---------------------------
+
+
+def _lock_free(db, broker="SCHWAB") -> bool:
+    from app.services.broker_sync.locks import broker_way_in_lock
+
+    with broker_way_in_lock(db, broker, exclusive=True) as free:
+        return free
+
+
+def test_no_file_gets_in_while_its_broker_is_being_switched_to_broker_sync(client, db_session):
+    from app.services.broker_sync.locks import broker_way_in_lock
+
+    _rates(db_session)
+    with broker_way_in_lock(db_session, "SCHWAB", exclusive=True):
+        refused = _upload(client)
+        other = _upload(client, "ib_sample.csv")
+
+    assert refused.status_code == 409
+    assert "being switched to broker sync" in _reason(refused) and "No ledger entries were written" in _reason(refused)
+    assert db_session.query(models.Transaction).filter_by(broker="SCHWAB").count() == 0
+    assert other.status_code == 200, other.text
+    assert _upload(client).status_code == 200  # the switch did not happen after all: the file is welcome again
+
+
+def test_a_connection_cannot_become_automatic_while_a_file_of_its_broker_is_on_its_way_in(
+    client, db_session, monkeypatch
+):
+    """The gap the check alone leaves: file passes the check, connection becomes automatic, sync posts, file commits."""
+    from app.services import import_service
+    from app.services.broker_sync.connections import preflight, verify
+    from tests.unit.test_broker_sync_connections import (
+        ACCESS_TOKEN, FakeTransport, _default_handler, _make_cipher, _make_source,
+    )
+
+    _rates(db_session)
+    cipher = _make_cipher()
+    source = _make_source(FakeTransport(_default_handler()), env="production")
+    conn = preflight(db_session, cipher, broker="SCHWAB", environment="production")
+    conn.access_token_enc = cipher.encrypt(ACCESS_TOKEN)
+    conn.status = "unverified"
+    db_session.commit()
+    conn_id = conn.id
+    seen = {}
+    real_commit = import_service.commit_transactions
+
+    def paused_commit(db, parsed, *, dry_run):
+        # The file is past the check and not yet in the ledger: the moment a switch would slip through.
+        during = verify(db, source, cipher, db.get(BrokerConnection, conn_id))
+        seen["during"] = (during.status, during.automatic, during.automatic_reason)
+        return real_commit(db, parsed, dry_run=dry_run)
+
+    monkeypatch.setattr(import_service, "commit_transactions", paused_commit)
+
+    first = _upload(client)
+
+    assert first.status_code == 200, first.text
+    assert first.json()["created"] > 0
+    assert seen["during"][:2] == ("active", False) and "being imported" in seen["during"][2]
+    db_session.expire_all()
+    assert db_session.get(BrokerConnection, conn_id).automatic is False
+    rows = db_session.query(models.Transaction).filter_by(broker="SCHWAB").count()
+    assert rows == first.json()["created"] - db_session.query(models.BrokerCashFlow).filter_by(broker="SCHWAB").count()
+
+    monkeypatch.setattr(import_service, "commit_transactions", real_commit)
+    after = verify(db_session, source, cipher, db_session.get(BrokerConnection, conn_id))
+    assert after.automatic is True
+
+    second = _upload(client)
+    assert second.status_code == 409 and f"connection {conn_id}" in _reason(second)
+    assert db_session.query(models.Transaction).filter_by(broker="SCHWAB").count() == rows
+
+
+@pytest.mark.parametrize("case", ["imported", "dry_run", "refused", "unreadable", "crashed"])
+def test_every_way_out_of_an_import_gives_the_lock_back(client, db_session, monkeypatch, case):
+    from app.services import import_service
+
+    _rates(db_session)
+    if case == "refused":
+        _connection(db_session)
+        assert _upload(client).status_code == 409
+    elif case == "unreadable":
+        header = (FIXTURES / "schwab_sample.csv").read_bytes().splitlines(keepends=True)[0]
+        assert _upload(client, raw=header + b"not,a,row\n").status_code in (200, 400)
+    elif case == "crashed":
+        def boom(db, parsed, *, dry_run):
+            raise RuntimeError("x")
+
+        monkeypatch.setattr(import_service, "commit_transactions", boom)
+        with pytest.raises(RuntimeError):
+            _upload(client)
+    else:
+        assert _upload(client, dry_run="true" if case == "dry_run" else "false").status_code == 200
+
+    assert _lock_free(db_session) is True
+
+
+def test_a_flex_import_holds_and_gives_back_its_brokers_lock(client, db_session, monkeypatch):
+    from app.services import broker_ib_flex_service
+    from app.services.broker_sync.locks import broker_way_in_lock
+
+    _rates(db_session)
+    seen = {}
+    real = broker_ib_flex_service.legacy_duplicates
+
+    def watched(db, parsed, **kwargs):
+        with broker_way_in_lock(db, "IB", exclusive=True) as free:
+            seen["free_during"] = free
+        return real(db, parsed, **kwargs)
+
+    monkeypatch.setattr(broker_ib_flex_service, "legacy_duplicates", watched)
+    raw = (FIXTURES / "ib_flex_sample.xml").read_bytes()
+    with broker_way_in_lock(db_session, "IB", exclusive=True):
+        busy = client.post(
+            "/api/portfolio/imports/ib-flex", files={"file": ("flex.xml", BytesIO(raw), "application/xml")}
+        )
+    done = client.post(
+        "/api/portfolio/imports/ib-flex", params={"legacy_until": "2026-12-31"},
+        files={"file": ("flex.xml", BytesIO(raw), "application/xml")},
+    )
+
+    assert busy.status_code == 409 and "being switched" in _reason(busy)
+    assert done.status_code == 200, done.text
+    assert seen == {"free_during": False}
+    assert _lock_free(db_session, "IB") is True
+
+
+def test_two_imports_of_one_broker_do_not_shut_each_other_out(client, db_session, monkeypatch):
+    from app.services import import_service
+    from app.services.broker_sync.locks import broker_way_in_lock
+
+    _rates(db_session)
+    seen = {}
+    real_commit = import_service.commit_transactions
+
+    def watched(db, parsed, *, dry_run):
+        with broker_way_in_lock(db, "SCHWAB", exclusive=False) as shared:
+            seen["another_import_could_run"] = shared
+        return real_commit(db, parsed, dry_run=dry_run)
+
+    monkeypatch.setattr(import_service, "commit_transactions", watched)
+
+    assert _upload(client).status_code == 200
+    assert seen == {"another_import_could_run": True}
