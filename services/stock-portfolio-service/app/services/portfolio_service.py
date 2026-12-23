@@ -420,14 +420,23 @@ def _recompute_day_trade_flags(
             row.is_day_trade = new_flag
 
 
-def _validate_symbol_ledger(symbol: str, ledger_entries: List[Dict[str, object]]) -> None:
+def _ledger_guard_order(entry: Dict[str, object]) -> tuple:
+    """LONG rows as ``_load_adjusted_transactions`` reads them: time, buys first, id. SHORT rows: time, id."""
+    long_buy = (
+        models.PositionSide(entry.get("position_side", models.PositionSide.LONG)) is models.PositionSide.LONG
+        and entry["type"] == models.TransactionType.BUY
+    )
+    return (entry["sort_trade_date"], 0 if long_buy else 1, entry["sort_id"])
+
+
+def _validate_symbol_ledger(
+    symbol: str, ledger_entries: List[Dict[str, object]], *, long_tolerance: Decimal = Decimal("0")
+) -> None:
+    """Raise when a row sells or covers more than is open; LONG may end below zero by less than the tolerance."""
     long_qty = Decimal("0")
     short_qty = Decimal("0")
 
-    for entry in sorted(
-        ledger_entries,
-        key=lambda item: (item["sort_trade_date"], item["sort_id"]),
-    ):
+    for entry in sorted(ledger_entries, key=_ledger_guard_order):
         quantity = Decimal(entry["quantity"])
         side = entry.get("position_side", models.PositionSide.LONG)
         if not isinstance(side, models.PositionSide):
@@ -444,7 +453,7 @@ def _validate_symbol_ledger(symbol: str, ledger_entries: List[Dict[str, object]]
         if side is models.PositionSide.LONG:
             available = long_qty
             long_qty -= quantity
-            if long_qty >= 0:
+            if long_qty >= 0 or -long_qty < long_tolerance:
                 continue
             if available <= 0:
                 raise ValueError(
@@ -1589,10 +1598,18 @@ def list_transactions(
     )
     return rows, int(total)
 
+def _refuse_adjustment_row(transaction: models.Transaction) -> None:
+    """An adjustment row belongs to ``broker-sync``: it is written by ``confirm-residue`` and removed by
+    ``remove-residue-adjustment`` only."""
+    if transaction.adjustment_kind is not None:
+        raise ValueError("this row is a rounding adjustment of the broker sync; it cannot be changed or deleted here")
+
+
 def update_transaction(db: Session, transaction_id: int, transaction_update: schemas.TransactionCreate):
     db_transaction = db.query(models.Transaction).filter(models.Transaction.id == transaction_id).first()
     if not db_transaction:
         return None
+    _refuse_adjustment_row(db_transaction)
 
     old_symbol = _normalize_symbol_for_market(
         db_transaction.symbol,
@@ -1666,6 +1683,7 @@ def delete_transaction(db: Session, transaction_id: int):
     db_transaction = db.query(models.Transaction).filter(models.Transaction.id == transaction_id).first()
     if not db_transaction:
         return False
+    _refuse_adjustment_row(db_transaction)
 
     symbol = _normalize_symbol_for_market(
         db_transaction.symbol,

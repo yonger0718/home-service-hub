@@ -6,6 +6,7 @@ import argparse
 import sys
 from collections import Counter
 from datetime import date
+from decimal import Decimal
 from typing import Callable, Sequence
 
 from sqlalchemy.exc import SQLAlchemyError
@@ -19,6 +20,7 @@ from app.models.broker_sync import BrokerConnection, BrokerConnectionAccount, Br
 from app.services.broker_sync.connections import (
     BrokerSyncError,
     CompleteResult,
+    ConnectionBusy,
     VerifyResult,
     choose_connection,
     complete_link,
@@ -29,7 +31,24 @@ from app.services.broker_sync.connections import (
     start_relink,
     verify,
 )
+from app.services.broker_sync.history_confirm import (
+    HistoryNotConfirmable,
+    ResidueReview,
+    acknowledge_residue,
+    confirm_history,
+    review_history,
+)
 from app.services.broker_sync.plaid_source import PlaidSource
+from app.services.broker_sync.positions import PositionReport, compare_positions
+from app.services.broker_sync.residue_confirm import (
+    AdjustmentNotRemovable,
+    ResidueNotConfirmable,
+    confirm_residue,
+    removal_value,
+    remove_adjustment,
+    review_removal,
+    review_residues,
+)
 from app.services.broker_sync.settings import (
     BrokerSyncConfigError,
     build_cipher,
@@ -53,6 +72,28 @@ SELECT_ACCOUNTS_REMINDER = (
     'An account left unticked stops being shared.\n'
     'Leave every "additional information" box unchecked.'
 )
+SELECTION_STARTS_EMPTY = (
+    "The account selection screen starts with NOTHING ticked. "
+    "Every account listed here has to be ticked again:"
+)
+
+
+def _print_accounts_to_tick_again(db: Session, conn: BrokerConnection) -> None:
+    """Before the login address: the enabled accounts by name and last digits, to tick again."""
+    enabled = (
+        db.query(BrokerConnectionAccount)
+        .filter(
+            BrokerConnectionAccount.connection_id == conn.id,
+            BrokerConnectionAccount.enabled.is_(True),
+        )
+        .order_by(BrokerConnectionAccount.id)
+        .all()
+    )
+    print(SELECTION_STARTS_EMPTY)
+    if not enabled:
+        print("  (no account of this connection is enabled at the moment)")
+    for acc in enabled:
+        print(f"  [ ] {acc.name or '-'}  ending {acc.mask or '-'}  ({acc.type or '-'})")
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -115,6 +156,57 @@ def _build_parser() -> argparse.ArgumentParser:
     p_runs.add_argument("--connection", type=int, required=True, help="Connection id")
     p_runs.add_argument("--limit", type=int, default=10, help="Maximum number of runs to show (default: 10)")
 
+    p_positions = sub.add_parser(
+        "positions", help="Compare ledger positions against the latest holdings fetch"
+    )
+    p_positions.add_argument("--connection", type=int, required=True, help="Connection id")
+
+    p_confirm_history = sub.add_parser(
+        "confirm-history", help="Review staged history and positions, or confirm history complete"
+    )
+    p_confirm_history.add_argument("--connection", type=int, required=True, help="Connection id")
+    p_confirm_history.add_argument(
+        "--confirm-run",
+        dest="confirm_run_id",
+        type=int,
+        default=None,
+        help="Confirm history complete using this 24-month run id",
+    )
+    p_confirm_history.add_argument(
+        "--accept-residue",
+        dest="accept_residue",
+        metavar="SYMBOL",
+        action="append",
+        default=None,
+        help="Acknowledge the open rounding residue of this one symbol (only one that no single "
+        "adjustment row can close); needs --reason",
+    )
+    p_confirm_history.add_argument(
+        "--reason", default=None, help="Why the residue is left open (stored with --accept-residue)"
+    )
+
+    p_confirm_residue = sub.add_parser(
+        "confirm-residue",
+        help="Report the open rounding residues, or write the adjustment row of one symbol",
+    )
+    p_confirm_residue.add_argument("--connection", type=int, required=True, help="Connection id")
+    p_confirm_residue.add_argument(
+        "--symbol", action="append", default=None, help="Write the reported row of this one symbol; needs --confirm"
+    )
+    p_confirm_residue.add_argument(
+        "--confirm", default=None, metavar="VALUE", help="The confirmation value the report shows for that symbol"
+    )
+
+    p_remove = sub.add_parser(
+        "remove-residue-adjustment",
+        help="Show one stored adjustment row, or delete it (its rounding residue is open again afterwards)",
+    )
+    p_remove.add_argument("--connection", type=int, required=True, help="Connection id")
+    p_remove.add_argument("--id", dest="row_id", type=int, required=True, help="Ledger row id of the adjustment")
+    p_remove.add_argument(
+        "--confirm", default=None, metavar="VALUE", help="Delete the row; the confirmation value the report shows"
+    )
+
     return parser
 
 
@@ -153,6 +245,20 @@ def _print_verify_result(connection_id: int, res: VerifyResult) -> None:
             f"  account {row_id}: mask={mask} {name} ({kind}) is no longer shared; "
             "disabled, its history is kept"
         )
+    if res.unshared_enabled_accounts:
+        bar = "!" * 72
+        print(bar)
+        print(
+            f"WARNING: {len(res.unshared_enabled_accounts)} account(s) that were ENABLED are no longer "
+            "shared. Their transactions are NOT fetched any more:"
+        )
+        for row_id, mask, name, kind in res.unshared_enabled_accounts:
+            print(f"  !! account {row_id}: {name}  ending {mask}  ({kind})")
+        print(
+            "If that was not intended: relink --connection "
+            f"{connection_id} --select-accounts, tick them again, verify, then enable them again."
+        )
+        print(bar)
     auto_note = f" ({res.automatic_reason})" if res.automatic_reason else ""
     print(
         f"connection {connection_id}: status={res.status} "
@@ -335,6 +441,8 @@ def _cmd_relink(
         print(NOT_A_TERMINAL, file=sys.stderr)
         return 2
     url = start_relink(db, active_source, active_cipher, conn, select_accounts=args.select_accounts)
+    if args.select_accounts:
+        _print_accounts_to_tick_again(db, conn)
     print(f"connection {conn.id} relink URL:")
     print(url)
     if args.select_accounts:
@@ -508,6 +616,266 @@ def _cmd_runs(db: Session, args: argparse.Namespace) -> int:
     return 0
 
 
+def _fmt_qty(value: Decimal) -> str:
+    if value == 0:
+        return "0"
+    return format(value.normalize(), "f")
+
+
+def _print_position_report(conn: BrokerConnection, report: PositionReport) -> None:
+    run_text = str(report.holdings_run_id) if report.holdings_run_id is not None else "-"
+    print(f"connection {conn.id} ({conn.broker}): holdings_run={run_text}")
+    if report.problem:
+        print(f"problem: {report.problem}")
+        return
+    for line in report.lines:
+        if line.kind == "equal":
+            continue
+        cost_note = (
+            f" source_cost_basis={_fmt_qty(line.source_cost_basis)}"
+            if line.source_cost_basis is not None
+            else ""
+        )
+        print(
+            f"  {line.symbol} ledger={_fmt_qty(line.ledger_quantity)} "
+            f"source={_fmt_qty(line.source_quantity)} "
+            f"difference={_fmt_qty(line.difference)} "
+            f"bound={_fmt_qty(line.bound)} "
+            f"kind={line.kind}{cost_note}"
+        )
+    for held in report.cash:
+        print(f"  {held.symbol} source={_fmt_qty(held.quantity)} kind=cash (not compared)")
+    counts = Counter(line.kind for line in report.lines)
+    print(
+        f"positions: equal={counts.get('equal', 0)} rounding={counts.get('rounding', 0)} "
+        f"residue={counts.get('residue', 0)} difference={counts.get('difference', 0)} "
+        f"source_only={counts.get('source_only', 0)} uncomparable={report.uncomparable} "
+        f"cash={len(report.cash)} type_unknown={report.type_unknown}"
+    )
+    if report.type_unknown:
+        print(
+            f"note: {report.type_unknown} source holding(s) have no security type yet and are not compared; "
+            "run sync first"
+        )
+
+
+def _cmd_positions(db: Session, args: argparse.Namespace) -> int:
+    conn = _get_connection(db, args.connection)
+    report = compare_positions(db, conn)
+    _print_position_report(conn, report)
+    return 1 if report.problem else 0
+
+
+def _residue_text(residue: ResidueReview) -> str:
+    if residue.plannable:
+        return "plannable (needs an adjustment row)"
+    if residue.acknowledged_at is None:
+        return "not plannable, needs acknowledgement"
+    return f"not plannable, acknowledged {residue.acknowledged_at.date().isoformat()}: {residue.acknowledged_reason}"
+
+
+def _confirm_history_usage_error(args: argparse.Namespace) -> str | None:
+    if args.accept_residue is None:
+        return "--reason goes with --accept-residue" if args.reason is not None else None
+    if len(args.accept_residue) > 1:
+        return "--accept-residue takes one symbol per call"
+    if args.confirm_run_id is not None:
+        return "--accept-residue and --confirm-run cannot be combined; run them one after the other"
+    if args.reason is None:
+        return "--accept-residue needs --reason"
+    return None
+
+
+def _cmd_confirm_history(db: Session, args: argparse.Namespace) -> int:
+    usage_error = _confirm_history_usage_error(args)
+    if usage_error is not None:
+        print(f"error: {usage_error}", file=sys.stderr)
+        return 2
+    conn = _get_connection(db, args.connection)
+    if args.accept_residue is not None:
+        try:
+            residue = acknowledge_residue(db, conn, symbol=args.accept_residue[0], reason=args.reason)
+        except ConnectionBusy as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 3
+        except HistoryNotConfirmable as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+        print(
+            f"connection {conn.id}: residue of {residue.line.symbol} acknowledged at "
+            f"ledger={_fmt_qty(residue.line.ledger_quantity)}; history is not confirmed by this"
+        )
+        return 0
+    if args.confirm_run_id is not None:
+        try:
+            res = confirm_history(db, conn, confirm_run_id=args.confirm_run_id)
+        except ConnectionBusy as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 3
+        except HistoryNotConfirmable as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+        if res.confirmed:
+            print(f"connection {conn.id}: history confirmed complete (run {args.confirm_run_id})")
+        else:
+            print(f"connection {conn.id}: history already complete")
+        return 0
+
+    review = review_history(db, conn)
+    earliest = review.earliest_trade_date.isoformat() if review.earliest_trade_date else "-"
+    total = str(review.total_transactions) if review.total_transactions is not None else "-"
+    basis = str(review.basis_run_id) if review.basis_run_id is not None else "-"
+    print(
+        f"connection {conn.id} ({conn.broker}): history_status={review.history_status} "
+        f"basis_run={basis} earliest_trade_date={earliest} total_transactions={total}"
+    )
+    print("recent runs:")
+    if not review.recent_runs:
+        print("  (none)")
+    for run_id, w_start, w_end, seen, r_earliest, result, complete in review.recent_runs:
+        window = f"{w_start.isoformat()}..{w_end.isoformat()}" if w_start and w_end else "-"
+        r_earliest_str = r_earliest.isoformat() if r_earliest else "-"
+        print(
+            f"  run={run_id} window={window} seen={seen} earliest={r_earliest_str} "
+            f"result={result or '-'} complete_fetch={complete}"
+        )
+    if review.uncovered_accounts:
+        print("accounts without complete 24-month fetch:")
+        for row_id, mask, name in review.uncovered_accounts:
+            print(f"  account={row_id} mask={mask} name={name}")
+    if review.staged_by_state:
+        staged_summary = " ".join(f"{k}={v}" for k, v in sorted(review.staged_by_state.items()))
+    else:
+        staged_summary = "(none)"
+    print(f"staged transactions: {staged_summary}")
+    _print_position_report(conn, review.positions)
+    if review.residues:
+        print("open residues:")
+        for residue in review.residues:
+            print(f"  {residue.line.symbol} {_residue_text(residue)}")
+    if review.blockers:
+        print("blockers:")
+        for blocker in review.blockers:
+            print(f"  - {blocker}")
+        print("cannot be confirmed yet")
+    elif review.history_status == "complete":
+        print(f"connection {conn.id}: history is already complete")
+    else:
+        print(
+            f"to confirm: confirm-history --connection {conn.id} "
+            f"--confirm-run {review.basis_run_id}"
+        )
+    return 0
+
+
+def _confirm_residue_usage_error(args: argparse.Namespace) -> str | None:
+    if args.symbol is None:
+        return "--confirm goes with --symbol" if args.confirm is not None else None
+    if len(args.symbol) > 1:
+        return "--symbol takes one symbol per call"
+    if args.confirm is None:
+        return "--symbol needs --confirm with the value from the report"
+    return None
+
+
+def _cmd_confirm_residue(db: Session, args: argparse.Namespace) -> int:
+    usage_error = _confirm_residue_usage_error(args)
+    if usage_error is not None:
+        print(f"error: {usage_error}", file=sys.stderr)
+        return 2
+    conn = _get_connection(db, args.connection)
+    if args.symbol is not None:
+        try:
+            row = confirm_residue(db, conn, symbol=args.symbol[0], confirm=args.confirm)
+        except ConnectionBusy as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 3
+        except ResidueNotConfirmable as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+        print(
+            f"connection {conn.id}: {row.symbol} {row.type.value} {_fmt_qty(row.quantity)} "
+            f"written as ledger row {row.id}"
+        )
+        return 0
+
+    report = review_residues(db, conn)
+    run_id = report.positions.holdings_run_id
+    print(f"connection {conn.id} ({conn.broker}): holdings_run={run_id if run_id is not None else '-'}")
+    if report.positions.problem:
+        print(f"problem: {report.positions.problem}")
+        return 1
+    if report.positions.uncomparable:
+        print(
+            f"note: {report.positions.uncomparable} source holding(s) could not be read; "
+            "one of them may be a symbol listed here"
+        )
+    if report.positions.type_unknown:
+        print(
+            f"note: {report.positions.type_unknown} source holding(s) have no security type yet; "
+            "run sync first, nothing can be written before"
+        )
+    if report.write_problem:
+        print(f"write not available: {report.write_problem}")
+    if not report.residues:
+        print("no open rounding residue")
+        return 0
+    for residue in report.residues:
+        line, plan = residue.line, residue.plan
+        print(
+            f"  {line.symbol} ledger={_fmt_qty(line.ledger_quantity)} "
+            f"source={_fmt_qty(line.source_quantity)} bound={_fmt_qty(line.bound)}"
+        )
+        if plan is None:
+            print(f"    cannot be closed by one adjustment row: {residue.problem}")
+            print(
+                f"    to leave it open: confirm-history --connection {conn.id} "
+                f'--accept-residue {line.symbol} --reason "..."'
+            )
+            continue
+        print(
+            f"    planned: {plan.type.value} {_fmt_qty(plan.quantity)} at price 0 on "
+            f"{plan.trade_date.date().isoformat()} (against ledger row {plan.anchor.id}) "
+            f"confirm={residue.confirmation}"
+        )
+        if report.write_problem is None:
+            print(
+                f"    to write it: confirm-residue --connection {conn.id} "
+                f"--symbol {line.symbol} --confirm {residue.confirmation}"
+            )
+    return 0
+
+
+def _cmd_remove_residue_adjustment(db: Session, args: argparse.Namespace) -> int:
+    conn = _get_connection(db, args.connection)
+    try:
+        if args.confirm is not None:
+            reopened = remove_adjustment(db, conn, row_id=args.row_id, confirm=args.confirm)
+            print(f"connection {conn.id}: ledger row {args.row_id} deleted; its rounding residue is open again")
+            if reopened:
+                print(
+                    f"connection {conn.id}: history was complete and is partial again; close or acknowledge the "
+                    "residue, then run confirm-history"
+                )
+            return 0
+        row = review_removal(db, conn, row_id=args.row_id)
+    except ConnectionBusy as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 3
+    except AdjustmentNotRemovable as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    value = removal_value(row)
+    print(
+        f"ledger row {row.id}: {row.symbol} {row.type.value} {_fmt_qty(row.quantity)} at price 0 on "
+        f"{row.trade_date.date().isoformat()} confirm={value}"
+    )
+    print(
+        f"  to delete it: remove-residue-adjustment --connection {conn.id} --id {row.id} --confirm {value}"
+    )
+    return 0
+
+
 def main(
     argv: Sequence[str] | None = None,
     *,
@@ -545,6 +913,14 @@ def main(
             return _cmd_sync(db, args, source, cipher, today=today, sleep=sleep)
         if args.command == "runs":
             return _cmd_runs(db, args)
+        if args.command == "positions":
+            return _cmd_positions(db, args)
+        if args.command == "confirm-history":
+            return _cmd_confirm_history(db, args)
+        if args.command == "confirm-residue":
+            return _cmd_confirm_residue(db, args)
+        if args.command == "remove-residue-adjustment":
+            return _cmd_remove_residue_adjustment(db, args)
         parser.error(f"unknown command: {args.command}")
         return 2
     except PlaidApiError as exc:

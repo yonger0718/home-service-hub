@@ -698,7 +698,9 @@ def _stored_content_counts(db: Session) -> tuple[Counter, Counter]:
             models.Transaction.quantity,
             models.Transaction.price,
             models.Transaction.trade_date,
-        ).filter(models.Transaction.broker.in_(_CONTENT_MATCHED_BROKERS))
+        )
+        .filter(models.Transaction.broker.in_(_CONTENT_MATCHED_BROKERS))
+        .filter(models.Transaction.adjustment_kind.is_(None))  # an adjustment is no trade
     )
     flows = Counter(
         _cash_flow_content_key(*values)

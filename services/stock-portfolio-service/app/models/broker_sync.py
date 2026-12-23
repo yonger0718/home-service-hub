@@ -320,6 +320,9 @@ class BrokerSourceTransaction(Base, TimestampMixin):
     kind = Column(String(16), nullable=False)
     symbol = Column(String(32), nullable=True)
     security_name = Column(Text, nullable=True)
+    # The source's type of the row's security. NULL: the row names no security, the source did not say, or the
+    # row was stored before the column existed (the next sync fills it).
+    security_type = Column(String(32), nullable=True)
     quantity = Column(Numeric(38, 18), nullable=True)
     price = Column(Numeric(38, 18), nullable=True)
     amount = Column(Numeric(38, 18), nullable=True)
@@ -352,6 +355,8 @@ class BrokerSourceHolding(Base):
     source_account_id = Column(String(128), nullable=False)
     symbol = Column(String(32), nullable=True)
     security_name = Column(Text, nullable=True)
+    # The source's type of the security. NULL is "not known", never "not cash": nothing is concluded from it.
+    security_type = Column(String(32), nullable=True)
     quantity = Column(Numeric(38, 18), nullable=True)
     cost_basis = Column(Numeric(38, 18), nullable=True)
     institution_price = Column(Numeric(38, 18), nullable=True)
@@ -370,3 +375,29 @@ class BrokerSourceHolding(Base):
             name="ck_broker_source_holding_complete",
         ),
     )
+
+
+class BrokerResidueAcknowledgement(Base):
+    """The owner's decision to leave one rounding residue open that no single adjustment row can close.
+
+    Rows are only ever added: a changed ledger needs a new acknowledgement, not an updated one. Only the newest
+    row of a connection and symbol counts.
+    """
+
+    __tablename__ = "broker_residue_acknowledgement"
+    __table_args__ = (
+        CheckConstraint(
+            "length(trim(reason)) > 0",
+            name="ck_broker_residue_acknowledgement_reason",
+        ),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    connection_id = Column(Integer, ForeignKey("broker_connection.id"), nullable=False)
+    symbol = Column(String(32), nullable=False)
+    ledger_quantity = Column(Numeric(24, 8), nullable=False)  # for display only
+    # The acknowledgement holds only while the symbol's rows and corporate actions still give this value.
+    ledger_digest = Column(String(64), nullable=False)
+    holdings_run_id = Column(Integer, ForeignKey("broker_sync_run.id"), nullable=False)
+    reason = Column(Text, nullable=False)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
