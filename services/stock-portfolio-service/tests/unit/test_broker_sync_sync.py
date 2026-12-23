@@ -2332,3 +2332,140 @@ def test_disabling_is_refused_during_a_sync_too_and_the_row_is_read_again_under_
     db_session.refresh(conn)
     assert conn.history_status == "partial"
     assert db_session.query(BrokerConnection).filter_by(id=conn.id).one().history_status == "partial"
+
+
+# --- security type: stored, filled later, and never a change by itself ---
+
+_TYPED = [
+    {"security_id": "sec-01", "ticker_symbol": "ACME", "name": "Acme Test Corp", "type": "equity"},
+    {"security_id": "sec-cash", "ticker_symbol": "CUR:USD", "name": "US Dollar", "type": "cash"},
+]
+_UNTYPED = [{k: v for k, v in sec.items() if k != "type"} for sec in _TYPED]
+_HELD = {"account_id": "acct-inv-1", "quantity": 10, "cost_basis": 405, "institution_price": 42,
+         "institution_price_as_of": "2026-12-21", "institution_value": 420, "iso_currency_code": "USD"}
+
+
+def _typed_sync(db_session, cipher, conn, tx_rows, securities, holdings=None):
+    """One sync whose answers describe the securities as given."""
+    base = _default_sync_handler(tx_rows, holdings=holdings)
+
+    def handler(path, body):
+        status, text = base(path, body)
+        if path.startswith("/investments/"):
+            text = json.dumps({**json.loads(text), "securities": securities})
+        return status, text
+
+    return sync_connection(db_session, _make_source(FakeTransport(handler)), cipher, conn, today=TODAY)
+
+
+def _staged(db_session, tx_id):
+    db_session.expire_all()
+    return db_session.query(BrokerSourceTransaction).filter_by(source_transaction_id=tx_id).one()
+
+
+def test_the_security_type_is_stored_with_transactions_and_holdings(db_session):
+    cipher = _make_cipher()
+    conn = _make_connection(db_session, cipher)
+    rows = [_raw_tx(1), _raw_tx(2, security_id="sec-cash", tx_type="transfer", subtype="transfer", quantity=0,
+                                price=0, amount=-90), _raw_tx(3, security_id=None)]
+    holdings = [dict(_HELD, security_id="sec-01"), dict(_HELD, security_id="sec-cash"),
+                dict(_HELD, security_id="sec-unlisted")]
+
+    res = _typed_sync(db_session, cipher, conn, rows, _TYPED, holdings)
+
+    assert res.result == "ok"
+    staged = {r.source_transaction_id: (r.security_type, r.kind, r.state) for r in
+              db_session.query(BrokerSourceTransaction)}
+    assert staged == {"tx-0001": ("equity", "buy", "staged"), "tx-0002": ("cash", "deposit", "staged"),
+                      "tx-0003": (None, "buy", "staged")}
+    held = db_session.query(BrokerSourceHolding).order_by(BrokerSourceHolding.id).all()
+    assert [(h.symbol, h.security_type, h.state) for h in held] == [
+        ("ACME", "equity", "staged"), ("CUR:USD", "cash", "staged"), (None, None, "staged")]
+
+
+def test_a_type_learnt_later_fills_the_row_and_is_not_a_source_change(db_session):
+    cipher = _make_cipher()
+    conn = _make_connection(db_session, cipher)
+    rows = [_raw_tx(1), _raw_tx(2), _raw_tx(3, security_id="sec-cash", tx_type="transfer", subtype="transfer",
+                                            quantity=0, price=0, amount=-90)]
+    # stored as rows were before the type was kept
+    first = _typed_sync(db_session, cipher, conn, rows, _UNTYPED)
+    assert (first.rows_new, first.rows_changed) == (3, 0)
+    assert [(r.security_type, r.kind) for r in db_session.query(BrokerSourceTransaction).order_by(
+        BrokerSourceTransaction.id)] == [(None, "buy"), (None, "buy"), (None, "unknown")]
+    posted = _staged(db_session, "tx-0002")
+    posted.state, posted.ledger_transaction_id = "posted", 4242
+    db_session.commit()
+
+    second = _typed_sync(db_session, cipher, conn, rows, _TYPED)
+
+    assert (second.rows_seen, second.rows_new, second.rows_changed) == (3, 0, 0)
+    filled, posted, transfer = (_staged(db_session, f"tx-000{n}") for n in (1, 2, 3))
+    assert (filled.security_type, filled.state, filled.reason) == ("equity", "staged", None)
+    # a posted row gets the type and is not marked
+    assert (posted.security_type, posted.state, posted.reason, posted.ledger_transaction_id) == (
+        "equity", "posted", None, 4242)
+    # the kind that needed the type follows, on a row nothing was done with yet
+    assert (transfer.security_type, transfer.kind, transfer.state, transfer.reason) == (
+        "cash", "deposit", "staged", None)
+
+    third = _typed_sync(db_session, cipher, conn, rows, _TYPED)
+    assert (third.rows_new, third.rows_changed) == (0, 0)
+
+
+def test_the_kind_of_a_row_that_is_no_longer_staged_is_left_as_it_was(db_session):
+    cipher = _make_cipher()
+    conn = _make_connection(db_session, cipher)
+    rows = [_raw_tx(1, security_id="sec-cash", tx_type="transfer", subtype="transfer", quantity=0, price=0,
+                    amount=-90)]
+    _typed_sync(db_session, cipher, conn, rows, _UNTYPED)
+    row = _staged(db_session, "tx-0001")
+    row.state = "review"
+    db_session.commit()
+
+    res = _typed_sync(db_session, cipher, conn, rows, _TYPED)
+
+    row = _staged(db_session, "tx-0001")
+    assert res.rows_changed == 0
+    assert (row.security_type, row.kind, row.state, row.reason) == ("cash", "unknown", "review", None)
+
+
+@pytest.mark.parametrize("later", ["etf", None])
+def test_a_type_that_turns_into_another_is_a_source_change(db_session, later):
+    cipher = _make_cipher()
+    conn = _make_connection(db_session, cipher)
+    rows = [_raw_tx(1), _raw_tx(2)]
+    _typed_sync(db_session, cipher, conn, rows, _TYPED)
+    posted = _staged(db_session, "tx-0002")
+    posted.state = "posted"
+    db_session.commit()
+
+    res = _typed_sync(db_session, cipher, conn, rows, [dict(_TYPED[0], type=later), _TYPED[1]])
+
+    assert res.rows_changed == 2
+    staged, posted = _staged(db_session, "tx-0001"), _staged(db_session, "tx-0002")
+    assert (staged.security_type, staged.state) == (later, "staged")
+    assert (posted.security_type, posted.state, posted.reason) == ("equity", "posted", "source changed")
+
+
+def test_an_error_row_keeps_the_type_and_a_type_too_long_sets_the_row_aside(db_session):
+    cipher = _make_cipher()
+    conn = _make_connection(db_session, cipher)
+    rows = [_raw_tx(1, iso_currency_code=None), _raw_tx(2, security_id="sec-long")]
+    long_type = {"security_id": "sec-long", "ticker_symbol": "QQQX", "name": "Invented", "type": "t" * 33}
+    holdings = [dict(_HELD, security_id="sec-01"), dict(_HELD, security_id="sec-long")]
+
+    res = _typed_sync(db_session, cipher, conn, rows, _TYPED + [long_type], holdings)
+
+    assert res.rows_error == 2
+    no_currency, too_long = _staged(db_session, "tx-0001"), _staged(db_session, "tx-0002")
+    assert (no_currency.state, no_currency.security_type) == ("error", "equity")
+    assert (too_long.state, too_long.reason, too_long.security_type) == (
+        "error", "text too long: security_type", None)
+    held = db_session.query(BrokerSourceHolding).order_by(BrokerSourceHolding.id).all()
+    assert [(h.state, h.reason, h.security_type) for h in held] == [
+        ("staged", None, "equity"), ("error", "text too long: security_type", None)]
+
+    # the error row is not counted as changed again while the source sends the same row
+    again = _typed_sync(db_session, cipher, conn, rows, _TYPED + [long_type], holdings)
+    assert again.rows_changed == 0

@@ -6,6 +6,7 @@ import json
 from datetime import date, datetime, timezone
 from decimal import Decimal
 
+import pytest
 from cryptography.fernet import Fernet
 from sqlalchemy.orm import sessionmaker
 
@@ -22,7 +23,7 @@ from app.models.broker_sync import (
 from app.models.corporate_action import CorporateAction
 from app.models.portfolio import PositionSide, Transaction, TransactionType
 from app.services.broker_sync.connections import preflight
-from app.services.broker_sync.positions import compare_positions
+from app.services.broker_sync.positions import CashHolding, compare_positions
 from app.services.broker_sync.tolerances import FOUR_DECIMAL_HALF_STEP
 
 
@@ -104,6 +105,7 @@ def _add_holding(
     account_id: str = "acct-inv-1",
     state: str = "staged",
     currency: str | None = "USD",
+    security_type: str | None = "equity",
 ) -> BrokerSourceHolding:
     row = BrokerSourceHolding(
         run_id=run.id,
@@ -114,6 +116,7 @@ def _add_holding(
         cost_basis=cost_basis,
         currency=currency,
         state=state,
+        security_type=None if state == "error" else security_type,
         raw_json="{}" if state == "error" else None,
     )
     db_session.add(row)
@@ -472,7 +475,8 @@ def test_cli_positions_ok_and_problem(db_session, capsys):
     assert "QQQX ledger=0 source=2.5 difference=-2.5 bound=0 kind=source_only" in out_ok.out
     assert "equal=1" in out_ok.out
     assert "source_only=1" in out_ok.out
-    assert "uncomparable=0" in out_ok.out
+    assert "uncomparable=0 cash=0 type_unknown=0" in out_ok.out
+    assert "note:" not in out_ok.out
     assert "acct-secret-id-99" not in out_ok.out + out_ok.err
 
 
@@ -485,3 +489,137 @@ def test_an_error_holding_is_never_a_position_even_when_it_carries_a_quantity(db
 
     assert report.problem is None and report.uncomparable == 1
     assert [line.symbol for line in report.lines] == []        # not offered as something the source holds
+
+
+# --- cash and holdings of unknown type ---
+
+
+def test_cash_the_source_lists_is_shown_and_not_compared(db_session):
+    conn = _make_connection(db_session)
+    run = _add_holdings_run(db_session, conn)
+    _add_tx(db_session, symbol="ZZZT", quantity=Decimal("10"))
+    _add_holding(db_session, conn, run, symbol="ZZZT", quantity=Decimal("10"), security_type="etf")
+    _add_holding(db_session, conn, run, symbol="CUR:USD", quantity=Decimal("321.5"), security_type="cash")
+
+    report = compare_positions(db_session, conn)
+
+    assert report.problem is None
+    assert report.cash == (CashHolding(symbol="CUR:USD", currency="USD", quantity=Decimal("321.5")),)
+    assert [(line.symbol, line.kind) for line in report.lines] == [("ZZZT", "equal")]
+    assert report.differences() == ()
+    assert (report.uncomparable, report.type_unknown) == (0, 0)
+
+
+@pytest.mark.parametrize(
+    "symbol, security_type",
+    [
+        ("VVVT", "cash"),            # a money market fund: the source's type is cash too, the ticker is a fund's
+        ("QQQX", "etf"),
+        ("CUR:USD", "etf"),          # the ticker alone does not make it cash
+        ("CUR:USD", "equity"),
+        ("CUR:USD", "Cash"),         # the type as the source writes it, nothing else
+        ("cur:usd", "cash"),
+        ("CUR:USDX", "cash"),
+        ("CUR:US", "cash"),
+        ("CUR:USD ", "cash"),
+    ],
+)
+def test_what_is_not_plain_cash_is_compared_as_a_position(db_session, symbol, security_type):
+    conn = _make_connection(db_session)
+    run = _add_holdings_run(db_session, conn)
+    _add_holding(db_session, conn, run, symbol=symbol, quantity=Decimal("7"), security_type=security_type)
+
+    report = compare_positions(db_session, conn)
+
+    assert report.cash == ()
+    assert [(line.kind, line.source_quantity) for line in report.lines] == [("source_only", Decimal("7"))]
+    assert len(report.differences()) == 1
+    assert (report.uncomparable, report.type_unknown) == (0, 0)
+
+
+def test_a_money_market_fund_the_ledger_holds_too_is_an_ordinary_line(db_session):
+    conn = _make_connection(db_session)
+    run = _add_holdings_run(db_session, conn)
+    _add_tx(db_session, symbol="VVVT", quantity=Decimal("12"))
+    _add_holding(db_session, conn, run, symbol="VVVT", quantity=Decimal("10"), security_type="cash")
+
+    report = compare_positions(db_session, conn)
+
+    assert report.cash == ()
+    assert [(line.symbol, line.kind, line.difference) for line in report.lines] == [("VVVT", "difference", Decimal("2"))]
+
+
+def test_a_holding_without_a_type_is_neither_cash_nor_a_difference(db_session):
+    conn = _make_connection(db_session)
+    run = _add_holdings_run(db_session, conn)
+    # stored before the type was kept: a cash ticker, a symbol the ledger holds, one it does not, one without symbol
+    _add_holding(db_session, conn, run, symbol="CUR:USD", quantity=Decimal("50"), security_type=None)
+    _add_tx(db_session, symbol="ZZZT", quantity=Decimal("10"))
+    _add_holding(db_session, conn, run, symbol="ZZZT", quantity=Decimal("4"), security_type=None)
+    _add_holding(db_session, conn, run, symbol="QQQX", quantity=Decimal("5"), security_type=None)
+    _add_holding(db_session, conn, run, symbol=None, quantity=Decimal("1"), security_type=None)
+    # a symbol with a known type next to them is still compared
+    _add_tx(db_session, symbol="XXXY", quantity=Decimal("3"))
+    _add_holding(db_session, conn, run, symbol="XXXY", quantity=Decimal("3"), security_type="equity")
+
+    report = compare_positions(db_session, conn)
+
+    assert report.problem is None
+    assert report.type_unknown == 4
+    assert report.cash == ()
+    assert [(line.symbol, line.kind) for line in report.lines] == [("XXXY", "equal")]   # ZZZT, QQQX: no line
+    assert report.differences() == () and report.open_residues() == ()
+    assert report.uncomparable == 0
+
+
+def test_a_ledger_left_over_is_no_residue_while_its_holding_has_no_type(db_session):
+    """The source row says nothing yet; "the source holds none" would be a guess."""
+    conn = _make_connection(db_session)
+    run = _add_holdings_run(db_session, conn)
+    _add_tx(db_session, symbol="ZZZT", quantity=Decimal("0.00003"))
+    _add_holding(db_session, conn, run, symbol="ZZZT", quantity=Decimal("0"), security_type=None)
+
+    report = compare_positions(db_session, conn)
+
+    assert report.lines == () and report.type_unknown == 1
+
+
+def test_a_cash_row_that_cannot_be_read_is_still_uncomparable(db_session):
+    conn = _make_connection(db_session)
+    run = _add_holdings_run(db_session, conn)
+    _add_holding(db_session, conn, run, symbol="CUR:USD", quantity=Decimal("5"), state="error")
+    _add_holding(db_session, conn, run, symbol=None, quantity=Decimal("5"), security_type="cash")
+    _add_holding(db_session, conn, run, symbol="", quantity=Decimal("5"), security_type="equity")
+
+    report = compare_positions(db_session, conn)
+
+    assert (report.uncomparable, report.type_unknown, report.cash, report.lines) == (3, 0, (), ())
+
+
+def test_cash_in_a_disabled_account_is_left_out(db_session):
+    conn = _make_connection(db_session)
+    run = _add_holdings_run(db_session, conn)
+    _add_holding(db_session, conn, run, symbol="CUR:USD", quantity=Decimal("9"), security_type="cash",
+                 account_id="acct-chk-2")
+    _add_holding(db_session, conn, run, symbol="QQQX", quantity=Decimal("9"), security_type=None,
+                 account_id="acct-chk-2")
+
+    report = compare_positions(db_session, conn)
+
+    assert (report.cash, report.type_unknown) == ((), 0)
+
+
+def test_cli_positions_lists_cash_apart_and_says_when_types_are_missing(db_session, capsys):
+    conn = _make_connection(db_session)
+    factory = sessionmaker(autocommit=False, autoflush=False, bind=db_session.get_bind())
+    run = _add_holdings_run(db_session, conn)
+    _add_holding(db_session, conn, run, symbol="CUR:USD", quantity=Decimal("321.50"), security_type="cash")
+    _add_holding(db_session, conn, run, symbol="QQQX", quantity=Decimal("5"), security_type=None)
+
+    assert cli_main(["positions", "--connection", str(conn.id)], db_factory=factory) == 0
+    out = capsys.readouterr().out
+
+    assert "  CUR:USD source=321.5 kind=cash (not compared)" in out
+    assert "difference=0 source_only=0 uncomparable=0 cash=1 type_unknown=1" in out
+    assert "note: 1 source holding(s) have no security type yet and are not compared; run sync first" in out
+    assert "QQQX" not in out

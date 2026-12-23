@@ -1,6 +1,6 @@
 # Broker sync through Plaid — design
 
-Date: 2026-12-22 (rev 7). Status: draft for owner review. Service: `stock-portfolio-service`.
+Date: 2026-12-23 (rev 8). Status: draft for owner review. Service: `stock-portfolio-service`.
 
 ## Intent
 
@@ -98,6 +98,22 @@ Returned rows are plain dataclasses with `Decimal` fields, the source's own tran
 account id and a pointer to the stored raw page. Source-specific vocabulary (Plaid `type` / `subtype`) is mapped
 to a small internal set inside the adapter; an unmapped value becomes `unknown` and is never guessed.
 
+Each transaction and holding also carries the source's own type of its security (`security_type`), taken from
+the security the row names in the same response. It is None when the row names no security, when the response
+does not describe that security, or when the source gives no type.
+
+### Cash among the securities
+
+The source lists cash as a security too, and its type `cash` also covers money market funds. One function
+(`securities.cash_currency`) decides, and both the position comparison and the row kinds call it:
+
+- A security is plain cash only when its type is exactly `cash` **and** its ticker has the form `CUR:XXX`
+  (three capital letters, nothing before or after). `XXX` is the currency.
+- Type `cash` with any other ticker is a money market fund and is a position like any other. So is an ETF, and
+  so is anything with a `CUR:` ticker whose type is not `cash`.
+- No type is "not known". It is never read as cash and never as "not cash"; see the position comparison under
+  "Validation".
+
 ### Connection purpose
 
 The products requested at Link follow from what the connection is for; they are not written into the link code.
@@ -151,13 +167,25 @@ back.
 - `broker_sync_raw` — the response bodies of a run, stored as text exactly as received, with a SHA-256.
 - `broker_source_transaction` — one per source transaction, unique on (connection, source transaction id).
   Numeric columns are `Numeric(38, 18)`. Carries the source account id, `posting_date`, `transaction_datetime`
-  (nullable), the `trade_date` (matched, proposed or confirmed) with `trade_date_source`, first / last seen run, a `state`
+  (nullable), `security_type` (nullable, added by migration `k6sectype`), the `trade_date` (matched, proposed or
+  confirmed) with `trade_date_source`, first / last seen run, a `state`
   (`staged` / `matched_existing` / `posted` / `ignored` / `review` / `error`), a reason, and nullable links to
   the ledger row it became or matched. Amount, currency and posting date may be NULL only in state `error`
   (CHECK); such a row keeps the source's own row in `raw_json`.
-- `broker_source_holding` — holdings per run (quantity, cost basis, institution price and its date), with the
-  same `state` / `reason` / `raw_json` error-row rule as transactions (quantity and currency may be NULL only
-  in state `error`).
+- `broker_source_holding` — holdings per run (quantity, cost basis, institution price and its date, and the
+  nullable `security_type`), with the same `state` / `reason` / `raw_json` error-row rule as transactions
+  (quantity and currency may be NULL only in state `error`).
+
+**`security_type` on rows stored before the column existed.** The migration adds the column empty and rewrites
+no row. The next sync fills it: holdings are stored anew by every fetch, and a transaction that is seen again
+gets the type the source sends now.
+
+- Filling an empty type is not a source change. The row is not counted as changed, and a row that was posted,
+  matched, ignored or sent to review is not marked `source changed` for it. Its type is filled, nothing else.
+- A type that was stored and now differs (or is gone) is a source change like any other field.
+- The internal kind is left out of the change check: it follows from the compared fields. For a row still
+  `staged` it is set again from what is known now (a transfer stored without a type becomes a deposit once
+  the type arrives, see below); in any other state it stays what it was when the row was dealt with.
 
 Raw bodies and staged rows hold real account data. They live in the database only.
 
@@ -442,12 +470,30 @@ present, is the time the order was placed. Neither is the execution date.
 | interest | `broker_cash_flows` type `interest` | |
 | account or other fee | `broker_cash_flows` type `fee` (negative) | |
 | cash deposit / withdrawal | `broker_cash_flows` type `deposit` / `withdrawal` | |
+| `transfer` / `transfer` of cash coming in | `broker_cash_flows` type `deposit`, stored positive | only under the rule below; every other transfer goes to `review` |
 | internal sweep between sub-accounts | none (`ignored` with reason) | same rule the Firstrade CSV import applies |
 | transfer of securities, corporate action | none (`review`) | no automatic booking; the IB Flex import refuses these too |
 | anything unmapped | none (`error`) | |
 
 Posting uses the same commit functions as the file imports, so cash legs, FX back-fill and recalculation behave
 the same way.
+
+**A transfer that is a deposit.** A broker may report money paid into the account as type `transfer`, subtype
+`transfer`, with the cash security attached. Such a row gets the kind `deposit` when all of
+these hold; the adapter decides while it parses the row, where it can still see whether the row names a security:
+
+- type and subtype are `transfer` / `transfer`;
+- the row's currency is USD;
+- the quantity is exactly 0;
+- the amount is negative (the source's sign for money received); the cash flow stores it as a positive amount;
+- the row names no security, or names plain cash (see "Cash among the securities") whose currency is the row's
+  own.
+
+Everything else keeps the kind `unknown` and goes to `review` when posting exists: a positive amount (no real
+withdrawal has been seen in this form, so it is not assumed to be one), any quantity other than 0, any security
+that is not plain cash, cash in another currency than the row's, a security whose type is not known, and a
+security id the response does not describe. Booking the deposit is part of the posting change and is not built
+yet; only the kind is decided here.
 
 **Cash flows already in the ledger.** Every existing `broker_cash_flows` row of that broker is a match
 candidate, whatever wrote it. Match key: type, currency, amount at the stored scale, and a date inside the
@@ -586,6 +632,7 @@ confirmation value of 12 characters, or why one row cannot close it.
 - The connection must be `production` and `active`. A Sandbox connection gets the report only.
 - Nothing is written while a source holding of the latest fetch could not be read (no symbol, or stored as an
   error row): "the source holds none" is what makes a left-over a residue, and the unread row may be that symbol.
+  The same holds while a source holding has no security type yet: a sync comes first.
 - The command takes the connection's sync lock. That does not stop an API edit or a file import, so the write
   also locks the `transactions` and `corporate_actions` tables in the same transaction before it reads anything
   (PostgreSQL: `SHARE ROW EXCLUSIVE`; readers go on, other writers wait). A split stored in between would change
@@ -671,6 +718,12 @@ Runs as a dry run and prints a report; posting is a second, explicit step.
   a resolvable tax row is reported, not assumed tax-free.
 - Positions: ledger position before the window plus trades inside the window, against the source holding, per
   security. Every difference is listed with both numbers. Cost basis is compared and reported, never copied.
+  - Plain cash among the holdings (see "Cash among the securities") is listed on a line of its own as not
+    compared. The ledger keeps cash in the cash accounts, so it is no position line, no difference, and it is not
+    counted as a holding that could not be read.
+  - A holding without a security type is counted as "type not known, sync first". It is not taken for cash and
+    is not a difference, and the symbol it names gets no line at all, on either side: "the source holds none"
+    would be a guess. While there is one, `confirm-history` is blocked and no adjustment row is written.
 
 Reports built from real data stay on the host (mode 600). They are not pasted into a pull request, an issue,
 a review brief or a fixture; those get counts and invented examples only.
@@ -754,8 +807,14 @@ The first production connection is decided by the owner and needs an explicit go
 - Pool: a dip under one storage step that a later buy makes good is not planned; it can be acknowledged.
 - Write guard: a LONG buy stored after a sell of the same time is read before it; SHORT rows of one time are
   still read by id; a sell before its buy is still refused.
+- Security types: the type is stored with transactions and holdings; cash needs the type and the `CUR:XXX`
+  ticker; a money market fund, an ETF and a `CUR:` ticker of another type are compared as positions; a holding
+  without a type is neither cash nor a difference and its symbol has no line; filling an empty type changes no
+  counter and marks no posted row; a type that turns into another is a source change; the transfer rule's
+  deposit and each case that stays `unknown`.
 - `confirm-residue`: the report writes nothing; the write is refused for a Sandbox or inactive connection,
-  without a usable holdings fetch, while a source holding could not be read, for a symbol with no residue, for a
+  without a usable holdings fetch, while a source holding could not be read or has no security type, for a
+  symbol with no residue, for a
   residue one row cannot close, and for a wrong or outdated confirmation value; a failed
   validation, a fingerprint that is already taken and a failed commit each leave the ledger as it was; nothing
   is written while the sync lock is held; rows of other brokers and the connection row do not change.
@@ -800,7 +859,11 @@ The first production connection is decided by the owner and needs an explicit go
   owner's decision.
 - Two Items at the same broker are not supported in this version (one automatic connection per ledger broker).
 - How a real broker reports withholding tax (separate row or netted), corporate actions and transfers waits for
-  real rows; until mapped they are reported and not booked.
+  real rows; until mapped they are reported and not booked. One form is settled: a cash transfer coming in (see
+  "A transfer that is a deposit"). Money going out in the same form waits for a real row.
+- The source documents a security's type as optional. A holding whose security never gets one stays "type not
+  known" after every sync and keeps `confirm-history` and the adjustment write blocked; what to do then is
+  decided when it happens.
 - The size of the pairing window between a dividend's ex-dividend date and its posting date (used for the
   report only) is set when real rows are available.
 - Per-broker dividend records: separate design, not started.

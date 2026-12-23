@@ -65,6 +65,7 @@ class SourceTransaction:
     transaction_datetime: str | None
     raw_json: str
     bad_fields: tuple[str, ...] = ()  # number fields that did not hold a number
+    security_type: str | None = None  # the source's type of the row's security; None: no security, or not told
 
 
 @dataclass(frozen=True)
@@ -94,6 +95,7 @@ class SourceHolding:
     currency: str | None
     bad_fields: tuple[str, ...] = ()  # fields whose value was not a number
     raw_json: str | None = None  # the row as the source sent it
+    security_type: str | None = None  # the source's type of the security; None when it did not say
 
 
 @dataclass(frozen=True)

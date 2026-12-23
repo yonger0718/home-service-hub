@@ -178,6 +178,11 @@ def review_history(db: Session, connection: BrokerConnection) -> HistoryReview:
         blockers.append("no complete 24-month fetch yet")
     if positions.problem:
         blockers.append(positions.problem)
+    if positions.type_unknown:
+        # Their symbols have no line, so a residue among them would not be seen.
+        blockers.append(
+            f"{positions.type_unknown} source holding(s) have no security type yet; run sync first"
+        )
     residues = _review_residues(db, connection, positions)
     to_adjust = sum(1 for residue in residues if residue.plannable)
     if to_adjust:

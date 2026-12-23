@@ -145,6 +145,7 @@ def _add_holdings_run(
                 connection_id=conn.id,
                 source_account_id=acc_id,
                 symbol=sym,
+                security_type="equity",
                 quantity=qty,
                 currency="USD",
                 state="staged",
@@ -1031,3 +1032,37 @@ def test_a_refused_confirmation_ends_its_transaction(db_session):
     with pytest.raises(HistoryNotConfirmable):
         confirm_history(db_session, conn, confirm_run_id=run.id)
     assert rolled_back
+
+
+def test_history_is_not_confirmed_while_a_holding_has_no_security_type(db_session):
+    conn = _make_connection(db_session)
+    full_run = _add_tx_run(db_session, conn)
+    run = _add_holdings_run(db_session, conn, holdings=[("ZZZT", Decimal("10"), "acct-inv-1")])
+    held = db_session.query(BrokerSourceHolding).filter_by(run_id=run.id).one()
+    held.security_type = None                 # stored before the type was kept
+    db_session.commit()
+
+    review = review_history(db_session, conn)
+    assert review.blockers == ("1 source holding(s) have no security type yet; run sync first",)
+    with pytest.raises(HistoryNotConfirmable, match="no security type yet"):
+        confirm_history(db_session, conn, confirm_run_id=full_run.id)
+    db_session.refresh(conn)
+    assert conn.history_status == "partial"
+
+    held = db_session.query(BrokerSourceHolding).filter_by(run_id=run.id).one()
+    held.security_type = "etf"                # what the next sync stores
+    db_session.commit()
+    assert review_history(db_session, conn).blockers == ()
+
+
+def test_cash_among_the_holdings_does_not_block_the_history(db_session):
+    conn = _make_connection(db_session)
+    full_run = _add_tx_run(db_session, conn)
+    run = _add_holdings_run(db_session, conn, holdings=[("CUR:USD", Decimal("120"), "acct-inv-1")])
+    held = db_session.query(BrokerSourceHolding).filter_by(run_id=run.id).one()
+    held.security_type = "cash"
+    db_session.commit()
+
+    review = review_history(db_session, conn)
+    assert review.blockers == () and review.positions.lines == () and len(review.positions.cash) == 1
+    assert confirm_history(db_session, conn, confirm_run_id=full_run.id).confirmed is True

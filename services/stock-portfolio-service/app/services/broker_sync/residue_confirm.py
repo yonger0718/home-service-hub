@@ -245,6 +245,11 @@ def write_adjustment_with_rows(
                 f"{positions.uncomparable} source holding(s) could not be read; "
                 "the source may still hold that symbol, so nothing is written"
             )
+        if positions.type_unknown:
+            raise ResidueNotConfirmable(
+                f"{positions.type_unknown} source holding(s) have no security type yet; "
+                "run sync first, nothing is written"
+            )
         proposal = next(
             (p for p in propose_adjustments(db, connection, positions) if p.line.symbol == wanted), None
         )

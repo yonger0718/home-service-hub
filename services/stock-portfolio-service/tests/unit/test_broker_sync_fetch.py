@@ -465,3 +465,127 @@ def test_a_total_that_moves_while_paging_is_never_a_complete_read(totals):
     assert isinstance(res, TransactionsPage)
     assert res.complete is False
     assert res.error_code == PAGINATION_INCONSISTENT
+
+
+# --- security types and the transfer rule ---
+
+_TYPED_SECURITIES = [
+    {"security_id": "sec-cash", "ticker_symbol": "CUR:USD", "name": "US Dollar", "type": "cash"},
+    {"security_id": "sec-gbp", "ticker_symbol": "CUR:GBP", "name": "Pound", "type": "cash"},
+    {"security_id": "sec-mmf", "ticker_symbol": "VVVT", "name": "Invented Money Fund", "type": "cash"},
+    {"security_id": "sec-etf", "ticker_symbol": "QQQX", "name": "Invented Index ETF", "type": "etf"},
+    {"security_id": "sec-cur-etf", "ticker_symbol": "CUR:USD", "name": "Oddly Named ETF", "type": "etf"},
+    {"security_id": "sec-notype", "ticker_symbol": "CUR:USD", "name": "No Type", "type": None},
+    {"security_id": "sec-numtype", "ticker_symbol": "CUR:USD", "name": "Type Is A Number", "type": 7},
+]
+
+
+def _fetch_one(raw_row: dict[str, Any]) -> SourceTransaction:
+    body = json.dumps({"investment_transactions": [raw_row], "securities": _TYPED_SECURITIES,
+                       "total_investment_transactions": 1, "request_id": "req-1"})
+    page = _make_source(FakeTransport(lambda path, _body: (200, body))).fetch_transactions(
+        ACCESS_TOKEN, START, END, ["acct-inv-1"]
+    )
+    assert isinstance(page, TransactionsPage) and page.complete
+    [row] = page.transactions
+    return row
+
+
+def _transfer(**overrides: Any) -> dict[str, Any]:
+    values: dict[str, Any] = dict(tx_type="transfer", subtype="transfer", security_id="sec-cash", quantity=0,
+                                  price=0, amount=-250.75)
+    values.update(overrides)
+    return _raw_tx(1, **values)
+
+
+@pytest.mark.parametrize(
+    "security_id, expected_type, expected_symbol",
+    [
+        ("sec-cash", "cash", "CUR:USD"),
+        ("sec-mmf", "cash", "VVVT"),
+        ("sec-etf", "etf", "QQQX"),
+        ("sec-notype", None, "CUR:USD"),
+        ("sec-numtype", None, "CUR:USD"),     # not text: not taken over, not guessed
+        ("sec-missing", None, None),
+        (None, None, None),
+    ],
+)
+def test_a_row_carries_the_type_of_its_security_as_the_source_sends_it(security_id, expected_type, expected_symbol):
+    row = _fetch_one(_raw_tx(1, security_id=security_id))
+    assert (row.security_type, row.symbol, row.kind) == (expected_type, expected_symbol, "buy")
+
+
+def test_a_cash_transfer_coming_in_is_a_deposit():
+    row = _fetch_one(_transfer())
+    assert (row.kind, row.source_type, row.source_subtype) == ("deposit", "transfer", "transfer")
+    assert (row.security_type, row.symbol) == ("cash", "CUR:USD")
+    assert row.amount == Decimal("-250.75")          # staged as the source sends it; the sign turns at posting
+
+    assert _fetch_one(_transfer(security_id=None)).kind == "deposit"     # names no security at all
+    assert _fetch_one(_transfer(tx_type="Transfer", subtype="TRANSFER")).kind == "deposit"
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"amount": 250.75},                    # money going out: no real case seen yet
+        {"amount": 0},
+        {"amount": None},
+        {"amount": "-250.75"},                 # not a number
+        {"quantity": 1},
+        {"quantity": -1},
+        {"quantity": 0.0001},
+        {"quantity": None},
+        {"quantity": "0"},
+        {"iso_currency_code": "GBP", "security_id": "sec-gbp"},   # only US dollars are booked unasked
+        {"iso_currency_code": "GBP"},          # the cash is not in the row's currency
+        {"iso_currency_code": None},
+        {"iso_currency_code": "usd"},
+        {"security_id": "sec-gbp"},            # cash of another currency than the row's
+        {"security_id": "sec-mmf"},            # a money market fund is a security
+        {"security_id": "sec-etf"},
+        {"security_id": "sec-cur-etf"},        # the ticker alone does not make it cash
+        {"security_id": "sec-notype"},         # type not known: no guess
+        {"security_id": "sec-numtype"},
+        {"security_id": "sec-missing"},        # names a security the answer does not describe
+        {"security_id": ""},
+        {"security_id": 17},
+    ],
+)
+def test_any_other_transfer_stays_unknown(overrides):
+    assert _fetch_one(_transfer(**overrides)).kind == "unknown"
+
+
+@pytest.mark.parametrize("tx_type, subtype", [("transfer", "send"), ("transfer", "assignment"), ("cash", "transfer"),
+                                              ("transfer", None)])
+def test_only_the_transfer_transfer_pair_is_read_that_way(tx_type, subtype):
+    assert _fetch_one(_transfer(tx_type=tx_type, subtype=subtype)).kind == "unknown"
+
+
+def test_a_cash_security_changes_no_other_kind():
+    assert _fetch_one(_raw_tx(1, security_id="sec-cash", tx_type="cash", subtype="deposit", quantity=0,
+                              amount=-5)).kind == "deposit"
+    assert _fetch_one(_raw_tx(1, security_id="sec-cash", tx_type="cash", subtype="withdrawal", quantity=0,
+                              amount=5)).kind == "withdrawal"
+    assert _fetch_one(_raw_tx(1, security_id="sec-cash", quantity=0, amount=-5)).kind == "buy"
+
+
+def test_holdings_carry_the_type_of_their_security():
+    held = {"account_id": "acct-inv-1", "quantity": 10, "cost_basis": 1, "institution_price": 1,
+            "institution_price_as_of": "2026-12-21", "institution_value": 10, "iso_currency_code": "USD"}
+    ids = ["sec-cash", "sec-mmf", "sec-etf", "sec-notype", "sec-numtype", "sec-missing", None]
+    body = json.dumps({"holdings": [dict(held, security_id=sec_id) for sec_id in ids],
+                       "securities": _TYPED_SECURITIES, "accounts": [], "request_id": "req-hold"})
+    snap = _make_source(FakeTransport(lambda path, _body: (200, body))).fetch_holdings(ACCESS_TOKEN, ["acct-inv-1"])
+
+    assert [(h.symbol, h.security_type) for h in snap.holdings] == [
+        ("CUR:USD", "cash"), ("VVVT", "cash"), ("QQQX", "etf"), ("CUR:USD", None), ("CUR:USD", None),
+        (None, None), (None, None),
+    ]
+
+
+def test_check_row_limits_the_security_type_like_other_text():
+    assert check_row(_clean_source_tx(security_type="mutual fund")) == []
+    assert check_row(_clean_source_tx(security_type="t" * 32)) == []
+    assert check_row(_clean_source_tx(security_type="t" * 33)) == ["text too long: security_type"]
+    assert check_row(_clean_source_tx(security_type="eq\x00uity")) == ["text cannot be stored: security_type"]

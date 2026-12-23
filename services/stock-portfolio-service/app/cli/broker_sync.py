@@ -643,12 +643,20 @@ def _print_position_report(conn: BrokerConnection, report: PositionReport) -> No
             f"bound={_fmt_qty(line.bound)} "
             f"kind={line.kind}{cost_note}"
         )
+    for held in report.cash:
+        print(f"  {held.symbol} source={_fmt_qty(held.quantity)} kind=cash (not compared)")
     counts = Counter(line.kind for line in report.lines)
     print(
         f"positions: equal={counts.get('equal', 0)} rounding={counts.get('rounding', 0)} "
         f"residue={counts.get('residue', 0)} difference={counts.get('difference', 0)} "
-        f"source_only={counts.get('source_only', 0)} uncomparable={report.uncomparable}"
+        f"source_only={counts.get('source_only', 0)} uncomparable={report.uncomparable} "
+        f"cash={len(report.cash)} type_unknown={report.type_unknown}"
     )
+    if report.type_unknown:
+        print(
+            f"note: {report.type_unknown} source holding(s) have no security type yet and are not compared; "
+            "run sync first"
+        )
 
 
 def _cmd_positions(db: Session, args: argparse.Namespace) -> int:
@@ -801,6 +809,11 @@ def _cmd_confirm_residue(db: Session, args: argparse.Namespace) -> int:
         print(
             f"note: {report.positions.uncomparable} source holding(s) could not be read; "
             "one of them may be a symbol listed here"
+        )
+    if report.positions.type_unknown:
+        print(
+            f"note: {report.positions.type_unknown} source holding(s) have no security type yet; "
+            "run sync first, nothing can be written before"
         )
     if report.write_problem:
         print(f"write not available: {report.write_problem}")

@@ -84,6 +84,7 @@ _TEXT_LIMITS: tuple[tuple[str, int], ...] = (
     ("source_type", 64),
     ("source_subtype", 64),
     ("symbol", 32),
+    ("security_type", 32),
     ("transaction_datetime", 40),
     ("currency", 8),
 )
@@ -226,6 +227,7 @@ def check_row(row: SourceTransaction) -> list[str]:
         "source_subtype",
         "symbol",
         "security_name",
+        "security_type",
         "currency",
         "transaction_datetime",
     ):
@@ -391,13 +393,18 @@ def _source_fields_differ(
     row: SourceTransaction,
     posting_date: date,
 ) -> bool:
+    """Whether the source now sends other values for a row that is stored clean.
+
+    A security type the stored row lacks is not a change: the row was stored before the type was kept, or the
+    source did not say then. The kind is left out: it follows from the fields compared here.
+    """
     return (
         existing.source_account_id != row.source_account_id
         or existing.source_type != row.source_type
         or existing.source_subtype != row.source_subtype
-        or existing.kind != row.kind
         or existing.symbol != row.symbol
         or existing.security_name != row.security_name
+        or (existing.security_type is not None and existing.security_type != row.security_type)
         or existing.quantity != row.quantity
         or existing.price != row.price
         or existing.amount != row.amount
@@ -419,6 +426,7 @@ def _apply_clean_fields(
     target.kind = row.kind
     target.symbol = row.symbol
     target.security_name = row.security_name
+    target.security_type = row.security_type
     target.quantity = row.quantity
     target.price = row.price
     target.amount = row.amount
@@ -446,6 +454,7 @@ def _stage_one(
         safe_source_type = _safe_text(row.source_type, 64) or ""
         safe_source_subtype = _safe_text(row.source_subtype, 64)
         safe_symbol = _safe_text(row.symbol, 32)
+        safe_security_type = _safe_text(row.security_type, 32)
         safe_currency = (
             row.currency
             if isinstance(row.currency, str) and 0 < len(row.currency) <= 8
@@ -468,6 +477,7 @@ def _stage_one(
                 kind=row.kind,
                 symbol=safe_symbol,
                 security_name=_safe_text(row.security_name, 100_000),
+                security_type=safe_security_type,
                 quantity=safe_qty,
                 price=safe_price,
                 amount=safe_amount,
@@ -504,6 +514,7 @@ def _stage_one(
                 existing.kind = row.kind
                 existing.symbol = safe_symbol
                 existing.security_name = _safe_text(row.security_name, 100_000)
+                existing.security_type = safe_security_type
                 existing.quantity = safe_qty
                 existing.price = safe_price
                 existing.amount = safe_amount
@@ -532,6 +543,7 @@ def _stage_one(
             kind=row.kind,
             symbol=row.symbol,
             security_name=row.security_name,
+            security_type=row.security_type,
             quantity=row.quantity,
             price=row.price,
             amount=row.amount,
@@ -567,6 +579,13 @@ def _stage_one(
                 _apply_clean_fields(existing, row, posting_date)
             else:
                 existing.reason = "source changed"
+        else:
+            # The same source row. A type learnt now fills an empty one without counting as a change, whatever
+            # the row's state. The kind follows what is known now only while nothing was done with the row.
+            if existing.security_type is None and row.security_type is not None:
+                existing.security_type = row.security_type
+            if existing.state == "staged":
+                existing.kind = row.kind
     return d_new, d_changed, d_error, posting_date
 
 
@@ -744,7 +763,9 @@ def check_holding(holding: SourceHolding) -> list[str]:
             reasons.append(f"value does not fit: {name}")
     if holding.symbol is not None and len(holding.symbol) > 32:
         reasons.append("text too long: symbol")
-    for name in ("symbol", "security_name", "currency"):
+    if holding.security_type is not None and len(holding.security_type) > 32:
+        reasons.append("text too long: security_type")
+    for name in ("symbol", "security_name", "security_type", "currency"):
         value = getattr(holding, name)
         if isinstance(value, str) and "\x00" in value:
             reasons.append(f"text cannot be stored: {name}")
@@ -770,6 +791,7 @@ def _holding_row(
         source_account_id=holding.source_account_id,
         symbol=holding.symbol,
         security_name=holding.security_name,
+        security_type=holding.security_type,
         quantity=holding.quantity,
         cost_basis=holding.cost_basis,
         institution_price=holding.institution_price,

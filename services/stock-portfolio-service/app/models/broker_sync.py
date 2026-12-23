@@ -320,6 +320,9 @@ class BrokerSourceTransaction(Base, TimestampMixin):
     kind = Column(String(16), nullable=False)
     symbol = Column(String(32), nullable=True)
     security_name = Column(Text, nullable=True)
+    # The source's type of the row's security. NULL: the row names no security, the source did not say, or the
+    # row was stored before the column existed (the next sync fills it).
+    security_type = Column(String(32), nullable=True)
     quantity = Column(Numeric(38, 18), nullable=True)
     price = Column(Numeric(38, 18), nullable=True)
     amount = Column(Numeric(38, 18), nullable=True)
@@ -352,6 +355,8 @@ class BrokerSourceHolding(Base):
     source_account_id = Column(String(128), nullable=False)
     symbol = Column(String(32), nullable=True)
     security_name = Column(Text, nullable=True)
+    # The source's type of the security. NULL is "not known", never "not cash": nothing is concluded from it.
+    security_type = Column(String(32), nullable=True)
     quantity = Column(Numeric(38, 18), nullable=True)
     cost_basis = Column(Numeric(38, 18), nullable=True)
     institution_price = Column(Numeric(38, 18), nullable=True)

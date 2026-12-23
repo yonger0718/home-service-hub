@@ -22,6 +22,7 @@ from app.services.portfolio_service import (
     sanitize_symbol,
 )
 
+from .securities import cash_currency
 from .tolerances import FOUR_DECIMAL_HALF_STEP, QUANTITY_EQUAL
 
 _ZERO = Decimal("0")
@@ -40,11 +41,24 @@ class PositionLine:
 
 
 @dataclass(frozen=True)
+class CashHolding:
+    """Cash the source lists among the holdings. The ledger keeps cash elsewhere, so it is shown and not compared."""
+
+    symbol: str                         # the source's own ticker, CUR:XXX
+    currency: str
+    quantity: Decimal
+
+
+@dataclass(frozen=True)
 class PositionReport:
     holdings_run_id: int | None
     problem: str | None                 # why no comparison could be made; lines is empty then
     lines: tuple[PositionLine, ...]     # sorted by symbol; symbols equal to zero on both sides are left out
     uncomparable: int                   # source holdings with no symbol or in state "error"
+    cash: tuple[CashHolding, ...] = ()  # not compared: no line, no difference, not uncomparable
+    # Source holdings stored without a security type (the next sync fills it). Nothing is concluded from them:
+    # they are not cash and not a position, and a symbol one of them names gets no line.
+    type_unknown: int = 0
 
     def open_residues(self) -> tuple[PositionLine, ...]:
         return tuple(line for line in self.lines if line.kind == "residue")
@@ -140,6 +154,9 @@ def compare_positions(
     source_qty: dict[str, Decimal] = {}
     source_cost_basis: dict[str, Decimal | None] = {}
     uncomparable = 0
+    cash: list[CashHolding] = []
+    type_unknown = 0
+    symbols_of_unknown_type: set[str] = set()
 
     holding_rows = (
         db.query(BrokerSourceHolding)
@@ -150,7 +167,20 @@ def compare_positions(
         if row.source_account_id not in enabled_account_ids:
             continue
         norm_sym = sanitize_symbol(row.symbol or "").upper()
-        if row.state != "staged" or not norm_sym or row.quantity is None:
+        if row.state != "staged" or row.quantity is None:
+            uncomparable += 1
+            continue
+        if row.security_type is None:
+            # Not known is not "a position" and not "cash": no guess from the ticker alone.
+            type_unknown += 1
+            if norm_sym:
+                symbols_of_unknown_type.add(norm_sym)
+            continue
+        currency = cash_currency(row.security_type, row.symbol)
+        if currency is not None:
+            cash.append(CashHolding(symbol=row.symbol, currency=currency, quantity=Decimal(row.quantity)))
+            continue
+        if not norm_sym:
             uncomparable += 1
             continue
         source_qty[norm_sym] = source_qty.get(norm_sym, _ZERO) + Decimal(row.quantity)
@@ -207,7 +237,9 @@ def compare_positions(
         if base.id not in posted_tx_ids and not getattr(base, "adjustment_kind", None):
             ledger_bound[sym] = ledger_bound.get(sym, _ZERO) + FOUR_DECIMAL_HALF_STEP * factor
 
-    all_symbols = sorted(set(source_qty.keys()) | set(ledger_qty.keys()))
+    # A symbol held under an unknown type has no source quantity to compare with; "the source holds none" would
+    # be a guess, so it gets no line at all.
+    all_symbols = sorted((set(source_qty.keys()) | set(ledger_qty.keys())) - symbols_of_unknown_type)
     lines: list[PositionLine] = []
     for sym in all_symbols:
         l_qty = ledger_qty.get(sym, _ZERO)
@@ -235,4 +267,6 @@ def compare_positions(
         problem=None,
         lines=tuple(lines),
         uncomparable=uncomparable,
+        cash=tuple(sorted(cash, key=lambda held: (held.symbol, held.quantity))),
+        type_unknown=type_unknown,
     )

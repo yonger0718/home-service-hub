@@ -956,3 +956,24 @@ def test_cli_remove_residue_adjustment(db_session, cli):
     assert (code, err) == (0, "") and f"ledger row {row_id} deleted" in out
     db_session.expire_all()
     assert _ledger(db_session) == before[:-1]
+
+
+def test_nothing_is_written_while_a_source_holding_has_no_type_yet(db_session):
+    conn = _connection(db_session, fetched=False)
+    run = _add_holdings_run(db_session, conn, requested_accounts=[ACCOUNT])
+    # another symbol's row, stored before the type was kept
+    _add_holding(db_session, conn, run, symbol="QQQX", quantity=Decimal("5"), security_type=None, account_id=ACCOUNT)
+    _positive(db_session)
+    report = review_residues(db_session, conn)
+    assert report.positions.type_unknown == 1 and [r.line.symbol for r in report.residues] == ["ZZZT"]
+    _refused(db_session, conn, "no security type yet", confirm=_value(db_session, conn))
+
+
+def test_cash_among_the_holdings_does_not_keep_a_residue_from_being_closed(db_session):
+    conn = _connection(db_session, fetched=False)
+    run = _add_holdings_run(db_session, conn, requested_accounts=[ACCOUNT])
+    _add_holding(db_session, conn, run, symbol="CUR:USD", quantity=Decimal("77"), security_type="cash",
+                 account_id=ACCOUNT)
+    _positive(db_session)
+    row = confirm_residue(db_session, conn, symbol="ZZZT", confirm=_value(db_session, conn))
+    assert row.adjustment_kind is not None

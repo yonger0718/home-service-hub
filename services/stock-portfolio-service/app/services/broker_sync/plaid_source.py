@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 from typing import Any
@@ -12,6 +13,7 @@ from shared_lib.plaid_link import link as plaid_link
 from shared_lib.plaid_link.client import PlaidApiError, PlaidClient, PlaidTransportError
 from shared_lib.plaid_link.link import ItemStatus, LinkedAccount
 
+from .securities import cash_currency
 from .source import (
     HoldingsSnapshot,
     LinkedItem,
@@ -63,10 +65,71 @@ KIND_BY_TYPE_SUBTYPE: dict[tuple[str, str], str] = {
 }
 
 
+TRANSFER = ("transfer", "transfer")
+# The only currency a transfer is booked in on its own; any other goes to review.
+TRANSFER_DEPOSIT_CURRENCY = "USD"
+
+
+@dataclass(frozen=True)
+class Security:
+    ticker: str | None
+    name: str | None
+    type: str | None
+
+
 def map_transaction_kind(source_type: str | None, source_subtype: str | None) -> str:
     if not isinstance(source_type, str) or not isinstance(source_subtype, str):
         return "unknown"
     return KIND_BY_TYPE_SUBTYPE.get((source_type.lower(), source_subtype.lower()), "unknown")
+
+
+def transfer_kind(
+    *,
+    security_id: Any,
+    security: Security | None,
+    quantity: Decimal | None,
+    amount: Decimal | None,
+    currency: str | None,
+) -> str:
+    """The kind of a (transfer, transfer) row: ``deposit`` for money coming in, else ``unknown`` (review).
+
+    A deposit is a US dollar row with quantity exactly 0 and a negative amount (the source's sign for money
+    received), that names no security or names plain cash in the row's own currency. A positive amount, any
+    quantity, any other security and anything that cannot be read stay ``unknown``: nothing is guessed.
+    """
+    if currency != TRANSFER_DEPOSIT_CURRENCY:
+        return "unknown"
+    if quantity is None or quantity != 0:
+        return "unknown"
+    if amount is None or not amount < 0:
+        return "unknown"
+    if security_id is None:
+        return "deposit"
+    if security is None or cash_currency(security.type, security.ticker) != currency:
+        return "unknown"
+    return "deposit"
+
+
+def classify_transaction(
+    source_type: str | None,
+    source_subtype: str | None,
+    *,
+    security_id: Any,
+    security: Security | None,
+    quantity: Decimal | None,
+    amount: Decimal | None,
+    currency: str | None,
+) -> str:
+    """The internal kind of a source row. ``security`` is the one ``security_id`` names, None when not found."""
+    if (
+        isinstance(source_type, str)
+        and isinstance(source_subtype, str)
+        and (source_type.lower(), source_subtype.lower()) == TRANSFER
+    ):
+        return transfer_kind(
+            security_id=security_id, security=security, quantity=quantity, amount=amount, currency=currency
+        )
+    return map_transaction_kind(source_type, source_subtype)
 
 
 def _require_account_ids(account_ids: Sequence[str]) -> list[str]:
@@ -105,8 +168,8 @@ def _parse_iso_date(value: Any) -> date | None:
         return None
 
 
-def _index_securities(data: dict[str, Any]) -> dict[str, tuple[str | None, str | None]]:
-    result: dict[str, tuple[str | None, str | None]] = {}
+def _index_securities(data: dict[str, Any]) -> dict[str, Security]:
+    result: dict[str, Security] = {}
     for sec in data.get("securities") or []:
         if not isinstance(sec, dict):
             continue
@@ -115,22 +178,21 @@ def _index_securities(data: dict[str, Any]) -> dict[str, tuple[str | None, str |
             continue
         ticker = sec.get("ticker_symbol")
         name = sec.get("name")
-        result[sec_id] = (
-            ticker if isinstance(ticker, str) else None,
-            name if isinstance(name, str) else None,
+        sec_type = sec.get("type")
+        result[sec_id] = Security(
+            ticker=ticker if isinstance(ticker, str) else None,
+            name=name if isinstance(name, str) else None,
+            type=sec_type if isinstance(sec_type, str) and sec_type else None,
         )
     return result
 
 
 def _parse_transaction_row(
     raw_row: dict[str, Any],
-    securities: dict[str, tuple[str | None, str | None]],
+    securities: dict[str, Security],
 ) -> SourceTransaction:
     sec_id = raw_row.get("security_id")
-    if isinstance(sec_id, str) and sec_id in securities:
-        symbol, security_name = securities[sec_id]
-    else:
-        symbol, security_name = None, None
+    security = securities.get(sec_id) if isinstance(sec_id, str) else None
 
     raw_tx_id = raw_row.get("investment_transaction_id")
     tx_id = raw_tx_id if isinstance(raw_tx_id, str) else None
@@ -163,9 +225,17 @@ def _parse_transaction_row(
         source_account_id=acct_id,
         source_type=source_type,
         source_subtype=source_subtype,
-        kind=map_transaction_kind(source_type, source_subtype),
-        symbol=symbol,
-        security_name=security_name,
+        kind=classify_transaction(
+            source_type,
+            source_subtype,
+            security_id=sec_id,
+            security=security,
+            quantity=quantity,
+            amount=amount,
+            currency=currency,
+        ),
+        symbol=security.ticker if security else None,
+        security_name=security.name if security else None,
         quantity=quantity,
         price=price,
         amount=amount,
@@ -175,6 +245,7 @@ def _parse_transaction_row(
         transaction_datetime=transaction_datetime,
         raw_json=json.dumps(raw_row, default=str, sort_keys=True),
         bad_fields=tuple(bad),
+        security_type=security.type if security else None,
     )
 
 
@@ -418,10 +489,7 @@ class PlaidSource:
                 unusable += 1
                 continue
             sec_id = raw_row.get("security_id")
-            if isinstance(sec_id, str) and sec_id in securities:
-                symbol, security_name = securities[sec_id]
-            else:
-                symbol, security_name = None, None
+            security = securities.get(sec_id) if isinstance(sec_id, str) else None
             bad: list[str] = []
             qty = _to_decimal(raw_row.get("quantity"), "quantity", bad)
             cost_basis = _to_decimal(raw_row.get("cost_basis"), "cost_basis", bad)
@@ -435,8 +503,8 @@ class PlaidSource:
             holdings.append(
                 SourceHolding(
                     source_account_id=acct_id,
-                    symbol=symbol,
-                    security_name=security_name,
+                    symbol=security.ticker if security else None,
+                    security_name=security.name if security else None,
                     quantity=qty,
                     cost_basis=cost_basis,
                     institution_price=institution_price,
@@ -445,6 +513,7 @@ class PlaidSource:
                     currency=currency,
                     bad_fields=tuple(bad),
                     raw_json=json.dumps(raw_row, default=str, sort_keys=True),
+                    security_type=security.type if security else None,
                 )
             )
 
