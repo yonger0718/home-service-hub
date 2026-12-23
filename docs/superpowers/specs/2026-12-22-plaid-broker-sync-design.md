@@ -919,9 +919,12 @@ a review brief or a fixture; those get counts and invented examples only.
     `waiting`: staged trades and deposits; `other`: staged rows of other kinds and rows a posting left in
     `review`; `error`: rows staging could not read; `posted_changed`: posted rows the source changed
     afterwards; `new`: rows this run saw for the first time;
-  - `broker_sync.failed error=`: the job could not run at all (the exception's class name only);
-  - `broker_sync.finished total= ok= failed= waiting_lines=`: every run that got to its end. A rule that sees
-    none for 26 hours reports a job that did not run.
+  - `broker_sync.failed error=`: the job did not finish its sync or its report (the exception's class name
+    only). What the sync committed before stays; the per-connection lines of that run are not written;
+  - `broker_sync.finished total= ok= failed= waiting_lines=`: every run that got to its end. `ok` counts
+    connections whose sync did its whole job, `failed` the failure lines; a sync that found another one
+    running is in neither. A rule that sees no such line for 26 hours reports a job that did not run or that
+    failed every time.
   These lines carry ids, the ledger broker name, codes and counts: no symbol, quantity, amount, account id or
   token.
 - A failed or incomplete run never moves `last_sync_at`, `history_ready_at`, `earliest_trade_date` or

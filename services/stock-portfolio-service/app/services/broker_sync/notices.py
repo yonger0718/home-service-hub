@@ -48,6 +48,11 @@ def _failure(result: SyncResult) -> tuple[str, str | None] | None:
     return None
 
 
+def whole_count(results: Iterable[SyncResult]) -> int:
+    """Connections whose sync did its whole job (the complement of a failure line, bar ``already_running``)."""
+    return sum(1 for result in results if result.result == "ok" and _failure(result) is None)
+
+
 def failure_lines(db: Session, results: Iterable[SyncResult]) -> list[str]:
     failed = [(result, _failure(result)) for result in results]
     failed = [(result, failure) for result, failure in failed if failure is not None]

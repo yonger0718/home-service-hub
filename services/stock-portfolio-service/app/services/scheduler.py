@@ -339,6 +339,7 @@ def run_broker_sync(session_factory: Callable[[], ContextManager]) -> dict:
             result = sync_all(db, source, cipher, today=_today_tw())
             # The alert rules read these lines; the values are in the text because `extra` is not printed.
             failures = notices.failure_lines(db, result.results)
+            whole = notices.whole_count(result.results)
             waiting = notices.waiting_lines(db, result.results, environment=source.env)
     except Exception as exc:  # noqa: BLE001 — scheduler must not die
         err_name = type(exc).__name__
@@ -361,7 +362,7 @@ def run_broker_sync(session_factory: Callable[[], ContextManager]) -> dict:
     }
     logger.info(
         "broker_sync.finished total=%s ok=%s failed=%s waiting_lines=%s",
-        result.total, result.ok_count, len(failures), len(waiting), extra=summary,
+        result.total, whole, len(failures), len(waiting), extra=summary,
     )
     return summary
 

@@ -231,6 +231,24 @@ def test_the_job_logs_a_failure_line_a_waiting_line_and_the_finished_line(db_ses
     ]
 
 
+def test_a_sync_whose_holdings_fetch_failed_is_counted_as_failed_not_ok(db_session, monkeypatch, caplog):
+    conn = _connection(db_session)
+    half = SyncResult(
+        connection_id=conn.id, result="ok", complete_fetch=True, holdings_result="error",
+        holdings_error_code="INSTITUTION_DOWN",
+    )
+    running = SyncResult(connection_id=conn.id, result="already_running")
+
+    with caplog.at_level(logging.INFO, logger="app.services.scheduler"):
+        _job(monkeypatch, db_session, SyncAllResult(results=(half, running)))
+
+    assert [r.getMessage() for r in caplog.records if r.getMessage().startswith("broker_sync.")] == [
+        "broker_sync.started",
+        f"broker_sync.sync_failed connection_id={conn.id} broker=SCHWAB state=holdings_error error_code=INSTITUTION_DOWN",
+        "broker_sync.finished total=2 ok=0 failed=1 waiting_lines=0",
+    ]
+
+
 def test_a_quiet_day_logs_only_started_and_finished(db_session, monkeypatch, caplog):
     conn = _connection(db_session)
 
@@ -269,18 +287,51 @@ def test_a_notice_query_that_fails_is_a_failed_job_not_a_dead_scheduler(db_sessi
 
 
 def test_the_daily_job_never_loads_the_posting_module():
-    """The job stages and reports. Posting stays a command a person runs."""
-    code = (
-        "import sys\n"
-        "import app.services.scheduler\n"
-        "from app.services.broker_sync import notices, plaid_source, settings, sync\n"
-        "loaded = [name for name in sys.modules if name.endswith('broker_sync.posting')]\n"
-        "assert not loaded, loaded\n"
-        "print('clean')\n"
-    )
+    """The job stages and reports. Posting stays a command a person runs.
+
+    A fresh interpreter runs the whole job (the real `sync_all` and the real notice queries, on an empty
+    database, with the outside world replaced) and then looks at what got imported on the way.
+    """
+    code = """
+import sys
+from contextlib import contextmanager
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+import app.models  # noqa: F401 - every table
+from app.database import Base
+from app.services import scheduler
+from app.services.broker_sync import plaid_source, settings
+
+engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+Base.metadata.create_all(bind=engine)
+Session = sessionmaker(bind=engine)
+
+@contextmanager
+def factory():
+    db = Session()
+    try:
+        yield db
+    finally:
+        db.close()
+
+class Source:
+    env = "production"
+
+settings.build_cipher = lambda: object()
+settings.build_client = lambda: object()
+plaid_source.PlaidSource = lambda client: Source()
+result = scheduler.run_broker_sync(factory)
+assert result["status"] == "ok", result
+loaded = sorted(name for name in sys.modules if name.endswith("broker_sync.posting"))
+assert not loaded, loaded
+assert "app.services.broker_sync.notices" in sys.modules and "app.services.broker_sync.sync" in sys.modules
+print("clean")
+"""
     env = {
         "PATH": "/usr/bin:/bin", "PYTHONPATH": f"{SERVICE_ROOT}:{SERVICE_ROOT.parent / 'shared-python-lib'}",
         "POSTGRES_USER": "1", "POSTGRES_PASSWORD": "1", "POSTGRES_HOST": "1", "POSTGRES_PORT": "1", "STOCK_DB": "1",
+        "SCHEDULER_ENABLED": "false",
     }
     done = subprocess.run([sys.executable, "-c", code], cwd=SERVICE_ROOT, env=env, capture_output=True, text=True)
 
