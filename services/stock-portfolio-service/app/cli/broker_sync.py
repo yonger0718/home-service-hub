@@ -32,6 +32,14 @@ from app.services.broker_sync.connections import (
     start_relink,
     verify,
 )
+from app.services.broker_sync.declared_holding import (
+    BrokerBusy,
+    Declaration,
+    DeclaredHoldingReport,
+    HoldingNotDeclarable,
+    declare_holding,
+    review_declared_holding,
+)
 from app.services.broker_sync.history_confirm import (
     HistoryNotConfirmable,
     ResidueReview,
@@ -46,6 +54,7 @@ from app.services.broker_sync.posting import (
     NotUndoable,
     PostingReport,
     RealizedChange,
+    RealizedFigures,
     Snapshot,
     post,
     review_posting,
@@ -217,6 +226,26 @@ def _build_parser() -> argparse.ArgumentParser:
     p_remove.add_argument("--id", dest="row_id", type=int, required=True, help="Ledger row id of the adjustment")
     p_remove.add_argument(
         "--confirm", default=None, metavar="VALUE", help="Delete the row; the confirmation value the report shows"
+    )
+
+    p_declare = sub.add_parser(
+        "declare-holding",
+        help="For a broker without a connection: report the adjustment row that brings a symbol to the holding "
+        "the owner states, or write it",
+    )
+    p_declare.add_argument("--broker", required=True, help="Ledger broker value (e.g. FIRSTRADE)")
+    p_declare.add_argument("--symbol", required=True, help="The one symbol the statement is about")
+    p_declare.add_argument(
+        "--quantity", type=Decimal, default=Decimal("0"), help="The holding the owner states (default and only: 0)"
+    )
+    p_declare.add_argument(
+        "--confirmed-on", type=date.fromisoformat, required=True, metavar="YYYY-MM-DD",
+        help="The day the statement is about; not before the symbol's last trade",
+    )
+    p_declare.add_argument("--reason", required=True, help="Why the holding is known (stored)")
+    p_declare.add_argument("--confirmed-by", default="owner", help="Who states it (stored; default: owner)")
+    p_declare.add_argument(
+        "--confirm", default=None, metavar="VALUE", help="Write it; the confirmation value the report shows"
     )
 
     p_post = sub.add_parser(
@@ -930,6 +959,81 @@ def _cmd_remove_residue_adjustment(db: Session, args: argparse.Namespace) -> int
     return 0
 
 
+def _print_realized(
+    before: RealizedFigures, after: RealizedFigures, changes: Sequence[RealizedChange], broker: str, indent: str = ""
+) -> None:
+    """Realized P&L before and after, and each event that differs. Real figures: for the terminal only."""
+    print(
+        f"{indent}realized P&L, every broker: {_fmt_qty(before.total)} -> {_fmt_qty(after.total)} "
+        f"(events {before.events} -> {after.events}); "
+        f"{broker}: {_fmt_qty(before.broker_total)} -> {_fmt_qty(after.broker_total)} "
+        f"(events {before.broker_events} -> {after.broker_events})"
+    )
+    for change in changes:
+        print(
+            f"{indent}  {change.trade_date.isoformat()} {change.symbol} {change.broker or '-'} "
+            f"quantity={_fmt_qty(change.quantity)}: "
+            f"{_fmt_qty(change.before) if change.before is not None else '-'} -> "
+            f"{_fmt_qty(change.after) if change.after is not None else '-'}"
+        )
+
+
+def _print_declared_holding(report: DeclaredHoldingReport) -> None:
+    stated = report.declaration
+    parts = [f"{stated.broker} {stated.symbol}" + (f" ({report.market})" if report.market else "") + ":"]
+    if report.ledger_quantity is not None:
+        parts.append(f"ledger={_fmt_qty(report.ledger_quantity)}")
+    parts.append(f"declared={_fmt_qty(stated.quantity)} on {stated.confirmed_on.isoformat()}")
+    if report.bound is not None:
+        parts.append(f"bound={_fmt_qty(report.bound)}")
+    if report.last_trade_on is not None:
+        parts.append(f"rows={report.ledger_rows} last_trade={report.last_trade_on.isoformat()}")
+    print(" ".join(parts))
+
+
+def _cmd_declare_holding(db: Session, args: argparse.Namespace, today: date | None) -> int:
+    declaration = Declaration(
+        broker=args.broker, symbol=args.symbol, quantity=args.quantity, confirmed_on=args.confirmed_on,
+        reason=args.reason, confirmed_by=args.confirmed_by,
+    )
+    if args.confirm is not None:
+        try:
+            report = declare_holding(db, declaration, confirm=args.confirm, today=today)
+        except BrokerBusy as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 3
+        except HoldingNotDeclarable as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+        stated, plan = report.declaration, report.plan
+        print(
+            f"{stated.broker} {stated.symbol}: {plan.type.value} {_fmt_qty(plan.quantity)} "
+            f"written as ledger row {report.adjustment_id}; statement recorded as {report.record_id}"
+        )
+        return 0
+
+    report = review_declared_holding(db, declaration, today=today)
+    _print_declared_holding(report)
+    if report.nothing_to_adjust:
+        print("  the ledger holds the declared quantity already; nothing to adjust")
+        return 0
+    if report.problem:
+        print(f"  cannot be written: {report.problem}")
+        return 1
+    plan = report.plan
+    print(
+        f"  planned: {plan.type.value} {_fmt_qty(plan.quantity)} at price 0 on "
+        f"{plan.trade_date.date().isoformat()} (against ledger row {plan.anchor.id}) "
+        f"confirm={report.confirmation}"
+    )
+    print(f"  after: ledger={_fmt_qty(report.after_quantity)}")
+    _print_realized(
+        report.realized_before, report.realized_after, report.realized_changes, report.declaration.broker, "  "
+    )
+    print(f"  to write it: the same command with --confirm {report.confirmation}")
+    return 0
+
+
 _ACCOUNTING_TEXT = {
     "matched": "a transfer in of the same amount",
     "amount_differs": "a transfer in of another amount",
@@ -966,19 +1070,7 @@ def _print_snapshots(before: Snapshot, after: Snapshot, changes: Sequence[Realiz
             f"cash {cash.currency}: ledger={_fmt_qty(before.cash.ledger)} -> {_fmt_qty(cash.ledger)} "
             f"source={_fmt_qty(cash.source)} (not compared: the source counts the rows that wait again)"
         )
-    print(
-        f"realized P&L, every broker: {_fmt_qty(before.realized.total)} -> {_fmt_qty(after.realized.total)} "
-        f"(events {before.realized.events} -> {after.realized.events}); "
-        f"{broker}: {_fmt_qty(before.realized.broker_total)} -> {_fmt_qty(after.realized.broker_total)} "
-        f"(events {before.realized.broker_events} -> {after.realized.broker_events})"
-    )
-    for change in changes:
-        print(
-            f"  {change.trade_date.isoformat()} {change.symbol} {change.broker or '-'} "
-            f"quantity={_fmt_qty(change.quantity)}: "
-            f"{_fmt_qty(change.before) if change.before is not None else '-'} -> "
-            f"{_fmt_qty(change.after) if change.after is not None else '-'}"
-        )
+    _print_realized(before.realized, after.realized, changes, broker)
 
 
 def _print_posting_report(conn: BrokerConnection, report: PostingReport) -> None:
@@ -1135,6 +1227,8 @@ def main(
             return _cmd_confirm_residue(db, args)
         if args.command == "remove-residue-adjustment":
             return _cmd_remove_residue_adjustment(db, args)
+        if args.command == "declare-holding":
+            return _cmd_declare_holding(db, args, today)
         if args.command == "post":
             return _cmd_post(db, args, accounting_fetch)
         if args.command == "undo-post":

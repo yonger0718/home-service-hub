@@ -426,3 +426,32 @@ class BrokerPostingBatch(Base):
     rows_posted = Column(Integer, nullable=False)
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
     undone_at = Column(DateTime(timezone=True), nullable=True)
+
+
+class BrokerDeclaredHolding(Base):
+    """The owner's own statement of what a broker without a connection holds of one symbol, and the adjustment
+    row that was written on it.
+
+    Rows are only ever added: nothing updates or deletes one. The adjustment row is named by id only, with no
+    foreign key, like the ledger rows a staged row points at.
+    """
+
+    __tablename__ = "broker_declared_holding"
+    __table_args__ = (
+        CheckConstraint("length(trim(reason)) > 0", name="ck_broker_declared_holding_reason"),
+        CheckConstraint("length(trim(confirmed_by)) > 0", name="ck_broker_declared_holding_confirmed_by"),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    broker = Column(String(32), nullable=False)
+    symbol = Column(String(32), nullable=False)
+    market = Column(String(8), nullable=False)
+    declared_quantity = Column(Numeric(24, 8), nullable=False)
+    confirmed_on = Column(Date, nullable=False)          # the day the owner's statement is about
+    reason = Column(Text, nullable=False)
+    confirmed_by = Column(String(64), nullable=False)
+    ledger_quantity = Column(Numeric(24, 8), nullable=False)  # before the adjustment; for display only
+    ledger_digest = Column(String(64), nullable=False)   # of the rows and corporate actions it was planned on
+    confirmation = Column(String(64), nullable=False)    # the value the owner repeated
+    adjustment_transaction_id = Column(Integer, nullable=False)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
