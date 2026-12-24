@@ -142,13 +142,16 @@ def _row(connection, run, tx_id="tx-1", **fields) -> FeedTransaction:
         "pending": False, "state": "staged", "amount": "-5.00", "currency": "USD", "provider_date": "2026-03-01",
         "first_seen_run_id": run.id, "last_seen_run_id": run.id,
     }
-    return FeedTransaction(**{**base, **fields})
+    row = {**base, **fields}
+    row.setdefault("provider_pending", row["pending"])
+    return FeedTransaction(**row)
 
 
 @pytest.mark.parametrize("fields, constraint", [
     ({"pending": True, "state": "pending", "ledger_entry_id": 7}, "ck_feed_transaction_pending_unlinked"),
     ({"pending": True, "state": "staged"}, "ck_feed_transaction_pending_state"),
     ({"pending": False, "state": "pending"}, "ck_feed_transaction_pending_state"),
+    ({"pending": True, "state": "pending", "provider_pending": False}, "ck_feed_transaction_provider_pending"),
     ({"amount": None}, "ck_feed_transaction_complete"),
     ({"currency": None, "state": "matched"}, "ck_feed_transaction_complete"),
     ({"state": "posted"}, "ck_feed_transaction_state"),

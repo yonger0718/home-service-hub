@@ -196,8 +196,11 @@ class FeedTransaction(Base, TimestampMixin):
         CheckConstraint(_in_sql("state", FEED_TRANSACTION_STATES), name="ck_feed_transaction_state"),
         # A pending row is never tied to the ledger.
         CheckConstraint("pending = false OR ledger_entry_id IS NULL", name="ck_feed_transaction_pending_unlinked"),
-        # State `pending` is exactly the provider's pending rows.
+        # State `pending` is exactly the rows that wait for the provider to post them.
         CheckConstraint("pending = (state = 'pending')", name="ck_feed_transaction_pending_state"),
+        # A row in state `pending` is one the provider calls pending. The other way round does not hold: a linked
+        # or decided row the provider turns pending again keeps its state and only `provider_pending` follows.
+        CheckConstraint("pending = false OR provider_pending = true", name="ck_feed_transaction_provider_pending"),
         # Only a pending row, or a row waiting for the owner, may lack an amount, a currency or a date.
         CheckConstraint(
             "state IN ('pending', 'review') "
@@ -214,6 +217,9 @@ class FeedTransaction(Base, TimestampMixin):
     provider_transaction_id = Column(String(128), nullable=False)
     provider_account_id = Column(String(128), nullable=False)
     pending = Column(Boolean, nullable=False)
+    # The provider's last word on whether the row is pending, whatever state the row is in here. A row the
+    # provider calls pending is never the posted successor of another row.
+    provider_pending = Column(Boolean, nullable=False)
     pending_transaction_id = Column(String(128), nullable=True)
     authorized_date = Column(Date, nullable=True)
     # The provider's own date: when a pending row occurred, when a posted row posted.

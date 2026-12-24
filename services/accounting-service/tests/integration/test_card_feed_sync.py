@@ -321,6 +321,61 @@ def test_a_successor_that_turns_pending_is_no_successor(db_session, cipher):
     assert stored["tx-p1"].superseded_by == stored["tx-s2"].id and stored["tx-s2"].state == "staged"
 
 
+@pytest.mark.parametrize("settle", ["ignored", "out_of_scope", "matched", "created"])
+def test_a_decided_or_linked_successor_the_provider_turns_pending_is_no_successor(db_session, cipher, settle):
+    """Such a row keeps its place here (never state `pending` again), but the provider calls it pending: it must
+    not count as the posted row that took the pending row's place, nor make a real replacement look ambiguous."""
+    connection = pending_and_successor(db_session, cipher)
+    if settle in ("matched", "created"):
+        db_session.execute(
+            text("UPDATE feed_transaction SET state = :s, ledger_entry_id = 4242 WHERE provider_transaction_id = 'tx-s1'"),
+            {"s": settle},
+        )
+    else:
+        db_session.execute(
+            text("UPDATE feed_transaction SET state = :s, reason = 'not mine' WHERE provider_transaction_id = 'tx-s1'"),
+            {"s": settle},
+        )
+    db_session.commit()
+
+    run_sync(db_session, cipher, connection, page(
+        modified=[tx("tx-s1", 20, "2026-03-06", pending=True, pending_id="tx-p1")], cursor="cursor-02"))
+    stored = rows(db_session)
+    first = stored["tx-s1"]
+    assert (first.state, first.pending, first.provider_pending) == ("review", False, True)
+    assert stored["tx-p1"].superseded_by is None
+
+    run_sync(db_session, cipher, connection, page(
+        [tx("tx-s2", 20, "2026-03-07", pending_id="tx-p1")], cursor="cursor-03"))
+    stored = rows(db_session)
+    assert stored["tx-p1"].superseded_by == stored["tx-s2"].id
+    assert (stored["tx-s2"].state, stored["tx-s2"].reason) == ("staged", None)  # one live successor: no ambiguity
+    assert stored["tx-s1"].state == "review"
+
+    # The provider posts the first one after all: now two posted rows name the pending row.
+    run_sync(db_session, cipher, connection, page(
+        modified=[tx("tx-s1", 20, "2026-03-06", pending_id="tx-p1")], cursor="cursor-04"))
+    stored = rows(db_session)
+    assert stored["tx-p1"].superseded_by is None
+    assert (stored["tx-s2"].state, stored["tx-s2"].reason) == ("review", feed_sync.AMBIGUOUS_SUCCESSOR)
+    assert stored["tx-s1"].provider_pending is False
+
+
+def test_the_provider_pending_flag_follows_the_provider_for_every_row(db_session, cipher):
+    connection = make_connection(db_session, cipher)
+    run_sync(db_session, cipher, connection, page(
+        [tx("tx-a", 5, "2026-03-01", pending=True), tx("tx-b", 6, "2026-03-01")], cursor="cursor-01"))
+    stored = rows(db_session)
+    assert (stored["tx-a"].pending, stored["tx-a"].provider_pending) == (True, True)
+    assert (stored["tx-b"].pending, stored["tx-b"].provider_pending) == (False, False)
+
+    run_sync(db_session, cipher, connection, page(
+        modified=[tx("tx-a", 5, "2026-03-02"), tx("tx-b", 6, "2026-03-01", pending=True)], cursor="cursor-02"))
+    stored = rows(db_session)
+    assert (stored["tx-a"].state, stored["tx-a"].provider_pending) == ("staged", False)
+    assert (stored["tx-b"].state, stored["tx-b"].provider_pending) == ("pending", True)
+
+
 def test_a_removed_successor_is_no_successor_until_it_is_listed_again(db_session, cipher):
     connection = pending_and_successor(db_session, cipher)
     run_sync(db_session, cipher, connection, page(removed=["tx-s1"], cursor="cursor-02"))

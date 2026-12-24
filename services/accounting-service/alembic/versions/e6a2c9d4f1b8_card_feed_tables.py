@@ -160,6 +160,7 @@ def upgrade() -> None:
         sa.Column("provider_transaction_id", sa.String(128), nullable=False),
         sa.Column("provider_account_id", sa.String(128), nullable=False),
         sa.Column("pending", sa.Boolean(), nullable=False),
+        sa.Column("provider_pending", sa.Boolean(), nullable=False),
         sa.Column("pending_transaction_id", sa.String(128), nullable=True),
         sa.Column("authorized_date", sa.Date(), nullable=True),
         sa.Column("provider_date", sa.Date(), nullable=True),
@@ -185,6 +186,9 @@ def upgrade() -> None:
         ),
         sa.CheckConstraint("pending = false OR ledger_entry_id IS NULL", name="ck_feed_transaction_pending_unlinked"),
         sa.CheckConstraint("pending = (state = 'pending')", name="ck_feed_transaction_pending_state"),
+        sa.CheckConstraint(
+            "pending = false OR provider_pending = true", name="ck_feed_transaction_provider_pending"
+        ),
         sa.CheckConstraint(
             "state IN ('pending', 'review') "
             "OR (amount IS NOT NULL AND currency IS NOT NULL AND provider_date IS NOT NULL)",

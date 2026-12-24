@@ -159,6 +159,9 @@ def _fresh_state(row: FeedRow) -> tuple[str, str | None]:
 
 
 def _write_fields(stored: FeedTransaction, row: FeedRow) -> None:
+    # What the provider says, kept apart from `pending` / `state`: a linked or decided row never goes back to
+    # state `pending`, but it must not count as a posted successor while the provider calls it pending.
+    stored.provider_pending = row.pending
     stored.provider_account_id = row.provider_account_id
     stored.pending_transaction_id = row.pending_transaction_id
     stored.authorized_date = row.authorized_date
@@ -252,6 +255,7 @@ def _apply(
             state, reason = _fresh_state(row)
             current = FeedTransaction(
                 connection_id=connection.id, provider_transaction_id=key, pending=row.pending, state=state,
+                provider_pending=row.pending,
                 reason=reason, first_seen_run_id=run.id, last_seen_run_id=run.id,
             )
             _write_fields(current, row)
@@ -293,7 +297,7 @@ def _link_successors(
     """Set ``superseded_by`` of every pending row this update can have changed the answer for, from what is stored
     now: the one live posted row that names it, whichever of the two arrived first.
 
-    Live: posted and not removed. No such row, or more than one, leaves the pointer empty; with more than one the
+    Live: a row the provider does not call pending (``provider_pending``, not the row's state) and not removed. No such row, or more than one, leaves the pointer empty; with more than one the
     rows still waiting for nothing (``staged``) go to the owner, because picking one would be a guess. Rows that
     are linked or decided are left as they are.
     """
@@ -301,13 +305,15 @@ def _link_successors(
     db.flush()  # the queries below must see this update
     named = {row.pending_transaction_id for row in touched if row.pending_transaction_id}
     named |= set(earlier_refs)
-    named |= {row.provider_transaction_id for row in touched if row.pending}
-    affected = {row.id: row for row in _existing_rows(db, connection_id, named).values() if row.pending}
+    named |= {row.provider_transaction_id for row in touched if row.provider_pending}
+    affected = {
+        row.id: row for row in _existing_rows(db, connection_id, named).values() if row.provider_pending
+    }
     touched_ids = sorted(row.id for row in touched)
     for start in range(0, len(touched_ids), _ID_CHUNK):
         for row in db.query(FeedTransaction).filter(
             FeedTransaction.connection_id == connection_id,
-            FeedTransaction.pending.is_(True),
+            FeedTransaction.provider_pending.is_(True),
             FeedTransaction.superseded_by.in_(touched_ids[start:start + _ID_CHUNK]),
         ):
             affected[row.id] = row
@@ -320,7 +326,7 @@ def _link_successors(
     for start in range(0, len(wanted), _ID_CHUNK):
         successors = db.query(FeedTransaction).filter(
             FeedTransaction.connection_id == connection_id,
-            FeedTransaction.pending.is_(False),
+            FeedTransaction.provider_pending.is_(False),
             FeedTransaction.removed_at.is_(None),
             FeedTransaction.pending_transaction_id.in_(wanted[start:start + _ID_CHUNK]),
         ).order_by(FeedTransaction.id)
