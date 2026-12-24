@@ -939,3 +939,81 @@ def test_drop_unfinished_session_does_not_mutate_input_frame() -> None:
 
     assert [d.date() for d in filtered.index] == [date(2026, 6, 4)]
     assert [d.date() for d in frame.index] == [date(2026, 6, 4), date(2026, 6, 5)]
+
+
+# ---- the library's own log lines while a quiet history call runs
+
+
+def _library_line_is_handled(caplog) -> bool:
+    import logging
+
+    caplog.clear()
+    logging.getLogger("yfinance").error("library line")
+    return any(record.getMessage() == "library line" for record in caplog.records)
+
+
+@pytest.mark.parametrize("first_out", ["a", "b"])
+@pytest.mark.parametrize("failing", [None, "a", "b"])
+def test_overlapping_quiet_calls_may_end_in_any_order(caplog, first_out, failing):
+    """Two quiet blocks open at once: the library stays muted until the last one ends, whichever ends first and
+    whether or not one of them ends with an exception; afterwards its lines are handled again."""
+    import logging
+
+    from app.services.quotes import yfinance_fetcher as fetcher
+
+    caplog.set_level(logging.DEBUG)
+    library = logging.getLogger("yfinance")
+    disabled_before = library.disabled
+    blocks = {"a": fetcher._library_log_muted(True), "b": fetcher._library_log_muted(True)}
+    assert _library_line_is_handled(caplog)
+
+    blocks["a"].__enter__()
+    blocks["b"].__enter__()
+    assert not _library_line_is_handled(caplog)
+
+    def leave(name):
+        if name == failing:
+            error = RuntimeError("boom")
+            assert not blocks[name].__exit__(RuntimeError, error, None)  # the exception is not swallowed
+        else:
+            blocks[name].__exit__(None, None, None)
+
+    second_out = "b" if first_out == "a" else "a"
+    leave(first_out)
+    assert not _library_line_is_handled(caplog)  # the other block is still open
+    leave(second_out)
+    assert _library_line_is_handled(caplog)
+    assert fetcher._quiet_calls == 0 and library.disabled is disabled_before
+
+
+def test_a_call_that_is_not_quiet_changes_nothing_about_a_running_quiet_call(caplog):
+    import logging
+
+    from app.services.quotes import yfinance_fetcher as fetcher
+
+    caplog.set_level(logging.DEBUG)
+    with fetcher._library_log_muted(True):
+        with fetcher._library_log_muted(False):
+            assert not _library_line_is_handled(caplog)
+        assert not _library_line_is_handled(caplog)  # leaving the plain call did not bring the lines back
+    assert _library_line_is_handled(caplog)
+    with fetcher._library_log_muted(False):
+        assert _library_line_is_handled(caplog)
+
+
+def test_quiet_calls_in_threads_leave_the_count_at_zero():
+    import threading
+
+    from app.services.quotes import yfinance_fetcher as fetcher
+
+    def work():
+        for _ in range(200):
+            with fetcher._library_log_muted(True):
+                pass
+
+    threads = [threading.Thread(target=work) for _ in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert fetcher._quiet_calls == 0

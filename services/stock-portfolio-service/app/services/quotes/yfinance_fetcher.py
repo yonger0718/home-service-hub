@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date as date_type, datetime
 from decimal import Decimal, InvalidOperation
+import logging
+import threading
 import math
 import time
 from typing import Iterable
@@ -352,25 +355,88 @@ def refresh_daily_ohlc(db: Session, items: list[tuple[str, str]]) -> RefreshResu
     return RefreshResult(ok_count=len(rows), skipped_count=len(errors), errors=errors)
 
 
+_quiet_calls = 0  # quiet history calls running in this process right now
+_quiet_lock = threading.Lock()
+
+
+class _DropWhileQuiet(logging.Filter):
+    """Drops the yfinance library's own lines while any quiet call runs: they name the ticker and repeat the
+    source's message."""
+
+    def filter(self, record: logging.LogRecord) -> bool:  # noqa: A003 - the name logging gives it
+        return _quiet_calls == 0
+
+
+_drop_while_quiet = _DropWhileQuiet()
+
+
+@contextmanager
+def _library_log_muted(muted: bool):
+    """While at least one ``muted`` block is open, the yfinance library's logger handles nothing.
+
+    The blocks are counted, so overlapping quiet calls may end in any order: the library's lines come back when
+    the last of them has ended, and a call that is not quiet changes nothing. The logger's own settings
+    (``disabled``, level, handlers) are never touched. The library logs from its own threads, so the mute is the
+    process's, not the caller's: another fetch running in the same process loses the library's lines for as long
+    as a quiet call runs.
+    """
+    global _quiet_calls
+    if not muted:
+        yield
+        return
+    library = logging.getLogger("yfinance")
+    with _quiet_lock:
+        if _drop_while_quiet not in library.filters:
+            library.addFilter(_drop_while_quiet)
+        _quiet_calls += 1
+    try:
+        yield
+    finally:
+        with _quiet_lock:
+            _quiet_calls -= 1
+
+
 def fetch_history(
     items: list[tuple[str, str]],
     period: str = "1mo",
+    *,
+    quiet: bool = False,
 ) -> tuple[list[QuoteRow], list[str]]:
     """Fetch every available daily OHLC row over ``period`` for each (symbol, market).
 
     Same dispatch + per-ticker isolation as :func:`fetch`, but emits one
     :class:`QuoteRow` per trading day instead of only the latest.
+
+    ``quiet`` is for a caller whose log may name no holding: a skipped symbol is then neither logged nor
+    returned by name or with the source's message. Each entry of the returned errors is the kind of the failure
+    only (an exception class, or ``UnsupportedMarket``), one line ``quotes.yfinance.history_skipped`` carries
+    their count and kinds, and the yfinance library's own logger is muted for the duration of the call.
     """
     rows: list[QuoteRow] = []
     errors: list[str] = []
 
+    def skip(symbol: str, reason: str, kind: str) -> None:
+        if quiet:
+            errors.append(kind)
+        else:
+            _skip(symbol, reason, errors)
+
     grouped: dict[str, list[tuple[str, str, str]]] = defaultdict(list)
     for symbol, market in _normalize_items(items):
         if market not in _SYMBOL_SUFFIX:
-            _skip(symbol, f"unsupported market {market}", errors)
+            skip(symbol, f"unsupported market {market}", "UnsupportedMarket")
             continue
         grouped[market].append((symbol, market, _yf_symbol(symbol, market)))
 
+    with _library_log_muted(quiet):
+        _fetch_history_groups(grouped, period, rows, skip)
+
+    if quiet and errors:
+        log.warning("quotes.yfinance.history_skipped", count=len(errors), kinds=sorted(set(errors)))
+    return rows, errors
+
+
+def _fetch_history_groups(grouped, period: str, rows: list[QuoteRow], skip) -> None:
     for market_items in grouped.values():
         yf_symbols = [yf_symbol for _symbol, _market, yf_symbol in market_items]
         try:
@@ -385,7 +451,7 @@ def fetch_history(
             )
         except Exception as exc:  # noqa: BLE001
             for symbol, _market, yf_symbol in market_items:
-                _skip(symbol, f"{yf_symbol} download failed: {exc}", errors)
+                skip(symbol, f"{yf_symbol} download failed: {exc}", type(exc).__name__)
             continue
 
         for symbol, market, yf_symbol in market_items:
@@ -420,9 +486,7 @@ def fetch_history(
                         )
                     )
             except Exception as exc:  # noqa: BLE001 - per-ticker isolation
-                _skip(symbol, str(exc), errors)
-
-    return rows, errors
+                skip(symbol, str(exc), type(exc).__name__)
 
 
 def backfill_range(
