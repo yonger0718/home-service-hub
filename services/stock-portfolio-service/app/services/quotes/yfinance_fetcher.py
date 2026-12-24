@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from datetime import date as date_type, datetime
 from decimal import Decimal, InvalidOperation
 import logging
+import threading
 import math
 import time
 from typing import Iterable
@@ -354,18 +355,45 @@ def refresh_daily_ohlc(db: Session, items: list[tuple[str, str]]) -> RefreshResu
     return RefreshResult(ok_count=len(rows), skipped_count=len(errors), errors=errors)
 
 
+_quiet_calls = 0  # quiet history calls running in this process right now
+_quiet_lock = threading.Lock()
+
+
+class _DropWhileQuiet(logging.Filter):
+    """Drops the yfinance library's own lines while any quiet call runs: they name the ticker and repeat the
+    source's message."""
+
+    def filter(self, record: logging.LogRecord) -> bool:  # noqa: A003 - the name logging gives it
+        return _quiet_calls == 0
+
+
+_drop_while_quiet = _DropWhileQuiet()
+
+
 @contextmanager
 def _library_log_muted(muted: bool):
-    """While ``muted``, the yfinance library's own logger handles nothing: its lines name the ticker and repeat
-    the source's message. The switch is the logger's, so it holds for the whole process until the block ends."""
+    """While at least one ``muted`` block is open, the yfinance library's logger handles nothing.
+
+    The blocks are counted, so overlapping quiet calls may end in any order: the library's lines come back when
+    the last of them has ended, and a call that is not quiet changes nothing. The logger's own settings
+    (``disabled``, level, handlers) are never touched. The library logs from its own threads, so the mute is the
+    process's, not the caller's: another fetch running in the same process loses the library's lines for as long
+    as a quiet call runs.
+    """
+    global _quiet_calls
+    if not muted:
+        yield
+        return
     library = logging.getLogger("yfinance")
-    before = library.disabled
-    if muted:
-        library.disabled = True
+    with _quiet_lock:
+        if _drop_while_quiet not in library.filters:
+            library.addFilter(_drop_while_quiet)
+        _quiet_calls += 1
     try:
         yield
     finally:
-        library.disabled = before
+        with _quiet_lock:
+            _quiet_calls -= 1
 
 
 def fetch_history(

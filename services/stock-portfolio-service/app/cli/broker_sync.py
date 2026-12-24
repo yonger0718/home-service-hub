@@ -1282,7 +1282,10 @@ def main(
     except SQLAlchemyError as exc:
         # The message of a database error carries the statement's parameters (real values);
         # print the kind of error only.
-        db.rollback()
+        try:
+            db.rollback()
+        except SQLAlchemyError:
+            pass  # the database is still away: the exit code and the line below are what matter
         code = getattr(getattr(exc, "orig", None), "pgcode", None)
         print(f"error: database error ({type(exc).__name__}{', ' + code if code else ''})", file=sys.stderr)
         return 2
