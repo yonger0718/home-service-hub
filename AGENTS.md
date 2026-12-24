@@ -1,0 +1,33 @@
+# AGENTS.md
+
+Instructions for coding and review agents working in this repository. The project overview, layout, commands and
+conventions are in [CLAUDE.md](CLAUDE.md); they apply to every agent. The rule below is repeated here because it
+applies before anything else.
+
+## Public repository: invented data only
+
+This repository is public. Nothing that describes a real person's money may enter it, in any form.
+
+Never put any of these in code, tests, fixtures, sample files, documents, OpenSpec changes, commit messages, branch
+names, pull request titles and descriptions, review comments or issues:
+
+- a real trade, deposit, withdrawal, dividend, card purchase or statement line: its date together with its amount,
+  quantity or price;
+- a real balance, statement total, holding or position size;
+- a real account number, card number or any part of one (last digits included), customer or member number;
+- a real reference: wire or transfer reference, order id, authorisation code, confirmation number, invoice number;
+- a real name, address, e-mail address, phone number, or a credential of any kind.
+
+How to work with that:
+
+- Invent every value in a test or an example. Keep the shape (column layout, date format, number of decimals, kind
+  of row) and change the content. Do not shift, round or scale a real value; make a new one.
+- Never copy from a production database, a copy of one, a dry-run output, a log, a statement or a broker export.
+  A number that came out of a run against real data is real data.
+- Reports, listings and before/after comparisons made from real data stay on the host, outside the repository.
+  In a pull request or an issue, say what kind of thing was checked and how many, not which and how much.
+- A market fact is not private: ticker symbols, public prices and exchange rates, market holidays.
+- When a change replaces a value that should not have been there, describe the change neutrally and do not say
+  which values were real.
+- If you find such a value in the repository, do not quote it anywhere. Tell the owner the file and the kind of
+  value, outside the repository.
