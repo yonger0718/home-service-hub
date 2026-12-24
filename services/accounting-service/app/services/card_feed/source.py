@@ -248,8 +248,8 @@ def read_changes(source: PlaidCardSource, access_token: str, start_cursor: str |
 
     The provider asks for every page of an update before any of it is kept, and for the whole loop to start again
     from its first cursor when the data changed while paging. That restart happens once; a second change, or any
-    other failure, ends the read as not complete. Nothing is raised for a provider or transport failure: the code
-    is returned, with the pages that did arrive.
+    other failure, ends the read as not complete. So does an update that holds rows and ends without a cursor.
+    Nothing is raised for a provider or transport failure: the code is returned, with the pages that did arrive.
     """
     raw_pages: list[RawPage] = []
     restarts = 0
@@ -293,6 +293,10 @@ def read_changes(source: PlaidCardSource, access_token: str, start_cursor: str |
         except PlaidTransportError as exc:
             return stopped(exc.kind)
 
+        if not cursor and (added or modified or removed):
+            # Rows without a cursor to go on from: applying them would leave the old cursor in place, and the
+            # next run would be handed the same rows as new. Only an update with nothing in it may end like this.
+            return stopped(BAD_RESPONSE)
         if any(not row.keyed for row in added + modified) or any(
             row.provider_transaction_id is None for row in removed
         ):

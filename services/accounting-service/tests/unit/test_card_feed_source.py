@@ -250,6 +250,22 @@ def test_an_empty_cursor_with_nothing_more_means_nothing_yet():
     assert changes.complete and changes.next_cursor is None and changes.update_status == "NOT_READY"
 
 
+@pytest.mark.parametrize("answers", [
+    [page([tx("tx-1", 1, "2026-03-01")], cursor="")],
+    [page(modified=[tx("tx-1", 1, "2026-03-01")], cursor="")],
+    [page(removed=["tx-0"], cursor="")],
+    [page([tx("tx-1", 1, "2026-03-01")], cursor="cursor-01", more=True), page(cursor="")],  # rows on an earlier page
+])
+def test_an_update_that_holds_rows_but_ends_without_a_cursor_is_not_complete(answers):
+    """Applying it would store the rows and leave the old cursor: the next run would read them as new again."""
+    feed = FakeFeed(*answers)
+    changes = read_changes(make_source(feed), ACCESS_TOKEN, "cursor-00")
+
+    assert not changes.complete and changes.error_code == BAD_RESPONSE
+    assert (changes.added, changes.modified, changes.removed, changes.next_cursor) == ((), (), (), None)
+    assert len(changes.raw_pages) == len(answers) == len(feed.requests)
+
+
 def test_reprs_hold_no_token_and_no_response_body():
     feed = FakeFeed(page([tx("tx-1", 1, "2026-03-01")]))
     source = make_source(feed)

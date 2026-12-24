@@ -133,6 +133,14 @@ Staging rows hold real card data and live in the database only.
 - Numbers are parsed straight to `Decimal`. Plaid's amount is positive for money leaving the account; it is
   negated once, at the adapter, so a purchase is negative like every ledger expense.
 - The job runs from a systemd timer through the worker, like the statement poller, and is off until enabled.
+- Not-enabled accounts. The provider's feed covers every account of the Item, and the cursor moves past all of
+  them. A row of an account that is not enabled is not stored when it is first seen (the run counts it as
+  skipped). A row that is already stored keeps following the provider's updates and removals even after its
+  account is disabled, so staging never shows a stale copy. Enabling an account later therefore resets the
+  connection's cursor and reads the feed again from the beginning; rows already stored are updated in place by
+  their provider id (the enabling command belongs to the second half of delivery step 1). `feed_sync_raw` holds
+  each answer as the provider sent it, the rows of not-enabled accounts included; how long raw answers are kept
+  is to be decided before a production connection exists.
 
 ### Pending and posted
 

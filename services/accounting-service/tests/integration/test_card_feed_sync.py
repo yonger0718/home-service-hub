@@ -154,6 +154,16 @@ def test_a_failed_run_leaves_the_cursor_and_stores_nothing(db_session, cipher, a
     assert run.finished_at is not None and db_session.query(FeedSyncRaw).count() == 1
 
 
+def test_rows_that_come_without_a_final_cursor_are_not_stored(db_session, cipher):
+    connection = make_connection(db_session, cipher, cursor="cursor-00")
+    result, _feed = run_sync(db_session, cipher, connection, page([tx("tx-1", 1, "2026-03-01")], cursor=""))
+
+    assert (result.result, result.error_code) == ("error", "bad_response")
+    assert rows(db_session) == {} and connection.sync_cursor == "cursor-00" and connection.last_sync_at is None
+    run = db_session.query(FeedSyncRun).one()
+    assert (run.result, run.error_code, run.end_cursor, run.rows_added) == ("error", "bad_response", None, 0)
+
+
 def test_not_ready_is_a_wait_state(db_session, cipher):
     connection = make_connection(db_session, cipher)
     result, _feed = run_sync(db_session, cipher, connection, page(cursor="", status="NOT_READY"))
@@ -182,7 +192,7 @@ def test_waiting_looks_again_until_the_provider_is_ready(db_session, cipher):
 def test_a_database_error_rolls_the_whole_run_back_and_shows_no_row(db_session, cipher, monkeypatch, caplog):
     connection = make_connection(db_session, cipher, cursor="cursor-00")
 
-    def broken(db, connection_id, touched):
+    def broken(db, connection_id, touched, earlier_refs=()):
         db.execute(
             text("INSERT INTO feed_transaction (connection_id, provider_transaction_id, merchant) VALUES (:c, :p, :m)"),
             {"c": connection_id, "p": "tx-broken", "m": "MARROWGATE PHARMACY 77.31"},
@@ -274,6 +284,114 @@ def test_a_pending_row_and_its_successor_in_one_run_and_a_successor_in_a_later_r
     assert stored["tx-p2"].superseded_by == stored["tx-s2"].id
 
 
+def pending_and_successor(db, cipher):
+    connection = make_connection(db, cipher)
+    run_sync(db, cipher, connection, page(
+        [tx("tx-p1", 20, "2026-03-04", pending=True), tx("tx-s1", 20, "2026-03-06", pending_id="tx-p1")],
+        cursor="cursor-01"))
+    stored = rows(db)
+    assert stored["tx-p1"].superseded_by == stored["tx-s1"].id
+    return connection
+
+
+def test_a_successor_that_takes_its_reference_back_is_no_successor(db_session, cipher):
+    connection = pending_and_successor(db_session, cipher)
+    run_sync(db_session, cipher, connection, page(modified=[tx("tx-s1", 20, "2026-03-06")], cursor="cursor-02"))
+    stored = rows(db_session)
+    assert stored["tx-p1"].superseded_by is None and stored["tx-s1"].state == "staged"
+
+    # Another posted row then names the pending row: the pointer follows it, not the first one.
+    run_sync(db_session, cipher, connection, page(
+        [tx("tx-s2", 20, "2026-03-07", pending_id="tx-p1")], cursor="cursor-03"))
+    stored = rows(db_session)
+    assert stored["tx-p1"].superseded_by == stored["tx-s2"].id
+    assert (stored["tx-s1"].state, stored["tx-s2"].state) == ("staged", "staged")
+
+
+def test_a_successor_that_turns_pending_is_no_successor(db_session, cipher):
+    connection = pending_and_successor(db_session, cipher)
+    run_sync(db_session, cipher, connection, page(
+        modified=[tx("tx-s1", 20, "2026-03-06", pending=True, pending_id="tx-p1")], cursor="cursor-02"))
+    stored = rows(db_session)
+    assert stored["tx-p1"].superseded_by is None and stored["tx-s1"].state == "pending"
+
+    run_sync(db_session, cipher, connection, page(
+        [tx("tx-s2", 20, "2026-03-07", pending_id="tx-p1")], cursor="cursor-03"))
+    stored = rows(db_session)
+    assert stored["tx-p1"].superseded_by == stored["tx-s2"].id and stored["tx-s2"].state == "staged"
+
+
+def test_a_removed_successor_is_no_successor_until_it_is_listed_again(db_session, cipher):
+    connection = pending_and_successor(db_session, cipher)
+    run_sync(db_session, cipher, connection, page(removed=["tx-s1"], cursor="cursor-02"))
+    assert rows(db_session)["tx-p1"].superseded_by is None
+
+    run_sync(db_session, cipher, connection, page(
+        [tx("tx-s1", 20, "2026-03-06", pending_id="tx-p1")], cursor="cursor-03"))
+    stored = rows(db_session)
+    assert stored["tx-p1"].superseded_by == stored["tx-s1"].id and stored["tx-s1"].state == "staged"
+
+
+@pytest.mark.parametrize("together", [False, True])
+def test_two_posted_rows_naming_one_pending_row_are_not_chosen_between(db_session, cipher, together):
+    if together:
+        connection = make_connection(db_session, cipher)
+        run_sync(db_session, cipher, connection, page(
+            [tx("tx-s2", 20, "2026-03-07", pending_id="tx-p1"), tx("tx-p1", 20, "2026-03-04", pending=True),
+             tx("tx-s1", 20, "2026-03-06", pending_id="tx-p1")],
+            cursor="cursor-02"))
+    else:
+        connection = pending_and_successor(db_session, cipher)
+        run_sync(db_session, cipher, connection, page(
+            [tx("tx-s2", 20, "2026-03-07", pending_id="tx-p1")], cursor="cursor-02"))
+
+    stored = rows(db_session)
+    assert stored["tx-p1"].superseded_by is None and stored["tx-p1"].state == "pending"
+    for key in ("tx-s1", "tx-s2"):
+        assert (stored[key].state, stored[key].reason) == ("review", feed_sync.AMBIGUOUS_SUCCESSOR)
+
+    # One of them lets go: the other is the successor; both stay with the owner.
+    run_sync(db_session, cipher, connection, page(modified=[tx("tx-s2", 20, "2026-03-07")], cursor="cursor-03"))
+    stored = rows(db_session)
+    assert stored["tx-p1"].superseded_by == stored["tx-s1"].id
+    assert (stored["tx-s1"].state, stored["tx-s2"].state) == ("review", "review")
+
+
+def test_a_second_claim_leaves_a_linked_or_decided_successor_as_it_is(db_session, cipher):
+    connection = make_connection(db_session, cipher)
+    run_sync(db_session, cipher, connection, page(
+        [tx("tx-p1", 20, "2026-03-04", pending=True), tx("tx-s1", 20, "2026-03-06", pending_id="tx-p1"),
+         tx("tx-p2", 9, "2026-03-04", pending=True), tx("tx-s3", 9, "2026-03-06", pending_id="tx-p2")],
+        cursor="cursor-01"))
+    link(db_session, "tx-s1")
+    decide(db_session, "tx-s3", "ignored", "owner")
+    run_sync(db_session, cipher, connection, page(
+        [tx("tx-s2", 20, "2026-03-07", pending_id="tx-p1"), tx("tx-s4", 9, "2026-03-07", pending_id="tx-p2")],
+        cursor="cursor-02"))
+
+    stored = rows(db_session)
+    assert stored["tx-p1"].superseded_by is None and stored["tx-p2"].superseded_by is None
+    assert (stored["tx-s1"].state, stored["tx-s1"].reason, stored["tx-s1"].ledger_entry_id) == ("matched", None, 4242)
+    assert (stored["tx-s3"].state, stored["tx-s3"].reason) == ("ignored", "owner")
+    for key in ("tx-s2", "tx-s4"):
+        assert (stored[key].state, stored[key].reason) == ("review", feed_sync.AMBIGUOUS_SUCCESSOR)
+
+
+def test_a_pointer_at_a_row_that_does_not_name_the_pending_row_is_put_right_when_that_row_is_touched(
+    db_session, cipher
+):
+    connection = make_connection(db_session, cipher)
+    run_sync(db_session, cipher, connection, page(
+        [tx("tx-p1", 20, "2026-03-04", pending=True), tx("tx-1", 5, "2026-03-01")], cursor="cursor-01"))
+    db_session.execute(text(
+        "UPDATE feed_transaction SET superseded_by = (SELECT id FROM feed_transaction "
+        "WHERE provider_transaction_id = 'tx-1') WHERE provider_transaction_id = 'tx-p1'"))
+    db_session.commit()
+
+    run_sync(db_session, cipher, connection, page(modified=[tx("tx-1", 5, "2026-03-02")], cursor="cursor-02"))
+    assert rows(db_session)["tx-p1"].superseded_by is None
+
+
 def test_no_run_writes_a_ledger_row_or_marks_a_statement_dirty(db_session, cipher):
     connection = make_connection(db_session, cipher)
     ledger_account_id = db_session.query(FeedConnectionAccount).one().ledger_account_id
@@ -320,7 +438,8 @@ def link(db, tx_id: str, state: str = "matched", entry_id: int = 4242) -> None:
 
 
 @pytest.mark.parametrize("change", [
-    {"amount": 6}, {"day": "2026-03-02"}, {"account": OTHER_CARD}, {"pending": True}, {"currency": None}, {"currency": "CAD"},
+    {"amount": 6}, {"day": "2026-03-02"}, {"account": OTHER_CARD}, {"pending": True}, {"currency": None},
+    {"currency": "CAD"},
 ])
 def test_a_linked_row_the_provider_changes_goes_to_review(db_session, cipher, change):
     connection = make_connection(db_session, cipher, accounts=(CARD, OTHER_CARD))
@@ -334,6 +453,26 @@ def test_a_linked_row_the_provider_changes_goes_to_review(db_session, cipher, ch
     assert (row.state, row.ledger_entry_id) == ("review", 4242)
     assert row.reason == f"{feed_sync.CHANGED_AFTER_LINK} (was -5.0000 USD on 2026-03-01)"
     assert row.pending is False  # a linked row never goes back to pending
+
+
+@pytest.mark.parametrize("before, after, was", [
+    ("2026-02-28", "2026-02-27", "-5.0000 USD on 2026-03-01, authorized 2026-02-28"),  # changed
+    ("2026-02-28", None, "-5.0000 USD on 2026-03-01, authorized 2026-02-28"),          # lost
+    (None, "2026-02-28", "-5.0000 USD on 2026-03-01"),                                 # only now given
+])
+def test_a_linked_row_whose_authorized_date_changes_goes_to_review(db_session, cipher, before, after, was):
+    """The match may rest on the authorized date alone (the smaller of the two distances)."""
+    connection = make_connection(db_session, cipher)
+    run_sync(db_session, cipher, connection, page(
+        [tx("tx-1", 5, "2026-03-01", authorized=before)], cursor="cursor-01"))
+    link(db_session, "tx-1")
+    run_sync(db_session, cipher, connection, page(
+        modified=[tx("tx-1", 5, "2026-03-01", authorized=after)], cursor="cursor-02"))
+
+    row = rows(db_session)["tx-1"]
+    assert (row.state, row.ledger_entry_id) == ("review", 4242)
+    assert row.reason == f"{feed_sync.CHANGED_AFTER_LINK} (was {was})"
+    assert row.authorized_date == (date.fromisoformat(after) if after else None)
 
 
 def test_a_linked_row_whose_text_alone_changes_stays_linked(db_session, cipher):
@@ -369,19 +508,75 @@ def test_a_removed_posted_row_goes_to_review_only_when_it_was_linked(db_session,
     assert stored["tx-2"].removed_at is None and stored["tx-2"].state == "staged"
 
 
-def test_a_decision_about_an_unlinked_row_survives_a_change_unless_it_turns_pending(db_session, cipher):
-    connection = make_connection(db_session, cipher)
-    run_sync(db_session, cipher, connection, page(
-        [tx("tx-1", 5, "2026-03-01"), tx("tx-2", 8, "2026-03-02")], cursor="cursor-01"))
-    db_session.execute(text("UPDATE feed_transaction SET state = 'ignored', reason = 'owner'"))
-    db_session.commit()
-    run_sync(db_session, cipher, connection, page(
-        modified=[tx("tx-1", 5.5, "2026-03-01"), tx("tx-2", 8, "2026-03-02", pending=True)], cursor="cursor-02"))
+DECISIONS = [
+    ("ignored", "owner", "ignored: owner"),
+    ("out_of_scope", None, "out_of_scope"),
+    ("review", "the owner wants a look", "review: the owner wants a look"),
+]
 
-    stored = rows(db_session)
-    first = stored["tx-1"]
-    assert (first.state, first.reason, first.amount) == ("ignored", "owner", Decimal("-5.5000"))
-    assert (stored["tx-2"].state, stored["tx-2"].reason, stored["tx-2"].pending) == ("pending", None, True)
+
+def decide(db, tx_id: str, state: str, reason: str | None) -> None:
+    """What a person, or a later step on a person's word, will do to an unlinked row."""
+    db.execute(
+        text("UPDATE feed_transaction SET state = :s, reason = :r WHERE provider_transaction_id = :p"),
+        {"s": state, "r": reason, "p": tx_id},
+    )
+    db.commit()
+
+
+@pytest.mark.parametrize("state, reason, _was", DECISIONS)
+def test_a_decision_about_an_unlinked_row_survives_a_readable_change(db_session, cipher, state, reason, _was):
+    connection = make_connection(db_session, cipher)
+    run_sync(db_session, cipher, connection, page([tx("tx-1", 5, "2026-03-01")], cursor="cursor-01"))
+    decide(db_session, "tx-1", state, reason)
+    run_sync(db_session, cipher, connection, page(modified=[tx("tx-1", 5.5, "2026-03-02")], cursor="cursor-02"))
+
+    row = rows(db_session)["tx-1"]
+    assert (row.state, row.reason, row.amount, row.provider_date) == (
+        state, reason, Decimal("-5.5000"), date(2026, 3, 2))
+
+
+@pytest.mark.parametrize("state, reason, was", DECISIONS)
+@pytest.mark.parametrize("change, now", [
+    ({"pending": True}, "pending again"),
+    ({"currency": None}, "unreadable: currency"),
+    ({"pending": True, "currency": None}, "pending again, unreadable: currency"),
+])
+def test_a_decided_row_is_never_restaged_by_a_sync(db_session, cipher, state, reason, was, change, now):
+    """Unreadable or pending again: it waits for the owner with the earlier decision in the reason, and a later
+    readable resend does not turn it into a fresh staged row."""
+    connection = make_connection(db_session, cipher)
+    run_sync(db_session, cipher, connection, page([tx("tx-1", 5, "2026-03-01")], cursor="cursor-01"))
+    decide(db_session, "tx-1", state, reason)
+    run_sync(db_session, cipher, connection, page(
+        modified=[tx("tx-1", 5, "2026-03-01", **change)], cursor="cursor-02"))
+
+    row = rows(db_session)["tx-1"]
+    waiting = f"{feed_sync.CHANGED_AFTER_DECISION} (was {was}); now {now}"
+    assert (row.state, row.reason, row.pending, row.ledger_entry_id) == ("review", waiting, False, None)
+
+    run_sync(db_session, cipher, connection, page(modified=[tx("tx-1", 5, "2026-03-01")], cursor="cursor-03"))
+    row = rows(db_session)["tx-1"]
+    assert (row.state, row.reason, row.amount, row.currency) == ("review", waiting, Decimal("-5.0000"), "USD")
+
+    # Changed once more: the first decision stays the one named, the reason does not wrap itself.
+    run_sync(db_session, cipher, connection, page(
+        modified=[tx("tx-1", 5, "2026-03-01", pending=True)], cursor="cursor-04"))
+    row = rows(db_session)["tx-1"]
+    assert (row.state, row.reason, row.pending) == ("review", waiting, False)
+
+
+def test_an_undecided_row_still_follows_the_provider_to_pending_and_back(db_session, cipher):
+    connection = make_connection(db_session, cipher)
+    run_sync(db_session, cipher, connection, page([tx("tx-1", 5, "2026-03-01")], cursor="cursor-01"))
+    run_sync(db_session, cipher, connection, page(
+        modified=[tx("tx-1", 5, "2026-03-01", pending=True)], cursor="cursor-02"))
+    row = rows(db_session)["tx-1"]
+    assert (row.state, row.reason, row.pending, row.posted_date) == ("pending", None, True, None)
+
+    run_sync(db_session, cipher, connection, page(modified=[tx("tx-1", 5, "2026-03-03")], cursor="cursor-03"))
+    row = rows(db_session)["tx-1"]
+    assert (row.state, row.reason, row.pending, row.posted_date) == ("staged", None, False, date(2026, 3, 3))
 
 
 def test_an_unreadable_row_waits_for_the_owner_and_heals_when_resent(db_session, cipher):
@@ -457,6 +652,34 @@ def test_a_second_run_at_the_same_time_does_nothing(db_session, cipher):
 
     result, _ = run_sync(db_session, cipher, connection, page(cursor="cursor-01"))
     assert result.result == "ok"  # the lock was released
+
+
+def test_a_run_that_never_finished_is_closed_by_the_next_run_of_its_connection(db_session, cipher):
+    """A process that stopped mid-run leaves a run without an end; nothing else would ever close it."""
+    connection = make_connection(db_session, cipher)
+    other = make_connection(db_session, cipher, label="Orrin Card", accounts=(OTHER_CARD,))
+    db_session.add_all([FeedSyncRun(connection_id=connection.id), FeedSyncRun(connection_id=other.id)])
+    db_session.commit()
+
+    result, _ = run_sync(db_session, cipher, connection, page(cursor="cursor-01"))
+
+    left, others, new = db_session.query(FeedSyncRun).order_by(FeedSyncRun.id).all()
+    assert (left.result, left.error_code) == ("error", "abandoned") and left.finished_at is not None
+    assert (others.result, others.finished_at) == (None, None)  # another connection's run is not this run's to close
+    assert (new.id, new.result) == (result.run_id, "ok") and new.finished_at is not None
+
+
+def test_a_run_left_open_is_closed_even_when_the_connection_is_then_skipped(db_session, cipher):
+    connection = make_connection(db_session, cipher, status="disabled")
+    db_session.add(FeedSyncRun(connection_id=connection.id))
+    db_session.commit()
+
+    result, feed = run_sync(db_session, cipher, connection)
+    db_session.rollback()  # what was not committed by the run is not there
+
+    run = db_session.query(FeedSyncRun).one()
+    assert result.result == "skipped" and feed.requests == []
+    assert (run.result, run.error_code) == ("error", "abandoned") and run.finished_at is not None
 
 
 def test_a_login_error_parks_the_connection_and_warns_once(db_session, cipher, caplog):

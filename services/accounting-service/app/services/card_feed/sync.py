@@ -11,6 +11,7 @@ import hashlib
 import json
 import logging
 import time
+from collections import defaultdict
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
@@ -37,6 +38,10 @@ HISTORY_COMPLETE = "HISTORICAL_UPDATE_COMPLETE"
 UNREADABLE = "unreadable: "
 CHANGED_AFTER_LINK = "the provider changed this row after it was linked"
 REMOVED_AFTER_LINK = "the provider removed this row after it was linked"
+CHANGED_AFTER_DECISION = "the provider changed this row after a decision"
+AMBIGUOUS_SUCCESSOR = "two posted rows name the same pending row"
+ABANDONED = "abandoned"  # error code of a run whose process stopped before it could say how it ended
+DECIDED_STATES = ("ignored", "out_of_scope")
 _ID_CHUNK = 500
 
 
@@ -171,33 +176,56 @@ def _is_linked(stored: FeedTransaction) -> bool:
     return stored.state in FEED_LINKED_STATES or stored.ledger_entry_id is not None
 
 
+def _is_decided(stored: FeedTransaction) -> bool:
+    """A person, or a later step on a person's word, said what this unlinked row is: ignored, out of scope, or to
+    be looked at for a reason other than "could not be read"."""
+    if stored.state in DECIDED_STATES:
+        return True
+    return stored.state == "review" and not (stored.reason or "").startswith(UNREADABLE)
+
+
 def _update_row(stored: FeedTransaction, row: FeedRow) -> None:
     if _is_linked(stored):
         # The ledger entry is never changed or deleted because the provider changed its mind: the owner looks.
+        # Either date may be the one the match rests on, so a change of either counts.
         changed = (
             row.pending
             or bool(row.bad_fields)
             or row.amount != stored.amount
             or row.currency != stored.currency
             or row.provider_date != stored.provider_date
+            or row.authorized_date != stored.authorized_date
             or row.provider_account_id != stored.provider_account_id
         )
-        was = f"{stored.amount} {stored.currency} on {stored.provider_date}"  # what the ledger entry was tied to
+        # What the ledger entry was tied to.
+        was = f"{stored.amount} {stored.currency} on {stored.provider_date}"
+        if stored.authorized_date is not None:
+            was += f", authorized {stored.authorized_date}"
         _write_fields(stored, row)
         stored.posted_date = stored.provider_date  # a linked row stays a posted row, whatever the provider now says
         if changed and stored.state != "review":
             stored.state, stored.reason = "review", f"{CHANGED_AFTER_LINK} (was {was})"
         return
 
+    if _is_decided(stored):
+        # A sync never restages a decided row. A change the decision still fits (a readable posted row) leaves it
+        # alone; one it cannot survive (pending again, or unreadable) hands the row to the owner with the decision
+        # in the reason, and it stays there however the provider sends it afterwards. It is not marked pending:
+        # state `pending` is the only state of a pending row, and this one waits for a person.
+        earlier = stored.state + (f": {stored.reason}" if stored.reason else "")
+        already_waiting = stored.state == "review" and (stored.reason or "").startswith(CHANGED_AFTER_DECISION)
+        _write_fields(stored, row)
+        if (row.pending or row.bad_fields) and not already_waiting:
+            now = [*(["pending again"] if row.pending else []),
+                   *([UNREADABLE + ", ".join(row.bad_fields)] if row.bad_fields else [])]
+            stored.state, stored.reason = "review", f"{CHANGED_AFTER_DECISION} (was {earlier}); now {', '.join(now)}"
+        return
+
+    # Nothing was decided yet (pending, staged, or waiting only because it could not be read): the row is what the
+    # provider says it is.
     _write_fields(stored, row)
     stored.pending = row.pending
-    undecided = stored.state in ("pending", "staged") or (
-        stored.state == "review" and (stored.reason or "").startswith(UNREADABLE)
-    )
-    if row.pending or row.bad_fields or undecided:
-        # A row a person or a later step decided about (ignored, out of scope, review) keeps that decision unless
-        # the provider made it pending again or sent something that cannot be read.
-        stored.state, stored.reason = _fresh_state(row)
+    stored.state, stored.reason = _fresh_state(row)
 
 
 def _apply(
@@ -212,6 +240,7 @@ def _apply(
     )
     touched: dict[str, FeedTransaction] = {}
     created: set[str] = set()
+    earlier_refs: set[str] = set()  # pending rows a touched row named before this update
 
     for row in upserts:
         key = row.provider_transaction_id
@@ -233,6 +262,8 @@ def _apply(
         else:
             if key not in created and key not in touched:
                 counts.modified += 1
+            if current.pending_transaction_id:
+                earlier_refs.add(current.pending_transaction_id)
             _update_row(current, row)
             current.removed_at = None  # the provider lists it again
             current.last_seen_run_id = run.id
@@ -252,34 +283,57 @@ def _apply(
         counts.removed += 1
 
     db.flush()
-    _link_successors(db, connection.id, touched.values())
+    _link_successors(db, connection.id, touched.values(), earlier_refs)
     return counts
 
 
-def _link_successors(db: Session, connection_id: int, touched: Iterable[FeedTransaction]) -> None:
-    """Mark each pending row with the posted row that took its place, whichever of the two arrived first, in
-    this run or an earlier one."""
+def _link_successors(
+    db: Session, connection_id: int, touched: Iterable[FeedTransaction], earlier_refs: Iterable[str] = ()
+) -> None:
+    """Set ``superseded_by`` of every pending row this update can have changed the answer for, from what is stored
+    now: the one live posted row that names it, whichever of the two arrived first.
+
+    Live: posted and not removed. No such row, or more than one, leaves the pointer empty; with more than one the
+    rows still waiting for nothing (``staged``) go to the owner, because picking one would be a guess. Rows that
+    are linked or decided are left as they are.
+    """
     touched = list(touched)
-    pending_ids = {row.pending_transaction_id for row in touched if not row.pending and row.pending_transaction_id}
-    pending_ids |= {row.provider_transaction_id for row in touched if row.pending}
-    if not pending_ids:
+    db.flush()  # the queries below must see this update
+    named = {row.pending_transaction_id for row in touched if row.pending_transaction_id}
+    named |= set(earlier_refs)
+    named |= {row.provider_transaction_id for row in touched if row.pending}
+    affected = {row.id: row for row in _existing_rows(db, connection_id, named).values() if row.pending}
+    touched_ids = sorted(row.id for row in touched)
+    for start in range(0, len(touched_ids), _ID_CHUNK):
+        for row in db.query(FeedTransaction).filter(
+            FeedTransaction.connection_id == connection_id,
+            FeedTransaction.pending.is_(True),
+            FeedTransaction.superseded_by.in_(touched_ids[start:start + _ID_CHUNK]),
+        ):
+            affected[row.id] = row
+    if not affected:
         return
-    pending_rows = {
-        pid: row for pid, row in _existing_rows(db, connection_id, pending_ids).items() if row.pending
-    }
-    if not pending_rows:
-        return
-    wanted = sorted(pending_rows)
+
+    by_provider_id = {row.provider_transaction_id: row for row in affected.values()}
+    live: dict[str, list[FeedTransaction]] = defaultdict(list)
+    wanted = sorted(by_provider_id)
     for start in range(0, len(wanted), _ID_CHUNK):
         successors = db.query(FeedTransaction).filter(
             FeedTransaction.connection_id == connection_id,
             FeedTransaction.pending.is_(False),
+            FeedTransaction.removed_at.is_(None),
             FeedTransaction.pending_transaction_id.in_(wanted[start:start + _ID_CHUNK]),
         ).order_by(FeedTransaction.id)
         for successor in successors:
-            pending_row = pending_rows[successor.pending_transaction_id]
-            if pending_row.superseded_by is None:
-                pending_row.superseded_by = successor.id
+            live[successor.pending_transaction_id].append(successor)
+
+    for provider_id, pending_row in by_provider_id.items():
+        successors = live.get(provider_id, [])
+        pending_row.superseded_by = successors[0].id if len(successors) == 1 else None
+        if len(successors) > 1:
+            for successor in successors:
+                if successor.state == "staged":
+                    successor.state, successor.reason = "review", AMBIGUOUS_SUCCESSOR
 
 
 def _finish_after_rollback(db: Session, run_id: int, connection_id: int, error_code: str) -> None:
@@ -318,6 +372,16 @@ def sync_connection(
             return SyncResult(connection_id=connection_id, result="already_running")
 
         db.refresh(connection)  # the run that just finished may have changed it
+        # Holding the lock, no run of this connection is under way: one without an end was left by a process that
+        # stopped, and nothing else would ever close it.
+        left_open = db.execute(
+            sa.update(FeedSyncRun)
+            .where(FeedSyncRun.connection_id == connection_id, FeedSyncRun.finished_at.is_(None))
+            .values(result="error", error_code=ABANDONED, finished_at=_utcnow())
+            .execution_options(synchronize_session=False)
+        )
+        if left_open.rowcount:
+            db.commit()
         if connection.status != "active":
             return SyncResult(connection_id=connection_id, result="skipped", reason=f"status={connection.status}")
         if require_automatic and not connection.automatic:
@@ -341,8 +405,9 @@ def sync_connection(
             requested_accounts=json.dumps(sorted(enabled)),
         )
         db.add(run)
+        db.flush()
+        run_id = run.id  # from the flush: reading it after the commit would need the database once more
         db.commit()
-        run_id = run.id
 
         def finished(result: str, changes: Changes, counts: _Counts | None = None, **more) -> SyncResult:
             counts = counts or _Counts()

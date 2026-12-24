@@ -124,3 +124,23 @@ def test_missing_settings_are_named_without_a_traceback(pg_engine, db_session, c
                     environ={"PLAID_ENV": "sandbox"}, out=out)
     last = out.getvalue().splitlines()[-1]
     assert code == 2 and last == "error: missing required environment variable: PLAID_CLIENT_ID"
+
+
+def test_an_unexpected_error_shows_its_class_and_nothing_else(run_cli, db_session, cipher, monkeypatch, capsys):
+    connection = make_connection(db_session, cipher)
+    planted = "access-sandbox-9a8b7c6d-planted-token"
+
+    def boom(*_args, **_kwargs):
+        raise RuntimeError(f"could not use {planted} for QUILLFERN BOOKS 0042")
+
+    monkeypatch.setattr(cli, "sync_connection", boom)
+    code, text, _feed = run_cli("sync", "--connection", str(connection.id))
+    captured = capsys.readouterr()
+
+    assert code == 1 and text.splitlines()[-1] == "error: RuntimeError"
+    for shown in (text, captured.out, captured.err):
+        assert planted not in shown and "QUILLFERN" not in shown and "Traceback" not in shown
+
+    monkeypatch.setattr(cli, "sync_all", boom)
+    code, text, _feed = run_cli("run-scheduled", env="production", environ={"CARD_FEED_SYNC_ENABLED": "1"})
+    assert code == 1 and text.splitlines()[-1] == "error: RuntimeError" and planted not in text

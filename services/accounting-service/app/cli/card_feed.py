@@ -166,6 +166,14 @@ def main(
         # The class only: a database error's text can carry the statement and the row it was writing.
         print(f"database error: {type(exc).__name__}", file=out)
         return EXIT_FAILED
+    except Exception as exc:  # noqa: BLE001 - the last line of defence for what this command may print
+        # The class only, and no traceback: the text of an error nobody foresaw can hold anything it touched.
+        try:
+            db.rollback()
+        except Exception:  # noqa: BLE001
+            pass
+        print(f"error: {type(exc).__name__}", file=out)
+        return EXIT_FAILED
     finally:
         db.close()
 
