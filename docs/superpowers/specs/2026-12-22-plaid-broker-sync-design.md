@@ -176,6 +176,11 @@ back.
 - `broker_posting_batch` (migration `l7postbatch`) — one per confirmed write to the ledger: connection, the
   transactions fetch and the holdings fetch it was planned from, the confirmation value, the number of rows
   posted, when it was written and, once undone, when that was. See "Posting".
+- `broker_declared_holding` (migration `m8declhold`) — the owner's statement of a holding at a broker without a
+  connection, with the adjustment row written on it: broker, symbol, market, the declared quantity, the day the
+  statement is about, the reason, who stated it, the ledger position before, the digest of the ledger it was
+  planned on, the confirmation value, the id of the adjustment row (no foreign key) and when it was recorded.
+  Add-only. See "Declaring a holding without a connection".
 - `broker_source_holding` — holdings per run (quantity, cost basis, institution price and its date, and the
   nullable `security_type`), with the same `state` / `reason` / `raw_json` error-row rule as transactions
   (quantity and currency may be NULL only in state `error`).
@@ -224,7 +229,7 @@ hang on that.
 ### Linking (ops command line)
 
 `python -m app.cli.broker_sync link|complete|choose|verify|relink|status|accounts|sync|runs|positions|`
-`confirm-history|confirm-residue|remove-residue-adjustment|post|undo-post`.
+`confirm-history|confirm-residue|remove-residue-adjustment|declare-holding|post|undo-post`.
 
 - **Preflight, before any link token is created**: the key file is readable with the right mode; a value
   encrypts and decrypts back to itself; every access token already stored decrypts with the key in use; the
@@ -885,6 +890,42 @@ The owner acknowledges it with `confirm-history --connection N --accept-residue 
   take the table lock described under "Confirming a residue" before they read, so both describe one state of the
   ledger; a busy ledger means nothing is recorded, and a refusal ends the transaction.
 
+**Declaring a holding without a connection.** A broker whose trades come in as files has no holdings fetch, so
+nothing can say "the source holds none" and `confirm-residue` has nothing to compare with. For such a broker the
+owner states the holding: `declare-holding --broker B --symbol SYMBOL --confirmed-on YYYY-MM-DD --reason TEXT`
+prints a report and writes nothing; the same command with `--confirm VALUE` writes.
+
+- Only a holding of 0 can be declared. The declared quantity is stored, so another value needs no new table,
+  but it would need its own planner and is refused for now.
+- The statement's day must not be earlier than the symbol's last row at that broker (either side of the
+  position) and not later than today: a statement cannot be about shares traded after it.
+- A broker that broker sync feeds is refused, by the rule that refuses its file uploads (an automatic connection,
+  or rows fetched through a production connection) and without that rule's allow-list: there the source's
+  holdings decide, through `confirm-residue`.
+- The ledger position must differ from the declared quantity by no more than the bound of "Rounding residue",
+  with every row of the position counted at four decimals. A larger difference is a missing or wrong trade and
+  is refused. A position that already equals the declared quantity needs nothing and records nothing.
+- The row is the one `confirm-residue` would plan (same planner, same marker, same fingerprint, so a closing can
+  have one adjustment only, whichever command wrote it). A residue one row cannot close is refused; there is no
+  acknowledgement for a broker without a connection.
+- The report shows the ledger position before, the bound, the planned row, the position after, and realized P&L
+  before and after with each event that differs. As for posting, report and write are one code path: the report
+  writes inside a transaction, measures with the real readers and rolls back.
+- The confirmation value covers the statement (broker, symbol, market, quantity, day, reason, by whom), every
+  column of the row and the digest of the ledger it was planned on. Another reason or another day is another
+  value.
+- The write holds the broker's way-in lock exclusively (see "File uploads for a synced broker"), without waiting:
+  no file of that broker is on its way into the ledger and no connection of it becomes automatic meanwhile. Under
+  it the ledger tables are locked as for `confirm-residue`, everything is read and planned again, the adjustment
+  row and the record are added, the broker's ledger of that symbol is validated and the position compared again.
+  Any failure rolls everything back.
+- The record is add-only: nothing updates or deletes a statement, and migration `m8declhold` refuses to go back
+  while one exists. The ordinary API changes and deletes the adjustment row as little as any other adjustment
+  row. There is no removal command for a broker without a connection.
+- Cash, the accounting service and the stored net-worth snapshots are not touched. Realized P&L of the anchor's
+  day changes by the residue's worth (the report shows it), so snapshots from that day on differ from a replay
+  by that amount until one is run.
+
 ### Rows that disappear
 
 Plaid removes a cancelled transaction from later answers; `cancel_transaction_id` cannot be relied on (it is
@@ -1082,6 +1123,18 @@ The first production connection is decided by the owner and needs an explicit go
   residue one row cannot close, and for a wrong or outdated confirmation value; a failed
   validation, a fingerprint that is already taken and a failed commit each leave the ledger as it was; nothing
   is written while the sync lock is held; rows of other brokers and the connection row do not change.
+- `declare-holding`: the report writes nothing and shows before, the planned row, after and the realized events
+  that differ; the write stores the row and the record together and both readers end at zero; refused for a
+  quantity other than 0, a blank reason or name, an unknown broker, a symbol without rows, a statement day
+  before the last row or in the future, a difference beyond the bound, a residue one row cannot close, a broker
+  with an automatic connection or with production-fetched rows (the upload allow-list does not open it), and a
+  wrong or outdated value (also one for another reason, day or name); a second run writes nothing; a taken
+  fingerprint, a failed validation, a position that is not reached, a busy ledger and a failed commit each
+  leave the ledger and the record table as they were; while a file of the broker holds the way-in lock nothing
+  is written, and during the write neither a file nor the switch to broker sync gets in; a change committed
+  before the table lock is seen; the ordinary API neither changes nor deletes the row.
+- Migration `m8declhold`: creates what the model describes, with no foreign key; refuses a missing value and a
+  blank reason or name; goes back only while the table is empty.
 - The confirmation value changes with every column of the row, with the anchor's currency, exchange rate and name,
   with the quantity, type or time of any row of the symbol, with an added row and with an added split; the value
   from before such a change writes nothing.

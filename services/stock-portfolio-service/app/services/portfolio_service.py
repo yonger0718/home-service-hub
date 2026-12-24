@@ -1599,8 +1599,8 @@ def list_transactions(
     return rows, int(total)
 
 def _refuse_adjustment_row(transaction: models.Transaction) -> None:
-    """An adjustment row belongs to ``broker-sync``: it is written by ``confirm-residue`` and removed by
-    ``remove-residue-adjustment`` only."""
+    """An adjustment row belongs to ``broker-sync``: it is written by ``confirm-residue`` or ``declare-holding``
+    and removed by ``remove-residue-adjustment`` only."""
     if transaction.adjustment_kind is not None:
         raise ValueError("this row is a rounding adjustment of the broker sync; it cannot be changed or deleted here")
 
