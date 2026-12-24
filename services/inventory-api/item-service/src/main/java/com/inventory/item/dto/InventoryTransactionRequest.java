@@ -20,7 +20,7 @@ public record InventoryTransactionRequest(
         @NotNull
         @Schema(description = "異動來源", example = "MANUAL")
         InventoryTransactionSource source,
-        @Schema(description = "操作人", example = "chihyi")
+        @Schema(description = "操作人", example = "alex")
         String operatorName
 ) {
 }

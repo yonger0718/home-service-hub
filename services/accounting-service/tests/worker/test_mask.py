@@ -122,13 +122,13 @@ def test_password_literals_respect_token_boundaries():
 
 
 @pytest.mark.parametrize("s,expected", [
-    ("12/22 12/26 優步－大慶大車隊 174 9538 1814 TW TWD", "12/22 12/26 優步－大慶大車隊 174 [NUM…1814] TW TWD"),
-    ("12/22 12/29 高鐵智慧型手機ＩＰｈｏ 1,480 9538 1814 TW TWD", "12/22 12/29 高鐵智慧型手機ＩＰｈｏ 1,480 [NUM…1814] TW TWD"),
-    ("12/24 12/29 SUICA MOBILE PAYMENT 2,025 9538 5897 JP JPY 10,000.00 12/23",
-     "12/24 12/29 SUICA MOBILE PAYMENT 2,025 [NUM…5897] JP JPY 10,000.00 12/23"),
-    ("11/07 12/23 富邦ＭＯＭＯ－ＥＣ 02/12 1,224 9538 TW TWD", "11/07 12/23 富邦ＭＯＭＯ－ＥＣ 02/12 1,224 [NUM…9538] TW TWD"),  # card last four only
-    ("12/22 12/26 連加＊7-11 174 9538 1814 TW TWD", "12/22 12/26 連加＊7-11 174 [NUM…1814] TW TWD"),  # merchant ending in a short number (text path; the OCR span rule joins 7-11 with the codes, as before)
-    ("12/24 01/23 國外交易手續費 -SUICA 30 9538", "12/24 01/23 國外交易手續費 -SUICA 30 9538"),
+    ("03/14 03/18 優步－範例車隊 215 4406 2753 TW TWD", "03/14 03/18 優步－範例車隊 215 [NUM…2753] TW TWD"),
+    ("03/14 03/21 高鐵智慧型手機ＩＰｈｏ 1,417 4406 2753 TW TWD", "03/14 03/21 高鐵智慧型手機ＩＰｈｏ 1,417 [NUM…2753] TW TWD"),
+    ("03/16 03/21 SUICA MOBILE PAYMENT 1,683 4406 6184 JP JPY 8,000.00 03/15",
+     "03/16 03/21 SUICA MOBILE PAYMENT 1,683 [NUM…6184] JP JPY 8,000.00 03/15"),
+    ("01/30 03/15 富邦ＭＯＭＯ－ＥＣ 03/06 1,356 4406 TW TWD", "01/30 03/15 富邦ＭＯＭＯ－ＥＣ 03/06 1,356 [NUM…4406] TW TWD"),  # card last four only
+    ("03/14 03/18 連加＊7-11 215 4406 2753 TW TWD", "03/14 03/18 連加＊7-11 215 [NUM…2753] TW TWD"),  # merchant ending in a short number (text path; the OCR span rule joins 7-11 with the codes, as before)
+    ("03/16 04/15 國外交易手續費 -SUICA 25 4406", "03/16 04/15 國外交易手續費 -SUICA 25 4406"),
     ("12/22 12/26 全聯福利中心 85 1234 3799", "12/22 12/26 全聯福利中心 85 [NUM…3799]"),  # no country/currency: generic rule, amount untouched anyway
 ])
 def test_amount_in_a_card_transaction_row_survives(s, expected):
@@ -154,8 +154,8 @@ def test_dated_identifier_line_with_the_row_shape_is_the_accepted_limitation():
 
 
 def test_only_whole_rows_are_rewritten_inside_a_page():
-    page = "卡號 123 4567 8901 2345\n12/22 12/26 優步 174 9538 1814 TW TWD\n本期應繳總額 6,382"
-    assert mask.Masker(IDENT).text(page) == "卡號 [NUM…2345]\n12/22 12/26 優步 174 [NUM…1814] TW TWD\n本期應繳總額 6,382"
+    page = "卡號 123 4567 8901 2345\n12/22 12/26 優步 215 4406 2753 TW TWD\n本期應繳總額 5,947"
+    assert mask.Masker(IDENT).text(page) == "卡號 [NUM…2345]\n12/22 12/26 優步 215 [NUM…2753] TW TWD\n本期應繳總額 5,947"
 
 
 @pytest.mark.parametrize("s,expected", [
@@ -163,13 +163,13 @@ def test_only_whole_rows_are_rewritten_inside_a_page():
     ("保單 123 45678", "保單 [NUM…5678]"),
     ("電話 0800 123456", "電話 [NUM…3456]"),
     ("卡號 123 4567 8901 2345", "卡號 [NUM…2345]"),
-    ("帳號 013 21705159", "帳號 [NUM…5159]"),
+    ("帳號 013 12345678", "帳號 [NUM…5678]"),
     ("帳號 123 4567 8901 TW TWD", "帳號 [NUM…8901] TW TWD"),  # AGENT-148 round 2: the tail without the transaction dates
     ("電話 0800 123 4567 TW TWD", "電話 [NUM…4567] TW TWD"),  # AGENT-148 round 2: the tail inside a longer identifier
     ("12/22 12/26 電話 0800 123 4567 TW TWD", "12/22 12/26 電話 [NUM…4567] TW TWD"),  # same, on a dated row
     ("12/22 12/26 帳號 123 4567 8901 2345", "12/22 12/26 帳號 [NUM…2345]"),  # a dated row without the codes' anchor
-    ("1480 9538 1814 TW TWD", "[NUM…1814] TW TWD"),  # a four-digit amount without a thousands separator: known limitation
-    ("12/22 12/26 商店 1480 9538 1814 TW TWD", "12/22 12/26 商店 [NUM…1814] TW TWD"),  # the same on a dated row
+    ("1417 4406 2753 TW TWD", "[NUM…2753] TW TWD"),  # a four-digit amount without a thousands separator: known limitation
+    ("12/22 12/26 商店 1417 4406 2753 TW TWD", "12/22 12/26 商店 [NUM…2753] TW TWD"),  # the same on a dated row
     ("AMEX 3714 496353 98431", "AMEX [NUM…8431]"),  # 4-6-5 grouping
 ])
 def test_identifiers_with_a_short_leading_group_stay_masked(s, expected):

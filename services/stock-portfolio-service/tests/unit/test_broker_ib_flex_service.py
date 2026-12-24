@@ -20,8 +20,8 @@ def test_parse_trades_mirror_the_csv_parser_payload():
     assert first == {
         "_kind": "transaction", "broker": "IB", "symbol": "ACWD", "market": "LSE",
         "name": "SS SPD MS AL CO WO UC ET-USD", "type": "BUY", "position_side": "LONG",
-        "quantity": Decimal("1"), "price": Decimal("325.05"), "currency": "USD",
-        "trade_date": datetime(2026, 6, 2, tzinfo=timezone.utc), "fee": Decimal("1.78"), "tax": Decimal("0"),
+        "quantity": Decimal("3"), "price": Decimal("318.4"), "currency": "USD",
+        "trade_date": datetime(2026, 6, 4, tzinfo=timezone.utc), "fee": Decimal("1.72"), "tax": Decimal("0"),
         "fingerprint_note": "SS SPD MS AL CO WO UC ET-USD ib:900001",
     }
 
@@ -30,8 +30,8 @@ def test_parse_trade_fingerprint_is_the_broker_fingerprint_with_the_trade_id_in_
     from app.services.import_service import _broker_transaction_fingerprint
     first = _transactions(broker_ib_flex_service.parse(FIXTURE.read_bytes()))[0]
     assert first.fingerprint == _broker_transaction_fingerprint(
-        broker="IB", symbol="ACWD", market="LSE", type_="BUY", quantity=Decimal("1"), price=Decimal("325.05"),
-        trade_date=datetime(2026, 6, 2, tzinfo=timezone.utc), fee=Decimal("1.78"), tax=Decimal("0"), currency="USD",
+        broker="IB", symbol="ACWD", market="LSE", type_="BUY", quantity=Decimal("3"), price=Decimal("318.4"),
+        trade_date=datetime(2026, 6, 4, tzinfo=timezone.utc), fee=Decimal("1.72"), tax=Decimal("0"), currency="USD",
         note="SS SPD MS AL CO WO UC ET-USD ib:900001")
 
 
@@ -71,13 +71,13 @@ def test_parse_requires_buy_or_sell_with_a_matching_quantity_sign():
         parsed = broker_ib_flex_service.parse(raw.replace(b'buySell="BUY"', f'buySell="{value}"'.encode(), 1))
         assert any(e.message == f"unsupported buySell {value}" for e in parsed.errors)
         assert len(_transactions(parsed)) == 3
-    parsed = broker_ib_flex_service.parse(raw.replace(b'quantity="1" tradePrice="325.05"', b'quantity="-1" tradePrice="325.05"', 1))
+    parsed = broker_ib_flex_service.parse(raw.replace(b'quantity="3" tradePrice="318.4"', b'quantity="-3" tradePrice="318.4"', 1))
     assert any(e.message == "quantity sign disagrees with buySell" for e in parsed.errors)
     assert len(_transactions(parsed)) == 3
 
 
 def test_parse_rejects_a_commission_in_another_currency():
-    raw = FIXTURE.read_bytes().replace(b'ibCommissionCurrency="USD" netCash="-326.83"', b'ibCommissionCurrency="GBP" netCash="-326.83"', 1)
+    raw = FIXTURE.read_bytes().replace(b'ibCommissionCurrency="USD" netCash="-956.92"', b'ibCommissionCurrency="GBP" netCash="-956.92"', 1)
     parsed = broker_ib_flex_service.parse(raw)
     assert any(e.message == "ibCommissionCurrency GBP differs from currency USD" for e in parsed.errors)
     assert len(_transactions(parsed)) == 3
@@ -85,7 +85,7 @@ def test_parse_rejects_a_commission_in_another_currency():
 
 def test_parse_gbp_trade_maps_to_lse_like_the_csv_parser():
     raw = FIXTURE.read_bytes().replace(b'currency="USD" fxRateToBase="1" assetCategory="STK" subCategory="ETF" symbol="ACWD"', b'currency="GBP" fxRateToBase="1.27" assetCategory="STK" subCategory="ETF" symbol="ACWD"', 1)
-    raw = raw.replace(b'ibCommissionCurrency="USD" netCash="-326.83"', b'ibCommissionCurrency="GBP" netCash="-326.83"', 1)
+    raw = raw.replace(b'ibCommissionCurrency="USD" netCash="-956.92"', b'ibCommissionCurrency="GBP" netCash="-956.92"', 1)
     first = _transactions(broker_ib_flex_service.parse(raw))[0].payload
     assert (first["market"], first["currency"]) == ("LSE", "GBP")
 
@@ -100,7 +100,7 @@ def _cash(parsed):
 def test_parse_cash_transactions_map_types_and_signs():
     flows = _cash(broker_ib_flex_service.parse(FIXTURE.read_bytes()))
     assert [(f["date"], f["cash_flow_type"], f["amount"]) for f in flows] == [
-        (date(2026, 6, 1), "deposit", Decimal("3000")),
+        (date(2026, 6, 3), "deposit", Decimal("3350")),
         (date(2026, 6, 20), "withdrawal", Decimal("-500")),
         (date(2026, 6, 25), "dividend_cash", Decimal("6")),
         (date(2026, 6, 25), "fee", Decimal("-0.9")),
@@ -110,13 +110,13 @@ def test_parse_cash_transactions_map_types_and_signs():
     ]
     assert flows[0]["note"] == "CASH RECEIPTS / ELECTRONIC FUND TRANSFERS" and flows[0]["currency"] == "USD"
     assert flows[2]["symbol"] == "AVGS" and flows[0]["symbol"] == ""
-    assert sum(f["amount"] for f in flows) == Decimal("2504.72")  # the balance a SUM(amount) reader would see
+    assert sum(f["amount"] for f in flows) == Decimal("2854.72")  # the balance a SUM(amount) reader would see
 
 
 def test_parse_cash_fingerprint_is_the_existing_cash_flow_fingerprint():
     from app.services.cash_flow_service import cash_flow_fingerprint
     row = [r for r in broker_ib_flex_service.parse(FIXTURE.read_bytes()).rows if r.payload["_kind"] == "cash_flow"][0]
-    assert row.fingerprint == cash_flow_fingerprint(broker="IB", date_=date(2026, 6, 1), type_="deposit", amount=Decimal("3000"), currency="USD", note="CASH RECEIPTS / ELECTRONIC FUND TRANSFERS ib:800010")
+    assert row.fingerprint == cash_flow_fingerprint(broker="IB", date_=date(2026, 6, 3), type_="deposit", amount=Decimal("3350"), currency="USD", note="CASH RECEIPTS / ELECTRONIC FUND TRANSFERS ib:800010")
 
 
 def test_parse_reports_an_unknown_cash_type_as_a_row_error():

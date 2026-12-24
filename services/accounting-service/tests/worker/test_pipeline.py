@@ -1610,7 +1610,7 @@ def composite_world(world, client, seed, db_session, card, monkeypatch):
     statement (the ASCII PDF only has to pass unlock/extract); the parser raises if ever called."""
     services, drive_files, cfg = world
     accounts = {k: seed.account(k.replace("/", "_"), is_credit=False, currency=k.split("/")[1],
-                                statement_live_from=date(2026, 9, 1) if k == "59/TWD" else None) for k in DECLARED}
+                                statement_live_from=date(2026, 9, 1) if k == "43/TWD" else None) for k in DECLARED}
     db_session.commit()
     drive_files["id-c"] = ("國泰世華/2609.pdf", make_pdf([statement_lines()]))
     composite_map = {"manual/國泰世華": {k: {"account_id": a.id, "anchor_only": DECLARED[k]} for k, a in accounts.items()}}
@@ -1656,19 +1656,19 @@ def test_composite_file_posts_one_statement_per_declared_section_without_the_par
     assert summary["sections_skipped"] == 1 and summary["sections_failed"] == 0 and summary["sections_replayed"] == 0
     sections = summary["composite"][0]["sections"]
     # the row sections in document order, then the anchors (in the stored map's key order), then the skipped keys
-    assert sections[:2] == [{"key": "91/TWD", "outcome": "parsed", "reason": None},
-                            {"key": "59/TWD", "outcome": "parsed", "reason": None}]
-    assert sorted(sections[2:4], key=lambda s: s["key"]) == [{"key": "50/JPY", "outcome": "anchor", "reason": None},
-                                                             {"key": "68/TWD", "outcome": "anchor", "reason": None}]
-    assert sections[4:] == [{"key": "50/USD", "outcome": "skipped", "reason": "unmapped"}]
-    assert summary["live_revisions"] == 1  # the live 59/TWD section (the card file hits the raising parser stub)
+    assert sections[:2] == [{"key": "21/TWD", "outcome": "parsed", "reason": None},
+                            {"key": "43/TWD", "outcome": "parsed", "reason": None}]
+    assert sorted(sections[2:4], key=lambda s: s["key"]) == [{"key": "65/TWD", "outcome": "anchor", "reason": None},
+                                                             {"key": "87/JPY", "outcome": "anchor", "reason": None}]
+    assert sections[4:] == [{"key": "87/USD", "outcome": "skipped", "reason": "unmapped"}]
+    assert summary["live_revisions"] == 1  # the live 43/TWD section (the card file hits the raising parser stub)
     rows = {r.key: r for r in db_session.execute(text(
         "select r.raw->>'section' as key, r.parser, r.guardrail_ok, s.mode, s.account_id, f.account_id as file_account "
         "from statement_revision r join account_statement s on s.id = r.statement_id join statement_file f on f.id = r.file_id "
         "where r.raw ? 'section'")).all()}
-    assert set(rows) == {"91/TWD", "59/TWD", "68/TWD", "50/JPY"} and all(r.guardrail_ok for r in rows.values())
-    assert rows["91/TWD"].parser == "composite-rows" and rows["68/TWD"].parser == "composite-anchor"
-    assert rows["59/TWD"].mode == "live" and rows["91/TWD"].mode == "historical"
+    assert set(rows) == {"21/TWD", "43/TWD", "65/TWD", "87/JPY"} and all(r.guardrail_ok for r in rows.values())
+    assert rows["21/TWD"].parser == "composite-rows" and rows["65/TWD"].parser == "composite-anchor"
+    assert rows["43/TWD"].mode == "live" and rows["21/TWD"].mode == "historical"
     assert all(r.file_account is None for r in rows.values())
     assert _bank_row(db_session) == ("parsed", None)
     # the card file hit the raising parser stub: contained, failed/transient
@@ -1689,30 +1689,30 @@ def test_composite_partial_failure_keeps_earlier_sections_and_requeue_replays_th
 
     def flaky(lease, body):
         calls.append(body["raw"]["section"])
-        if body["raw"]["section"] == "59/TWD" and calls.count("59/TWD") == 1:
+        if body["raw"]["section"] == "43/TWD" and calls.count("43/TWD") == 1:
             raise ApiError(422, {"detail": "lines"})
         return real(lease, body)
 
     monkeypatch.setattr(services.api, "submit_revision", flaky)
     summary = pipeline.run(services, trigger="owner_cli")
     assert summary["sections_failed"] == 1 and summary["sections_parsed"] == 1 and summary["sections_anchor"] == 2
-    assert [s for s in summary["composite"][0]["sections"] if s["key"] == "59/TWD"][0] == {"key": "59/TWD", "outcome": "parse", "reason": "422"}
+    assert [s for s in summary["composite"][0]["sections"] if s["key"] == "43/TWD"][0] == {"key": "43/TWD", "outcome": "parse", "reason": "422"}
     assert _bank_row(db_session) == ("failed", "parse")
-    assert len(_statements(db_session, accounts["91/TWD"].id)) == 1 and _statements(db_session, accounts["59/TWD"].id) == []
+    assert len(_statements(db_session, accounts["21/TWD"].id)) == 1 and _statements(db_session, accounts["43/TWD"].id) == []
     revisions = db_session.execute(text("select count(*) from statement_revision")).scalar_one()
     db_session.execute(text("update statement_file set status = 'new', failure = null where failure = 'parse'"))
     db_session.commit()
     summary = pipeline.run(services, trigger="owner_cli")
     assert summary["sections_replayed"] == 3 and summary["sections_parsed"] == 1 and summary["sections_failed"] == 0
-    assert summary["live_revisions"] == 1  # the 59/TWD revision only: replays are not revisions
-    assert len(_statements(db_session, accounts["91/TWD"].id)) == 1 and len(_statements(db_session, accounts["59/TWD"].id)) == 1
+    assert summary["live_revisions"] == 1  # the 43/TWD revision only: replays are not revisions
+    assert len(_statements(db_session, accounts["21/TWD"].id)) == 1 and len(_statements(db_session, accounts["43/TWD"].id)) == 1
     assert db_session.execute(text("select count(*) from statement_revision")).scalar_one() == revisions + 1
     assert _bank_row(db_session) == ("parsed", None)
 
 
 def test_composite_split_error_fails_the_file_as_parse(composite_world, db_session, monkeypatch):
     services, *_ = composite_world
-    monkeypatch.setattr(pdf, "extract_lines", lambda data, password, **kw: composite_statement(holdings={**HOLDINGS, "91/TWD": "1"}))
+    monkeypatch.setattr(pdf, "extract_lines", lambda data, password, **kw: composite_statement(holdings={**HOLDINGS, "21/TWD": "1"}))
     summary = pipeline.run(services, trigger="owner_cli")
     assert summary["failed"] == 1 and summary["composite"][0]["sections"] == [{"key": None, "outcome": "parse", "reason": "split_error"}]
     assert summary["sections_failed"] == 1 and _bank_row(db_session) == ("failed", "parse")
@@ -1724,23 +1724,23 @@ def test_composite_guardrail_failure_is_needs_review(composite_world, db_session
     real = services.api.submit_revision
 
     def off_by_one(lease, body):
-        if body["raw"]["section"] == "59/TWD":  # the live section
+        if body["raw"]["section"] == "43/TWD":  # the live section
             body = {**body, "statement_total": "52753"}
         return real(lease, body)
 
     monkeypatch.setattr(services.api, "submit_revision", off_by_one)
     summary = pipeline.run(services, trigger="owner_cli")
     assert summary["needs_review"] == 1 and _bank_row(db_session) == ("needs_review", "guardrail")
-    assert [s for s in summary["composite"][0]["sections"] if s["key"] == "59/TWD"][0]["outcome"] == "guardrail"
+    assert [s for s in summary["composite"][0]["sections"] if s["key"] == "43/TWD"][0]["outcome"] == "guardrail"
     assert summary["sections_failed"] == 1 and summary["sections_parsed"] == 1
     assert summary["live_revisions"] == 1  # a new live revision counts even when it fails the guardrail
-    # re-queued unchanged: the 59/TWD resubmission replays its failed current revision and still ranks `guardrail`
+    # re-queued unchanged: the 43/TWD resubmission replays its failed current revision and still ranks `guardrail`
     db_session.execute(text("update statement_file set status = 'new', failure = null where kind = 'bank'"))
     db_session.commit()
     summary = pipeline.run(services, trigger="owner_cli")
     outcomes = {s["key"]: s["outcome"] for s in summary["composite"][0]["sections"]}
-    assert outcomes == {"91/TWD": "replayed", "59/TWD": "guardrail", "68/TWD": "replayed", "50/JPY": "replayed",
-                        "50/USD": "skipped"}
+    assert outcomes == {"21/TWD": "replayed", "43/TWD": "guardrail", "65/TWD": "replayed", "87/JPY": "replayed",
+                        "87/USD": "skipped"}
     assert summary["live_revisions"] == 0 and _bank_row(db_session) == ("needs_review", "guardrail")
 
 

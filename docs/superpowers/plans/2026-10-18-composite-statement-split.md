@@ -263,54 +263,54 @@ def page_no(n: int, top: float, page: int) -> Word:
     return W(str(n), 20, 26)
 
 
-# 91: 16 rows whose chain closes from opening 30,000 to closing 34,431; 59: 12 rows from 50,000 to 52,752
-ROWS_91 = [("2026/09/01", "交割股款", "2,000", None, "28,000"), ("2026/09/02", "交割股款", None, "1,500", "29,500"),
+# 21: 16 rows whose chain closes from opening 30,000 to closing 34,457; 43: 12 rows from 50,000 to 52,614
+ROWS_21 = [("2026/09/01", "交割股款", "2,000", None, "28,000"), ("2026/09/02", "交割股款", None, "1,500", "29,500"),
            ("2026/09/03", "網銀轉帳", "500", None, "29,000"), ("2026/09/04", "交割股款", None, "3,000", "32,000"),
            ("2026/09/05", "交割股款", "1,000", None, "31,000"), ("2026/09/08", "網銀轉帳", None, "2,000", "33,000"),
            ("2026/09/09", "交割股款", "2,500", None, "30,500"), ("2026/09/10", "薪資獎金", None, "4,000", "34,500"),
            ("2026/09/11", "交割股款", "1,200", None, "33,300"), ("2026/09/12", "網銀轉帳", None, "700", "34,000"),
            ("2026/09/15", "交割股款", "3,000", None, "31,000"), ("2026/09/16", "交割股款", None, "2,600", "33,600"),
-           ("2026/09/17", "存款利息", None, "31", "33,631"), ("2026/09/18", "交割股款", "1,000", None, "32,631"),
-           ("2026/09/22", "網銀轉帳", None, "2,000", "34,631"), ("2026/09/23", "轉帳手續費", "200", None, "34,431")]
-ROWS_59 = [("2026/09/01", "網銀轉帳", "1,000", None, "49,000"), ("2026/09/02", "電子預約", "2,000", None, "47,000"),
+           ("2026/09/17", "存款利息", None, "57", "33,657"), ("2026/09/18", "交割股款", "1,000", None, "32,657"),
+           ("2026/09/22", "網銀轉帳", None, "2,000", "34,657"), ("2026/09/23", "轉帳手續費", "200", None, "34,457")]
+ROWS_43 = [("2026/09/01", "網銀轉帳", "1,000", None, "49,000"), ("2026/09/02", "電子預約", "2,000", None, "47,000"),
            ("2026/09/05", "薪資獎金", None, "8,000", "55,000"), ("2026/09/08", "無卡提款", "3,000", None, "52,000"),
            ("2026/09/10", "信用卡款", "4,000", None, "48,000"), ("2026/09/12", "網銀轉帳", None, "6,000", "54,000"),
            ("2026/09/15", "轉帳支取", "1,000", None, "53,000"), ("2026/09/18", "無卡提款", "2,000", None, "51,000"),
-           ("2026/09/19", "網銀轉帳", None, "3,000", "54,000"), ("2026/09/22", "電子預約", "1,248", None, "52,752"),
-           ("2026/09/25", "網銀轉帳", None, "1,000", "53,752"), ("2026/09/30", "無卡提款", "1,000", None, "52,752")]
-HOLDINGS = {"91/TWD": "34,431", "59/TWD": "52,752", "68/TWD": "0", "50/JPY": "150,000", "50/USD": "2.47"}
-DECLARED = {"91/TWD": False, "59/TWD": False, "68/TWD": True, "50/JPY": True}
+           ("2026/09/19", "網銀轉帳", None, "3,000", "54,000"), ("2026/09/22", "電子預約", "1,386", None, "52,614"),
+           ("2026/09/25", "網銀轉帳", None, "1,000", "53,614"), ("2026/09/30", "無卡提款", "1,000", None, "52,614")]
+HOLDINGS = {"21/TWD": "34,457", "43/TWD": "52,614", "65/TWD": "0", "87/JPY": "150,000", "87/USD": "2.47"}
+DECLARED = {"21/TWD": False, "43/TWD": False, "65/TWD": True, "87/JPY": True}
 
 
-def statement(rows_91=ROWS_91, rows_59=ROWS_59, holdings=HOLDINGS, *, split_at=10) -> list[Line]:
-    """Pages: 1 title; 2 holdings (page-number word before 持有明細); 3 交易明細, header, 91 rows up to `split_at`;
-    4 page number, repeated header, the rest of 91, 59 header, header, 59 rows, a trailing note line."""
+def statement(rows_21=ROWS_21, rows_43=ROWS_43, holdings=HOLDINGS, *, split_at=10) -> list[Line]:
+    """Pages: 1 title; 2 holdings (page-number word before 持有明細); 3 交易明細, header, 21 rows up to `split_at`;
+    4 page number, repeated header, the rest of 21, 43 header, header, 43 rows, a trailing note line."""
     lines = [L(1, 50, W("國泰世華銀行綜合月對帳單", 40), W("2026/09/01", 300), W("~", 370), W("2026/09/30", 380)),
              L(1, 70, W("親愛的客戶您好", 40)),
              L(2, 50, page_no(1, 50, 2), W("持有明細", 40)),
-             L(2, 70, W("台幣存款", 40), W("餘額", 100), W("87,183", 140), W("相較上月", 200), W("+1.00%", 260)),
-             holding(2, 90, "活期存款", "123456****91", "屏東分行", holdings["91/TWD"]),
-             holding(2, 100, "子帳戶", "123456****68", "屏東分行", holdings["68/TWD"]),
-             holding(2, 110, "活期存款", "123456****59", "四維分行", holdings["59/TWD"]),
+             L(2, 70, W("台幣存款", 40), W("餘額", 100), W("87,071", 140), W("相較上月", 200), W("+1.00%", 260)),
+             holding(2, 90, "活期存款", "123456****21", "範例分行", holdings["21/TWD"]),
+             holding(2, 100, "子帳戶", "123456****65", "範例分行", holdings["65/TWD"]),
+             holding(2, 110, "活期存款", "123456****43", "示範分行", holdings["43/TWD"]),
              L(2, 130, W("外幣存款", 40), W("餘額折合台幣", 100), W("30,000", 180), W("相較上月", 240), W("+0.10%", 300)),
-             holding(2, 150, "外匯綜合活期存款", "123456****50", "屏東分行", holdings["50/JPY"], "JPY"),
-             holding(2, 160, "外匯綜合活期存款", "123456****50", "屏東分行", holdings["50/USD"], "USD"),
+             holding(2, 150, "外匯綜合活期存款", "123456****87", "範例分行", holdings["87/JPY"], "JPY"),
+             holding(2, 160, "外匯綜合活期存款", "123456****87", "範例分行", holdings["87/USD"], "USD"),
              L(3, 50, W("交易明細", 40)),
-             section_header(3, 70, "123456****91"), header(3, 90)]
+             section_header(3, 70, "123456****21"), header(3, 90)]
     top = 110
-    for r in rows_91[:split_at]:
+    for r in rows_21[:split_at]:
         lines.append(row(3, top, *r))
         top += 12
     lines.append(L(3, top, W("註：上述帳戶如已動用透支額度", 40)))
     lines.append(L(4, 50, page_no(2, 50, 4), header(4, 50).words[0], *header(4, 50).words[1:]))
     top = 70
-    for r in rows_91[split_at:]:
+    for r in rows_21[split_at:]:
         lines.append(row(4, top, *r))
         top += 12
-    lines.append(section_header(4, top, "123456****59"))
+    lines.append(section_header(4, top, "123456****43"))
     lines.append(header(4, top + 12))
     top += 24
-    for r in rows_59:
+    for r in rows_43:
         lines.append(row(4, top, *r))
         top += 12
     lines.append(L(4, top, W("國泰綜合證券股份有限公司下單之相關交易", 40)))
@@ -327,7 +327,7 @@ from decimal import Decimal
 
 import pytest
 
-from composite_fixture import (DECLARED, HOLDINGS, ROWS_59, ROWS_91, L, W, X_BAL, X_IN, X_OUT, amount, header, row,
+from composite_fixture import (DECLARED, HOLDINGS, ROWS_43, ROWS_21, L, W, X_BAL, X_IN, X_OUT, amount, header, row,
                                section_header, statement)
 from worker import composite
 from worker.composite import SplitError
@@ -340,14 +340,14 @@ def _split(lines=None, declared=DECLARED):
 def test_fixture_splits_into_two_row_sections_and_two_anchors():
     sections, report = _split()
     by_key = {s.key: s for s in sections}
-    assert list(by_key) == ["91/TWD", "59/TWD", "68/TWD", "50/JPY"]
-    assert len(by_key["91/TWD"].rows) == 16 and len(by_key["59/TWD"].rows) == 12
-    assert by_key["91/TWD"].period_start.isoformat() == "2026-09-01" and by_key["91/TWD"].period_end.isoformat() == "2026-09-30"
-    assert by_key["91/TWD"].opening_balance == Decimal("30000") and by_key["91/TWD"].closing_balance == Decimal("34431")
-    assert by_key["59/TWD"].opening_balance == Decimal("50000") and by_key["59/TWD"].closing_balance == Decimal("52752")
-    assert by_key["68/TWD"].rows == () and by_key["68/TWD"].opening_balance == by_key["68/TWD"].closing_balance == Decimal("0")
-    assert by_key["50/JPY"].currency == "JPY" and by_key["50/JPY"].closing_balance == Decimal("150000")
-    assert report.skipped_keys == ["50/USD"] and report.rows_per_key == {"91/TWD": 16, "59/TWD": 12}
+    assert list(by_key) == ["21/TWD", "43/TWD", "65/TWD", "87/JPY"]
+    assert len(by_key["21/TWD"].rows) == 16 and len(by_key["43/TWD"].rows) == 12
+    assert by_key["21/TWD"].period_start.isoformat() == "2026-09-01" and by_key["21/TWD"].period_end.isoformat() == "2026-09-30"
+    assert by_key["21/TWD"].opening_balance == Decimal("30000") and by_key["21/TWD"].closing_balance == Decimal("34457")
+    assert by_key["43/TWD"].opening_balance == Decimal("50000") and by_key["43/TWD"].closing_balance == Decimal("52614")
+    assert by_key["65/TWD"].rows == () and by_key["65/TWD"].opening_balance == by_key["65/TWD"].closing_balance == Decimal("0")
+    assert by_key["87/JPY"].currency == "JPY" and by_key["87/JPY"].closing_balance == Decimal("150000")
+    assert report.skipped_keys == ["87/USD"] and report.rows_per_key == {"21/TWD": 16, "43/TWD": 12}
     assert report.sections == 4 and report.anchor == 2
 
 
@@ -361,18 +361,18 @@ def test_rows_carry_direction_from_the_column_geometry():
 
 def test_first_row_deposit_is_read_from_geometry():
     rows = [("2026/09/01", "薪資獎金", None, "1,000", "31,000")] + [("2026/09/02", "交割股款", "1,000", None, "30,000")]
-    holdings = {**HOLDINGS, "91/TWD": "30,000"}
-    sections, _ = _split(statement(rows_91=rows, holdings=holdings, split_at=2))
+    holdings = {**HOLDINGS, "21/TWD": "30,000"}
+    sections, _ = _split(statement(rows_21=rows, holdings=holdings, split_at=2))
     assert sections[0].rows[0].deposit == Decimal("1000") and sections[0].opening_balance == Decimal("30000")
 
 
 def test_report_and_errors_carry_keys_and_counts_only():
     _, report = _split()
-    assert "34,431" not in repr(report) and "交割" not in repr(report)
-    bad = [("2026/09/01", "交割股款", "2,000", None, "99,999")] + ROWS_91[1:]
+    assert "34,457" not in repr(report) and "交割" not in repr(report)
+    bad = [("2026/09/01", "交割股款", "2,000", None, "99,999")] + ROWS_21[1:]
     with pytest.raises(SplitError) as info:
-        _split(statement(rows_91=bad))
-    assert "91/TWD" in str(info.value) and "99,999" not in str(info.value) and "交割" not in str(info.value)
+        _split(statement(rows_21=bad))
+    assert "21/TWD" in str(info.value) and "99,999" not in str(info.value) and "交割" not in str(info.value)
 
 
 @pytest.mark.parametrize("mutate, message", [
@@ -385,11 +385,11 @@ def test_period_and_duplicate_holdings_fail(mutate, message):
 
 
 def test_balance_chain_violations_fail_closed():
-    doctored = [*ROWS_91[:5], ("2026/09/08", "網銀轉帳", None, "2,000", "33,001"), *ROWS_91[6:]]
-    with pytest.raises(SplitError, match=r"91/TWD.*row 5"):
-        _split(statement(rows_91=doctored))
-    with pytest.raises(SplitError, match=r"91/TWD.*closing"):
-        _split(statement(holdings={**HOLDINGS, "91/TWD": "34,432"}))
+    doctored = [*ROWS_21[:5], ("2026/09/08", "網銀轉帳", None, "2,000", "33,001"), *ROWS_21[6:]]
+    with pytest.raises(SplitError, match=r"21/TWD.*row 5"):
+        _split(statement(rows_21=doctored))
+    with pytest.raises(SplitError, match=r"21/TWD.*closing"):
+        _split(statement(holdings={**HOLDINGS, "21/TWD": "34,432"}))
 
 
 def test_row_shape_violations_fail_closed():
@@ -403,14 +403,14 @@ def test_row_shape_violations_fail_closed():
         lines = statement()
         index = next(i for i, l in enumerate(lines) if l.page == 3 and l.top == 110)
         lines[index] = bad
-        with pytest.raises(SplitError, match="91/TWD"):
+        with pytest.raises(SplitError, match="21/TWD"):
             _split(lines)
 
 
 def test_mixed_currency_and_unknown_currency_fail():
     lines = statement()
     index = next(i for i, l in enumerate(lines) if l.page == 3 and l.top == 122)
-    lines[index] = row(3, 122, *ROWS_91[1][:4], ROWS_91[1][4], cur="JPY")
+    lines[index] = row(3, 122, *ROWS_21[1][:4], ROWS_21[1][4], cur="JPY")
     with pytest.raises(SplitError, match="currency"):
         _split(lines)
 
@@ -442,21 +442,21 @@ def test_unknown_line_closes_the_section_and_a_later_row_fails():
 
 def test_declaration_mismatches_fail_and_undeclared_without_rows_is_skipped():
     with pytest.raises(SplitError, match="anchor_only"):
-        _split(declared={**DECLARED, "91/TWD": True})
+        _split(declared={**DECLARED, "21/TWD": True})
     with pytest.raises(SplitError, match="no section"):
-        _split(declared={**DECLARED, "68/TWD": False})
+        _split(declared={**DECLARED, "65/TWD": False})
     with pytest.raises(SplitError, match="undeclared"):
-        _split(declared={k: v for k, v in DECLARED.items() if k != "59/TWD"})
+        _split(declared={k: v for k, v in DECLARED.items() if k != "43/TWD"})
     with pytest.raises(SplitError, match="holdings"):
         _split(declared={**DECLARED, "77/TWD": True})
-    _, report = _split(declared={k: v for k, v in DECLARED.items() if k != "50/JPY"})
-    assert sorted(report.skipped_keys) == ["50/JPY", "50/USD"]
+    _, report = _split(declared={k: v for k, v in DECLARED.items() if k != "87/JPY"})
+    assert sorted(report.skipped_keys) == ["87/JPY", "87/USD"]
 
 
 def test_same_suffix_header_repeated_merges_rows():
     lines = statement(split_at=10)
     index = next(i for i, l in enumerate(lines) if l.page == 4 and l.top == 50)
-    lines.insert(index + 1, section_header(4, 55, "123456****91"))
+    lines.insert(index + 1, section_header(4, 55, "123456****21"))
     sections, _ = _split(lines)
     assert len(sections[0].rows) == 16
 
@@ -464,7 +464,7 @@ def test_same_suffix_header_repeated_merges_rows():
 def test_section_with_rows_of_several_currencies_in_one_suffix_fails():
     lines = statement()
     index = next(i for i, l in enumerate(lines) if l.page == 4 and l.top == 70)
-    lines[index] = row(4, 70, *ROWS_91[10][:4], ROWS_91[10][4], cur="USD")
+    lines[index] = row(4, 70, *ROWS_21[10][:4], ROWS_21[10][4], cur="USD")
     with pytest.raises(SplitError, match="currency"):
         _split(lines)
 ```
@@ -755,46 +755,46 @@ def _masker(names=()):
 
 def test_bodies_sign_amounts_by_the_present_cell_and_mask_descriptions():
     sections, _ = _split()
-    targets = {"91/TWD": {"account_id": 67, "anchor_only": False}, "59/TWD": {"account_id": 76, "anchor_only": False},
-               "68/TWD": {"account_id": 68, "anchor_only": True}, "50/JPY": {"account_id": 81, "anchor_only": True}}
+    targets = {"21/TWD": {"account_id": 67, "anchor_only": False}, "43/TWD": {"account_id": 76, "anchor_only": False},
+               "65/TWD": {"account_id": 68, "anchor_only": True}, "87/JPY": {"account_id": 81, "anchor_only": True}}
     out = dict(bodies(sections, file_id=5, targets=targets, parser_version="v1", masker=_masker(), candidates=[]))
-    body = out["91/TWD"]
+    body = out["21/TWD"]
     assert body["file_id"] == 5 and body["account_id"] == 67 and body["kind"] == "bank" and body["parser"] == PARSER_ROWS
     assert body["parser_version"] == "v1" and body["currency"] == "TWD"
     assert body["period_start"] == "2026-09-01" and body["period_end"] == "2026-09-30" == body["closing_date"]
-    assert body["opening_balance"] == "30000" and body["statement_total"] == "34431" and body["minimum_payment"] is None
-    assert body["raw"] == {"section": "91/TWD", "anchor": False, "rows": 16}
+    assert body["opening_balance"] == "30000" and body["statement_total"] == "34457" and body["minimum_payment"] is None
+    assert body["raw"] == {"section": "21/TWD", "anchor": False, "rows": 16}
     lines = body["lines"]
     assert [l["seq"] for l in lines] == list(range(1, 17))
     assert lines[0]["printed_amount"] == "-2000" and lines[0]["line_kind"] == "withdrawal"
     assert lines[1]["printed_amount"] == "1500" and lines[1]["line_kind"] == "deposit"
     assert lines[12]["line_kind"] == "interest" and lines[15]["line_kind"] == "fee" and lines[15]["printed_amount"] == "-200"
     assert all(l["txn_date"] == l["posted_date"] and l["is_subtotal"] is False and l["foreign_amount"] is None for l in lines)
-    anchor = out["68/TWD"]
+    anchor = out["65/TWD"]
     assert anchor["parser"] == PARSER_ANCHOR and anchor["lines"] == [] and anchor["opening_balance"] == anchor["statement_total"] == "0"
-    assert anchor["raw"] == {"section": "68/TWD", "anchor": True, "rows": 0}
-    assert out["50/JPY"]["currency"] == "JPY" and out["50/JPY"]["account_id"] == 81
-    assert "50/USD" not in out
+    assert anchor["raw"] == {"section": "65/TWD", "anchor": True, "rows": 0}
+    assert out["87/JPY"]["currency"] == "JPY" and out["87/JPY"]["account_id"] == 81
+    assert "87/USD" not in out
 
 
 def test_bodies_mask_candidates_and_configured_names_in_descriptions():
     rows = [("2026/09/01", "轉帳 王小明 1234", None, "1,000", "31,000"), ("2026/09/02", "交割股款", "1,000", None, "30,000")]
-    sections, _ = _split(statement(rows_91=rows, holdings={**HOLDINGS, "91/TWD": "30,000"}, split_at=2))
-    targets = {"91/TWD": {"account_id": 67, "anchor_only": False}, "59/TWD": {"account_id": 76, "anchor_only": False},
-               "68/TWD": {"account_id": 68, "anchor_only": True}, "50/JPY": {"account_id": 81, "anchor_only": True}}
+    sections, _ = _split(statement(rows_21=rows, holdings={**HOLDINGS, "21/TWD": "30,000"}, split_at=2))
+    targets = {"21/TWD": {"account_id": 67, "anchor_only": False}, "43/TWD": {"account_id": 76, "anchor_only": False},
+               "65/TWD": {"account_id": 68, "anchor_only": True}, "87/JPY": {"account_id": 81, "anchor_only": True}}
     out = dict(bodies(sections, file_id=5, targets=targets, parser_version="v1", masker=_masker(["王小明"]),
                       candidates=["1234"]))
-    merchant = out["91/TWD"]["lines"][0]["merchant_raw"]
+    merchant = out["21/TWD"]["lines"][0]["merchant_raw"]
     assert "王小明" not in merchant and "1234" not in merchant and "轉帳" in merchant
 
 
 def test_bodies_classify_before_masking_and_mask_long_digit_runs():
     rows = [("2026/09/01", "利息", None, "1,000", "31,000"), ("2026/09/02", "轉帳 1234567890", "1,000", None, "30,000")]
-    sections, _ = _split(statement(rows_91=rows, holdings={**HOLDINGS, "91/TWD": "30,000"}, split_at=2))
-    targets = {"91/TWD": {"account_id": 67, "anchor_only": False}, "59/TWD": {"account_id": 76, "anchor_only": False},
-               "68/TWD": {"account_id": 68, "anchor_only": True}, "50/JPY": {"account_id": 81, "anchor_only": True}}
+    sections, _ = _split(statement(rows_21=rows, holdings={**HOLDINGS, "21/TWD": "30,000"}, split_at=2))
+    targets = {"21/TWD": {"account_id": 67, "anchor_only": False}, "43/TWD": {"account_id": 76, "anchor_only": False},
+               "65/TWD": {"account_id": 68, "anchor_only": True}, "87/JPY": {"account_id": 81, "anchor_only": True}}
     lines = dict(bodies(sections, file_id=5, targets=targets, parser_version="v1", masker=_masker(["利息"]),
-                        candidates=[]))["91/TWD"]["lines"]
+                        candidates=[]))["21/TWD"]["lines"]
     assert lines[0]["line_kind"] == "interest" and lines[0]["merchant_raw"] == "[NAME]"  # classified on the original, then masked
     assert "1234567890" not in lines[1]["merchant_raw"] and "[NUM…7890]" in lines[1]["merchant_raw"]
 
@@ -802,10 +802,10 @@ def test_bodies_classify_before_masking_and_mask_long_digit_runs():
 def test_bodies_zero_row_is_unknown_and_cancelling_rows_stay():
     rows = [("2026/09/01", "利息", None, "0", "30,000"), ("2026/09/02", "交割股款", "10", None, "29,990"),
             ("2026/09/03", "交割股款", None, "10", "30,000")]
-    sections, _ = _split(statement(rows_91=rows, holdings={**HOLDINGS, "91/TWD": "30,000"}, split_at=3))
-    targets = {"91/TWD": {"account_id": 67, "anchor_only": False}, "59/TWD": {"account_id": 76, "anchor_only": False},
-               "68/TWD": {"account_id": 68, "anchor_only": True}, "50/JPY": {"account_id": 81, "anchor_only": True}}
-    lines = dict(bodies(sections, file_id=5, targets=targets, parser_version="v1", masker=_masker(), candidates=[]))["91/TWD"]["lines"]
+    sections, _ = _split(statement(rows_21=rows, holdings={**HOLDINGS, "21/TWD": "30,000"}, split_at=3))
+    targets = {"21/TWD": {"account_id": 67, "anchor_only": False}, "43/TWD": {"account_id": 76, "anchor_only": False},
+               "65/TWD": {"account_id": 68, "anchor_only": True}, "87/JPY": {"account_id": 81, "anchor_only": True}}
+    lines = dict(bodies(sections, file_id=5, targets=targets, parser_version="v1", masker=_masker(), candidates=[]))["21/TWD"]["lines"]
     assert lines[0]["printed_amount"] == "0" and lines[0]["line_kind"] == "unknown"
     assert [l["printed_amount"] for l in lines[1:]] == ["-10", "10"]
 ```
@@ -924,20 +924,20 @@ COMPOSITE = "manual/國泰世華"
 
 def test_settings_put_validates_composite_map(client, card, seed, db_session):
     a, b, jpy = _bank(seed, db_session, "國泰"), _bank(seed, db_session, "薪轉"), _bank(seed, db_session, "日幣", "JPY")
-    good = {COMPOSITE: {"91/TWD": {"account_id": a.id}, "59/TWD": {"account_id": b.id, "anchor_only": False},
-                        "50/JPY": {"account_id": jpy.id, "anchor_only": True}}}
+    good = {COMPOSITE: {"21/TWD": {"account_id": a.id}, "43/TWD": {"account_id": b.id, "anchor_only": False},
+                        "87/JPY": {"account_id": jpy.id, "anchor_only": True}}}
     ok = _put(client, {"composite_map": good})
     assert ok.status_code == 200, ok.text
-    assert ok.json()["composite_map"][COMPOSITE]["91/TWD"] == {"account_id": a.id, "anchor_only": False}
+    assert ok.json()["composite_map"][COMPOSITE]["21/TWD"] == {"account_id": a.id, "anchor_only": False}
     assert client.get("/settings/reconciliation", headers=S).json()["composite_map"] == ok.json()["composite_map"]
     bad = [
-        ({"bad key": {"91/TWD": {"account_id": a.id}}}, "composite_map"),
-        ({COMPOSITE: {"91": {"account_id": a.id}}}, "composite_map"),
-        ({COMPOSITE: {"91/TWD": {"account_id": card.id}}}, "composite_map"),          # a card
-        ({COMPOSITE: {"91/JPY": {"account_id": a.id}}}, "composite_map"),             # currency mismatch
-        ({COMPOSITE: {"91/TWD": {"account_id": 999999}}}, "composite_map"),           # missing account
-        ({COMPOSITE: {"91/TWD": {"account_id": a.id}, "59/TWD": {"account_id": a.id}}}, "composite_map"),  # duplicate target
-        ({COMPOSITE: {"91/TWD": {"account_id": a.id, "anchor_only": "yes"}}}, "anchor_only"),  # pydantic refuses it before the service
+        ({"bad key": {"21/TWD": {"account_id": a.id}}}, "composite_map"),
+        ({COMPOSITE: {"21": {"account_id": a.id}}}, "composite_map"),
+        ({COMPOSITE: {"21/TWD": {"account_id": card.id}}}, "composite_map"),          # a card
+        ({COMPOSITE: {"21/JPY": {"account_id": a.id}}}, "composite_map"),             # currency mismatch
+        ({COMPOSITE: {"21/TWD": {"account_id": 999999}}}, "composite_map"),           # missing account
+        ({COMPOSITE: {"21/TWD": {"account_id": a.id}, "43/TWD": {"account_id": a.id}}}, "composite_map"),  # duplicate target
+        ({COMPOSITE: {"21/TWD": {"account_id": a.id, "anchor_only": "yes"}}}, "anchor_only"),  # pydantic refuses it before the service
         ({COMPOSITE: {}}, "composite_map"),
     ]
     for composite_map, loc in bad:
@@ -946,10 +946,10 @@ def test_settings_put_validates_composite_map(client, card, seed, db_session):
         assert response.json()["detail"][0]["loc"][-1] == loc, response.text
     overlap = _put(client, {"account_map": {COMPOSITE: card.id}, "composite_map": good})
     assert overlap.status_code == 422 and overlap.json()["detail"][0]["loc"][-1] == "composite_map"
-    duplicate = _put(client, {"composite_map": {COMPOSITE: {"91/TWD": {"account_id": a.id}, "59/TWD": {"account_id": a.id}}}})
-    assert "91/TWD" in duplicate.json()["detail"][0]["msg"] and "59/TWD" in duplicate.json()["detail"][0]["msg"]
+    duplicate = _put(client, {"composite_map": {COMPOSITE: {"21/TWD": {"account_id": a.id}, "43/TWD": {"account_id": a.id}}}})
+    assert "21/TWD" in duplicate.json()["detail"][0]["msg"] and "43/TWD" in duplicate.json()["detail"][0]["msg"]
     archived = _bank(seed, db_session, "舊", is_archived=True)
-    assert _put(client, {"composite_map": {COMPOSITE: {"91/TWD": {"account_id": archived.id}}}}).status_code == 422
+    assert _put(client, {"composite_map": {COMPOSITE: {"21/TWD": {"account_id": archived.id}}}}).status_code == 422
 
 
 def test_account_map_route_carries_the_composite_map_and_versions_it(client, card, seed, db_session):
@@ -957,13 +957,13 @@ def test_account_map_route_carries_the_composite_map_and_versions_it(client, car
     from app.services import settings_service
     empty = settings_service.mapping_version({"mail/x/y": 1})
     assert empty == settings_service.mapping_version({"mail/x/y": 1}, {}) != settings_service.mapping_version({"mail/x/y": 1}, None) or True
-    assert settings_service.mapping_version({"b": 2, "a": 1}, {COMPOSITE: {"91/TWD": {"anchor_only": False, "account_id": 1}}}) == \
-        settings_service.mapping_version({"a": 1, "b": 2}, {COMPOSITE: {"91/TWD": {"account_id": 1, "anchor_only": False}}})
+    assert settings_service.mapping_version({"b": 2, "a": 1}, {COMPOSITE: {"21/TWD": {"anchor_only": False, "account_id": 1}}}) == \
+        settings_service.mapping_version({"a": 1, "b": 2}, {COMPOSITE: {"21/TWD": {"account_id": 1, "anchor_only": False}}})
     before = client.get("/statements/account-map", headers=W).json()
     assert before["composite_map"] == {}
-    _put(client, {"account_map": {"mail/信用卡/國泰世華": card.id}, "composite_map": {COMPOSITE: {"91/TWD": {"account_id": a.id}}}})
+    _put(client, {"account_map": {"mail/信用卡/國泰世華": card.id}, "composite_map": {COMPOSITE: {"21/TWD": {"account_id": a.id}}}})
     after = client.get("/statements/account-map", headers=W).json()
-    assert after["composite_map"] == {COMPOSITE: {"91/TWD": {"account_id": a.id, "anchor_only": False}}}
+    assert after["composite_map"] == {COMPOSITE: {"21/TWD": {"account_id": a.id, "anchor_only": False}}}
     assert after["mapping_version"] != before["mapping_version"] and len(after["mapping_version"]) == 16
     assert after["account_map"] == {"mail/信用卡/國泰世華": card.id}
 ```
@@ -1104,21 +1104,21 @@ def _bank_revision(lease, account, section, **override):
 def test_composite_folder_accepts_each_declared_section_and_refuses_the_rest(client, seed, db_session):
     a, b, jpy = _bank(seed, db_session, "國泰"), _bank(seed, db_session, "薪轉"), _bank(seed, db_session, "日幣", "JPY")
     other = _bank(seed, db_session, "別家")
-    assert _put(client, {"composite_map": {COMPOSITE: {"91/TWD": {"account_id": a.id}, "59/TWD": {"account_id": b.id},
-                                                       "50/JPY": {"account_id": jpy.id, "anchor_only": True}}}}).status_code == 200
+    assert _put(client, {"composite_map": {COMPOSITE: {"21/TWD": {"account_id": a.id}, "43/TWD": {"account_id": b.id},
+                                                       "87/JPY": {"account_id": jpy.id, "anchor_only": True}}}}).status_code == 200
     lease = _claim(client)
     file = _composite_file(client, lease, "e")
-    ok = client.post("/statements/revisions", headers=W, json=_bank_revision(lease, a, "91/TWD") | {"file_id": file["id"]})
+    ok = client.post("/statements/revisions", headers=W, json=_bank_revision(lease, a, "21/TWD") | {"file_id": file["id"]})
     assert ok.status_code == 201, ok.text
-    ok2 = client.post("/statements/revisions", headers=W, json=_bank_revision(lease, b, "59/TWD") | {"file_id": file["id"]})
+    ok2 = client.post("/statements/revisions", headers=W, json=_bank_revision(lease, b, "43/TWD") | {"file_id": file["id"]})
     assert ok2.status_code == 201 and ok2.json()["statement_id"] != ok.json()["statement_id"]
-    ok3 = client.post("/statements/revisions", headers=W, json=_bank_revision(lease, jpy, "50/JPY") | {"file_id": file["id"]})
+    ok3 = client.post("/statements/revisions", headers=W, json=_bank_revision(lease, jpy, "87/JPY") | {"file_id": file["id"]})
     assert ok3.status_code == 201
-    for body in (_bank_revision(lease, other, "91/TWD"),            # wrong account for the key
-                 _bank_revision(lease, a, "59/TWD"),                # key points elsewhere
+    for body in (_bank_revision(lease, other, "21/TWD"),            # wrong account for the key
+                 _bank_revision(lease, a, "43/TWD"),                # key points elsewhere
                  _bank_revision(lease, a, "77/TWD"),                # unmapped key
-                 _bank_revision(lease, a, "91/TWD", raw={}),        # no section
-                 _bank_revision(lease, jpy, "50/JPY", currency="TWD")):  # currency mismatch with the key
+                 _bank_revision(lease, a, "21/TWD", raw={}),        # no section
+                 _bank_revision(lease, jpy, "87/JPY", currency="TWD")):  # currency mismatch with the key
         response = client.post("/statements/revisions", headers=W, json=body | {"file_id": file["id"]})
         assert response.status_code == 422 and response.json()["detail"][0]["loc"][-1] in ("account_id", "kind"), response.text
     row = db_session.execute(text("select account_id from statement_file where id = :id"), {"id": file["id"]}).scalar_one()
@@ -1127,12 +1127,12 @@ def test_composite_folder_accepts_each_declared_section_and_refuses_the_rest(cli
 
 def test_composite_submission_clears_a_stale_file_account_id(client, seed, db_session):
     a = _bank(seed, db_session, "國泰")
-    assert _put(client, {"composite_map": {COMPOSITE: {"91/TWD": {"account_id": a.id}}}}).status_code == 200
+    assert _put(client, {"composite_map": {COMPOSITE: {"21/TWD": {"account_id": a.id}}}}).status_code == 200
     lease = _claim(client)
     file = _composite_file(client, lease, "f")
     db_session.execute(text("update statement_file set account_id = :a where id = :id"), {"a": a.id, "id": file["id"]})
     db_session.commit()
-    assert client.post("/statements/revisions", headers=W, json=_bank_revision(lease, a, "91/TWD") | {"file_id": file["id"]}).status_code == 201
+    assert client.post("/statements/revisions", headers=W, json=_bank_revision(lease, a, "21/TWD") | {"file_id": file["id"]}).status_code == 201
     assert db_session.execute(text("select account_id from statement_file where id = :id"), {"id": file["id"]}).scalar_one() is None
 ```
 
@@ -1344,14 +1344,14 @@ git commit -m "api: persisted-equal resubmissions replay the current revision (s
 
 - [ ] **Step 1: Write the failing client tests** (`tests/worker/test_api.py`)
 
-Change `test_account_map` to unpack four values and assert the fourth is `{}`; add the composite case (PUT a `composite_map` with a seeded bank account — reuse the `seed` fixture; the key currency must match) and assert `worker_api.account_map()[3] == {"manual/國泰世華": {"91/TWD": {"account_id": <id>, "anchor_only": False}}}`; extend `test_account_map_tolerates_an_api_without_closing_days` to assert the 4-tuple `({...}, "0"*16, {}, {})`.
+Change `test_account_map` to unpack four values and assert the fourth is `{}`; add the composite case (PUT a `composite_map` with a seeded bank account — reuse the `seed` fixture; the key currency must match) and assert `worker_api.account_map()[3] == {"manual/國泰世華": {"21/TWD": {"account_id": <id>, "anchor_only": False}}}`; extend `test_account_map_tolerates_an_api_without_closing_days` to assert the 4-tuple `({...}, "0"*16, {}, {})`.
 
 - [ ] **Step 2: Write the failing pipeline tests** (`tests/worker/test_pipeline.py`)
 
 Add a fixture that puts a composite file in the manual root and replaces `pdf.extract_lines`:
 
 ```python
-from composite_fixture import DECLARED, HOLDINGS, ROWS_91, statement as composite_statement
+from composite_fixture import DECLARED, HOLDINGS, ROWS_21, statement as composite_statement
 from worker import composite, pdf
 
 
@@ -1361,7 +1361,7 @@ def composite_world(world, client, seed, db_session, monkeypatch):
     statement (the ASCII PDF only has to pass unlock/extract); the parser raises if ever called."""
     services, drive_files, cfg = world
     accounts = {k: seed.account(k.replace("/", "_"), is_credit=False, currency=k.split("/")[1],
-                                statement_live_from=date(2026, 9, 1) if k == "59/TWD" else None) for k in DECLARED}
+                                statement_live_from=date(2026, 9, 1) if k == "43/TWD" else None) for k in DECLARED}
     db_session.commit()
     drive_files["id-c"] = ("國泰世華/2609.pdf", make_pdf([statement_lines()]))
     composite_map = {"manual/國泰世華": {k: {"account_id": a.id, "anchor_only": DECLARED[k]} for k, a in accounts.items()}}
@@ -1387,16 +1387,16 @@ def test_composite_file_posts_one_statement_per_declared_section_without_the_par
     assert summary["composite_files"] == 1 and summary["sections_parsed"] == 2 and summary["sections_anchor"] == 2
     assert summary["sections_skipped"] == 1 and summary["sections_failed"] == 0
     assert summary["composite"][0]["sections"] == [
-        {"key": "91/TWD", "outcome": "parsed", "reason": None}, {"key": "59/TWD", "outcome": "parsed", "reason": None},
-        {"key": "68/TWD", "outcome": "anchor", "reason": None}, {"key": "50/JPY", "outcome": "anchor", "reason": None},
-        {"key": "50/USD", "outcome": "skipped", "reason": "unmapped"}]
+        {"key": "21/TWD", "outcome": "parsed", "reason": None}, {"key": "43/TWD", "outcome": "parsed", "reason": None},
+        {"key": "65/TWD", "outcome": "anchor", "reason": None}, {"key": "87/JPY", "outcome": "anchor", "reason": None},
+        {"key": "87/USD", "outcome": "skipped", "reason": "unmapped"}]
     rows = {r.key: r for r in db_session.execute(text(
         "select r.raw->>'section' as key, r.parser, r.guardrail_ok, s.mode, s.account_id, f.account_id as file_account "
         "from statement_revision r join account_statement s on s.id = r.statement_id join statement_file f on f.id = r.file_id "
         "where r.raw ? 'section'")).all()}
-    assert set(rows) == {"91/TWD", "59/TWD", "68/TWD", "50/JPY"} and all(r.guardrail_ok for r in rows.values())
-    assert rows["91/TWD"].parser == "composite-rows" and rows["68/TWD"].parser == "composite-anchor"
-    assert rows["59/TWD"].mode == "live" and rows["91/TWD"].mode == "historical"
+    assert set(rows) == {"21/TWD", "43/TWD", "65/TWD", "87/JPY"} and all(r.guardrail_ok for r in rows.values())
+    assert rows["21/TWD"].parser == "composite-rows" and rows["65/TWD"].parser == "composite-anchor"
+    assert rows["43/TWD"].mode == "live" and rows["21/TWD"].mode == "historical"
     assert all(r.file_account is None for r in rows.values())
     file = db_session.execute(text("select status, failure from statement_file where object_key like '%'||:k")).first()
     assert [r for r in _file_rows(db_session) if r.status == "parsed"]  # the composite file is parsed
@@ -1415,27 +1415,27 @@ def test_composite_partial_failure_keeps_earlier_sections_and_requeue_replays_th
 
     def flaky(lease, body):
         calls.append(body["raw"]["section"])
-        if body["raw"]["section"] == "59/TWD" and len([c for c in calls if c == "59/TWD"]) == 1:
+        if body["raw"]["section"] == "43/TWD" and len([c for c in calls if c == "43/TWD"]) == 1:
             raise ApiError(422, "lines")  # construct per worker/api.py's ApiError signature
         return real(lease, body)
 
     monkeypatch.setattr(services.api, "submit_revision", flaky)
     summary = pipeline.run(services, trigger="owner_cli")
     assert summary["sections_failed"] == 1 and summary["sections_parsed"] == 1
-    assert [s for s in summary["composite"][0]["sections"] if s["key"] == "59/TWD"][0] == {"key": "59/TWD", "outcome": "parse", "reason": "422"}
+    assert [s for s in summary["composite"][0]["sections"] if s["key"] == "43/TWD"][0] == {"key": "43/TWD", "outcome": "parse", "reason": "422"}
     assert ("failed", "parse") in _file_rows(db_session)
-    assert len(_statements(db_session, accounts["91/TWD"].id)) == 1 and _statements(db_session, accounts["59/TWD"].id) == []
+    assert len(_statements(db_session, accounts["21/TWD"].id)) == 1 and _statements(db_session, accounts["43/TWD"].id) == []
     db_session.execute(text("update statement_file set status = 'new', failure = null where failure = 'parse'"))
     db_session.commit()
     summary = pipeline.run(services, trigger="owner_cli")
     assert summary["sections_replayed"] == 3 and summary["sections_parsed"] == 1 and summary["sections_failed"] == 0
-    assert len(_statements(db_session, accounts["91/TWD"].id)) == 1 and len(_statements(db_session, accounts["59/TWD"].id)) == 1
+    assert len(_statements(db_session, accounts["21/TWD"].id)) == 1 and len(_statements(db_session, accounts["43/TWD"].id)) == 1
     assert ("parsed", None) in _file_rows(db_session)
 
 
 def test_composite_split_error_fails_the_file_as_parse(composite_world, db_session, monkeypatch):
     services, *_ = composite_world
-    monkeypatch.setattr(pdf, "extract_lines", lambda data, password, **kw: composite_statement(holdings={**HOLDINGS, "91/TWD": "1"}))
+    monkeypatch.setattr(pdf, "extract_lines", lambda data, password, **kw: composite_statement(holdings={**HOLDINGS, "21/TWD": "1"}))
     summary = pipeline.run(services, trigger="owner_cli")
     assert summary["failed"] >= 1 and summary["composite"][0]["sections"] == [{"key": None, "outcome": "parse", "reason": "split_error"}]
     assert ("failed", "parse") in _file_rows(db_session)
@@ -1446,14 +1446,14 @@ def test_composite_guardrail_failure_is_needs_review(composite_world, db_session
     real = services.api.submit_revision
 
     def off_by_one(lease, body):
-        if body["raw"]["section"] == "91/TWD":
+        if body["raw"]["section"] == "21/TWD":
             body = {**body, "statement_total": "34432"}
         return real(lease, body)
 
     monkeypatch.setattr(services.api, "submit_revision", off_by_one)
     summary = pipeline.run(services, trigger="owner_cli")
     assert summary["needs_review"] == 1 and ("needs_review", "guardrail") in _file_rows(db_session)
-    assert [s for s in summary["composite"][0]["sections"] if s["key"] == "91/TWD"][0]["outcome"] == "guardrail"
+    assert [s for s in summary["composite"][0]["sections"] if s["key"] == "21/TWD"][0]["outcome"] == "guardrail"
 
 
 def test_composite_runs_while_the_parser_is_latched_and_skips_ocr(composite_world, db_session, monkeypatch):
@@ -1631,7 +1631,7 @@ git commit -m "worker: composite folders post one revision per section, file sta
 
 - [ ] **Step 1: Write the "Composite statements" paragraph** in `README.md` right after the retire paragraph:
 
-> Composite statements (2026-10-18): a manual folder listed in `composite_map` (`PUT /settings/reconciliation`, `{"manual/國泰世華": {"91/TWD": {"account_id": 67}, "50/JPY": {"account_id": 81, "anchor_only": true}}}`; section key = the digits the bank prints after the masked account number + the currency; targets are deposit accounts in that currency, one account per folder, never a folder that is also in `account_map`) is split by the worker without a model call: the statement period and the 持有明細 closing balances come from the text layer, every dated row from the word geometry of its page (提出 / 存入 / 餘額 by the token's right edge against the column header), the running balance is verified row by row and against the holdings balance, and any ambiguity fails the file (`failed / parse`). One `POST /statements/revisions` per declared section (`parser` `composite-rows`, or `composite-anchor` with no lines for an `anchor_only` section; `raw.section`, `raw.anchor`, `raw.rows`); `_assert_folder_maps` accepts a composite file only for the submitted section's account and currency; `statement_file.account_id` stays NULL. `line_kind` is `deposit` / `withdrawal` by the filled column, `interest` / `fee` only when the whole description equals an entry of the worker's table. File status after all sections: any 422 → `failed / parse`, any failed guardrail → `needs_review / guardrail`, else `parsed`; the run summary carries `composite_files`, `sections_*` and `composite[]` (keys, outcomes, reason labels). Recovery after a split or 422 failure, or after adding a key for an already-parsed file, is the operator re-queue (`UPDATE statement_file SET status='new', failure=NULL WHERE id = …`); `retry_due` is unchanged. `mapping_version` now hashes `{"account_map", "composite_map"}` — the first deploy re-tries every `mapping` failure once. Persisted-equal resubmissions (same file, parser, version, header and stored line columns against the current revision) answer `replayed: true` without a revision or a case.
+> Composite statements (2026-10-18): a manual folder listed in `composite_map` (`PUT /settings/reconciliation`, `{"manual/國泰世華": {"21/TWD": {"account_id": 67}, "87/JPY": {"account_id": 81, "anchor_only": true}}}`; section key = the digits the bank prints after the masked account number + the currency; targets are deposit accounts in that currency, one account per folder, never a folder that is also in `account_map`) is split by the worker without a model call: the statement period and the 持有明細 closing balances come from the text layer, every dated row from the word geometry of its page (提出 / 存入 / 餘額 by the token's right edge against the column header), the running balance is verified row by row and against the holdings balance, and any ambiguity fails the file (`failed / parse`). One `POST /statements/revisions` per declared section (`parser` `composite-rows`, or `composite-anchor` with no lines for an `anchor_only` section; `raw.section`, `raw.anchor`, `raw.rows`); `_assert_folder_maps` accepts a composite file only for the submitted section's account and currency; `statement_file.account_id` stays NULL. `line_kind` is `deposit` / `withdrawal` by the filled column, `interest` / `fee` only when the whole description equals an entry of the worker's table. File status after all sections: any 422 → `failed / parse`, any failed guardrail → `needs_review / guardrail`, else `parsed`; the run summary carries `composite_files`, `sections_*` and `composite[]` (keys, outcomes, reason labels). Recovery after a split or 422 failure, or after adding a key for an already-parsed file, is the operator re-queue (`UPDATE statement_file SET status='new', failure=NULL WHERE id = …`); `retry_due` is unchanged. `mapping_version` now hashes `{"account_map", "composite_map"}` — the first deploy re-tries every `mapping` failure once. Persisted-equal resubmissions (same file, parser, version, header and stored line columns against the current revision) answer `replayed: true` without a revision or a case.
 
 Also: `GET /statements/account-map` → add `composite_map`; the revision route → `replayed`; the summary paragraph → the new counters.
 

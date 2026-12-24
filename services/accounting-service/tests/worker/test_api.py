@@ -65,13 +65,13 @@ def test_account_map_lists_the_credit_accounts(worker_api, seed, db_session):
 
 
 def test_account_map_carries_the_composite_map(worker_api, client, seed, db_session):
-    account = seed.account("活存91", is_credit=False, currency="TWD")
+    account = seed.account("活存21", is_credit=False, currency="TWD")
     db_session.commit()
     client.put("/settings/reconciliation", headers={"Authorization": "Bearer spa-token"},
-               json={"account_map": {}, "composite_map": {"manual/國泰世華": {"91/TWD": {"account_id": account.id,
+               json={"account_map": {}, "composite_map": {"manual/國泰世華": {"21/TWD": {"account_id": account.id,
                                                                                     "anchor_only": False}}},
                      "dirty_enabled": False, "rules": {}})
-    assert worker_api.account_map()[3] == {"manual/國泰世華": {"91/TWD": {"account_id": account.id, "anchor_only": False}}}
+    assert worker_api.account_map()[3] == {"manual/國泰世華": {"21/TWD": {"account_id": account.id, "anchor_only": False}}}
 
 
 def test_account_map_tolerates_an_api_without_closing_days(worker_api, monkeypatch):

@@ -47,13 +47,13 @@
 
 > **⚠️ Fee divergence note for maintainers**
 >
-> Cathay parser now folds `利息` + `券手續費/標借費` into `fee`. Legacy DB rows (imported via older importer / manual entry) persist a non-folded `fee` value. Both `_legacy_fingerprint` and `_business_key_match` filter on `fee` equality, so re-uploading the same broker CSV would NOT rehash these legacy rows in place — it would fall through to `_insert_transaction` and create a duplicate row alongside the orphan legacy row. The 4 known 短 rows in this repo's data (漢磊 ids 617/623, 技嘉 ids 624/693) were SQL-patched directly in task 7.2; do not re-import those specific 國泰 CSVs as a "fix". For any future legacy 短 rows discovered, apply the same SQL-patch pattern.
+> Cathay parser now folds `利息` + `券手續費/標借費` into `fee`. Legacy DB rows (imported via older importer / manual entry) persist a non-folded `fee` value. Both `_legacy_fingerprint` and `_business_key_match` filter on `fee` equality, so re-uploading the same broker CSV would NOT rehash these legacy rows in place — it would fall through to `_insert_transaction` and create a duplicate row alongside the orphan legacy row. The 4 known 短 rows in this repo's data (two symbols, two rows each) were SQL-patched directly in task 7.2; do not re-import those specific 國泰 CSVs as a "fix". For any future legacy 短 rows discovered, apply the same SQL-patch pattern.
 
 - [x] 7.1 Restart `stock-portfolio-service` via PM2. Hit `GET /api/portfolio/realized-pnl` — HTTP 200, every event has `position_side` field.
-- [x] 7.2 SQL-patched 4 legacy 短 rows directly (`UPDATE transactions SET position_side='SHORT' WHERE id IN (617,623,624,693)`). Re-import via UI deliberately SKIPPED — legacy rows have fee mismatch vs new fold formula (DB fee=39 vs CSV fold=141 for 漢磊 券賣) so `business_key_match` would fail and rehash path would CREATE DUPLICATES instead of updating in place.
-- [x] 7.3 SQL spot-check confirms `(SELL, SHORT)=2` (漢磊 + 技嘉 opens) and `(BUY, SHORT)=2` (漢磊 + 技嘉 covers). Remaining 2150 rows = LONG.
-- [x] 7.4 Endpoint smoke: `GET /realized-pnl?symbol=2376` returns SHORT cover event 2022-11-18 with realized_pnl=-33313 (loss as expected: shorted @79.5, covered @112.5).
-- [x] 7.5 Endpoint smoke: `GET /realized-pnl?symbol=3707` returns SHORT cover event 2022-08-02 with realized_pnl=1129 (small gain: shorted @98, covered @96.5). Visual badge verification deferred to user.
+- [x] 7.2 SQL-patched 4 legacy 短 rows directly (`UPDATE transactions SET position_side='SHORT' WHERE id IN (<the four row ids>)`). Re-import via UI deliberately SKIPPED — legacy rows have fee mismatch vs new fold formula (the stored fee differs from the CSV fold for a 券賣 row) so `business_key_match` would fail and rehash path would CREATE DUPLICATES instead of updating in place.
+- [x] 7.3 SQL spot-check confirms `(SELL, SHORT)=2` (the two opens) and `(BUY, SHORT)=2` (the two covers). Remaining 2150 rows = LONG.
+- [x] 7.4 Endpoint smoke: `GET /realized-pnl?symbol=<first short symbol>` returns its SHORT cover event with a negative realized_pnl (a loss as expected: covered above the short price).
+- [x] 7.5 Endpoint smoke: `GET /realized-pnl?symbol=<second short symbol>` returns its SHORT cover event with a small positive realized_pnl (covered below the short price). Visual badge verification deferred to user.
 
 ## 8. OpenSpec close-out
 

@@ -1625,8 +1625,8 @@ def test_replay_deletes_stale_zero_mv_positive_cost_row_on_skipped_date(
         PortfolioSnapshot(
             date=date(2023, 1, 23),
             total_market_value=Decimal("0"),
-            total_cost=Decimal("521478.2241"),
-            total_unrealized_pnl=Decimal("-521478.2241"),
+            total_cost=Decimal("437912.6150"),
+            total_unrealized_pnl=Decimal("-437912.6150"),
             total_dividends=Decimal("0"),
             total_realized_pnl=Decimal("0"),
             portfolio_xirr=None,

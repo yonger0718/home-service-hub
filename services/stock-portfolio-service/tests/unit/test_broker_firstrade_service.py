@@ -52,7 +52,7 @@ def test_parse_firstrade_sample_emits_equity_and_cash_rows() -> None:
     assert buy["symbol"] == "UUUU"
     assert buy["type"] == "BUY"
     assert buy["quantity"] == Decimal("10")
-    assert buy["price"] == Decimal("15.65")
+    assert buy["price"] == Decimal("14.20")
     assert buy["fee"] == Decimal("0")
     assert "account_class" not in buy
     sell = next(
@@ -60,24 +60,24 @@ def test_parse_firstrade_sample_emits_equity_and_cash_rows() -> None:
         for row in parsed.rows
         if row.payload["_kind"] == "transaction" and row.payload["type"] == "SELL"
     )
-    assert sell["quantity"] == Decimal("27")
-    assert sell["price"] == Decimal("18.71")
+    assert sell["quantity"] == Decimal("23")
+    assert sell["price"] == Decimal("16.95")
     deposit = next(row.payload for row in parsed.rows if row.payload.get("cash_flow_type") == "deposit")
-    assert deposit["amount"] == Decimal("2500.00")
+    assert deposit["amount"] == Decimal("1800.00")
     interest = next(row.payload for row in parsed.rows if row.payload.get("cash_flow_type") == "interest")
-    assert interest["amount"] == Decimal("0.05")
+    assert interest["amount"] == Decimal("0.03")
 
 
 def test_firstrade_commit_populates_fx_and_is_idempotent(db_session) -> None:
     _seed_usd_fx(
         db_session,
-        date(2026, 4, 16),
-        date(2026, 5, 14),
-        date(2026, 5, 15),
-        date(2026, 5, 18),
-        date(2026, 6, 3),
-        date(2026, 6, 4),
-        date(2026, 6, 5),
+        date(2026, 4, 22),
+        date(2026, 5, 20),
+        date(2026, 5, 21),
+        date(2026, 5, 22),
+        date(2026, 7, 21),
+        date(2026, 7, 22),
+        date(2026, 7, 23),
     )
     parsed = broker_firstrade_service.parse(FIXTURE.read_bytes())
 
@@ -95,11 +95,11 @@ def test_firstrade_commit_populates_fx_and_is_idempotent(db_session) -> None:
 
 
 def test_firstrade_missing_fx_rejects_only_that_row(db_session) -> None:
-    _seed_usd_fx(db_session, date(2026, 6, 5))
+    _seed_usd_fx(db_session, date(2026, 7, 23))
     raw = (
         '"日期","交易類別","數量","說明","代號","賬戶類別","價格","金額"\n'
-        '"2026/6/5","買進","10","Energy Fuels Inc","UUUU","融資","15.65","-156.50"\n'
-        '"2026/6/4","買進","27","Energy Fuels Inc","UUUU","融資","17.99","-485.73"\n'
+        '"2026/7/23","買進","10","Energy Fuels Inc","UUUU","融資","14.20","-142.00"\n'
+        '"2026/7/22","買進","23","Energy Fuels Inc","UUUU","融資","16.40","-377.20"\n'
     ).encode("utf-8")
     parsed = broker_firstrade_service.parse(raw)
 
@@ -108,7 +108,7 @@ def test_firstrade_missing_fx_rejects_only_that_row(db_session) -> None:
     assert result.created == 1
     assert len(result.errors) == 1
     assert result.errors[0].row_index == 2
-    assert "missing FX rate for 2026-06-04 USD" in result.errors[0].message
+    assert "missing FX rate for 2026-07-22 USD" in result.errors[0].message
 
 
 _HEADER = '"日期","交易類別","數量","說明","代號","賬戶類別","價格","金額"\n'
@@ -125,25 +125,25 @@ def _cash_rows(parsed):
 def test_parse_maps_withdrawal_dividend_and_wire_rebate() -> None:
     parsed = broker_firstrade_service.parse(
         _csv(
-            '"2026/9/23","提款","0","ACH DISBURSEMENT SEN(2026092200991319)","","融資","0.00","-3,000.00"',
-            '"2026/9/4","股息","0","ISHARES TRUST CASH DIV ON 40 SHS NON-RES TAX WITHHELD $3.68000","SGOV","融資","0.00","12.28"',
-            '"2026/6/8","其他","0","rebate for wire 2026-06-05","","現金","0.00","25.00"',
+            '"2026/9/29","提款","0","ACH DISBURSEMENT SEN(2026092800000042)","","融資","0.00","-1,750.00"',
+            '"2026/9/8","股息","0","ISHARES TRUST CASH DIV ON 25 SHS NON-RES TAX WITHHELD $2.31000","SGOV","融資","0.00","7.69"',
+            '"2026/7/27","其他","0","rebate for wire 2026-07-23","","現金","0.00","25.00"',
         )
     )
 
     assert parsed.errors == []
     withdrawal, dividend, rebate = _cash_rows(parsed)
-    assert (withdrawal["cash_flow_type"], withdrawal["amount"]) == ("withdrawal", Decimal("-3000.00"))
-    assert (dividend["cash_flow_type"], dividend["amount"]) == ("dividend_cash", Decimal("12.28"))
+    assert (withdrawal["cash_flow_type"], withdrawal["amount"]) == ("withdrawal", Decimal("-1750.00"))
+    assert (dividend["cash_flow_type"], dividend["amount"]) == ("dividend_cash", Decimal("7.69"))
     assert (rebate["cash_flow_type"], rebate["amount"]) == ("deposit", Decimal("25.00"))
-    assert rebate["note"] == "rebate for wire 2026-06-05"
+    assert rebate["note"] == "rebate for wire 2026-07-23"
 
 
 def test_parse_skips_internal_cash_margin_transfers() -> None:
     parsed = broker_firstrade_service.parse(
         _csv(
-            '"2026/6/8","其他","0","XFER CASH TO MARGIN","","現金","0.00","-25.00"',
-            '"2026/6/8","其他","0","XFER MARGIN TO CASH","","融資","0.00","25.00"',
+            '"2026/7/27","其他","0","XFER CASH TO MARGIN","","現金","0.00","-25.00"',
+            '"2026/7/27","其他","0","XFER MARGIN TO CASH","","融資","0.00","25.00"',
         )
     )
 
@@ -153,7 +153,7 @@ def test_parse_skips_internal_cash_margin_transfers() -> None:
 
 def test_parse_reports_unknown_rows_instead_of_dropping_them() -> None:
     parsed = broker_firstrade_service.parse(
-        _csv('"2026/6/8","其他","0","SOMETHING NEW","","現金","0.00","-3.00"')
+        _csv('"2026/7/27","其他","0","SOMETHING NEW","","現金","0.00","-3.00"')
     )
 
     assert parsed.rows == []
@@ -187,20 +187,20 @@ def test_parse_prefers_a_clean_description_for_the_whole_symbol() -> None:
 
 def test_trade_fingerprint_ignores_the_description() -> None:
     noisy = broker_firstrade_service.parse(
-        _csv('"2026/6/5","買進","10","***ENERGY FUELS INC UNSOLICITED S/D: 06/08/2026","UUUU","融資","15.65","-156.50"')
+        _csv('"2026/7/23","買進","10","***ENERGY FUELS INC UNSOLICITED S/D: 07/24/2026","UUUU","融資","14.20","-142.00"')
     )
     clean = broker_firstrade_service.parse(
-        _csv('"2026/6/5","買進","10","Energy Fuels Inc","UUUU","融資","15.65","-156.50"')
+        _csv('"2026/7/23","買進","10","Energy Fuels Inc","UUUU","融資","14.20","-142.00"')
     )
 
     assert noisy.rows[0].fingerprint == clean.rows[0].fingerprint
 
 
 def test_identical_fills_in_one_file_are_kept_and_reimport_is_duplicate(db_session) -> None:
-    _seed_usd_fx(db_session, date(2026, 6, 5))
+    _seed_usd_fx(db_session, date(2026, 7, 23))
     raw = _csv(
-        '"2026/6/5","買進","10","Energy Fuels Inc","UUUU","融資","15.65","-156.50"',
-        '"2026/6/5","買進","10","Energy Fuels Inc","UUUU","融資","15.65","-156.50"',
+        '"2026/7/23","買進","10","Energy Fuels Inc","UUUU","融資","14.20","-142.00"',
+        '"2026/7/23","買進","10","Energy Fuels Inc","UUUU","融資","14.20","-142.00"',
     )
 
     first = import_service.commit_transactions(db_session, broker_firstrade_service.parse(raw), dry_run=False)
@@ -222,10 +222,10 @@ def _add_existing_trade(db_session, *, name: str, fingerprint: str | None) -> No
             type=models.TransactionType.BUY,
             position_side=models.PositionSide.LONG,
             quantity=Decimal("10"),
-            price=Decimal("15.65"),
+            price=Decimal("14.20"),
             currency="USD",
             fx_rate_to_twd=Decimal("31.42"),
-            trade_date=datetime(2026, 6, 5, tzinfo=timezone.utc),
+            trade_date=datetime(2026, 7, 23, tzinfo=timezone.utc),
             fee=Decimal("0"),
             tax=Decimal("0"),
             broker="FIRSTRADE",
@@ -236,11 +236,11 @@ def _add_existing_trade(db_session, *, name: str, fingerprint: str | None) -> No
 
 
 def test_trade_already_stored_under_another_fingerprint_is_duplicate(db_session) -> None:
-    _seed_usd_fx(db_session, date(2026, 6, 5))
+    _seed_usd_fx(db_session, date(2026, 7, 23))
     _add_existing_trade(db_session, name="Energy Fuels Inc", fingerprint="legacy-name-based-hash")
     raw = _csv(
-        '"2026/6/5","買進","10","***ENERGY FUELS INC UNSOLICITED S/D: 06/08/2026","UUUU","融資","15.65","-156.50"',
-        '"2026/6/5","買進","20","***ENERGY FUELS INC UNSOLICITED S/D: 06/08/2026","UUUU","融資","15.00","-300.00"',
+        '"2026/7/23","買進","10","***ENERGY FUELS INC UNSOLICITED S/D: 07/24/2026","UUUU","融資","14.20","-142.00"',
+        '"2026/7/23","買進","20","***ENERGY FUELS INC UNSOLICITED S/D: 07/24/2026","UUUU","融資","13.85","-277.00"',
     )
 
     result = import_service.commit_transactions(db_session, broker_firstrade_service.parse(raw), dry_run=False)
@@ -252,21 +252,21 @@ def test_trade_already_stored_under_another_fingerprint_is_duplicate(db_session)
 
 
 def test_cash_flow_already_stored_under_another_fingerprint_is_duplicate(db_session) -> None:
-    _seed_usd_fx(db_session, date(2026, 9, 23))
+    _seed_usd_fx(db_session, date(2026, 9, 29))
     db_session.add(
         models.BrokerCashFlow(
             broker="FIRSTRADE",
-            date=date(2026, 9, 23),
+            date=date(2026, 9, 29),
             type="withdrawal",
-            amount=Decimal("-3000"),
+            amount=Decimal("-1750"),
             currency="USD",
             fx_rate_to_twd=Decimal("31.42"),
-            note="ACH DISBURSEMENT SEN(2026092200991319)",
+            note="ACH DISBURSEMENT SEN(2026092800000042)",
             import_fingerprint="firstrade-cashfix|manual",
         )
     )
     db_session.commit()
-    raw = _csv('"2026/9/23","提款","0","ACH DISBURSEMENT SEN(2026092200991319)","","融資","0.00","-3,000.00"')
+    raw = _csv('"2026/9/29","提款","0","ACH DISBURSEMENT SEN(2026092800000042)","","融資","0.00","-1,750.00"')
 
     result = import_service.commit_transactions(db_session, broker_firstrade_service.parse(raw), dry_run=False)
 
@@ -276,8 +276,8 @@ def test_cash_flow_already_stored_under_another_fingerprint_is_duplicate(db_sess
 
 
 def test_missing_fx_falls_back_to_the_latest_prior_rate(db_session) -> None:
-    _seed_usd_fx(db_session, date(2026, 6, 5))
-    raw = _csv('"2026/6/7","其他","0","rebate for wire 2026-06-05","","現金","0.00","25.00"')
+    _seed_usd_fx(db_session, date(2026, 7, 23))
+    raw = _csv('"2026/7/25","其他","0","rebate for wire 2026-07-23","","現金","0.00","25.00"')
 
     result = import_service.commit_transactions(db_session, broker_firstrade_service.parse(raw), dry_run=False)
 
@@ -287,25 +287,25 @@ def test_missing_fx_falls_back_to_the_latest_prior_rate(db_session) -> None:
 
 
 def test_missing_fx_still_fails_when_no_recent_prior_rate(db_session) -> None:
-    _seed_usd_fx(db_session, date(2026, 5, 1))
-    raw = _csv('"2026/6/7","其他","0","rebate for wire 2026-06-05","","現金","0.00","25.00"')
+    _seed_usd_fx(db_session, date(2026, 6, 19))
+    raw = _csv('"2026/7/25","其他","0","rebate for wire 2026-07-23","","現金","0.00","25.00"')
 
     result = import_service.commit_transactions(db_session, broker_firstrade_service.parse(raw), dry_run=False)
 
     assert result.created == 0
-    assert "missing FX rate for 2026-06-07 USD" in result.errors[0].message
+    assert "missing FX rate for 2026-07-25 USD" in result.errors[0].message
 
 
 def test_missing_history_is_backfilled_once_before_commit(db_session, monkeypatch, backfill_calls) -> None:
     def fake_backfill(db, period):
         backfill_calls.append(period)
-        _seed_usd_fx(db, date(2024, 9, 30), date(2024, 10, 2))
+        _seed_usd_fx(db, date(2024, 12, 2), date(2024, 12, 4))
         return quote_fx_rate_service.RefreshResult(ok_count=2, skipped_count=0, errors=[])
 
     monkeypatch.setattr(import_service, "_fetch_fx_history", fake_backfill)
     raw = _csv(
-        '"2024/10/2","其他","0","REBATE FOR WIRE 2024-09-30","","現金","0.00","25.00"',
-        '"2024/9/30","存款","0","Wire Funds Received","","融資","0.00","2,600.00"',
+        '"2024/12/4","其他","0","REBATE FOR WIRE 2024-12-02","","現金","0.00","25.00"',
+        '"2024/12/2","存款","0","Wire Funds Received","","融資","0.00","1,900.00"',
     )
 
     result = import_service.commit_transactions(db_session, broker_firstrade_service.parse(raw), dry_run=False)
@@ -317,8 +317,8 @@ def test_missing_history_is_backfilled_once_before_commit(db_session, monkeypatc
 
 
 def test_no_backfill_when_every_row_has_a_rate(db_session, backfill_calls) -> None:
-    _seed_usd_fx(db_session, date(2026, 6, 5))
-    raw = _csv('"2026/6/5","買進","10","Energy Fuels Inc","UUUU","融資","15.65","-156.50"')
+    _seed_usd_fx(db_session, date(2026, 7, 23))
+    raw = _csv('"2026/7/23","買進","10","Energy Fuels Inc","UUUU","融資","14.20","-142.00"')
 
     import_service.commit_transactions(db_session, broker_firstrade_service.parse(raw), dry_run=False)
 
@@ -328,8 +328,8 @@ def test_no_backfill_when_every_row_has_a_rate(db_session, backfill_calls) -> No
 def test_parse_gives_one_name_per_symbol_without_a_clean_description() -> None:
     parsed = broker_firstrade_service.parse(
         _csv(
-            '"2024/10/22","買進","1","VANGUARD STAR FD VANGUARD TOTAL INTL STOCK INDEX FD ETF SHS UNSOLICITED PRODUCT DESCRIPTION UNDER SEPARATE COVER S/D: 10/23/2024","VXUS","融資","62.87","-62.87"',
-            '"2024/10/21","買進","0.47445","VANGUARD STAR FD VANGUARD TOTAL INTL STOCK INDEX FD ETF SHS PRODUCT DESCRIPTION UNDER SEPARATE COVER S/D: 10/22/2024","VXUS","融資","63.2299","-30.00"',
+            '"2024/8/20","買進","1","VANGUARD STAR FD VANGUARD TOTAL INTL STOCK INDEX FD ETF SHS UNSOLICITED PRODUCT DESCRIPTION UNDER SEPARATE COVER S/D: 08/21/2024","VXUS","融資","61.40","-61.40"',
+            '"2024/8/19","買進","0.32145","VANGUARD STAR FD VANGUARD TOTAL INTL STOCK INDEX FD ETF SHS PRODUCT DESCRIPTION UNDER SEPARATE COVER S/D: 08/20/2024","VXUS","融資","62.2199","-20.00"',
         )
     )
 
@@ -341,7 +341,7 @@ def test_parse_gives_one_name_per_symbol_without_a_clean_description() -> None:
 def test_five_decimal_fractional_share_matches_its_stored_four_decimal_row(db_session) -> None:
     from datetime import datetime, timezone
 
-    _seed_usd_fx(db_session, date(2024, 10, 21))
+    _seed_usd_fx(db_session, date(2024, 8, 19))
     db_session.add(
         models.Transaction(
             symbol="VXUS",
@@ -349,11 +349,11 @@ def test_five_decimal_fractional_share_matches_its_stored_four_decimal_row(db_se
             name="Vanguard Total International Stock ETF",
             type=models.TransactionType.BUY,
             position_side=models.PositionSide.LONG,
-            quantity=Decimal("0.4745"),  # Numeric(_, 4) rounds 0.47445 half-up
-            price=Decimal("63.2299"),
+            quantity=Decimal("0.3215"),  # Numeric(_, 4) rounds 0.32145 half-up
+            price=Decimal("62.2199"),
             currency="USD",
             fx_rate_to_twd=Decimal("31.42"),
-            trade_date=datetime(2024, 10, 21, tzinfo=timezone.utc),
+            trade_date=datetime(2024, 8, 19, tzinfo=timezone.utc),
             fee=Decimal("0"),
             tax=Decimal("0"),
             broker="FIRSTRADE",
@@ -361,7 +361,7 @@ def test_five_decimal_fractional_share_matches_its_stored_four_decimal_row(db_se
         )
     )
     db_session.commit()
-    raw = _csv('"2024/10/21","買進","0.47445","VANGUARD STAR FD ETF SHS S/D: 10/22/2024","VXUS","融資","63.2299","-30.00"')
+    raw = _csv('"2024/8/19","買進","0.32145","VANGUARD STAR FD ETF SHS S/D: 08/20/2024","VXUS","融資","62.2199","-20.00"')
 
     result = import_service.commit_transactions(db_session, broker_firstrade_service.parse(raw), dry_run=False)
 
@@ -369,10 +369,10 @@ def test_five_decimal_fractional_share_matches_its_stored_four_decimal_row(db_se
 
 
 def test_a_fingerprint_match_owns_its_stored_row_before_content_matching(db_session) -> None:
-    _seed_usd_fx(db_session, date(2026, 6, 5))
-    wire_a = '"2026/6/5","存款","0","Wire A","","融資","0.00","100.00"'
+    _seed_usd_fx(db_session, date(2026, 7, 23))
+    wire_a = '"2026/7/23","存款","0","Wire A","","融資","0.00","100.00"'
     import_service.commit_transactions(db_session, broker_firstrade_service.parse(_csv(wire_a)), dry_run=False)
-    raw = _csv('"2026/6/5","存款","0","Wire B","","融資","0.00","100.00"', wire_a)
+    raw = _csv('"2026/7/23","存款","0","Wire B","","融資","0.00","100.00"', wire_a)
 
     result = import_service.commit_transactions(db_session, broker_firstrade_service.parse(raw), dry_run=False)
 
@@ -382,8 +382,8 @@ def test_a_fingerprint_match_owns_its_stored_row_before_content_matching(db_sess
 
 
 def test_a_trade_fingerprint_match_owns_its_stored_row_before_content_matching(db_session) -> None:
-    _seed_usd_fx(db_session, date(2026, 6, 5))
-    fill = '"2026/6/5","買進","10","Energy Fuels Inc","UUUU","融資","15.65","-156.50"'
+    _seed_usd_fx(db_session, date(2026, 7, 23))
+    fill = '"2026/7/23","買進","10","Energy Fuels Inc","UUUU","融資","14.20","-142.00"'
     raw = _csv(fill, fill)
     parsed = broker_firstrade_service.parse(raw)
     import_service.commit_transactions(db_session, parsed, dry_run=False)
@@ -398,10 +398,10 @@ def test_a_trade_fingerprint_match_owns_its_stored_row_before_content_matching(d
 
 
 def test_five_decimal_fills_that_store_alike_get_distinct_fingerprints(db_session) -> None:
-    _seed_usd_fx(db_session, date(2026, 6, 5))
+    _seed_usd_fx(db_session, date(2026, 7, 23))
     raw = _csv(
-        '"2026/6/5","買進","0.47441","ABC CORP","ABC","融資","10.00","-4.74"',
-        '"2026/6/5","買進","0.47442","ABC CORP","ABC","融資","10.00","-4.74"',
+        '"2026/7/23","買進","0.47441","ABC CORP","ABC","融資","10.00","-4.74"',
+        '"2026/7/23","買進","0.47442","ABC CORP","ABC","融資","10.00","-4.74"',
     )
     parsed = broker_firstrade_service.parse(raw)
 
@@ -573,12 +573,12 @@ def test_backfill_sell_fees_counts_a_row_repeated_in_overlapping_files_once(db_s
 # called a duplicate (rounded quantities cannot prove it): its rows are errors for the user to compare.
 
 _SPLIT = (
-    '"2026/6/5","買進","1","Energy Fuels Inc","UUUU","融資","15.65","-15.65"',
-    '"2026/6/5","買進","1","Energy Fuels Inc","UUUU","融資","15.65","-15.65"',
+    '"2026/7/23","買進","1","Energy Fuels Inc","UUUU","融資","14.20","-14.20"',
+    '"2026/7/23","買進","1","Energy Fuels Inc","UUUU","融資","14.20","-14.20"',
 )
-_MERGED = ('"2026/6/5","買進","2","***ENERGY FUELS INC UNSOLICITED S/D: 06/08/2026","UUUU","融資","15.65","-31.30"',)
-_AT_1565 = "UUUU BUY 15.6500 on 2026-06-05"
-_AT_7 = "UUUU BUY 7.0000 on 2026-06-05"
+_MERGED = ('"2026/7/23","買進","2","***ENERGY FUELS INC UNSOLICITED S/D: 07/24/2026","UUUU","融資","14.20","-28.40"',)
+_AT_1420 = "UUUU BUY 14.2000 on 2026-07-23"
+_AT_7 = "UUUU BUY 7.0000 on 2026-07-23"
 _AGREE = "agree to the 4 decimals stored, in rows that do not match one to one"
 _DIFFER = "in rows that match no stored row"
 
@@ -595,7 +595,7 @@ def _stored_quantities(db_session, type_=models.TransactionType.BUY) -> list[Dec
 
 def _assert_flagged(db_session, stored: tuple[str, ...], incoming: tuple[str, ...], wording: str) -> None:
     """Every incoming row is an error carrying `wording`, in dry run and commit, and nothing stored changes."""
-    _seed_usd_fx(db_session, date(2026, 6, 5))
+    _seed_usd_fx(db_session, date(2026, 7, 23))
     _, first = _import(db_session, *stored)
     assert (first.created, first.errors) == (len(stored), [])
     before = _stored_quantities(db_session)
@@ -612,11 +612,11 @@ def _assert_flagged(db_session, stored: tuple[str, ...], incoming: tuple[str, ..
 
 @pytest.mark.parametrize("first, second", [(_SPLIT, _MERGED), (_MERGED, _SPLIT)], ids=["split-then-merged", "merged-then-split"])
 def test_a_fill_reshaped_between_exports_is_flagged_and_not_written(db_session, first, second) -> None:
-    _assert_flagged(db_session, first, second, f"{_AT_1565}: stored quantity 2 and this file's 2 {_AGREE}")
+    _assert_flagged(db_session, first, second, f"{_AT_1420}: stored quantity 2 and this file's 2 {_AGREE}")
 
 
 def test_a_reshaped_fill_is_flagged_on_every_import_and_the_stored_shape_stays_duplicate(db_session) -> None:
-    _seed_usd_fx(db_session, date(2026, 6, 5))
+    _seed_usd_fx(db_session, date(2026, 7, 23))
     _import(db_session, *_SPLIT)
     _import(db_session, *_MERGED)
 
@@ -630,7 +630,7 @@ def test_a_reshaped_fill_is_flagged_on_every_import_and_the_stored_shape_stays_d
 
 
 def test_an_extra_fill_at_the_same_price_and_day_is_still_imported(db_session) -> None:
-    _seed_usd_fx(db_session, date(2026, 6, 5))
+    _seed_usd_fx(db_session, date(2026, 7, 23))
     _import(db_session, *_SPLIT)
 
     rows, result = _import(db_session, *_SPLIT, _SPLIT[0])
@@ -641,8 +641,8 @@ def test_an_extra_fill_at_the_same_price_and_day_is_still_imported(db_session) -
 
 
 def test_rows_that_match_as_they_are_leave_the_rest_to_be_compared(db_session) -> None:
-    _seed_usd_fx(db_session, date(2026, 6, 5))
-    five = '"2026/6/5","買進","5","Energy Fuels Inc","UUUU","融資","15.65","-78.25"'
+    _seed_usd_fx(db_session, date(2026, 7, 23))
+    five = '"2026/7/23","買進","5","Energy Fuels Inc","UUUU","融資","14.20","-71.00"'
     _import(db_session, *_SPLIT, five)
 
     rows, result = _import(db_session, five, *_MERGED)
@@ -651,7 +651,7 @@ def test_rows_that_match_as_they_are_leave_the_rest_to_be_compared(db_session) -
     assert [row.status for row in rows.rows] == ["duplicate", "error"]
     assert (result.created, result.skipped_duplicates) == (0, 1)
     assert [error.row_index for error in result.errors] == [2]
-    assert f"{_AT_1565}: stored quantity 2 and this file's 2 {_AGREE}" in result.errors[0].message
+    assert f"{_AT_1420}: stored quantity 2 and this file's 2 {_AGREE}" in result.errors[0].message
 
 
 @pytest.mark.parametrize(
@@ -661,7 +661,7 @@ def test_rows_that_match_as_they_are_leave_the_rest_to_be_compared(db_session) -
         (_MERGED, (_SPLIT[0],), "2", "1"),  # that early export, imported late
         (
             _SPLIT,
-            (*_MERGED, '"2026/6/5","買進","3","Energy Fuels Inc","UUUU","融資","15.65","-46.95"'),
+            (*_MERGED, '"2026/7/23","買進","3","Energy Fuels Inc","UUUU","融資","14.20","-42.60"'),
             "2",
             "5",
         ),
@@ -669,19 +669,19 @@ def test_rows_that_match_as_they_are_leave_the_rest_to_be_compared(db_session) -
     ids=["file-has-more", "file-has-less", "merged-row-beside-another-fill"],
 )
 def test_totals_that_differ_are_flagged_and_nothing_is_guessed(db_session, stored, incoming, stored_total, file_total) -> None:
-    _assert_flagged(db_session, stored, incoming, f"{_AT_1565}: stored quantity {stored_total}, this file {file_total} {_DIFFER}")
+    _assert_flagged(db_session, stored, incoming, f"{_AT_1420}: stored quantity {stored_total}, this file {file_total} {_DIFFER}")
 
 
 def test_only_the_same_side_price_and_day_are_compared(db_session) -> None:
-    _seed_usd_fx(db_session, date(2026, 6, 5), date(2026, 6, 8))
+    _seed_usd_fx(db_session, date(2026, 7, 23), date(2026, 7, 27))
     _import(db_session, *_SPLIT)
 
     rows, result = _import(
         db_session,
-        '"2026/6/5","賣出","2","Energy Fuels Inc","UUUU","融資","15.65","31.30"',
-        '"2026/6/5","買進","2","Energy Fuels Inc","UUUU","融資","15.66","-31.32"',
-        '"2026/6/8","買進","2","Energy Fuels Inc","UUUU","融資","15.65","-31.30"',
-        '"2026/6/5","買進","2","Energy Transfer LP","ET","融資","15.65","-31.30"',
+        '"2026/7/23","賣出","2","Energy Fuels Inc","UUUU","融資","14.20","28.40"',
+        '"2026/7/23","買進","2","Energy Fuels Inc","UUUU","融資","14.21","-28.42"',
+        '"2026/7/27","買進","2","Energy Fuels Inc","UUUU","融資","14.20","-28.40"',
+        '"2026/7/23","買進","2","Energy Transfer LP","ET","融資","14.20","-28.40"',
     )
 
     assert (result.created, result.skipped_duplicates, result.errors) == (4, 0, [])
@@ -689,25 +689,25 @@ def test_only_the_same_side_price_and_day_are_compared(db_session) -> None:
 
 
 def test_a_sell_reshaped_between_exports_is_flagged_and_the_stored_rows_keep_their_fees(db_session) -> None:
-    _seed_usd_fx(db_session, date(2026, 6, 5))
+    _seed_usd_fx(db_session, date(2026, 7, 23))
     _import(
         db_session,
-        '"2026/6/5","賣出","30","Energy Fuels Inc","UUUU","融資","15.65","469.49"',
-        '"2026/6/5","賣出","70","Energy Fuels Inc","UUUU","融資","15.65","1095.48"',
+        '"2026/7/23","賣出","30","Energy Fuels Inc","UUUU","融資","14.20","425.99"',
+        '"2026/7/23","賣出","70","Energy Fuels Inc","UUUU","融資","14.20","993.98"',
     )
 
-    rows, result = _import(db_session, '"2026/6/5","賣出","100","Energy Fuels Inc","UUUU","融資","15.65","1564.96"')
+    rows, result = _import(db_session, '"2026/7/23","賣出","100","Energy Fuels Inc","UUUU","融資","14.20","1419.96"')
 
     assert [row.status for row in rows.rows] == ["error"]
     assert (result.created, result.skipped_duplicates) == (0, 0)
-    assert f"UUUU SELL 15.6500 on 2026-06-05: stored quantity 100 and this file's 100 {_AGREE}" in result.errors[0].message
+    assert f"UUUU SELL 14.2000 on 2026-07-23: stored quantity 100 and this file's 100 {_AGREE}" in result.errors[0].message
     sells = db_session.query(models.Transaction).filter_by(symbol="UUUU", type=models.TransactionType.SELL)
     assert sorted((tx.quantity, tx.fee) for tx in sells) == [(Decimal("30.0000"), Decimal("0.01")), (Decimal("70.0000"), Decimal("0.02"))]
 
 
 def test_a_row_claimed_by_its_fingerprint_is_not_counted_again(db_session) -> None:
     """The merged row is stored under its own fingerprint; a later split export must not see it as spare quantity."""
-    _seed_usd_fx(db_session, date(2026, 6, 5))
+    _seed_usd_fx(db_session, date(2026, 7, 23))
     _import(db_session, *_MERGED)
 
     rows, result = _import(db_session, *_MERGED, *_SPLIT)
@@ -720,9 +720,9 @@ def test_a_row_claimed_by_its_fingerprint_is_not_counted_again(db_session) -> No
 
 def test_a_row_matched_by_content_is_not_part_of_the_comparison(db_session) -> None:
     """A stored row under an older fingerprint answers its own incoming row; only what is left is compared."""
-    _seed_usd_fx(db_session, date(2026, 6, 5))
-    _add_existing_trade(db_session, name="Energy Fuels Inc", fingerprint="legacy-name-based-hash")  # 10 @ 15.65
-    ten = '"2026/6/5","買進","10","Energy Fuels Inc","UUUU","融資","15.65","-156.50"'
+    _seed_usd_fx(db_session, date(2026, 7, 23))
+    _add_existing_trade(db_session, name="Energy Fuels Inc", fingerprint="legacy-name-based-hash")  # 10 @ 14.20
+    ten = '"2026/7/23","買進","10","Energy Fuels Inc","UUUU","融資","14.20","-142.00"'
 
     _, first = _import(db_session, ten, _SPLIT[0])  # one partial fill stored beside it
     assert (first.created, first.skipped_duplicates, first.errors) == (1, 1, [])
@@ -745,10 +745,10 @@ def test_a_row_matched_by_content_is_not_part_of_the_comparison(db_session) -> N
 
 def test_a_fingerprint_match_takes_one_stored_row_only(db_session) -> None:
     """Two identical partial fills are stored and the file lists one: the other is still spare quantity."""
-    _seed_usd_fx(db_session, date(2026, 6, 5))
+    _seed_usd_fx(db_session, date(2026, 7, 23))
     _import(db_session, *_SPLIT)
 
-    rows, result = _import(db_session, _SPLIT[0], '"2026/6/5","買進","4","Energy Fuels Inc","UUUU","融資","15.65","-62.60"')
+    rows, result = _import(db_session, _SPLIT[0], '"2026/7/23","買進","4","Energy Fuels Inc","UUUU","融資","14.20","-56.80"')
 
     assert [row.status for row in rows.rows] == ["duplicate", "error"]
     assert (result.created, result.skipped_duplicates) == (0, 1)
@@ -759,13 +759,13 @@ def test_a_fingerprint_match_takes_one_stored_row_only(db_session) -> None:
 # Why equal totals are never called a duplicate: the export has 5 decimals and the column 4, and a stored row does not
 # record whether it was rounded. Each case below is flagged; some are the same fills, some hide a new one, and the
 # stored quantities cannot tell which.
-_PART_A = '"2026/6/5","買進","0.12345","Energy Fuels Inc","UUUU","融資","7.00","-0.86"'  # stored 0.1235
-_PART_B = '"2026/6/5","買進","0.23445","Energy Fuels Inc","UUUU","融資","7.00","-1.64"'  # stored 0.2345
-_WHOLE = '"2026/6/5","買進","0.35790","***ENERGY FUELS INC UNSOLICITED S/D: 06/08/2026","UUUU","融資","7.00","-2.51"'  # 0.3579
+_PART_A = '"2026/7/23","買進","0.12345","Energy Fuels Inc","UUUU","融資","7.00","-0.86"'  # stored 0.1235
+_PART_B = '"2026/7/23","買進","0.23445","Energy Fuels Inc","UUUU","融資","7.00","-1.64"'  # stored 0.2345
+_WHOLE = '"2026/7/23","買進","0.35790","***ENERGY FUELS INC UNSOLICITED S/D: 07/24/2026","UUUU","融資","7.00","-2.51"'  # 0.3579
 
 
 def _fraction_row(quantity: str) -> str:
-    return f'"2026/6/5","買進","{quantity}","Energy Fuels Inc","UUUU","融資","7.00","-1.00"'
+    return f'"2026/7/23","買進","{quantity}","Energy Fuels Inc","UUUU","融資","7.00","-1.00"'
 
 
 @pytest.mark.parametrize(
@@ -802,28 +802,28 @@ def test_fractional_totals_further_apart_than_rounding_are_reported_as_differing
 
 
 def _hand_row(quantity: str, fingerprint: str, row_index: int) -> import_service.ParsedRow:
-    template = broker_firstrade_service.parse(_csv('"2026/6/5","買進","1","Energy Fuels Inc","UUUU","融資","15.65","-15.65"')).rows[0]
+    template = broker_firstrade_service.parse(_csv('"2026/7/23","買進","1","Energy Fuels Inc","UUUU","融資","14.20","-14.20"')).rows[0]
     return import_service.ParsedRow(
         row_index=row_index, fingerprint=fingerprint, payload={**template.payload, "quantity": Decimal(quantity)}
     )
 
 
 def test_a_row_built_with_more_decimals_than_the_column_is_compared_as_it_would_be_stored(db_session) -> None:
-    _seed_usd_fx(db_session, date(2026, 6, 5))
+    _seed_usd_fx(db_session, date(2026, 7, 23))
     _import(db_session, *_SPLIT)
 
     parsed = import_service.ParseResult(rows=[_hand_row("1.99996", "hand", 1)], errors=[])
     result = import_service.commit_transactions(db_session, parsed, dry_run=False)
 
     assert [row.status for row in parsed.rows] == ["error"]
-    assert f"{_AT_1565}: stored quantity 2 and this file's 2 {_AGREE}" in result.errors[0].message
+    assert f"{_AT_1420}: stored quantity 2 and this file's 2 {_AGREE}" in result.errors[0].message
 
 
 @pytest.mark.parametrize("quantity", ["2", "5"], ids=["totals-agree", "totals-differ"])
 def test_a_fingerprint_repeated_after_a_flagged_row_is_an_in_batch_duplicate(db_session, quantity) -> None:
     """The parser never repeats a fingerprint, but the walk that finds the groups and the one that writes must agree
     when a caller does: the second row is the in-batch duplicate it always was, not a new trade."""
-    _seed_usd_fx(db_session, date(2026, 6, 5))
+    _seed_usd_fx(db_session, date(2026, 7, 23))
     _import(db_session, *_SPLIT)
 
     for dry_run in (True, False):

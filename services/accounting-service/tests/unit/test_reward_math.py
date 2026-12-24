@@ -23,11 +23,11 @@ def test_estimate_per_unit_floor():
 
 def test_estimate_per_unit_multiplier_and_spend_rounding():
     base = dict(method="per_unit", unit_spend=D("1"), unit_reward=D("3"), txn_rounding="keep")
-    assert est(**base, amount=D("209.72"), spend_rounding="round") == D("630.0000")
-    assert est(**base, amount=D("209.72"), spend_rounding="floor") == D("627.0000")
-    assert est(**base, amount=D("209.72"), spend_rounding="ceil") == D("630.0000")
-    assert est(**base, amount=D("209.49"), spend_rounding="round") == D("627.0000")
-    assert est(**base, amount=D("209.72"), spend_rounding="keep") == D("629.1600")
+    assert est(**base, amount=D("213.58"), spend_rounding="round") == D("642.0000")
+    assert est(**base, amount=D("213.58"), spend_rounding="floor") == D("639.0000")
+    assert est(**base, amount=D("213.58"), spend_rounding="ceil") == D("642.0000")
+    assert est(**base, amount=D("213.49"), spend_rounding="round") == D("639.0000")
+    assert est(**base, amount=D("213.58"), spend_rounding="keep") == D("640.7400")
 
 
 @pytest.mark.parametrize("amount,unit_spend,txn_rounding", [
@@ -36,7 +36,7 @@ def test_estimate_per_unit_multiplier_and_spend_rounding():
     (D("100"), D("30"), "ceil"),
     (D("100"), D("30"), "round"),
     (D("1999"), D("20"), "floor"),
-    (D("209.72"), D("1"), "keep"),
+    (D("213.58"), D("1"), "keep"),
     (D("10"), D("3"), "keep"),
 ])
 def test_estimate_per_unit_defaults_match_legacy(amount, unit_spend, txn_rounding):
@@ -59,8 +59,8 @@ def test_estimate_per_unit_default_units_keep_full_precision():
 
 def test_estimate_per_unit_refund_sign():
     base = dict(method="per_unit", unit_spend=D("1"), unit_reward=D("3"), txn_rounding="keep")
-    assert est(**base, amount=D("209.72"), spend_rounding="round", refund_of=D("-209.72")) == D("-630.0000")
-    assert est(**base, amount=D("209.72"), spend_rounding="floor", refund_of=D("-209.72")) == D("-627.0000")
+    assert est(**base, amount=D("213.58"), spend_rounding="round", refund_of=D("-213.58")) == D("-642.0000")
+    assert est(**base, amount=D("213.58"), spend_rounding="floor", refund_of=D("-213.58")) == D("-639.0000")
 
 
 def test_estimate_unknown_spend_rounding_raises():

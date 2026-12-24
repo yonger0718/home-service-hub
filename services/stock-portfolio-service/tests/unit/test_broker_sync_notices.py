@@ -41,7 +41,7 @@ def _rows(db, conn, *specs) -> None:
             connection_id=conn.id, source_transaction_id=f"src-invented-{conn.id}-{run.id}-{index}",
             source_account_id="acct-invented-9", source_type=kind, kind=kind, symbol="ZZZT",
             quantity=Decimal("7"), price=Decimal("12.5"), amount=Decimal("87.5"), currency="USD",
-            posting_date=date(2026, 6, 9), first_seen_run_id=run.id, last_seen_run_id=run.id,
+            posting_date=date(2025, 12, 9), first_seen_run_id=run.id, last_seen_run_id=run.id,
             state=state, reason=reason, raw_json="{}" if state == "error" else None,
         ))
     db.commit()

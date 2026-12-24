@@ -62,7 +62,7 @@ Verified facts this plan rests on (2026-10-20, prod and the owner's live query):
   parsers (`broker_schwab_service.py:96` writes a withdrawal as `-abs(amount)`) and `cash_flow_service.list_balances`
   sums it (`:224-228`), so the adapter keeps the source sign; `type` only classifies.
 - Fingerprint parity: recomputing `import_service._broker_transaction_fingerprint` from the Flex sample's
-  2026-06-02 trades with `market = "US"` (the CSV parser's guess) and `note = description` reproduces the three
+  2026-06-04 trades with `market = "US"` (the CSV parser's guess) and `note = description` reproduces the three
   fingerprints stored by the June CSV import exactly (3/3) — so Flex `description` IS the CSV 說明 text. The
   stored rows carry `market = LSE` (corrected by hand after the import) with the `US` fingerprint, and
   `symbol_map` has no row for the IB symbols. The Flex row knows the venue (`listingExchange="LSEETF"`), so the
@@ -107,7 +107,7 @@ Verified facts this plan rests on (2026-10-20, prod and the owner's live query):
 - Summary and journal: codes from a fixed allowlist plus counts; a reason string from the API is mapped to a code,
   never copied.
 - Fixtures are synthetic: the Flex sample in the repo mirrors the existing `tests/unit/fixtures/ib_sample.csv`
-  rows (ACWD 1 @ 325.05, AVGS 30 @ 27.915, ACWD 6 @ 325.2, fee 1.78, 2026-06-02; deposit 3000 on 2026-06-01) with
+  rows (ACWD 3 @ 318.4, AVGS 40 @ 28.36, ACWD 4 @ 318.55, fee 1.72, 2026-06-04; deposit 3350 on 2026-06-03) with
   invented ids; real exports stay on the worker host.
 - Commit messages end with `Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>`; the PR body ends with
   `🤖 Generated with [Claude Code](https://claude.com/claude-code)`.
@@ -194,15 +194,15 @@ Interfaces shared across tasks (exact names):
 <FlexStatements count="1">
 <FlexStatement accountId="U0000000" fromDate="2026-06-01" toDate="2026-06-30" period="Last30CalendarDays" whenGenerated="2026-07-01;03:00:00">
 <Trades>
-<Trade accountId="U0000000" currency="USD" fxRateToBase="1" assetCategory="STK" subCategory="ETF" symbol="ACWD" description="SS SPD MS AL CO WO UC ET-USD" conid="100001" listingExchange="LSEETF" tradeID="900001" reportDate="2026-06-02" dateTime="2026-06-02;09:30:01" tradeDate="2026-06-02" settleDateTarget="2026-06-04" transactionType="ExchTrade" exchange="LSEETF" quantity="1" tradePrice="325.05" tradeMoney="325.05" proceeds="-325.05" taxes="0" ibCommission="-1.78" ibCommissionCurrency="USD" netCash="-326.83" buySell="BUY" openCloseIndicator="O" levelOfDetail="EXECUTION" transactionID="800001" ibOrderID="700001"/>
-<Trade accountId="U0000000" currency="USD" fxRateToBase="1" assetCategory="STK" subCategory="ETF" symbol="AVGS" description="AVANTIS GBSMCAPVAL UCITS ETF" conid="100002" listingExchange="LSEETF" tradeID="900002" reportDate="2026-06-02" dateTime="2026-06-02;09:31:00" tradeDate="2026-06-02" settleDateTarget="2026-06-04" transactionType="ExchTrade" exchange="LSEETF" quantity="30" tradePrice="27.915" tradeMoney="837.45" proceeds="-837.45" taxes="0" ibCommission="-1.78" ibCommissionCurrency="USD" netCash="-839.23" buySell="BUY" openCloseIndicator="O" levelOfDetail="EXECUTION" transactionID="800002" ibOrderID="700002"/>
-<Trade accountId="U0000000" currency="USD" fxRateToBase="1" assetCategory="STK" subCategory="ETF" symbol="ACWD" description="SS SPD MS AL CO WO UC ET-USD" conid="100001" listingExchange="LSEETF" tradeID="900003" reportDate="2026-06-02" dateTime="2026-06-02;09:32:00" tradeDate="2026-06-02" settleDateTarget="2026-06-04" transactionType="ExchTrade" exchange="LSEETF" quantity="6" tradePrice="325.2" tradeMoney="1951.2" proceeds="-1951.2" taxes="0" ibCommission="-1.78" ibCommissionCurrency="USD" netCash="-1952.98" buySell="BUY" openCloseIndicator="O" levelOfDetail="EXECUTION" transactionID="800003" ibOrderID="700003"/>
+<Trade accountId="U0000000" currency="USD" fxRateToBase="1" assetCategory="STK" subCategory="ETF" symbol="ACWD" description="SS SPD MS AL CO WO UC ET-USD" conid="100001" listingExchange="LSEETF" tradeID="900001" reportDate="2026-06-04" dateTime="2026-06-04;09:30:01" tradeDate="2026-06-04" settleDateTarget="2026-06-08" transactionType="ExchTrade" exchange="LSEETF" quantity="3" tradePrice="318.4" tradeMoney="955.2" proceeds="-955.2" taxes="0" ibCommission="-1.72" ibCommissionCurrency="USD" netCash="-956.92" buySell="BUY" openCloseIndicator="O" levelOfDetail="EXECUTION" transactionID="800001" ibOrderID="700001"/>
+<Trade accountId="U0000000" currency="USD" fxRateToBase="1" assetCategory="STK" subCategory="ETF" symbol="AVGS" description="AVANTIS GBSMCAPVAL UCITS ETF" conid="100002" listingExchange="LSEETF" tradeID="900002" reportDate="2026-06-04" dateTime="2026-06-04;09:31:00" tradeDate="2026-06-04" settleDateTarget="2026-06-08" transactionType="ExchTrade" exchange="LSEETF" quantity="40" tradePrice="28.36" tradeMoney="1134.4" proceeds="-1134.4" taxes="0" ibCommission="-1.72" ibCommissionCurrency="USD" netCash="-1136.12" buySell="BUY" openCloseIndicator="O" levelOfDetail="EXECUTION" transactionID="800002" ibOrderID="700002"/>
+<Trade accountId="U0000000" currency="USD" fxRateToBase="1" assetCategory="STK" subCategory="ETF" symbol="ACWD" description="SS SPD MS AL CO WO UC ET-USD" conid="100001" listingExchange="LSEETF" tradeID="900003" reportDate="2026-06-04" dateTime="2026-06-04;09:32:00" tradeDate="2026-06-04" settleDateTarget="2026-06-08" transactionType="ExchTrade" exchange="LSEETF" quantity="4" tradePrice="318.55" tradeMoney="1274.2" proceeds="-1274.2" taxes="0" ibCommission="-1.72" ibCommissionCurrency="USD" netCash="-1275.92" buySell="BUY" openCloseIndicator="O" levelOfDetail="EXECUTION" transactionID="800003" ibOrderID="700003"/>
 <Trade accountId="U0000000" currency="USD" fxRateToBase="1" assetCategory="STK" subCategory="ETF" symbol="AVGS" description="AVANTIS GBSMCAPVAL UCITS ETF" conid="100002" listingExchange="LSEETF" tradeID="900004" reportDate="2026-06-05" dateTime="2026-06-05;10:00:00" tradeDate="2026-06-05" settleDateTarget="2026-06-09" transactionType="ExchTrade" exchange="LSEETF" quantity="-10" tradePrice="28.1" tradeMoney="-281" proceeds="281" taxes="0.5" ibCommission="-1.78" ibCommissionCurrency="USD" netCash="278.72" buySell="SELL" openCloseIndicator="C" levelOfDetail="EXECUTION" transactionID="800004" ibOrderID="700004"/>
 <Trade accountId="U0000000" currency="USD" fxRateToBase="1" assetCategory="STK" subCategory="ETF" symbol="AVGS" description="AVANTIS GBSMCAPVAL UCITS ETF" conid="100002" listingExchange="LSEETF" tradeID="" reportDate="2026-06-05" dateTime="2026-06-05;10:00:00" tradeDate="2026-06-05" settleDateTarget="2026-06-09" transactionType="ExchTrade" exchange="LSEETF" quantity="-10" tradePrice="28.1" tradeMoney="-281" proceeds="281" taxes="0.5" ibCommission="-1.78" ibCommissionCurrency="USD" netCash="278.72" buySell="SELL" openCloseIndicator="C" levelOfDetail="ORDER" transactionID="" ibOrderID="700004"/>
 <Trade accountId="U0000000" currency="USD" fxRateToBase="1" assetCategory="OPT" subCategory="C" symbol="XYZ 260619C00100000" description="XYZ 19JUN26 100 C" conid="100003" listingExchange="CBOE" tradeID="900005" reportDate="2026-06-03" dateTime="2026-06-03;11:00:00" tradeDate="2026-06-03" settleDateTarget="2026-06-04" transactionType="ExchTrade" exchange="CBOE" quantity="1" tradePrice="1.5" tradeMoney="150" proceeds="-150" taxes="0" ibCommission="-0.65" ibCommissionCurrency="USD" netCash="-150.65" buySell="BUY" openCloseIndicator="O" levelOfDetail="EXECUTION" transactionID="800005" ibOrderID="700005"/>
 </Trades>
 <CashTransactions>
-<CashTransaction accountId="U0000000" currency="USD" fxRateToBase="1" assetCategory="" symbol="" description="CASH RECEIPTS / ELECTRONIC FUND TRANSFERS" dateTime="2026-06-01" settleDate="2026-06-01" reportDate="2026-06-01" amount="3000" type="Deposits/Withdrawals" transactionID="800010" levelOfDetail="DETAIL"/>
+<CashTransaction accountId="U0000000" currency="USD" fxRateToBase="1" assetCategory="" symbol="" description="CASH RECEIPTS / ELECTRONIC FUND TRANSFERS" dateTime="2026-06-03" settleDate="2026-06-03" reportDate="2026-06-03" amount="3350" type="Deposits/Withdrawals" transactionID="800010" levelOfDetail="DETAIL"/>
 <CashTransaction accountId="U0000000" currency="USD" fxRateToBase="1" assetCategory="" symbol="" description="DISBURSEMENT INITIATED BY CLIENT" dateTime="2026-06-20;12:00:00" settleDate="2026-06-20" reportDate="2026-06-20" amount="-500" type="Deposits/Withdrawals" transactionID="800011" levelOfDetail="DETAIL"/>
 <CashTransaction accountId="U0000000" currency="USD" fxRateToBase="1" assetCategory="STK" symbol="AVGS" description="AVGS(IE0000000001) CASH DIVIDEND USD 0.20 PER SHARE (Ordinary Dividend)" dateTime="2026-06-25" settleDate="2026-06-25" reportDate="2026-06-25" amount="6" type="Dividends" transactionID="800012" levelOfDetail="DETAIL"/>
 <CashTransaction accountId="U0000000" currency="USD" fxRateToBase="1" assetCategory="STK" symbol="AVGS" description="AVGS(IE0000000001) CASH DIVIDEND USD 0.20 PER SHARE - IE TAX" dateTime="2026-06-25" settleDate="2026-06-25" reportDate="2026-06-25" amount="-0.9" type="Withholding Tax" transactionID="800013" levelOfDetail="DETAIL"/>
@@ -249,8 +249,8 @@ def test_parse_trades_mirror_the_csv_parser_payload():
     assert first == {
         "_kind": "transaction", "broker": "IB", "symbol": "ACWD", "market": "LSE",
         "name": "SS SPD MS AL CO WO UC ET-USD", "type": "BUY", "position_side": "LONG",
-        "quantity": Decimal("1"), "price": Decimal("325.05"), "currency": "USD",
-        "trade_date": datetime(2026, 6, 2, tzinfo=timezone.utc), "fee": Decimal("1.78"), "tax": Decimal("0"),
+        "quantity": Decimal("3"), "price": Decimal("318.4"), "currency": "USD",
+        "trade_date": datetime(2026, 6, 4, tzinfo=timezone.utc), "fee": Decimal("1.72"), "tax": Decimal("0"),
         "fingerprint_note": "SS SPD MS AL CO WO UC ET-USD ib:900001",
     }
 
@@ -259,8 +259,8 @@ def test_parse_trade_fingerprint_is_the_broker_fingerprint_with_the_trade_id_in_
     from app.services.import_service import _broker_transaction_fingerprint
     first = _transactions(broker_ib_flex_service.parse(FIXTURE.read_bytes()))[0]
     assert first.fingerprint == _broker_transaction_fingerprint(
-        broker="IB", symbol="ACWD", market="LSE", type_="BUY", quantity=Decimal("1"), price=Decimal("325.05"),
-        trade_date=datetime(2026, 6, 2, tzinfo=timezone.utc), fee=Decimal("1.78"), tax=Decimal("0"), currency="USD",
+        broker="IB", symbol="ACWD", market="LSE", type_="BUY", quantity=Decimal("3"), price=Decimal("318.4"),
+        trade_date=datetime(2026, 6, 4, tzinfo=timezone.utc), fee=Decimal("1.72"), tax=Decimal("0"), currency="USD",
         note="SS SPD MS AL CO WO UC ET-USD ib:900001")
 
 
@@ -295,7 +295,7 @@ def test_parse_rejects_non_stock_trades_with_a_row_error_naming_the_category():
 
 
 def test_parse_rejects_a_commission_in_another_currency():
-    raw = FIXTURE.read_bytes().replace(b'ibCommissionCurrency="USD" netCash="-326.83"', b'ibCommissionCurrency="GBP" netCash="-326.83"', 1)
+    raw = FIXTURE.read_bytes().replace(b'ibCommissionCurrency="USD" netCash="-956.92"', b'ibCommissionCurrency="GBP" netCash="-956.92"', 1)
     parsed = broker_ib_flex_service.parse(raw)
     assert any(e.message == "ibCommissionCurrency GBP differs from currency USD" for e in parsed.errors)
     assert len(_transactions(parsed)) == 3
@@ -303,7 +303,7 @@ def test_parse_rejects_a_commission_in_another_currency():
 
 def test_parse_gbp_trade_maps_to_lse_like_the_csv_parser():
     raw = FIXTURE.read_bytes().replace(b'currency="USD" fxRateToBase="1" assetCategory="STK" subCategory="ETF" symbol="ACWD"', b'currency="GBP" fxRateToBase="1.27" assetCategory="STK" subCategory="ETF" symbol="ACWD"', 1)
-    raw = raw.replace(b'ibCommissionCurrency="USD" netCash="-326.83"', b'ibCommissionCurrency="GBP" netCash="-326.83"', 1)
+    raw = raw.replace(b'ibCommissionCurrency="USD" netCash="-956.92"', b'ibCommissionCurrency="GBP" netCash="-956.92"', 1)
     first = _transactions(broker_ib_flex_service.parse(raw))[0].payload
     assert (first["market"], first["currency"]) == ("LSE", "GBP")
 ```
@@ -386,7 +386,7 @@ def _cash(parsed):
 def test_parse_cash_transactions_map_types_and_signs():
     flows = _cash(broker_ib_flex_service.parse(FIXTURE.read_bytes()))
     assert [(f["date"], f["cash_flow_type"], f["amount"]) for f in flows] == [
-        (date(2026, 6, 1), "deposit", Decimal("3000")),
+        (date(2026, 6, 3), "deposit", Decimal("3350")),
         (date(2026, 6, 20), "withdrawal", Decimal("-500")),
         (date(2026, 6, 25), "dividend_cash", Decimal("6")),
         (date(2026, 6, 25), "fee", Decimal("-0.9")),
@@ -402,7 +402,7 @@ def test_parse_cash_transactions_map_types_and_signs():
 def test_parse_cash_fingerprint_is_the_existing_cash_flow_fingerprint():
     from app.services.cash_flow_service import cash_flow_fingerprint
     row = [r for r in broker_ib_flex_service.parse(FIXTURE.read_bytes()).rows if r.payload["_kind"] == "cash_flow"][0]
-    assert row.fingerprint == cash_flow_fingerprint(broker="IB", date_=date(2026, 6, 1), type_="deposit", amount=Decimal("3000"), currency="USD", note="CASH RECEIPTS / ELECTRONIC FUND TRANSFERS ib:800010")
+    assert row.fingerprint == cash_flow_fingerprint(broker="IB", date_=date(2026, 6, 3), type_="deposit", amount=Decimal("3350"), currency="USD", note="CASH RECEIPTS / ELECTRONIC FUND TRANSFERS ib:800010")
 
 
 def test_parse_reports_an_unknown_cash_type_as_a_row_error():
@@ -549,8 +549,8 @@ TWIN = FLEX.replace(b"</Trades>", FLEX[FLEX.index(b"<Trade "):FLEX.index(b"/>") 
 
 
 def _legacy_row(**over) -> models.Transaction:
-    base = dict(symbol="ACWD", market="LSE", name="x", type=models.TransactionType.BUY, quantity=Decimal("1"), price=Decimal("325.05"), currency="USD",
-                fx_rate_to_twd=Decimal("31.42"), trade_date=datetime(2026, 6, 2, tzinfo=timezone.utc), fee=Decimal("1.78"), tax=Decimal("0"), broker="IB", import_fingerprint=None)
+    base = dict(symbol="ACWD", market="LSE", name="x", type=models.TransactionType.BUY, quantity=Decimal("3"), price=Decimal("318.4"), currency="USD",
+                fx_rate_to_twd=Decimal("31.42"), trade_date=datetime(2026, 6, 4, tzinfo=timezone.utc), fee=Decimal("1.72"), tax=Decimal("0"), broker="IB", import_fingerprint=None)
     return models.Transaction(**{**base, **over})
 
 
@@ -580,7 +580,7 @@ def test_ib_flex_import_with_legacy_until_pairs_the_manual_era_rows_and_they_ado
     assert (body["parsed"], body["skipped_duplicates"], body["legacy_duplicates"], body["created"], body["candidates"]) == (11, 0, 4, 7, 7)
     assert sorted(p["kind"] for p in body["legacy_pairs"]) == ["cash_flow", "transaction", "transaction", "transaction"]
     assert db_session.query(models.BrokerCashFlow).filter_by(broker="IB", type="deposit").count() == 1
-    assert db_session.query(models.Transaction).filter_by(broker="IB", symbol="ACWD").count() == 2  # 1 + 6 from the CSV, nothing new
+    assert db_session.query(models.Transaction).filter_by(broker="IB", symbol="ACWD").count() == 2  # 3 + 4 from the CSV, nothing new
     after = {t.id: (t.import_fingerprint, t.market) for t in db_session.query(models.Transaction).filter_by(broker="IB")}
     assert set(before) <= set(after) and len(after) == len(before) + 1          # the three CSV rows kept their ids; one new row (the 06-05 sell)
     assert all(after[i][0] != before[i] and after[i][1] == "US" for i in before)  # adoption changes identity only, never market
@@ -608,15 +608,15 @@ def test_ib_flex_import_without_legacy_until_never_pairs(client, db_session):
 
 def test_ib_flex_import_legacy_until_scopes_by_date(client, db_session):
     _seed_fx(db_session, *JUNE)
-    db_session.add(_legacy_row())                                                                   # 06-02: in scope, paired
+    db_session.add(_legacy_row())                                                                   # 06-04: in scope, paired
     db_session.add(_legacy_row(trade_date=datetime(2026, 6, 5, tzinfo=timezone.utc), type=models.TransactionType.SELL, quantity=Decimal("10"), price=Decimal("28.1"), tax=Decimal("0.5"), symbol="AVGS"))  # the Flex sell's twin, but past `until`
     db_session.commit()
-    body = _post(client, FLEX, legacy_until="2026-06-03").json()
+    body = _post(client, FLEX, legacy_until="2026-06-04").json()
     assert body["legacy_duplicates"] == 1 and _acwd_one(db_session).count() == 1
     assert db_session.query(models.Transaction).filter_by(broker="IB", symbol="AVGS", type=models.TransactionType.SELL).count() == 2
 
 
-@pytest.mark.parametrize("field, value", [("currency", "GBP"), ("fee", Decimal("1.79")), ("tax", Decimal("0.01")), ("price", Decimal("325.06"))])
+@pytest.mark.parametrize("field, value", [("currency", "GBP"), ("fee", Decimal("1.73")), ("tax", Decimal("0.01")), ("price", Decimal("318.41"))])
 def test_ib_flex_import_legacy_key_separates_currency_fee_tax_and_price(client, db_session, field, value):
     _seed_fx(db_session, *JUNE)
     db_session.add(_legacy_row(**{field: value})); db_session.commit()                             # same day, one field off: another event
@@ -1392,7 +1392,7 @@ git commit -m "docs(portfolio): IB Flex timer units, README, spec §7 rev 3"
    --legacy-until 2026-06-30 --dry-run` — `2026-06-30` covers the whole CSV-imported range (the last CSV row is
    2026-06-05) → read `candidates` / `legacy_duplicates` / `error_codes` from the JSON line (`created` is 0 on a dry
    run by design; expected from the 2026-10-20 sample: `candidates` 5 — 3 trades + 2 cash flows — `legacy_duplicates`
-   4 — the three 2026-06-02 trades and the 2026-06-01 deposit — `ambiguous_legacy` 0, `missing_fx` only for dates
+   4 — the three 2026-06-04 trades and the 2026-06-03 deposit — `ambiguous_legacy` 0, `missing_fx` only for dates
    past `fx_rates`); the pair list (ids) is in the API response, readable with `curl -s -F file=@<saved xml>
    'http://127.0.0.1:8001/api/portfolio/imports/ib-flex?dry_run=true&legacy_until=2026-06-30' | jq .legacy_pairs`
    as the worker user; then the same without `--dry-run` (the four rows adopt their Flex fingerprints). New IB

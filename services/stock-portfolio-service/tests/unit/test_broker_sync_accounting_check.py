@@ -10,7 +10,7 @@ import pytest
 from app.services.broker_sync import accounting_check
 from app.services.broker_sync.accounting_check import Deposit, check_deposits
 
-DEPOSIT = Deposit(staged_id=7, day=date(2026, 6, 4), amount=Decimal("1000.0000"), currency="USD")
+DEPOSIT = Deposit(staged_id=7, day=date(2025, 12, 4), amount=Decimal("1000.0000"), currency="USD")
 
 
 @pytest.fixture
@@ -63,27 +63,27 @@ def test_a_broker_without_an_account_is_not_looked_up(environ):
 
 
 def test_a_transfer_of_the_same_amount_matches_and_the_nearest_day_is_shown(environ):
-    fetch = _answer(("2026-06-01", "1000", "USD"), ("2026-06-05", "-1000.00", "USD"), ("2026-06-04", "5", "USD"))
+    fetch = _answer(("2025-12-01", "1000", "USD"), ("2025-12-05", "-1000.00", "USD"), ("2025-12-04", "5", "USD"))
 
     [line] = check_deposits("SCHWAB", [DEPOSIT], environ=environ, fetch=fetch)
 
     assert (line.staged_id, line.outcome, line.account_id, line.entry_date, line.difference, line.candidates) == (
-        7, "matched", 9021, date(2026, 6, 5), None, 3,
+        7, "matched", 9021, date(2025, 12, 5), None, 3,
     )
 
 
 def test_another_amount_is_reported_with_the_difference_and_is_not_a_failure(environ):
-    fetch = _answer(("2026-06-03", "985.50", "USD"), ("2026-06-08", "400", "USD"), ("2026-06-04", "31000", "TWD"))
+    fetch = _answer(("2025-12-03", "985.50", "USD"), ("2025-12-08", "400", "USD"), ("2025-12-04", "31000", "TWD"))
 
     [line] = check_deposits("SCHWAB", [DEPOSIT], environ=environ, fetch=fetch)
 
     assert (line.outcome, line.entry_date, line.difference, line.candidates) == (
-        "amount_differs", date(2026, 6, 3), Decimal("-14.50"), 2,
+        "amount_differs", date(2025, 12, 3), Decimal("-14.50"), 2,
     )
 
 
 def test_no_transfer_near_the_day(environ):
-    [line] = check_deposits("SCHWAB", [DEPOSIT], environ=environ, fetch=_answer(("2026-06-04", "9", "TWD")))
+    [line] = check_deposits("SCHWAB", [DEPOSIT], environ=environ, fetch=_answer(("2025-12-04", "9", "TWD")))
 
     assert (line.outcome, line.candidates) == ("not_found", 0)
 
@@ -99,7 +99,7 @@ def test_the_request_is_a_read_of_transfers_into_the_account_around_the_day(envi
 
     assert seen == [(
         "http://accounting.invalid/base/", "invented-token",
-        {"account_id": 9021, "kind": "transfer_in", "date_from": "2026-05-30", "date_to": "2026-06-09", "limit": 100},
+        {"account_id": 9021, "kind": "transfer_in", "date_from": "2025-11-29", "date_to": "2025-12-09", "limit": 100},
     )]
 
 

@@ -21,7 +21,7 @@ _PHONE = re.compile(
 _DIGIT_RUN = re.compile(r"(?<!\d)(?:\d{6,}|\d{3,}(?:[ \-]\d{3,})+)(?!\d)")
 # A card transaction row (國泰 CUBE): two MM/DD dates, the merchant, then the amount, the card's last four digits,
 # optionally a four-digit authorisation code, a two-letter country code and a three-letter currency code. Without this
-# pass `_DIGIT_RUN` joins the amount with the codes (174 9538 1814 → [NUM…1814]) and the parser never sees the amount.
+# pass `_DIGIT_RUN` joins the amount with the codes (215 4406 2753 → [NUM…2753]) and the parser never sees the amount.
 # Only a whole row of this shape is rewritten — the amount stays printed and the code groups become one masked token.
 # The row must start with the two dates (an identifier printed with country and currency codes but no transaction
 # dates keeps the generic rule) and the amount must not follow a three-digit group (the pass never starts inside a

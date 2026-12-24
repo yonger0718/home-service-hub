@@ -34,7 +34,7 @@ describe('formatAmount', () => {
 
   it('rounds JPY to whole yen', () => {
     expect(formatAmount('180000.0000', 'JPY')).toBe('JPY 180,000');
-    expect(formatAmount('6844.8239', 'JPY')).toBe('JPY 6,845');
+    expect(formatAmount('7215.6184', 'JPY')).toBe('JPY 7,216');
   });
 
   it('formats non-ISO MOZE currencies such as USDT without throwing', () => {

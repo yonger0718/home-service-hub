@@ -430,8 +430,8 @@ def test_the_flex_legacy_pairing_never_adopts_a_marked_row(client, db_session, m
     # The content of the sample file's first trade, with no fingerprint: a pair unless the mark forbids it.
     [stored] = _store(
         db_session,
-        _row(BUY, "1", _at(2, month=6), broker="IB", symbol="ACWD", market="LSE", price=Decimal("325.05"),
-             fee=Decimal("1.78"), adjustment_kind="rounding_residue" if marked else None),
+        _row(BUY, "3", _at(4, month=6), broker="IB", symbol="ACWD", market="LSE", price=Decimal("318.4"),
+             fee=Decimal("1.72"), adjustment_kind="rounding_residue" if marked else None),
     )
     body = client.post(
         "/api/portfolio/imports/ib-flex",

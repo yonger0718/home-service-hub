@@ -219,8 +219,8 @@ def test_chain_forward_fills_lny_cluster_and_replaces_stale_row(
         PortfolioSnapshot(
             date=date(2022, 1, 27),
             total_market_value=Decimal("0"),
-            total_cost=Decimal("209065.625"),
-            total_unrealized_pnl=Decimal("-209065.625"),
+            total_cost=Decimal("185340.375"),
+            total_unrealized_pnl=Decimal("-185340.375"),
             total_dividends=Decimal("0"),
             total_realized_pnl=Decimal("0"),
             portfolio_xirr=None,

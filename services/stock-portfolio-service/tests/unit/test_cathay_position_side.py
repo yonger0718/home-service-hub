@@ -24,15 +24,15 @@ def _row(
     name: str = "晶宏",
     side: str = "現買",
     quantity: str = "1,000",
-    price: str = "56.3",
+    price: str = "54.7",
     fee: str = "22",
     tax: str = "0",
     interest: str = "0",
     borrow_fee: str = "0",
-    order_id: str = "aT532",
+    order_id: str = "bK417",
 ) -> str:
     return (
-        f'{name},2026/05/08,"{quantity}","-56,322",{side},"{price}","56,300",'
+        f'{name},2026/05/12,"{quantity}","-54,722",{side},"{price}","54,700",'
         f"{fee},{tax},0,0,{interest},0,{borrow_fee},{order_id}"
     )
 
@@ -128,10 +128,10 @@ def test_fingerprint_long_omits_side_marker_for_backward_compat():
         "3141",
         "BUY",
         1000,
-        Decimal("56.3"),
+        Decimal("54.7"),
         parsed.rows[0].payload["trade_date"],
         Decimal("22"),
         Decimal("0"),
-        order_id="aT532",
+        order_id="bK417",
     )
     assert parsed.rows[0].fingerprint == legacy_with_order_id

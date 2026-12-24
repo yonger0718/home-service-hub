@@ -40,7 +40,7 @@
 - [x] 6.7 `test_cathay_type_collapse_all_eight_variants` — parametrised over all 8 `買賣別` values; assert `type` ∈ {BUY, SELL} and `broker_subtype` ∈ {現, 資, 券, 沖}.
 - [x] 6.8 `test_cathay_subtype_does_not_affect_fingerprint` — two rows identical except `現買` vs `資買` → same fingerprint.
 - [x] 6.9 `test_cathay_parser_skips_preamble_and_reads_header` — feed a 3-line CSV (preamble + header + 1 data row) → 1 payload returned.
-- [x] 6.10 `test_cathay_thousands_separator_in_quantity_and_price` — `"1,000"` and `"56,322"` parse correctly.
+- [x] 6.10 `test_cathay_thousands_separator_in_quantity_and_price` — `"1,000"` and `"54,722"` parse correctly.
 - [x] 6.11 `test_rehash_existing_legacy_row_updates_in_place_no_insert` — seed DB row with `legacy_fp`, run rehash, assert `rehashed=1, created=0`, assert row's `import_fingerprint` now equals `new_fp`.
 - [x] 6.12 `test_rehash_recovers_same_day_collision_twin` — seed 1 row at `legacy_fp` representing collision, feed CSV with 2 rows + distinct `order_id`, assert `rehashed=1, created=1`, final DB has 2 rows.
 - [x] 6.13 `test_rehash_idempotent_second_run_all_skipped` — run rehash twice, second run reports `skipped_duplicates == N`, `rehashed=0`, `created=0`.

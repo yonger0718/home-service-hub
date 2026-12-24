@@ -40,7 +40,7 @@ def test_weekday_closures_of_a_year_are_exactly_the_published_ones(year):
 
 
 def test_weekends_are_closed_and_new_years_day_on_a_saturday_is_not_moved():
-    assert not is_market_day(date(2026, 6, 6)) and not is_market_day(date(2026, 6, 7))
+    assert not is_market_day(date(2025, 12, 6)) and not is_market_day(date(2025, 12, 7))
     # 2028-01-01 is a Saturday: the Friday before stays open, and so does the Monday after.
     assert is_market_day(date(2027, 12, 31)) and is_market_day(date(2028, 1, 3))
     assert not is_market_day(date(2022, 12, 26))  # Christmas on a Sunday is kept on the Monday
@@ -49,9 +49,9 @@ def test_weekends_are_closed_and_new_years_day_on_a_saturday_is_not_moved():
 @pytest.mark.parametrize(
     "day, expected",
     [
-        (date(2026, 6, 9), date(2026, 6, 8)),       # Tuesday -> Monday
-        (date(2026, 6, 8), date(2026, 6, 5)),       # Monday -> Friday
-        (date(2026, 6, 7), date(2026, 6, 5)),       # Sunday -> Friday
+        (date(2025, 12, 9), date(2025, 12, 8)),       # Tuesday -> Monday
+        (date(2025, 12, 8), date(2025, 12, 5)),       # Monday -> Friday
+        (date(2025, 12, 7), date(2025, 12, 5)),       # Sunday -> Friday
         (date(2026, 7, 6), date(2026, 7, 2)),       # over the observed holiday and the weekend
         (date(2026, 11, 27), date(2026, 11, 25)),   # over Thanksgiving
         (date(2027, 1, 4), date(2026, 12, 31)),     # over New Year's Day
@@ -75,34 +75,34 @@ def test_years_outside_the_table_are_not_guessed():
 @pytest.mark.parametrize(
     "when",
     [
-        "2026-06-08T00:00:00Z", "2026-06-08T23:59:59+00:00", "2026-06-08T20:00:00-04:00", "2026-06-08 00:00:00",
-        "2026-06-08T00:00", "2026-06-08T00:00:00.000Z", " 2026-06-08T00:00:00Z ",
+        "2025-12-08T00:00:00Z", "2025-12-08T23:59:59+00:00", "2025-12-08T20:00:00-04:00", "2025-12-08 00:00:00",
+        "2025-12-08T00:00", "2025-12-08T00:00:00.000Z", " 2025-12-08T00:00:00Z ",
     ],
 )
 def test_the_date_part_is_taken_as_written_whatever_the_time_and_zone_say(when):
-    found = date_part_before_posting_day(date(2026, 6, 9), when)
+    found = date_part_before_posting_day(date(2025, 12, 9), when)
 
-    assert (found.day, found.basis, found.problem) == (date(2026, 6, 8), SOURCE_DATETIME_DATE, None)
+    assert (found.day, found.basis, found.problem) == (date(2025, 12, 8), SOURCE_DATETIME_DATE, None)
 
 
 @pytest.mark.parametrize(
     "posting, when, problem",
     [
-        (date(2026, 6, 9), None, "the source gave no transaction datetime"),
-        (date(2026, 6, 9), "", "the source gave no transaction datetime"),
-        (None, "2026-06-08T00:00:00Z", "the row has no posting date"),
-        (date(2026, 6, 9), "08/06/2026", "the transaction datetime is not a date and time"),
-        (date(2026, 6, 9), "2026-13-40T00:00:00Z", "the transaction datetime is not a date and time"),
+        (date(2025, 12, 9), None, "the source gave no transaction datetime"),
+        (date(2025, 12, 9), "", "the source gave no transaction datetime"),
+        (None, "2025-12-08T00:00:00Z", "the row has no posting date"),
+        (date(2025, 12, 9), "08/06/2026", "the transaction datetime is not a date and time"),
+        (date(2025, 12, 9), "2026-13-40T00:00:00Z", "the transaction datetime is not a date and time"),
         # A date alone, or a date with something that is no time of day, is not what the checked source sends.
-        (date(2026, 6, 9), "2026-06-08", "the transaction datetime is not a date and time"),
-        (date(2026, 6, 9), "2026-06-08T", "the transaction datetime is not a date and time"),
-        (date(2026, 6, 9), "2026-06-08Tgarbage", "the transaction datetime is not a date and time"),
-        (date(2026, 6, 9), "2026-06-08T25:61:00Z", "the transaction datetime is not a date and time"),
-        (date(2026, 6, 9), "2026-06-08T00:00:00Z trailing", "the transaction datetime is not a date and time"),
-        (date(2026, 6, 9), "2026-06-08T00:00:00+99:99", "the transaction datetime is not a date and time"),
-        (date(2026, 6, 9), "2026-06-09T00:00:00Z", "the market day before the posting date 2026-06-09 is 2026-06-08"),
-        (date(2026, 6, 9), "2026-06-05T00:00:00Z", "the transaction datetime says 2026-06-05"),
-        (date(2026, 6, 8), "2026-06-07T00:00:00Z", "is 2026-06-05"),           # a Sunday is no trade day
+        (date(2025, 12, 9), "2025-12-08", "the transaction datetime is not a date and time"),
+        (date(2025, 12, 9), "2025-12-08T", "the transaction datetime is not a date and time"),
+        (date(2025, 12, 9), "2025-12-08Tgarbage", "the transaction datetime is not a date and time"),
+        (date(2025, 12, 9), "2025-12-08T25:61:00Z", "the transaction datetime is not a date and time"),
+        (date(2025, 12, 9), "2025-12-08T00:00:00Z trailing", "the transaction datetime is not a date and time"),
+        (date(2025, 12, 9), "2025-12-08T00:00:00+99:99", "the transaction datetime is not a date and time"),
+        (date(2025, 12, 9), "2025-12-09T00:00:00Z", "the market day before the posting date 2025-12-09 is 2025-12-08"),
+        (date(2025, 12, 9), "2025-12-05T00:00:00Z", "the transaction datetime says 2025-12-05"),
+        (date(2025, 12, 8), "2025-12-07T00:00:00Z", "is 2025-12-05"),           # a Sunday is no trade day
         (date(2026, 7, 6), "2026-07-03T00:00:00Z", "is 2026-07-02"),           # nor is a holiday
         (date(2031, 6, 9), "2031-06-06T00:00:00Z", "2031"),                    # outside the table
     ],
@@ -130,7 +130,7 @@ def test_the_first_market_day_of_the_table_has_no_day_before_it():
 
 def test_the_rule_is_set_for_one_broker_only():
     assert set(TRADE_DAY_RULES) == {"SCHWAB"}
-    assert trade_day("SCHWAB", date(2026, 6, 9), "2026-06-08T00:00:00Z").day == date(2026, 6, 8)
+    assert trade_day("SCHWAB", date(2025, 12, 9), "2025-12-08T00:00:00Z").day == date(2025, 12, 8)
     for broker in ("FIRSTRADE", "IB", "TW_CATHAY"):
-        found = trade_day(broker, date(2026, 6, 9), "2026-06-08T00:00:00Z")
+        found = trade_day(broker, date(2025, 12, 9), "2025-12-08T00:00:00Z")
         assert found.day is None and found.problem == f"no trade-date rule has been checked for {broker}"
