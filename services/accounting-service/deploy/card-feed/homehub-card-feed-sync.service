@@ -3,8 +3,9 @@ Description=HomeHub card feed: sync every automatic connection (does nothing unl
 
 [Service]
 Type=oneshot
-# Runs as the user that runs the accounting API: it needs the database and the token key file, which the
-# statement worker's user has neither of. Settings come from the service's own .env, as for the API.
+# A user unit of the user that runs the accounting API: the job needs the database and the token key file, which
+# the statement worker's user has neither of. The two paths below are the production directory and virtual
+# environment of the API's own unit; settings come from the same .env the API reads.
 WorkingDirectory=%h/workspace/home-hub/services/accounting-service
 UMask=0077
 ExecStart=%h/workspace/home-hub/services/accounting-service/.venv/bin/python -m app.cli.card_feed run-scheduled

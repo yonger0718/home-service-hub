@@ -11,7 +11,9 @@ Settings read by the job: `CARD_FEED_SYNC_ENABLED` (default off), `CARD_FEED_TOK
 the API user, mode 600, kept out of database backups), `PLAID_ENV` (default `sandbox`), `PLAID_CLIENT_ID`,
 `PLAID_SECRET` / `PLAID_SANDBOX_SECRET`.
 
-Adjust `WorkingDirectory` / `ExecStart` to the release directory in use before installing. Manual commands:
+The units are user units of the user that runs the accounting API. `WorkingDirectory` and `ExecStart` are the
+production directory and virtual environment of the API's own unit (`%h/workspace/home-hub/services/accounting-service`),
+so the job runs the code and reads the `.env` the API runs. Manual commands, from that directory:
 
     python -m app.cli.card_feed status
     python -m app.cli.card_feed sync --connection N [--wait]
