@@ -37,7 +37,7 @@ from .connections import BrokerSyncError
 from .locks import LedgerBusy, broker_way_in_lock
 from .positions import is_equal_position
 from .posting import (
-    RealizedChange, RealizedFigures, _realized_changes, _realized_events, _realized_figures, _row_digest,
+    RealizedChange, RealizedFigures, _columns_text, _realized_changes, _realized_events, _realized_figures,
 )
 from .residue import (
     ResidueNotPlannable,
@@ -116,8 +116,10 @@ class DeclaredHoldingReport:
 
 
 def rows_seen_digest(rows: Sequence[Transaction]) -> str:
-    """Every column of every ledger row the report read (the broker's rows of the symbol, both sides)."""
-    parts = [f"{row.id}:{_row_digest(row)}" for row in sorted(rows, key=lambda row: row.id)]
+    """Every stored column, the derived day-trade flag included, of every ledger row the report read (the
+    broker's rows of the symbol, both sides). Only the two timestamps (``created_at``, ``updated_at``) are left
+    out: they say when a row was touched, not what it is, and a value set back gives the same digest again."""
+    parts = [_columns_text(row) for row in sorted(rows, key=lambda row: row.id)]
     return sha256("\n".join(parts).encode("utf-8")).hexdigest()
 
 
@@ -128,8 +130,8 @@ def confirmation_value(
 
     It covers the statement (broker, symbol, market, quantity, day, reason, by whom), every column of the row,
     ``planned_on`` (the digest of what the planner read: the symbol's rows and corporate actions), and
-    ``rows_seen`` (every column of the broker's rows of the symbol), so a price, fee or rate changed after the
-    report, which would change the realized P&L it showed, asks for the report to be read again.
+    ``rows_seen`` (every stored column but the two timestamps, of the broker's rows of the symbol), so a price,
+    fee, rate or flag changed after the report asks for the report to be read again.
     """
     stated = {
         "broker": declaration.broker,

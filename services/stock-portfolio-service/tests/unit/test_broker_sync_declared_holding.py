@@ -292,6 +292,14 @@ def test_a_value_from_before_a_later_change_of_the_ledger_is_refused(db_session)
     db_session.commit()
     assert _review(db_session).confirmation == value  # the same ledger again: the same value
 
+    buy.is_day_trade = not buy.is_day_trade  # a derived flag is a stored column too
+    db_session.commit()
+    assert _review(db_session).confirmation != value
+    _refused(db_session, "read the report again", confirm=value)
+    buy.is_day_trade = not buy.is_day_trade
+    db_session.commit()
+    assert _review(db_session).confirmation == value
+
     buy.quantity = Decimal("1.2346")
     db_session.commit()
     _store(db_session, _own(SELL, "0.0002", _at(9, hour=1)))
