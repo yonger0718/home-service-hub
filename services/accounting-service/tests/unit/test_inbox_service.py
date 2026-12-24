@@ -7,7 +7,7 @@ from app.services import inbox_service as ib
 
 
 def test_pattern_strips_digit_runs_and_collapses_space():
-    assert ib.pattern("放款還款 20260925 001") == "放款還款"
+    assert ib.pattern("放款還款 20260918 001") == "放款還款"
     assert ib.pattern("ＡＰＰＬＥ 1234  5678 TW") == "ＡＰＰＬＥ TW"
 
 
@@ -49,12 +49,12 @@ def test_folded_set():
 
 def test_group_key_merges_same_pattern_and_amount_only():
     k = lambda m, a, acct=1, kind="purchase": ib.group_key("bank_only", acct, kind, m, Decimal(a))
-    assert k("放款還款 0925", "-3865") == k("放款還款 1025", "-3865")
-    assert k("放款還款", "-3865") != k("放款還款", "-3870")
-    assert k("轉帳支取", "-20637") != k("轉帳支取", "-5000")
-    assert k("放款還款", "-3865") != k("放款還款", "-3865", acct=2)
-    assert k("放款還款", "-3865") != k("放款還款", "3865")
-    assert ib.group_key("transfer", 1, "payment", "放款還款", Decimal("-3865")) is None
+    assert k("放款還款 0918", "-4120") == k("放款還款 1018", "-4120")
+    assert k("放款還款", "-4120") != k("放款還款", "-4125")
+    assert k("轉帳支取", "-18450") != k("轉帳支取", "-5000")
+    assert k("放款還款", "-4120") != k("放款還款", "-4120", acct=2)
+    assert k("放款還款", "-4120") != k("放款還款", "4120")
+    assert ib.group_key("transfer", 1, "payment", "放款還款", Decimal("-4120")) is None
     assert ib.group_key("ledger_only", 1, "purchase", "x", Decimal("-1")) is None
 
 

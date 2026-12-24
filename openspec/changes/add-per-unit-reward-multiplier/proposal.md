@@ -1,6 +1,6 @@
 ## Why
 
-`per_unit` reward rules previously computed `apply_rounding(|amount| / unit_spend, txn_rounding)`, hard-coding 1 reward unit per `unit_spend` of spend. A card that awards multiple points per whole currency unit on rounded spend (for example, 3 points per 1 currency unit on spend rounded half-up to a whole unit) cannot be represented without rounding drift: `unit_spend = 0.3333` floors `209.72 / 0.3333` to 629 instead of `round(209.72) × 3 = 630` (issue #310).
+`per_unit` reward rules previously computed `apply_rounding(|amount| / unit_spend, txn_rounding)`, hard-coding 1 reward unit per `unit_spend` of spend. A card that awards multiple points per whole currency unit on rounded spend (for example, 3 points per 1 currency unit on spend rounded half-up to a whole unit) cannot be represented without rounding drift: `unit_spend = 0.3333` floors `213.58 / 0.3333` to 640 instead of `round(213.58) × 3 = 642` (issue #310).
 
 ## What Changes
 

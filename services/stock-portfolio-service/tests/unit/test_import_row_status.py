@@ -146,13 +146,13 @@ def _seed_usd(db_session, *dates: date) -> None:
 
 
 FIRSTRADE_DATES = (
-    date(2026, 4, 16),
-    date(2026, 5, 14),
-    date(2026, 5, 15),
-    date(2026, 5, 18),
-    date(2026, 6, 3),
-    date(2026, 6, 4),
-    date(2026, 6, 5),
+    date(2026, 4, 22),
+    date(2026, 5, 20),
+    date(2026, 5, 21),
+    date(2026, 5, 22),
+    date(2026, 7, 21),
+    date(2026, 7, 22),
+    date(2026, 7, 23),
 )
 
 
@@ -204,9 +204,9 @@ def _cathay_csv(*rows: str) -> bytes:
     )
 
 
-def _cathay_row(*, name: str = "晶宏", price: str = "56.3", order_id: str = "aT532") -> str:
+def _cathay_row(*, name: str = "晶宏", price: str = "54.7", order_id: str = "bK417") -> str:
     return (
-        f'{name},2026/05/08,"1,000","-56,322",現買,"{price}","56,300",'
+        f'{name},2026/05/12,"1,000","-54,722",現買,"{price}","54,700",'
         f"22,0,0,0,0,0,0,{order_id}"
     )
 
@@ -233,7 +233,7 @@ def cathay_names(monkeypatch):
 
 def _cathay_upload_rows() -> bytes:
     return _cathay_csv(
-        _cathay_row(order_id="aT532"),            # already stored → duplicate
+        _cathay_row(order_id="bK417"),            # already stored → duplicate
         _cathay_row(price="57", order_id="aT700"),  # new
         _cathay_row(name="新光金", order_id="aT800"),  # override not verified → unresolved
         _cathay_row(name="不存在", order_id="bad"),  # unresolved name → not a row
@@ -242,7 +242,7 @@ def _cathay_upload_rows() -> bytes:
 
 def _seed_cathay_stored(db_session) -> None:
     broker_cathay_service.parse_cathay_transactions_csv(
-        _cathay_csv(_cathay_row(order_id="aT532")), dry_run=False, db=db_session
+        _cathay_csv(_cathay_row(order_id="bK417")), dry_run=False, db=db_session
     )
 
 
@@ -272,7 +272,7 @@ def test_cathay_dry_run_stored_and_in_batch_twin_are_duplicate(db_session, catha
     second copy is an in-batch would-skip (not a rehash), like the stored duplicate."""
     _seed_cathay_stored(db_session)
     twin = _cathay_row(price="57", order_id="aT700")
-    raw = _cathay_csv(_cathay_row(order_id="aT532"), twin, twin)
+    raw = _cathay_csv(_cathay_row(order_id="bK417"), twin, twin)
     parsed = broker_cathay_service.parse_cathay_rows(raw)
 
     result = broker_cathay_service.parse_cathay_transactions_csv(
@@ -346,7 +346,7 @@ def test_cathay_dry_run_duplicate_and_rehash_are_distinct(
     _seed_cathay_stored(db_session)
     _seed_cathay_legacy(db_session, REHASH_LINE, business_key_only=business_key_only)
 
-    raw = _cathay_csv(_cathay_row(order_id="aT532"), REHASH_LINE)
+    raw = _cathay_csv(_cathay_row(order_id="bK417"), REHASH_LINE)
     parsed = broker_cathay_service.parse_cathay_rows(raw)
     result = broker_cathay_service.parse_cathay_transactions_csv(
         raw, dry_run=True, db=db_session, parsed=parsed
@@ -365,7 +365,7 @@ def test_cathay_commit_rehashed_row_is_rehash(db_session, cathay_names, business
     _seed_cathay_stored(db_session)
     _seed_cathay_legacy(db_session, REHASH_LINE, business_key_only=business_key_only)
 
-    raw = _cathay_csv(_cathay_row(order_id="aT532"), REHASH_LINE)
+    raw = _cathay_csv(_cathay_row(order_id="bK417"), REHASH_LINE)
     parsed = broker_cathay_service.parse_cathay_rows(raw)
     result = broker_cathay_service.parse_cathay_transactions_csv(
         raw, dry_run=False, db=db_session, parsed=parsed
@@ -382,7 +382,7 @@ def test_cathay_commit_rehashed_row_is_rehash(db_session, cathay_names, business
 
 def test_cathay_commit_new_rows_have_created_ids(db_session, cathay_names):
     _seed_cathay_stored(db_session)
-    raw = _cathay_csv(_cathay_row(order_id="aT532"), _cathay_row(price="57", order_id="aT700"))
+    raw = _cathay_csv(_cathay_row(order_id="bK417"), _cathay_row(price="57", order_id="aT700"))
     parsed = broker_cathay_service.parse_cathay_rows(raw)
 
     result = broker_cathay_service.parse_cathay_transactions_csv(
@@ -429,7 +429,7 @@ def test_cathay_commit_rejected_by_write_error_zeroes_every_counter(
     back: every status is ``None`` and every counter is 0, including the
     ``skipped_duplicates`` counted before the failing row (as the parse-error path)."""
     _seed_cathay_stored(db_session)
-    raw = _cathay_csv(_cathay_row(order_id="aT532"), _cathay_row(price="57", order_id="aT700"))
+    raw = _cathay_csv(_cathay_row(order_id="bK417"), _cathay_row(price="57", order_id="aT700"))
     parsed = broker_cathay_service.parse_cathay_rows(raw)
 
     def _raise(*_args, **_kwargs):

@@ -624,20 +624,20 @@ COMPOSITE = "manual/國泰世華"
 
 def test_settings_put_validates_composite_map(client, card, seed, db_session):
     a, b, jpy = _bank(seed, db_session, "國泰"), _bank(seed, db_session, "薪轉"), _bank(seed, db_session, "日幣", "JPY")
-    good = {COMPOSITE: {"91/TWD": {"account_id": a.id}, "59/TWD": {"account_id": b.id, "anchor_only": False},
-                        "50/JPY": {"account_id": jpy.id, "anchor_only": True}}}
+    good = {COMPOSITE: {"21/TWD": {"account_id": a.id}, "43/TWD": {"account_id": b.id, "anchor_only": False},
+                        "87/JPY": {"account_id": jpy.id, "anchor_only": True}}}
     ok = _put(client, {"composite_map": good})
     assert ok.status_code == 200, ok.text
-    assert ok.json()["composite_map"][COMPOSITE]["91/TWD"] == {"account_id": a.id, "anchor_only": False}
+    assert ok.json()["composite_map"][COMPOSITE]["21/TWD"] == {"account_id": a.id, "anchor_only": False}
     assert client.get("/settings/reconciliation", headers=S).json()["composite_map"] == ok.json()["composite_map"]
     bad = [
-        ({"bad key": {"91/TWD": {"account_id": a.id}}}, "composite_map"),
-        ({COMPOSITE: {"91": {"account_id": a.id}}}, "composite_map"),
-        ({COMPOSITE: {"91/TWD": {"account_id": card.id}}}, "composite_map"),          # a card
-        ({COMPOSITE: {"91/JPY": {"account_id": a.id}}}, "composite_map"),             # currency mismatch
-        ({COMPOSITE: {"91/TWD": {"account_id": 999999}}}, "composite_map"),           # missing account
-        ({COMPOSITE: {"91/TWD": {"account_id": a.id}, "59/TWD": {"account_id": a.id}}}, "composite_map"),  # duplicate target
-        ({COMPOSITE: {"91/TWD": {"account_id": a.id, "anchor_only": "yes"}}}, "anchor_only"),  # pydantic refuses it before the service
+        ({"bad key": {"21/TWD": {"account_id": a.id}}}, "composite_map"),
+        ({COMPOSITE: {"21": {"account_id": a.id}}}, "composite_map"),
+        ({COMPOSITE: {"21/TWD": {"account_id": card.id}}}, "composite_map"),          # a card
+        ({COMPOSITE: {"21/JPY": {"account_id": a.id}}}, "composite_map"),             # currency mismatch
+        ({COMPOSITE: {"21/TWD": {"account_id": 999999}}}, "composite_map"),           # missing account
+        ({COMPOSITE: {"21/TWD": {"account_id": a.id}, "43/TWD": {"account_id": a.id}}}, "composite_map"),  # duplicate target
+        ({COMPOSITE: {"21/TWD": {"account_id": a.id, "anchor_only": "yes"}}}, "anchor_only"),  # pydantic refuses it before the service
         ({COMPOSITE: {}}, "composite_map"),
     ]
     for composite_map, loc in bad:
@@ -646,23 +646,23 @@ def test_settings_put_validates_composite_map(client, card, seed, db_session):
         assert response.json()["detail"][0]["loc"][-1] == loc, response.text
     overlap = _put(client, {"account_map": {COMPOSITE: card.id}, "composite_map": good})
     assert overlap.status_code == 422 and overlap.json()["detail"][0]["loc"][-1] == "composite_map"
-    duplicate = _put(client, {"composite_map": {COMPOSITE: {"91/TWD": {"account_id": a.id}, "59/TWD": {"account_id": a.id}}}})
-    assert "91/TWD" in duplicate.json()["detail"][0]["msg"] and "59/TWD" in duplicate.json()["detail"][0]["msg"]
+    duplicate = _put(client, {"composite_map": {COMPOSITE: {"21/TWD": {"account_id": a.id}, "43/TWD": {"account_id": a.id}}}})
+    assert "21/TWD" in duplicate.json()["detail"][0]["msg"] and "43/TWD" in duplicate.json()["detail"][0]["msg"]
     archived = _bank(seed, db_session, "舊", is_archived=True)
-    assert _put(client, {"composite_map": {COMPOSITE: {"91/TWD": {"account_id": archived.id}}}}).status_code == 422
+    assert _put(client, {"composite_map": {COMPOSITE: {"21/TWD": {"account_id": archived.id}}}}).status_code == 422
 
 
 def test_account_map_route_carries_the_composite_map_and_versions_it(client, card, seed, db_session):
     a = _bank(seed, db_session, "國泰")
     from app.services import settings_service
     assert settings_service.mapping_version({"mail/x/y": 1}) == settings_service.mapping_version({"mail/x/y": 1}, {})
-    assert settings_service.mapping_version({"b": 2, "a": 1}, {COMPOSITE: {"91/TWD": {"anchor_only": False, "account_id": 1}}}) == \
-        settings_service.mapping_version({"a": 1, "b": 2}, {COMPOSITE: {"91/TWD": {"account_id": 1, "anchor_only": False}}})
+    assert settings_service.mapping_version({"b": 2, "a": 1}, {COMPOSITE: {"21/TWD": {"anchor_only": False, "account_id": 1}}}) == \
+        settings_service.mapping_version({"a": 1, "b": 2}, {COMPOSITE: {"21/TWD": {"account_id": 1, "anchor_only": False}}})
     before = client.get("/statements/account-map", headers=W).json()
     assert before["composite_map"] == {}
-    _put(client, {"account_map": {"mail/信用卡/國泰世華": card.id}, "composite_map": {COMPOSITE: {"91/TWD": {"account_id": a.id}}}})
+    _put(client, {"account_map": {"mail/信用卡/國泰世華": card.id}, "composite_map": {COMPOSITE: {"21/TWD": {"account_id": a.id}}}})
     after = client.get("/statements/account-map", headers=W).json()
-    assert after["composite_map"] == {COMPOSITE: {"91/TWD": {"account_id": a.id, "anchor_only": False}}}
+    assert after["composite_map"] == {COMPOSITE: {"21/TWD": {"account_id": a.id, "anchor_only": False}}}
     assert after["mapping_version"] != before["mapping_version"] and len(after["mapping_version"]) == 16
     assert after["account_map"] == {"mail/信用卡/國泰世華": card.id}
 
@@ -685,22 +685,22 @@ def _bank_revision(lease, account, section, **override):
 def test_composite_folder_accepts_each_declared_section_and_refuses_the_rest(client, seed, db_session):
     a, b, jpy = _bank(seed, db_session, "國泰"), _bank(seed, db_session, "薪轉"), _bank(seed, db_session, "日幣", "JPY")
     other = _bank(seed, db_session, "別家")
-    assert _put(client, {"composite_map": {COMPOSITE: {"91/TWD": {"account_id": a.id}, "59/TWD": {"account_id": b.id},
-                                                       "50/JPY": {"account_id": jpy.id, "anchor_only": True}}}}).status_code == 200
+    assert _put(client, {"composite_map": {COMPOSITE: {"21/TWD": {"account_id": a.id}, "43/TWD": {"account_id": b.id},
+                                                       "87/JPY": {"account_id": jpy.id, "anchor_only": True}}}}).status_code == 200
     lease = _claim(client)
     file = _composite_file(client, lease, "e")
-    ok = client.post("/statements/revisions", headers=W, json=_bank_revision(lease, a, "91/TWD") | {"file_id": file["id"]})
+    ok = client.post("/statements/revisions", headers=W, json=_bank_revision(lease, a, "21/TWD") | {"file_id": file["id"]})
     assert ok.status_code == 201, ok.text
-    ok2 = client.post("/statements/revisions", headers=W, json=_bank_revision(lease, b, "59/TWD") | {"file_id": file["id"]})
+    ok2 = client.post("/statements/revisions", headers=W, json=_bank_revision(lease, b, "43/TWD") | {"file_id": file["id"]})
     assert ok2.status_code == 201 and ok2.json()["statement_id"] != ok.json()["statement_id"]
-    ok3 = client.post("/statements/revisions", headers=W, json=_bank_revision(lease, jpy, "50/JPY") | {"file_id": file["id"]})
+    ok3 = client.post("/statements/revisions", headers=W, json=_bank_revision(lease, jpy, "87/JPY") | {"file_id": file["id"]})
     assert ok3.status_code == 201
-    for body in (_bank_revision(lease, other, "91/TWD"),            # wrong account for the key
-                 _bank_revision(lease, a, "59/TWD"),                # key points elsewhere
+    for body in (_bank_revision(lease, other, "21/TWD"),            # wrong account for the key
+                 _bank_revision(lease, a, "43/TWD"),                # key points elsewhere
                  _bank_revision(lease, a, "77/TWD"),                # unmapped key
-                 _bank_revision(lease, a, "91/TWD", raw={}),        # no section
-                 _bank_revision(lease, a, "91/TWD", raw={"section": 91}),  # non-string section
-                 _bank_revision(lease, jpy, "50/JPY", currency="TWD")):  # currency mismatch with the key
+                 _bank_revision(lease, a, "21/TWD", raw={}),        # no section
+                 _bank_revision(lease, a, "21/TWD", raw={"section": 21}),  # non-string section
+                 _bank_revision(lease, jpy, "87/JPY", currency="TWD")):  # currency mismatch with the key
         response = client.post("/statements/revisions", headers=W, json=body | {"file_id": file["id"]})
         assert response.status_code == 422 and response.json()["detail"][0]["loc"][-1] == "account_id", response.text
     row = db_session.execute(text("select account_id from statement_file where id = :id"), {"id": file["id"]}).scalar_one()
@@ -709,12 +709,12 @@ def test_composite_folder_accepts_each_declared_section_and_refuses_the_rest(cli
 
 def test_composite_submission_clears_a_stale_file_account_id(client, seed, db_session):
     a = _bank(seed, db_session, "國泰")
-    assert _put(client, {"composite_map": {COMPOSITE: {"91/TWD": {"account_id": a.id}}}}).status_code == 200
+    assert _put(client, {"composite_map": {COMPOSITE: {"21/TWD": {"account_id": a.id}}}}).status_code == 200
     lease = _claim(client)
     file = _composite_file(client, lease, "f")
     db_session.execute(text("update statement_file set account_id = :a where id = :id"), {"a": a.id, "id": file["id"]})
     db_session.commit()
-    assert client.post("/statements/revisions", headers=W, json=_bank_revision(lease, a, "91/TWD") | {"file_id": file["id"]}).status_code == 201
+    assert client.post("/statements/revisions", headers=W, json=_bank_revision(lease, a, "21/TWD") | {"file_id": file["id"]}).status_code == 201
     assert db_session.execute(text("select account_id from statement_file where id = :id"), {"id": file["id"]}).scalar_one() is None
 
 

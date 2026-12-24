@@ -28,13 +28,13 @@ def _row(
     name: str = "晶宏",
     side: str = "現買",
     quantity: str = "1,000",
-    price: str = "56.3",
+    price: str = "54.7",
     fee: str = "22",
     tax: str = "0",
-    order_id: str = "aT532",
+    order_id: str = "bK417",
 ) -> str:
     return (
-        f'{name},2026/05/08,"{quantity}","-56,322",{side},"{price}","56,300",'
+        f'{name},2026/05/12,"{quantity}","-54,722",{side},"{price}","54,700",'
         f"{fee},{tax},0,0,0,0,0,{order_id}"
     )
 
@@ -49,8 +49,8 @@ def _legacy_fp() -> str:
         "3141",
         "BUY",
         1000,
-        Decimal("56.3"),
-        datetime(2026, 5, 8, tzinfo=timezone.utc),
+        Decimal("54.7"),
+        datetime(2026, 5, 12, tzinfo=timezone.utc),
         Decimal("22"),
         Decimal("0"),
     )
@@ -61,8 +61,8 @@ def _new_fp(order_id: str) -> str:
         "3141",
         "BUY",
         1000,
-        Decimal("56.3"),
-        datetime(2026, 5, 8, tzinfo=timezone.utc),
+        Decimal("54.7"),
+        datetime(2026, 5, 12, tzinfo=timezone.utc),
         Decimal("22"),
         Decimal("0"),
         order_id=order_id,
@@ -75,8 +75,8 @@ def _seed_legacy_transaction(db_session) -> models.Transaction:
         name="晶宏",
         type=models.TransactionType.BUY,
         quantity=1000,
-        price=Decimal("56.3"),
-        trade_date=datetime(2026, 5, 8, tzinfo=timezone.utc),
+        price=Decimal("54.7"),
+        trade_date=datetime(2026, 5, 12, tzinfo=timezone.utc),
         fee=Decimal("22"),
         tax=Decimal("0"),
         import_fingerprint=_legacy_fp(),
@@ -212,11 +212,11 @@ def test_cathay_parser_skips_preamble_and_reads_header():
 
 def test_cathay_thousands_separator_in_quantity_and_price():
     parsed = broker_cathay_service.parse_cathay_rows(
-        _cathay_csv(_row(quantity="1,000", price="56,322"))
+        _cathay_csv(_row(quantity="1,000", price="54,722"))
     )
     assert parsed.errors == []
     assert parsed.rows[0].payload["quantity"] == 1000
-    assert parsed.rows[0].payload["price"] == Decimal("56322")
+    assert parsed.rows[0].payload["price"] == Decimal("54722")
 
 
 def test_rehash_existing_legacy_row_updates_in_place_no_insert(db_session):
@@ -230,7 +230,7 @@ def test_rehash_existing_legacy_row_updates_in_place_no_insert(db_session):
     assert result.skipped_duplicates == 0
     assert db_session.query(models.Transaction).count() == 1
     db_session.refresh(tx)
-    assert tx.import_fingerprint == _new_fp("aT532")
+    assert tx.import_fingerprint == _new_fp("bK417")
 
 
 def test_cathay_insert_stamps_tw_market_and_twd_currency(db_session):
@@ -252,8 +252,8 @@ def test_rehash_propagates_broker_day_trade_marker(db_session):
         type=models.TransactionType.BUY,
         position_side=models.PositionSide.LONG,
         quantity=1000,
-        price=Decimal("56.3"),
-        trade_date=datetime(2026, 5, 8, 13, 30, tzinfo=timezone.utc),
+        price=Decimal("54.7"),
+        trade_date=datetime(2026, 5, 12, 13, 30, tzinfo=timezone.utc),
         fee=Decimal("22"),
         tax=Decimal("0"),
         import_fingerprint=None,
@@ -278,8 +278,8 @@ def test_rehash_recomputes_is_day_trade_after_marker_write(db_session):
         type=models.TransactionType.BUY,
         position_side=models.PositionSide.LONG,
         quantity=1000,
-        price=Decimal("56.3"),
-        trade_date=datetime(2026, 5, 8, 13, 30, tzinfo=timezone.utc),
+        price=Decimal("54.7"),
+        trade_date=datetime(2026, 5, 12, 13, 30, tzinfo=timezone.utc),
         fee=Decimal("22"),
         tax=Decimal("0"),
         is_day_trade=False,
@@ -301,7 +301,7 @@ def test_rehash_recomputes_is_day_trade_after_marker_write(db_session):
 def test_rehash_recovers_same_day_collision_twin(db_session):
     _seed_legacy_transaction(db_session)
     result = broker_cathay_service.parse_cathay_transactions_csv(
-        _cathay_csv(_row(order_id="aT532"), _row(order_id="aT699")),
+        _cathay_csv(_row(order_id="bK417"), _row(order_id="aT699")),
         dry_run=False,
         db=db_session,
     )
@@ -311,11 +311,11 @@ def test_rehash_recovers_same_day_collision_twin(db_session):
     assert db_session.query(models.Transaction).count() == 2
     assert {
         fp for (fp,) in db_session.query(models.Transaction.import_fingerprint).all()
-    } == {_new_fp("aT532"), _new_fp("aT699")}
+    } == {_new_fp("bK417"), _new_fp("aT699")}
 
 
 def test_rehash_idempotent_second_run_all_skipped(db_session):
-    raw = _cathay_csv(_row(order_id="aT532"), _row(order_id="aT699"))
+    raw = _cathay_csv(_row(order_id="bK417"), _row(order_id="aT699"))
     _seed_legacy_transaction(db_session)
     first = broker_cathay_service.parse_cathay_transactions_csv(
         raw, dry_run=False, db=db_session
@@ -334,7 +334,7 @@ def test_rehash_idempotent_second_run_all_skipped(db_session):
 def test_rehash_unresolvable_name_skips_row_not_rollback(db_session):
     tx = _seed_legacy_transaction(db_session)
     result = broker_cathay_service.parse_cathay_transactions_csv(
-        _cathay_csv(_row(order_id="aT532"), _row(name="不存在", order_id="bad")),
+        _cathay_csv(_row(order_id="bK417"), _row(name="不存在", order_id="bad")),
         dry_run=False,
         db=db_session,
     )
@@ -347,13 +347,13 @@ def test_rehash_unresolvable_name_skips_row_not_rollback(db_session):
     assert result.unresolved_names[0].name == "不存在"
     assert db_session.query(models.Transaction).count() == 1
     db_session.refresh(tx)
-    assert tx.import_fingerprint == _new_fp("aT532")
+    assert tx.import_fingerprint == _new_fp("bK417")
 
 
 def test_dry_run_rehash_reports_counts_writes_nothing(db_session):
     tx = _seed_legacy_transaction(db_session)
     result = broker_cathay_service.parse_cathay_transactions_csv(
-        _cathay_csv(_row(order_id="aT532"), _row(order_id="aT699")),
+        _cathay_csv(_row(order_id="bK417"), _row(order_id="aT699")),
         dry_run=True,
         db=db_session,
     )
@@ -418,13 +418,13 @@ def test_unresolved_name_collected_not_raised():
     assert len(parsed.unresolved_names) == 1
     assert parsed.unresolved_names[0].name == "不存在"
     assert parsed.unresolved_names[0].occurrences == 1
-    assert parsed.unresolved_names[0].sample_dates == ["2026-05-08"]
+    assert parsed.unresolved_names[0].sample_dates == ["2026-05-12"]
 
 
 def test_unresolved_does_not_rollback_resolved_rows(db_session):
     result = broker_cathay_service.parse_cathay_transactions_csv(
         _cathay_csv(
-            _row(order_id="aT532"),
+            _row(order_id="bK417"),
             _row(order_id="aT699"),
             _row(name="不存在", order_id="bad"),
         ),
@@ -449,7 +449,7 @@ def test_ambiguous_name_surfaces_to_unresolved_panel(db_session, monkeypatch):
     monkeypatch.setitem(broker_cathay_service.NAME_TO_SYMBOL, "模擬曖昧", ["A", "B"])
     tx = _seed_legacy_transaction(db_session)
     result = broker_cathay_service.parse_cathay_transactions_csv(
-        _cathay_csv(_row(order_id="aT532"), _row(name="模擬曖昧", order_id="bad")),
+        _cathay_csv(_row(order_id="bK417"), _row(name="模擬曖昧", order_id="bad")),
         dry_run=False,
         db=db_session,
     )
@@ -605,7 +605,7 @@ def test_auto_resolved_rows_not_sent_to_per_date_verify(db_session, monkeypatch)
     assert calls == [
         {
             "name_to_code": {"新光金": "2888"},
-            "name_to_earliest_date": {"晶宏": datetime(2026, 5, 8, tzinfo=timezone.utc).date(), "新光金": datetime(2026, 5, 8, tzinfo=timezone.utc).date()},
+            "name_to_earliest_date": {"晶宏": datetime(2026, 5, 12, tzinfo=timezone.utc).date(), "新光金": datetime(2026, 5, 12, tzinfo=timezone.utc).date()},
             "confirmed": set(),
         }
     ]

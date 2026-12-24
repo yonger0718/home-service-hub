@@ -5,7 +5,7 @@
 The service SHALL persist every broker cash event in a dedicated `broker_cash_flows` table with columns `id, broker, date, type, amount, currency, fx_rate_to_twd, note, import_fingerprint, created_at`. The `type` column SHALL accept the values `deposit, withdrawal, interest, dividend_cash, fee`. The `import_fingerprint` column SHALL be `UNIQUE` to enforce idempotency.
 
 #### Scenario: Cash flow row persists with all required columns
-- **WHEN** an importer emits a cash flow `(broker='IB', date=2026-06-01, type='deposit', amount=3000.0, currency='USD')`
+- **WHEN** an importer emits a cash flow `(broker='IB', date=2026-06-03, type='deposit', amount=3350.0, currency='USD')`
 - **THEN** the database SHALL contain a `broker_cash_flows` row with those exact values plus a non-null `import_fingerprint` and `created_at`
 
 #### Scenario: Duplicate fingerprint upload skips silently

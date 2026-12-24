@@ -34,7 +34,7 @@
 
 ## 5. Integration test (real DB)
 
-- [x] 5.1 In `tests/integration/test_post_import_recalc_chain.py`, add a test that seeds a 2022 long-held position spanning the 春節 2022 cluster + pre-seeds a stale `MV=0 cost=209065.625` row on `2022-01-27`. Triggers the chain. Asserts: stale row deleted, every weekend/holiday in `[2022-01-27, 2022-02-04]` now has a snapshot row carrying the pre-cluster MV, and the running trading-day rows still match the pre-existing computation.
+- [x] 5.1 In `tests/integration/test_post_import_recalc_chain.py`, add a test that seeds a 2022 long-held position spanning the 春節 2022 cluster + pre-seeds a stale `MV=0 cost=185340.375` row on `2022-01-27`. Triggers the chain. Asserts: stale row deleted, every weekend/holiday in `[2022-01-27, 2022-02-04]` now has a snapshot row carrying the pre-cluster MV, and the running trading-day rows still match the pre-existing computation.
 
 ## 6. Docs
 

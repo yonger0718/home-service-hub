@@ -533,7 +533,7 @@ def test_realized_events_emit_originating_broker(db_session) -> None:
                 side=models.TransactionType.BUY,
                 quantity=5,
                 price="325",
-                trade_date=datetime(2026, 6, 2, 9, 0),
+                trade_date=datetime(2026, 5, 12, 9, 0),
                 market="US",
                 currency="USD",
                 fx_rate_to_twd="31",

@@ -12,15 +12,15 @@ reconciliation design (`2026-10-08-statement-reconciliation-design.md`) and R6 (
 
 The manual Drive folder `手動下載/國泰世華/` holds twelve 國泰世華 綜合月對帳單 (`YYMM.pdf`, 2025-10 … 2026-09). Each
 PDF covers several deposit accounts of one customer: two TWD 活期存款 with transaction sections, one TWD 子帳戶 and two
-外匯綜合活期存款 (JPY, USD) that print a section only in months with activity (host dry run 2026-10-18: `68/TWD` and
-`50/JPY` have row sections in some of the twelve files), plus a 持有明細 table with every account's closing balance. The pipeline
+外匯綜合活期存款 (JPY, USD) that print a section only in months with activity (host dry run 2026-10-18: `65/TWD` and
+`87/JPY` have row sections in some of the twelve files), plus a 持有明細 table with every account's closing balance. The pipeline
 assumes one folder → one HomeHub account → one statement per file, so all twelve files sit at `ignored / mapping` and the
 owner's 國泰 accounts have no statement side to reconcile against.
 
-Verified on `2609.pdf` (text layer, 4 pages, 27 tables, no OCR): sections `活期存款 帳號 ……91` (屏東分行, ~16 rows/month)
-and `活期存款 帳號 ……59` (四維分行, ~12 rows/month); row shape `YYYY/MM/DD 交易說明 幣別 提出 存入 餘額` with exactly one of
-提出/存入 filled and a running balance; holdings rows `活期存款 ……91 屏東分行 <balance>`, `子帳戶 ……68 屏東分行 0`,
-`外匯綜合活期存款 ……50 屏東分行 JPY <balance>` / `… USD <balance>`. Page breaks (`\f`, kept by `pdf.extract`) fall inside
+Verified on `2609.pdf` (text layer, 4 pages, 27 tables, no OCR): sections `活期存款 帳號 ……21` (範例分行, ~16 rows/month)
+and `活期存款 帳號 ……43` (示範分行, ~12 rows/month); row shape `YYYY/MM/DD 交易說明 幣別 提出 存入 餘額` with exactly one of
+提出/存入 filled and a running balance; holdings rows `活期存款 ……21 範例分行 <balance>`, `子帳戶 ……65 範例分行 0`,
+`外匯綜合活期存款 ……87 範例分行 JPY <balance>` / `… USD <balance>`. Page breaks (`\f`, kept by `pdf.extract`) fall inside
 the holdings table and inside transaction sections; the page number is glued to the first token of the next page
 (`1持有明細`, `2活期存款 帳號 …`, `32026/09/08 …` — a page digit in front of a dated row), the column header
 `日期 交易說明 幣別 提出 存入 餘額` repeats after a break. **pdfplumber's `extract_tables` is unusable for the rows** (checked
@@ -32,8 +32,8 @@ gives each token its x-range, and on the real file withdrawal amounts end at x�
 deposits at x≈446 (存入 header 393–409) and balances at x≈555 (餘額 header 498–514), on every page and after every
 repeated header.
 
-Owner mapping (2026-10-18): `91/TWD` → 國泰 (67); `59/TWD` → 國泰薪轉戶 (76); `68/TWD` → 國泰子 (68); `50/JPY` →
-出國用日幣 (81); `50/USD` → no HomeHub account, skipped. 國泰高雄 (117) is the securities side and is out of scope (its
+Owner mapping (2026-10-18): `21/TWD` → 國泰 (67); `43/TWD` → 國泰薪轉戶 (76); `65/TWD` → 國泰子 (68); `87/JPY` →
+出國用日幣 (81); `87/USD` → no HomeHub account, skipped. 國泰高雄 (117) is the securities side and is out of scope (its
 market-value binding to the portfolio service is a separate issue).
 
 ## 2. What already works (no change)
@@ -60,10 +60,10 @@ New top-level key in `reconciliation_settings.data`, beside `account_map` (which
 ```json
 "composite_map": {
   "manual/國泰世華": {
-    "91/TWD": {"account_id": 67},
-    "59/TWD": {"account_id": 76},
-    "68/TWD": {"account_id": 68, "anchor_only": true},
-    "50/JPY": {"account_id": 81, "anchor_only": true}
+    "21/TWD": {"account_id": 67},
+    "43/TWD": {"account_id": 76},
+    "65/TWD": {"account_id": 68, "anchor_only": true},
+    "87/JPY": {"account_id": 81, "anchor_only": true}
   }
 }
 ```
@@ -129,7 +129,7 @@ class Row:
 
 @dataclass(frozen=True)
 class Section:
-    key: str                     # "91/TWD"
+    key: str                     # "21/TWD"
     currency: str
     period_start: date
     period_end: date
@@ -172,7 +172,7 @@ different key closes the current section.
   Suffix = the digits after the last `*` of the printed number (the whole number when it has no `*`); currency = the
   optional code, else `TWD`. Key = `suffix/currency`. Duplicate key → `SplitError`. A declared key with no holdings
   row → `SplitError`. An undeclared key is skipped and counted, with or without rows, when another currency of its
-  account is declared (`50/USD` beside `50/JPY`, rev 9); rows under an account no key declares → `SplitError`.
+  account is declared (`87/USD` beside `87/JPY`, rev 9); rows under an account no key declares → `SplitError`.
 - Transaction area: from `交易明細` to the end of the document. A line `^(?:外匯)?(?:綜合)?活期存款 帳號 (\S+)$`
   (the real file prints `活期存款` for TWD accounts and `外匯活期存款` for the foreign-currency account's section)
   opens a section (or continues the open one when the key repeats). While a section is open, every line is one
@@ -191,7 +191,7 @@ different key closes the current section.
   row index). Rows are keyed by the section's suffix AND the currency each row carries (rev 9): one printed
   header may hold the rows of several currencies — the FX account's JPY and USD — and every `suffix/CUR` is its
   own section with its own balance chain against its own holdings row; a currency without a holdings row →
-  `SplitError`; a currency of a declared account the map leaves out (`50/USD` beside a declared `50/JPY`) is
+  `SplitError`; a currency of a declared account the map leaves out (`87/USD` beside a declared `87/JPY`) is
   skipped with its rows and reported like its holdings row (`skipped / unmapped`), never a revision; the rows of
   an account the map does not declare at all still fail the file. The geometry rule is itself cross-checked by
   the balance chain below: for every row after the first, the chain confirms the column the geometry chose.
@@ -267,7 +267,7 @@ failure of one section does not stop the others — every section gets an outcom
 | posted, `guardrail_ok = false` | `guardrail` | `needs_review / guardrail` |
 | API 422 (`kind`, `lines`, `statement_retired`, `account_id` folder check, …) | `parse` | `failed / parse` |
 | posted and the API answered `replayed: true` (§5) | `replayed` | — |
-| key not in the map (`50/USD`) | `skipped` | — |
+| key not in the map (`87/USD`) | `skipped` | — |
 
 File status = the worst class present: `parse` > `guardrail` > `parsed`. `SplitError` and a missing text layer are
 file-level `parse` / `no_text_layer` before any section runs (no OCR fallback: OCR output has no reliable section
@@ -364,7 +364,7 @@ else: existing single-statement path, unchanged
 4. Expect a small batch of `line_unmatched` / `entry_unmatched` cases on the live periods (薪轉戶 September:
    ~12 rows against ~11 ledger entries); transfers between the two accounts match on each side independently.
 5. Verification: twelve files `parsed`; the run summary's `composite` list shows every section `parsed` / `anchor`
-   and `50/USD` `skipped`; per account the statements show the closing balances from the holdings table;
+   and `87/USD` `skipped`; per account the statements show the closing balances from the holdings table;
    `equation` passes on every section. A `SplitError` in the summary is the first thing to inspect (the file stays
    `failed / parse` until the operator re-queue).
 
@@ -387,11 +387,11 @@ is — it still helps statements whose counterpart account has no statement feed
   (owner rule: statement data never enters the repo — the fixture copies only the layout of `2609.pdf`: four pages,
   the title line, `1 持有明細` with a page-number word, four holdings rows, `交易明細`, the column header with the real
   geometry (日期 51–67, 交易說明 132–164, 幣別 229–245, 提出 304–319, 存入 393–409, 餘額 498–514; withdrawals ending at
-  x 356, deposits at 446, balances at 555), a `91` section of 16 rows that continues onto the next page under a
-  page number and a repeated header, a `59` section of 12 rows, FX holdings rows for JPY and USD; fictional dates,
+  x 356, deposits at 446, balances at 555), a `21` section of 16 rows that continues onto the next page under a
+  page number and a repeated header, a `43` section of 12 rows, FX holdings rows for JPY and USD; fictional dates,
   descriptions and amounts whose balance chain closes):
-  - period, holdings keys and currencies, two sections with 16 and 12 rows, anchor sections for `68/TWD` and
-    `50/JPY`, `50/USD` skipped;
+  - period, holdings keys and currencies, two sections with 16 and 12 rows, anchor sections for `65/TWD` and
+    `87/JPY`, `87/USD` skipped;
   - page handling: a page-number word before `持有明細`, before a section header and before a dated row; a repeated
     column header; a section continuing across the page break; a footer line (`註：…`) inside a section is skipped;
   - geometry: a withdrawal, a deposit and a same-day pair in both sections (resolved by x); a row with two balances,

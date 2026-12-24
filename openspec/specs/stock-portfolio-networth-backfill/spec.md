@@ -226,7 +226,7 @@ When the per-date market-value computation on a real trading day produces `mv = 
 When `replay_snapshots_range` would NOT write a snapshot row on a given date (the date is skipped because the user held nothing, or is a holiday not eligible for forward-fill, or any other skip path), the function SHALL DELETE any existing `portfolio_snapshot` row on that date whose `total_market_value = 0` AND `total_cost > 0`. Other pre-existing rows (e.g., legit zero-holding rows where `total_cost = 0`) SHALL remain untouched.
 
 #### Scenario: Stale row on a holiday after SELL-closing the position is deleted
-- **WHEN** a `portfolio_snapshot` row exists for `2023-01-23` with `total_market_value = 0` and `total_cost = 521478.2241`, the user closed their position before that holiday cluster, and replay runs over a range that includes `2023-01-23`
+- **WHEN** a `portfolio_snapshot` row exists for `2023-01-23` with `total_market_value = 0` and `total_cost = 437912.6150`, the user closed their position before that holiday cluster, and replay runs over a range that includes `2023-01-23`
 - **THEN** the row for `2023-01-23` is removed from `portfolio_snapshot` after replay completes
 
 #### Scenario: Legit zero-holdings row with cost=0 is preserved

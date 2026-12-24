@@ -622,8 +622,8 @@ def _composite_world(tmp_path, seed, db_session, monkeypatch, lines):
     from tests.worker import composite_fixture
     from worker import pdf as pdf_mod
     accounts = {key: seed.account(name) for key, name in
-                (("91/TWD", "國泰"), ("59/TWD", "國泰薪轉戶"), ("68/TWD", "國泰子"), ("50/JPY", "出國用日幣"))}
-    accounts["50/JPY"].currency = "JPY"
+                (("21/TWD", "國泰"), ("43/TWD", "國泰薪轉戶"), ("65/TWD", "國泰子"), ("87/JPY", "出國用日幣"))}
+    accounts["87/JPY"].currency = "JPY"
     db_session.commit()
     sha = "cd" * 32
     masked = tmp_path / "v" / "masked"
@@ -658,14 +658,14 @@ def test_verify_splits_a_composite_folder_into_sections_without_the_parser(tmp_p
     cli = fake_claude.write(tmp_path / "claude", fake_claude.transcript())  # the gate canary still runs the CLI once
     totals = verify.run(_composite_cfg(tmp_path, cli, ro_url), SubprocessRunner(), limit=None)
     assert (totals["composite_files"], totals["composite_sections"], totals["statements"], totals["parse_failed"]) == (1, 4, 4, 0)
-    assert totals["lines"] == 28  # 16 rows on 91/TWD + 12 on 59/TWD; the two anchors have none
+    assert totals["lines"] == 28  # 16 rows on 21/TWD + 12 on 43/TWD; the two anchors have none
     report = json.loads(next((tmp_path / "v" / "reports").glob("*.json")).read_text(encoding="utf-8"))
     by_sha = {r["sha256"]: r for r in report["rows"]}
-    assert set(by_sha) == {f"{sha}#{key}" for key in ("91/TWD", "59/TWD", "68/TWD", "50/JPY")}
-    assert by_sha[f"{sha}#91/TWD"]["account_id"] == accounts["91/TWD"].id and by_sha[f"{sha}#91/TWD"]["lines"] == 16
-    assert by_sha[f"{sha}#68/TWD"]["lines"] == 0 and by_sha[f"{sha}#68/TWD"]["guardrail_ok"] is True
+    assert set(by_sha) == {f"{sha}#{key}" for key in ("21/TWD", "43/TWD", "65/TWD", "87/JPY")}
+    assert by_sha[f"{sha}#21/TWD"]["account_id"] == accounts["21/TWD"].id and by_sha[f"{sha}#21/TWD"]["lines"] == 16
+    assert by_sha[f"{sha}#65/TWD"]["lines"] == 0 and by_sha[f"{sha}#65/TWD"]["guardrail_ok"] is True
     text = json.dumps(report, ensure_ascii=False)
-    for secret in ("交割股款", "34,431", "34431", "123456"):  # descriptions, balances and the account number never leave
+    for secret in ("交割股款", "34,457", "34457", "123456"):  # descriptions, balances and the account number never leave
         assert secret not in text
     assert list((tmp_path / "v" / "parsed").glob("*.json")) == []  # no parser cache: the parser never ran, the split is deterministic
 
@@ -706,14 +706,14 @@ def test_verify_limit_counts_files_not_sections(tmp_path, db_session, seed, ro_u
 
 
 @pytest.mark.parametrize("content, bad", [
-    ({"account_map": {}, "composite_map": {"mail/x/y": {"91/TWD": {"account_id": 1}}}}, True),   # not a manual folder
-    ({"account_map": {}, "composite_map": {"manual/國泰世華": {"91": {"account_id": 1}}}}, True),   # key without a currency
-    ({"account_map": {}, "composite_map": {"manual/國泰世華": {"91/TWD": {"account_id": True}}}}, True),
-    ({"account_map": {}, "composite_map": {"manual/國泰世華": {"50/JPY": {"account_id": 1, "anchor_only": "false"}}}}, True),  # not a bool
+    ({"account_map": {}, "composite_map": {"mail/x/y": {"21/TWD": {"account_id": 1}}}}, True),   # not a manual folder
+    ({"account_map": {}, "composite_map": {"manual/國泰世華": {"21": {"account_id": 1}}}}, True),   # key without a currency
+    ({"account_map": {}, "composite_map": {"manual/國泰世華": {"21/TWD": {"account_id": True}}}}, True),
+    ({"account_map": {}, "composite_map": {"manual/國泰世華": {"87/JPY": {"account_id": 1, "anchor_only": "false"}}}}, True),  # not a bool
     ({"account_map": {}, "composite_map": {"manual/國泰世華": {"abc/nope": {"account_id": 1}}}}, True),  # not <digits>/<CUR>
-    ({"account_map": {}, "composite_map": {"manual/ 國泰世華": {"91/TWD": {"account_id": 1}}}}, True),  # whitespace in the folder
+    ({"account_map": {}, "composite_map": {"manual/ 國泰世華": {"21/TWD": {"account_id": 1}}}}, True),  # whitespace in the folder
     ({"account_map": None, "composite_map": {}}, True),  # account_map must be an object when present
-    ({"account_map": {"mail/信用卡/國泰世華": 1}, "composite_map": {"manual/國泰世華": {"91/TWD": {"account_id": 1, "anchor_only": True}}}}, False),
+    ({"account_map": {"mail/信用卡/國泰世華": 1}, "composite_map": {"manual/國泰世華": {"21/TWD": {"account_id": 1, "anchor_only": True}}}}, False),
     ({"mail/信用卡/國泰世華": 1}, False),  # the flat form still works and has no composite map
 ])
 def test_composite_map_in_the_map_file_is_validated(tmp_path, content, bad):

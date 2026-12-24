@@ -125,7 +125,7 @@ from app.services.reconciliation_actions import audit
 
 
 def _rule(seed, db, account, **fields) -> ReconciliationOwnerRule:
-    defaults = dict(line_kind="purchase", merchant_pattern="放款還款", flow_sign="-", amount=Decimal("3865"),
+    defaults = dict(line_kind="purchase", merchant_pattern="放款還款", flow_sign="-", amount=Decimal("4120"),
                     action="record", params={"category_id": 1})
     row = ReconciliationOwnerRule(account_id=account.id, **{**defaults, **fields})
     db.add(row)
@@ -139,7 +139,7 @@ def test_rule_row_defaults(seed, db_session):
     db_session.expire_all()
     row = db_session.get(ReconciliationOwnerRule, row.id)
     assert row.enabled is True and row.applied_count == 0 and row.last_applied_at is None
-    assert row.amount == Decimal("3865.0000") and row.params == {"category_id": 1}
+    assert row.amount == Decimal("4120.0000") and row.params == {"category_id": 1}
 
 
 def test_rule_key_is_unique_per_account(seed, db_session):
@@ -236,7 +236,7 @@ from app.services import inbox_service as ib
 
 
 def test_pattern_strips_digit_runs_and_collapses_space():
-    assert ib.pattern("放款還款 20260925 001") == "放款還款"
+    assert ib.pattern("放款還款 20260918 001") == "放款還款"
     assert ib.pattern("ＡＰＰＬＥ 1234  5678 TW") == "ＡＰＰＬＥ TW"
 
 
@@ -269,12 +269,12 @@ def test_folded_set():
 
 def test_group_key_merges_same_pattern_and_amount_only():
     k = lambda m, a, acct=1, kind="purchase": ib.group_key("bank_only", acct, kind, m, Decimal(a))
-    assert k("放款還款 0925", "-3865") == k("放款還款 1025", "-3865")
-    assert k("放款還款", "-3865") != k("放款還款", "-3870")
-    assert k("轉帳支取", "-20637") != k("轉帳支取", "-5000")
-    assert k("放款還款", "-3865") != k("放款還款", "-3865", acct=2)
-    assert k("放款還款", "-3865") != k("放款還款", "3865")
-    assert ib.group_key("transfer", 1, "payment", "放款還款", Decimal("-3865")) is None
+    assert k("放款還款 0918", "-4120") == k("放款還款 1018", "-4120")
+    assert k("放款還款", "-4120") != k("放款還款", "-4125")
+    assert k("轉帳支取", "-18450") != k("轉帳支取", "-5000")
+    assert k("放款還款", "-4120") != k("放款還款", "-4120", acct=2)
+    assert k("放款還款", "-4120") != k("放款還款", "4120")
+    assert ib.group_key("transfer", 1, "payment", "放款還款", Decimal("-4120")) is None
     assert ib.group_key("ledger_only", 1, "purchase", "x", Decimal("-1")) is None
 
 
@@ -436,25 +436,25 @@ def _open_lines(db, statement_id):
 
 def test_bank_only_card_with_buttons_and_rule_hint(client, seed, db_session, run):
     account = _bank(seed, db_session)
-    stmt, (line,), _ = _submit(db_session, run, account, [_line(1, DAY, "放款還款 0903", 3865, "withdrawal")], kind="bank")
+    stmt, (line,), _ = _submit(db_session, run, account, [_line(1, DAY, "放款還款 0903", 4120, "withdrawal")], kind="bank")
     body = _inbox(client)
     (item,) = _items(body, "bank_only")
     assert body["accounts"][0]["name"] == "樂天" and body["accounts"][0]["is_credit"] is False
     assert item["question"] == "bank_only" and item["folded"] is False
     assert item["actions"] == ["record", "match_candidate", "dismiss"]
     assert item["line"] == {"id": line.id, "date": "2026-09-03", "merchant": line.merchant_norm,
-                            "amount": "-3865.0000", "line_kind": "withdrawal"}
+                            "amount": "-4120.0000", "line_kind": "withdrawal"}
     assert item["rule_hint"] == {"merchant_pattern": "放款還款", "line_kind": "withdrawal", "flow_sign": "-",
-                                 "amount": "-3865.0000", "default_category_id": None}
-    assert item["group_key"] == f"{account.id}|withdrawal|放款還款|-3865.0000"
+                                 "amount": "-4120.0000", "default_category_id": None}
+    assert item["group_key"] == f"{account.id}|withdrawal|放款還款|-4120.0000"
     assert item["statement"] == {"id": stmt.id, "period_end": "2026-09-30"}
     assert body["counts"]["ask"] == 1 and body["counts"]["ask_items"] == 1
 
 
 def test_two_same_lines_count_one_card(client, seed, db_session, run):
     account = _bank(seed, db_session)
-    _submit(db_session, run, account, [_line(1, DAY, "放款還款 0903", 3865, "withdrawal"),
-                                       _line(2, date(2026, 9, 25), "放款還款 0925", 3865, "withdrawal")], kind="bank")
+    _submit(db_session, run, account, [_line(1, DAY, "放款還款 0903", 4120, "withdrawal"),
+                                       _line(2, date(2026, 9, 18), "放款還款 0918", 4120, "withdrawal")], kind="bank")
     body = _inbox(client)
     assert (body["counts"]["ask"], body["counts"]["ask_items"]) == (1, 2)
     keys = {item["group_key"] for item in _items(body, "bank_only")}
@@ -521,7 +521,7 @@ def test_default_category_comes_from_a_rule_or_a_past_entry(client, seed, db_ses
     food = seed.category("飲食")
     seed.entry(account, "-100", day=date(2026, 8, 1), merchant="放款還款", category_id=food.id)
     db_session.commit()
-    _submit(db_session, run, account, [_line(1, DAY, "放款還款 0903", 3865, "withdrawal")], kind="bank")
+    _submit(db_session, run, account, [_line(1, DAY, "放款還款 0903", 4120, "withdrawal")], kind="bank")
     (item,) = _items(_inbox(client), "bank_only")
     assert item["rule_hint"]["default_category_id"] == food.id
     loan = seed.category("信貸")
@@ -542,9 +542,9 @@ def test_search_candidates_excludes_claimed_and_listed_entries(client, seed, db_
     far = seed.entry(account, "-3000", day=date(2026, 10, 30), merchant="遠")
     plus = seed.entry(account, "3000", day=DAY, merchant="收入")
     claimed = seed.entry(account, "-3000", day=date(2026, 9, 5), merchant="已對")
-    listed = seed.entry(account, "-3860", day=DAY, merchant="近似")  # delta 5 → the case's near candidate
+    listed = seed.entry(account, "-4115", day=DAY, merchant="近似")  # delta 5 → the case's near candidate
     db_session.commit()
-    stmt, (line,), _ = _submit(db_session, run, account, [_line(1, DAY, "店", 3865, "withdrawal")], kind="bank")
+    stmt, (line,), _ = _submit(db_session, run, account, [_line(1, DAY, "店", 4120, "withdrawal")], kind="bank")
     (case,) = _open_lines(db_session, stmt.id)
     assert case.kind == "amount_delta" and [c["entry_id"] for c in case.candidates] == [listed.id]
     other, (other_line,), _ = _submit(db_session, run, _bank(seed, db_session, "別戶"),
@@ -676,14 +676,14 @@ def test_apply_record_books_and_audits_the_answer(client, seed, db_session, run)
     account = _bank(seed, db_session)
     food = seed.category("飲食")
     db_session.commit()
-    stmt, (line,), _ = _submit(db_session, run, account, [_line(1, DAY, "放款還款", 3865, "withdrawal")], kind="bank")
+    stmt, (line,), _ = _submit(db_session, run, account, [_line(1, DAY, "放款還款", 4120, "withdrawal")], kind="bank")
     (case,) = _open_lines(db_session, stmt.id)
     res = _apply(client, [case], "record", {"category_id": food.id}, answer="記為支出 飲食")
     assert res.status_code == 200, res.text
     (result,) = res.json()["results"]
     assert result["status"] == "applied" and result["action_id"] and res.json()["rule_id"] is None
     booked = db_session.execute(select(LedgerEntry).where(LedgerEntry.account_id == account.id)).scalars().all()
-    assert [(e.kind, e.amount, e.category_id) for e in booked] == [("expense", Decimal("-3865.0000"), food.id)]
+    assert [(e.kind, e.amount, e.category_id) for e in booked] == [("expense", Decimal("-4120.0000"), food.id)]
     note = db_session.execute(select(ReconciliationAudit).where(ReconciliationAudit.event == "inbox_answer")).scalar_one()
     assert note.case_id == case.id and note.action_id == result["action_id"] and note.actor == "spa"
     assert note.detail == {"answer": "記為支出 飲食", "button": "record"}
@@ -708,8 +708,8 @@ def test_apply_refuses_a_stale_version_and_keeps_the_others(client, seed, db_ses
 def test_apply_batch_two_statements(client, seed, db_session, run):
     from tests.integration.statement_fixtures import OCT
     account = _bank(seed, db_session)
-    s1, _, _ = _submit(db_session, run, account, [_line(1, DAY, "放款還款", 3865, "withdrawal")], kind="bank")
-    s2, _, _ = _submit(db_session, run, account, [_line(1, date(2026, 10, 3), "放款還款", 3865, "withdrawal")], kind="bank", period=OCT)
+    s1, _, _ = _submit(db_session, run, account, [_line(1, DAY, "放款還款", 4120, "withdrawal")], kind="bank")
+    s2, _, _ = _submit(db_session, run, account, [_line(1, date(2026, 10, 3), "放款還款", 4120, "withdrawal")], kind="bank", period=OCT)
     cases = _open_lines(db_session, s1.id) + _open_lines(db_session, s2.id)
     res = _apply(client, cases, "dismiss", answer="忽略")
     assert [r["status"] for r in res.json()["results"]] == ["applied", "applied"]
@@ -828,14 +828,14 @@ def test_learn_creates_a_rule_with_the_exact_amount(client, seed, db_session, ru
     account = _bank(seed, db_session)
     food = seed.category("飲食")
     db_session.commit()
-    stmt, _, _ = _submit(db_session, run, account, [_line(1, DAY, "放款還款 0903", 3865, "withdrawal"),
-                                                    _line(2, date(2026, 9, 25), "放款還款 0925", 3865, "withdrawal")], kind="bank")
+    stmt, _, _ = _submit(db_session, run, account, [_line(1, DAY, "放款還款 0903", 4120, "withdrawal"),
+                                                    _line(2, date(2026, 9, 18), "放款還款 0918", 4120, "withdrawal")], kind="bank")
     cases = _open_lines(db_session, stmt.id)
     res = _apply(client, cases, "record", {"category_id": food.id, "name": "信貸"}, learn={"amount_exact": True})
     assert res.status_code == 200, res.text
     rule = db_session.get(ReconciliationOwnerRule, res.json()["rule_id"])
     assert (rule.account_id, rule.line_kind, rule.merchant_pattern, rule.flow_sign) == (account.id, "withdrawal", "放款還款", "-")
-    assert rule.amount == Decimal("-3865.0000") and rule.action == "record"
+    assert rule.amount == Decimal("-4120.0000") and rule.action == "record"
     assert rule.params == {"category_id": food.id, "name": "信貸"} and rule.enabled is True
     assert [r["status"] for r in res.json()["results"]] == ["applied", "applied"]
     assert client.get("/reconciliation/owner-rules", headers=S).json()[0]["id"] == rule.id
@@ -983,7 +983,7 @@ def test_rule_routes_list_patch_delete(client, seed, db_session, monkeypatch):
     account = seed.account("樂天")
     row = _rule(seed, db_session, account)
     listed = client.get("/reconciliation/owner-rules", headers=H).json()
-    assert [r["id"] for r in listed] == [row.id] and listed[0]["amount"] == "3865.0000"
+    assert [r["id"] for r in listed] == [row.id] and listed[0]["amount"] == "4120.0000"
     assert client.patch(f"/reconciliation/owner-rules/{row.id}", headers=H, json={"enabled": False}).status_code == 403
     assert client.patch(f"/reconciliation/owner-rules/{row.id}", headers=S, json={"enabled": False}).json()["enabled"] is False
     assert client.delete(f"/reconciliation/owner-rules/{row.id}", headers=S).status_code == 204
@@ -1063,15 +1063,15 @@ def _r(i, pat, *, kind="withdrawal", sign="-", amount=None, enabled=True):
 
 def test_match_rule_longest_pattern_then_lowest_id():
     rules = [_r(1, "還款"), _r(2, "放款還款"), _r(3, "放款還款")]
-    assert ors.match_rule(rules, line_kind="withdrawal", merchant_norm="放款還款 0925", flow_amount=Decimal("-3865")).id == 2
+    assert ors.match_rule(rules, line_kind="withdrawal", merchant_norm="放款還款 0918", flow_amount=Decimal("-4120")).id == 2
 
 
 def test_match_rule_respects_kind_sign_amount_enabled():
-    m = lambda rules, **kw: ors.match_rule(rules, **{"line_kind": "withdrawal", "merchant_norm": "放款還款", "flow_amount": Decimal("-3865"), **kw})
+    m = lambda rules, **kw: ors.match_rule(rules, **{"line_kind": "withdrawal", "merchant_norm": "放款還款", "flow_amount": Decimal("-4120"), **kw})
     assert m([_r(1, "放款還款", kind="purchase")]) is None
     assert m([_r(1, "放款還款", sign="+")]) is None
-    assert m([_r(1, "放款還款", amount=Decimal("-3870"))]) is None
-    assert m([_r(1, "放款還款", amount=Decimal("-3865.0000"))]).id == 1
+    assert m([_r(1, "放款還款", amount=Decimal("-4125"))]) is None
+    assert m([_r(1, "放款還款", amount=Decimal("-4120.0000"))]).id == 1
     assert m([_r(1, "放款還款", enabled=False)]) is None
     assert m([_r(1, "", )]) is None  # an empty pattern never matches
 ```
@@ -1108,16 +1108,16 @@ def test_rule_books_a_matching_line_at_ingest_as_owner(seed, db_session, run):
     account = _bank(seed, db_session)
     food = seed.category("飲食")
     db_session.commit()
-    _rule(seed, db_session, account, line_kind="withdrawal", merchant_pattern="放款還款", amount=Decimal("-3865"),
+    _rule(seed, db_session, account, line_kind="withdrawal", merchant_pattern="放款還款", amount=Decimal("-4120"),
           params={"category_id": food.id})
-    stmt, (line,), _ = _submit(db_session, run, account, [_line(1, DAY, "放款還款 0903", 3865, "withdrawal")], kind="bank")
+    stmt, (line,), _ = _submit(db_session, run, account, [_line(1, DAY, "放款還款 0903", 4120, "withdrawal")], kind="bank")
     result = ors.run_rules_safe(db_session, stmt.id)
     assert len(result.applied) == 1 and result.skipped == []
     (case,) = _cases(db_session, stmt.id, "resolved")
     action = db_session.get(ReconciliationAction, result.applied[0])
     assert action.actor == "owner" and action.action == "create_entry" and case.resolved_by == "owner"
     (booked,) = db_session.execute(select(LedgerEntry).where(LedgerEntry.account_id == account.id)).scalars().all()
-    assert booked.category_id == food.id and booked.amount == Decimal("-3865.0000")
+    assert booked.category_id == food.id and booked.amount == Decimal("-4120.0000")
     (ev,) = _audits(db_session, "rule_applied")
     assert ev.actor.startswith("rule:") and ev.detail["case_id"] == case.id and ev.detail["action"] == "create_entry"
     db_session.expire_all()
@@ -1129,9 +1129,9 @@ def test_rule_amount_mismatch_and_historical_and_reverted_are_skipped(seed, db_s
     account = _bank(seed, db_session)
     food = seed.category("飲食")
     db_session.commit()
-    rule = _rule(seed, db_session, account, line_kind="withdrawal", merchant_pattern="放款還款", amount=Decimal("-3865"),
+    rule = _rule(seed, db_session, account, line_kind="withdrawal", merchant_pattern="放款還款", amount=Decimal("-4120"),
                  params={"category_id": food.id})
-    stmt, _, _ = _submit(db_session, run, account, [_line(1, DAY, "放款還款", 3870, "withdrawal")], kind="bank")
+    stmt, _, _ = _submit(db_session, run, account, [_line(1, DAY, "放款還款", 4125, "withdrawal")], kind="bank")
     assert ors.run_rules_safe(db_session, stmt.id).applied == []  # amount differs → no match, no audit
     assert _audits(db_session, "rule_skipped") == []
     rule.amount = None
@@ -1167,7 +1167,7 @@ def test_rule_skips_owner_recorded_lines_and_audits(seed, db_session, run, monke
     food = seed.category("飲食")
     db_session.commit()
     _rule(seed, db_session, account, line_kind="withdrawal", merchant_pattern="放款還款", amount=None, params={"category_id": food.id})
-    stmt, _, _ = _submit(db_session, run, account, [_line(1, DAY, "放款還款", 3865, "withdrawal")], kind="bank")
+    stmt, _, _ = _submit(db_session, run, account, [_line(1, DAY, "放款還款", 4120, "withdrawal")], kind="bank")
     result = ors.run_rules_safe(db_session, stmt.id)
     assert result.applied == [] and [code for _, code in result.skipped] == ["owner_may_record"]
     (ev,) = _audits(db_session, "rule_skipped")
@@ -1305,7 +1305,7 @@ def test_rules_really_book_at_the_reconcile_route(client, seed, db_session, run,
     account = _bank(seed, db_session)
     food = seed.category("飲食")
     db_session.commit()
-    stmt, _, _ = _submit(db_session, run, account, [_line(1, DAY, "放款還款", 3865, "withdrawal")], kind="bank")
+    stmt, _, _ = _submit(db_session, run, account, [_line(1, DAY, "放款還款", 4120, "withdrawal")], kind="bank")
     _rule(seed, db_session, account, line_kind="withdrawal", merchant_pattern="放款還款", amount=None, params={"category_id": food.id})
     res = client.post(f"/accounts/{account.id}/statements/{stmt.id}/reconcile", headers={"Authorization": "Bearer spa-token"})
     assert res.status_code == 200, res.text

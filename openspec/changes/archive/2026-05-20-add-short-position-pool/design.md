@@ -4,7 +4,7 @@
 
 Cathay CSV import already parses `買賣別` into 8 values and computes `broker_subtype` (`現`/`資`/`券`/`沖`), but discards it before insert (`broker_cathay_service.py:175`). DB columns end at `(type=BUY|SELL)` with no side qualifier, so existing 2150 rows cannot be retro-classified without re-importing source CSVs.
 
-Sample CSV (`證券對帳單 20260508230843.csv`, 1997 rows): 1505 cash long (75%), 454 day-trade (23%), 34 margin long (1.7%), **4 short rows total** (技嘉 + 漢磊, 2022). Short row volume is tiny but P&L correctness demands they're handled rather than papered over.
+Sample CSV (`證券對帳單 20260508230843.csv`, 1997 rows): 1505 cash long (75%), 454 day-trade (23%), 34 margin long (1.7%), **4 short rows total** (two symbols). Short row volume is tiny but P&L correctness demands they're handled rather than papered over.
 
 CodeRabbit flagged the oversell branch in PR #12 review (#12); the realized P&L PR shipped with the legacy behavior preserved on the explicit understanding that this follow-up would fix it.
 
@@ -135,7 +135,7 @@ Rollback: backend deploys are stateless. Migration downgrade drops the column (l
 
 ### Why re-import is unsafe for legacy 短 rows
 
-The fee-folding change (§D5) means a re-parsed 券賣 row computes `fee = 手續費 + 利息 + 券手續費` (e.g. 漢磊 2022-07-25: `63 + 0 + 78 = 141`). But legacy DB rows for the same trade were imported via the older pipeline that stored only `手續費` (or some other historical fee value — `39` in the漢磊 case, not even matching the CSV's `63`). Two rehash strategies fail:
+The fee-folding change (§D5) means a re-parsed 券賣 row computes `fee = 手續費 + 利息 + 券手續費` (e.g. `60 + 0 + 75 = 135`). But legacy DB rows for the same trade were imported via the older pipeline that stored only `手續費` (or some other historical fee value — `35` in the example above, not even matching the CSV's `60`). Two rehash strategies fail:
 
 1. **`_legacy_fingerprint`** hashes `(symbol, type, qty, price, date, fee, tax)`. New fee (141) ≠ legacy DB fee (39) → fingerprint differs → no match.
 2. **`_business_key_match`** filters DB by `(symbol, type, qty, price, fee, tax, date)`. Same fee mismatch → no match.

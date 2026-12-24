@@ -35,7 +35,7 @@ def _fetched_row(db, conn, state="posted") -> None:
     db.flush()
     db.add(BrokerSourceTransaction(
         connection_id=conn.id, source_transaction_id="src-invented-1", source_account_id="acct-invented-1",
-        source_type="buy", kind="buy", amount=Decimal("125"), currency="USD", posting_date=date(2026, 6, 9),
+        source_type="buy", kind="buy", amount=Decimal("125"), currency="USD", posting_date=date(2025, 12, 9),
         first_seen_run_id=run.id, last_seen_run_id=run.id, state=state,
         raw_json="{}" if state == "error" else None,
     ))
@@ -211,7 +211,7 @@ def test_a_cathay_file_is_refused_when_that_broker_is_synced(client, db_session)
 
 def test_a_file_of_no_known_broker_is_refused_when_manual_entries_are_synced(client, db_session):
     _connection(db_session, broker="TW_MANUAL")
-    raw = b"symbol,type,quantity,price,trade_date,fee,tax\nZZZT,BUY,1,10,2026-06-08,0,0\n"
+    raw = b"symbol,type,quantity,price,trade_date,fee,tax\nZZZT,BUY,1,10,2025-12-08,0,0\n"
 
     assert _upload(client, "plain.csv", raw=raw).status_code == 409
     assert _ledger_rows(db_session) == (0, 0)
@@ -264,7 +264,7 @@ def test_rows_a_parser_stamps_with_a_synced_broker_are_refused_whatever_the_file
     _connection(db_session)
     schwab = import_service.parse_transactions_csv((FIXTURES / "schwab_sample.csv").read_bytes())
     monkeypatch.setattr(import_service, "parse_transactions_csv", lambda raw, has_header=True: schwab)
-    raw = b"symbol,type,quantity,price,trade_date,fee,tax\nZZZT,BUY,1,10,2026-06-08,0,0\n"
+    raw = b"symbol,type,quantity,price,trade_date,fee,tax\nZZZT,BUY,1,10,2025-12-08,0,0\n"
 
     response = _upload(client, "plain.csv", raw=raw)
 

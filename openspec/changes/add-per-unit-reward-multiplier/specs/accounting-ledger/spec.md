@@ -6,8 +6,8 @@ A `per_unit` reward rule SHALL accept `unit_reward` (> 0; `null` = 1) and `spend
 
 #### Scenario: Rounded spend multiplied by unit reward
 - **GIVEN** a `per_unit` rule with `unit_spend = 1`, `unit_reward = 3`, `spend_rounding = round`, and `txn_rounding = keep`
-- **WHEN** an expense of `209.72` accrues under the rule
-- **THEN** the estimated reward SHALL be `630.0000`
+- **WHEN** an expense of `213.58` accrues under the rule
+- **THEN** the estimated reward SHALL be `642.0000`
 
 #### Scenario: Defaults reproduce legacy per-unit calculation
 - **GIVEN** a `per_unit` rule with `unit_spend = 30`, `unit_reward = null`, and `spend_rounding = keep`
@@ -21,8 +21,8 @@ A `per_unit` reward rule SHALL accept `unit_reward` (> 0; `null` = 1) and `spend
 
 #### Scenario: Refund claws back the same magnitude
 - **GIVEN** a `per_unit` rule with `unit_spend = 1`, `unit_reward = 3`, `spend_rounding = round`, and `txn_rounding = keep`
-- **WHEN** a full refund of `209.72` linked to the purchase accrues under the rule
-- **THEN** the refund accrual SHALL be `-630.0000`
+- **WHEN** a full refund of `213.58` linked to the purchase accrues under the rule
+- **THEN** the refund accrual SHALL be `-642.0000`
 
 #### Scenario: PUT without the two fields keeps them
 - **GIVEN** a `per_unit` rule with `unit_spend = 1`, `unit_reward = 3`, and `spend_rounding = round`

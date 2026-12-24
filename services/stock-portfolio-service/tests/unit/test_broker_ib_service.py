@@ -34,15 +34,15 @@ def test_parse_ib_sample_reads_base_currency_equity_fee_and_deposit() -> None:
     first = transactions[0].payload
     assert first["broker"] == "IB"
     assert first["symbol"] == "ACWD"
-    assert first["quantity"] == Decimal("1.0")
-    assert first["price"] == Decimal("325.05")
+    assert first["quantity"] == Decimal("3.0")
+    assert first["price"] == Decimal("318.4")
     assert first["currency"] == "USD"
-    assert first["fee"] == Decimal("1.78")
+    assert first["fee"] == Decimal("1.72")
     assert first["market"] == "US"
     deposit = cash_flows[0].payload
     assert deposit["cash_flow_type"] == "deposit"
     assert deposit["currency"] == "USD"
-    assert deposit["amount"] == Decimal("3000.0")
+    assert deposit["amount"] == Decimal("3350.0")
 
 
 def test_ib_gbp_row_infers_lse_market() -> None:
@@ -66,7 +66,7 @@ def test_ib_commit_uses_symbol_map_market_override(db_session) -> None:
     a ``symbol_map`` row pinning the symbol to LSE must override the guess."""
     from app.models.symbol_map import SymbolMap
 
-    _seed_fx(db_session, "USD", date(2026, 6, 1), date(2026, 6, 2))
+    _seed_fx(db_session, "USD", date(2026, 6, 3), date(2026, 6, 4))
     db_session.add(SymbolMap(name="ACWD UCITS", symbol="ACWD", market="LSE"))
     db_session.commit()
 
@@ -75,7 +75,7 @@ def test_ib_commit_uses_symbol_map_market_override(db_session) -> None:
         "總結,Header,域名稱,域值\n"
         "總結,Data,基礎貨幣,USD\n"
         "轉賬歷史,Header,日期,賬戶,說明,交易類型,代碼,交易量,價格,Price Currency,總額,佣金,淨金額\n"
-        "轉賬歷史,Data,2026-06-02,U,ACWD trade,買,ACWD,1,325.05,USD,-325.05,-1.78,-326.83\n"
+        "轉賬歷史,Data,2026-06-04,U,ACWD trade,買,ACWD,3,318.4,USD,-955.2,-1.72,-956.92\n"
     ).encode("utf-8")
     parsed = broker_ib_service.parse(raw)
     # Parser still emits US (default heuristic), import_service overrides on commit.
@@ -88,7 +88,7 @@ def test_ib_commit_uses_symbol_map_market_override(db_session) -> None:
 
 
 def test_ib_commit_populates_fx_and_rejects_missing_fx(db_session) -> None:
-    _seed_fx(db_session, "USD", date(2026, 6, 1), date(2026, 6, 2))
+    _seed_fx(db_session, "USD", date(2026, 6, 3), date(2026, 6, 4))
     parsed = broker_ib_service.parse(FIXTURE.read_bytes())
 
     result = import_service.commit_transactions(db_session, parsed, dry_run=False)
@@ -103,10 +103,10 @@ def test_ib_commit_populates_fx_and_rejects_missing_fx(db_session) -> None:
         "總結,Header,域名稱,域值\n"
         "總結,Data,基礎貨幣,USD\n"
         "轉賬歷史,Header,日期,賬戶,說明,交易類型,代碼,交易量,價格,Price Currency,總額,佣金,淨金額\n"
-        "轉賬歷史,Data,2026-06-03,U,AAPL trade,買,AAPL,1,100,USD,-100,-1,-101\n"
+        "轉賬歷史,Data,2026-06-05,U,AAPL trade,買,AAPL,1,100,USD,-100,-1,-101\n"
     ).encode("utf-8")
     missing = import_service.commit_transactions(
         db_session, broker_ib_service.parse(raw_missing), dry_run=False
     )
     assert missing.created == 0
-    assert "missing FX rate for 2026-06-03 USD" in missing.errors[0].message
+    assert "missing FX rate for 2026-06-05 USD" in missing.errors[0].message

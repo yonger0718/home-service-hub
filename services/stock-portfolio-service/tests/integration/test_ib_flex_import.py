@@ -33,13 +33,13 @@ TWIN = FLEX.replace(b"</Trades>", FLEX[FLEX.index(b"<Trade "):FLEX.index(b"/>") 
 
 
 def _legacy_row(**over) -> models.Transaction:
-    base = dict(symbol="ACWD", market="LSE", name="x", type=models.TransactionType.BUY, quantity=Decimal("1"), price=Decimal("325.05"), currency="USD",
-                fx_rate_to_twd=Decimal("31.42"), trade_date=datetime(2026, 6, 2, tzinfo=timezone.utc), fee=Decimal("1.78"), tax=Decimal("0"), broker="IB", import_fingerprint=None)
+    base = dict(symbol="ACWD", market="LSE", name="x", type=models.TransactionType.BUY, quantity=Decimal("3"), price=Decimal("318.4"), currency="USD",
+                fx_rate_to_twd=Decimal("31.42"), trade_date=datetime(2026, 6, 4, tzinfo=timezone.utc), fee=Decimal("1.72"), tax=Decimal("0"), broker="IB", import_fingerprint=None)
     return models.Transaction(**{**base, **over})
 
 
 def _acwd_one(db_session):
-    return db_session.query(models.Transaction).filter_by(broker="IB", symbol="ACWD", quantity=Decimal("1"))
+    return db_session.query(models.Transaction).filter_by(broker="IB", symbol="ACWD", quantity=Decimal("3"))
 
 
 def test_ib_flex_import_creates_rows_once_and_dedupes_by_fingerprint_on_the_second_upload(client, db_session):
@@ -64,7 +64,7 @@ def test_ib_flex_import_with_legacy_until_pairs_the_manual_era_rows_and_they_ado
     assert (body["parsed"], body["skipped_duplicates"], body["legacy_duplicates"], body["created"], body["candidates"]) == (11, 0, 4, 7, 7)
     assert sorted(p["kind"] for p in body["legacy_pairs"]) == ["cash_flow", "transaction", "transaction", "transaction"]
     assert db_session.query(models.BrokerCashFlow).filter_by(broker="IB", type="deposit").count() == 1
-    assert db_session.query(models.Transaction).filter_by(broker="IB", symbol="ACWD").count() == 2  # 1 + 6 from the CSV, nothing new
+    assert db_session.query(models.Transaction).filter_by(broker="IB", symbol="ACWD").count() == 2  # 3 + 4 from the CSV, nothing new
     after = {t.id: (t.import_fingerprint, t.market) for t in db_session.query(models.Transaction).filter_by(broker="IB")}
     assert set(before) <= set(after) and len(after) == len(before) + 1          # the three CSV rows kept their ids; one new row (the 06-05 sell)
     assert all(after[i][0] != before[i] and after[i][1] == "US" for i in before)  # adoption changes identity only, never market
@@ -92,15 +92,15 @@ def test_ib_flex_import_without_legacy_until_never_pairs(client, db_session):
 
 def test_ib_flex_import_legacy_until_scopes_by_date(client, db_session):
     _seed_fx(db_session, *JUNE)
-    db_session.add(_legacy_row())                                                                   # 06-02: in scope, paired
+    db_session.add(_legacy_row())                                                                   # 06-04: in scope, paired
     db_session.add(_legacy_row(trade_date=datetime(2026, 6, 5, tzinfo=timezone.utc), type=models.TransactionType.SELL, quantity=Decimal("10"), price=Decimal("28.1"), tax=Decimal("0.5"), symbol="AVGS"))  # the Flex sell's twin, but past `until`
     db_session.commit()
-    body = _post(client, FLEX, legacy_until="2026-06-03").json()
+    body = _post(client, FLEX, legacy_until="2026-06-04").json()
     assert body["legacy_duplicates"] == 1 and _acwd_one(db_session).count() == 1
     assert db_session.query(models.Transaction).filter_by(broker="IB", symbol="AVGS", type=models.TransactionType.SELL).count() == 2
 
 
-@pytest.mark.parametrize("field, value", [("currency", "GBP"), ("fee", Decimal("1.79")), ("tax", Decimal("0.01")), ("price", Decimal("325.06"))])
+@pytest.mark.parametrize("field, value", [("currency", "GBP"), ("fee", Decimal("1.73")), ("tax", Decimal("0.01")), ("price", Decimal("318.41"))])
 def test_ib_flex_import_legacy_key_separates_currency_fee_tax_and_price(client, db_session, field, value):
     _seed_fx(db_session, *JUNE)
     db_session.add(_legacy_row(**{field: value})); db_session.commit()                             # same day, one field off: another event
@@ -173,7 +173,7 @@ def test_ib_flex_import_refuses_a_flex_error_document_and_oversize_uploads(clien
 
 
 def _legacy_deposit(**over) -> models.BrokerCashFlow:
-    base = dict(broker="IB", date=date(2026, 6, 1), type="deposit", amount=Decimal("3000"), currency="USD", fx_rate_to_twd=Decimal("31.42"), import_fingerprint=None)
+    base = dict(broker="IB", date=date(2026, 6, 3), type="deposit", amount=Decimal("3350"), currency="USD", fx_rate_to_twd=Decimal("31.42"), import_fingerprint=None)
     return models.BrokerCashFlow(**{**base, **over})
 
 
@@ -190,8 +190,8 @@ def test_ib_flex_import_legacy_pass_sees_the_symbol_map_market_override(client, 
 
 def test_ib_flex_import_pairs_a_four_decimal_commission_with_the_two_decimal_stored_fee(client, db_session):
     _seed_fx(db_session, *JUNE)
-    db_session.add(_legacy_row()); db_session.commit()  # fee stored 1.78
-    raw = FLEX.replace(b'ibCommission="-1.78"', b'ibCommission="-1.7834"', 1)
+    db_session.add(_legacy_row()); db_session.commit()  # fee stored 1.72
+    raw = FLEX.replace(b'ibCommission="-1.72"', b'ibCommission="-1.7234"', 1)
     body = _post(client, raw, legacy_until="2026-06-30").json()
     assert body["legacy_duplicates"] == 1 and _acwd_one(db_session).count() == 1
 
@@ -291,8 +291,8 @@ def test_ib_flex_import_an_adopted_row_is_never_re_paired(client, db_session):
 def test_ib_flex_import_a_manual_era_row_with_a_hand_corrected_market_still_pairs(client, db_session):
     _seed_fx(db_session, *JUNE)
     csv_fp = _broker_transaction_fingerprint(
-        broker="IB", symbol="ACWD", market="US", type_="BUY", quantity=Decimal("1"), price=Decimal("325.05"),
-        trade_date=datetime(2026, 6, 2, tzinfo=timezone.utc), fee=Decimal("1.78"), tax=Decimal("0"), currency="USD", note="x",
+        broker="IB", symbol="ACWD", market="US", type_="BUY", quantity=Decimal("3"), price=Decimal("318.4"),
+        trade_date=datetime(2026, 6, 4, tzinfo=timezone.utc), fee=Decimal("1.72"), tax=Decimal("0"), currency="USD", note="x",
     )
     db_session.add(_legacy_row(market="LSE", import_fingerprint=csv_fp)); db_session.commit()  # CSV guessed US, corrected to LSE since
     body = _post(client, FLEX, legacy_until="2026-06-30").json()
@@ -301,7 +301,7 @@ def test_ib_flex_import_a_manual_era_row_with_a_hand_corrected_market_still_pair
 
 def test_ib_flex_import_a_manual_era_cash_flow_with_its_csv_fingerprint_still_pairs(client, db_session):
     _seed_fx(db_session, *JUNE)
-    csv_fp = cash_flow_fingerprint(broker="IB", date_=date(2026, 6, 1), type_="deposit", amount=Decimal("3000"), currency="USD", note="電子資金轉帳")
+    csv_fp = cash_flow_fingerprint(broker="IB", date_=date(2026, 6, 3), type_="deposit", amount=Decimal("3350"), currency="USD", note="電子資金轉帳")
     db_session.add(_legacy_deposit(note="電子資金轉帳", import_fingerprint=csv_fp)); db_session.commit()
     body = _post(client, FLEX, legacy_until="2026-06-30").json()
     assert body["legacy_duplicates"] == 1 and _deposits(db_session).count() == 1
@@ -318,8 +318,8 @@ def test_ib_flex_import_a_row_with_an_unrecognised_fingerprint_never_pairs(clien
 # transactions.quantity is Numeric(24, 8) now, but a Flex import keeps storing four decimals
 # (what the old Numeric(18, 4) column did on insert). The hex value is the fingerprint the
 # unmodified four-decimal code produced for this invented row.
-_FINE = FLEX.replace(b'exchange="LSEETF" quantity="1" tradePrice="325.05"', b'exchange="LSEETF" quantity="0.12345678" tradePrice="325.05"', 1)
-_FINE_FP = "212ca1d3aac441547088d2f07f7e794ce96c8e0afb9b3ac192385ef846e091c4"
+_FINE = FLEX.replace(b'exchange="LSEETF" quantity="3" tradePrice="318.4"', b'exchange="LSEETF" quantity="0.12345678" tradePrice="318.4"', 1)
+_FINE_FP = "674f11b6d52e6a36a3f87c2fe76d2e7fe68d88c9f450cd75f5748d1d7752f343"
 
 
 def test_ib_flex_import_stores_four_decimal_quantity_and_the_old_fingerprint(client, db_session):

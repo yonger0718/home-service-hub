@@ -396,7 +396,7 @@ def _process_composite(services: Services, lease: Lease, file_row: dict, data: b
         setattr(summary, counter, getattr(summary, counter) + 1)
         if OUTCOME_RANK[outcome] > OUTCOME_RANK[worst]:
             worst = outcome
-    for key in split_report.skipped_keys:  # holdings keys outside the map (`50/USD`): no statement
+    for key in split_report.skipped_keys:  # holdings keys outside the map (`87/USD`): no statement
         report["sections"].append({"key": key, "outcome": "skipped", "reason": "unmapped"})
         log.info("composite section: file_id=%s key=%s outcome=skipped reason=unmapped", file_row["id"], key)
         summary.sections_skipped += 1

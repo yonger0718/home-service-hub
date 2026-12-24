@@ -72,7 +72,7 @@ def _connection(
     return conn
 
 
-def _rates(db, first=date(2026, 5, 25), days=40) -> None:
+def _rates(db, first=date(2025, 11, 24), days=40) -> None:
     for offset in range(days):
         db.add(FXRate(currency="USD", date=first + timedelta(days=offset), rate_to_twd=RATE))
     db.commit()
@@ -111,7 +111,7 @@ _COUNTER = iter(range(1, 10_000))
 
 def _staged(
     db, conn, run, kind, *, symbol="ZZZT", quantity="10", price="12.5", fees="0", amount=None,
-    posting=date(2026, 6, 9), when="2026-06-08T00:00:00Z", security_type="etf", source_id=None,
+    posting=date(2025, 12, 9), when="2025-12-08T00:00:00Z", security_type="etf", source_id=None,
     state="staged", account=ACCOUNT, currency="USD",
 ) -> BrokerSourceTransaction:
     quantity, price, fees = Decimal(quantity), Decimal(price), Decimal(fees)
@@ -131,7 +131,7 @@ def _staged(
     return row
 
 
-def _deposit(db, conn, run, amount="1000", posting=date(2026, 6, 4), **kwargs) -> BrokerSourceTransaction:
+def _deposit(db, conn, run, amount="1000", posting=date(2025, 12, 4), **kwargs) -> BrokerSourceTransaction:
     return _staged(
         db, conn, run, "deposit", symbol="CUR:USD", quantity="0", price="0", amount=f"-{amount}",
         posting=posting, when=None, security_type="cash", **kwargs,
@@ -139,7 +139,7 @@ def _deposit(db, conn, run, amount="1000", posting=date(2026, 6, 4), **kwargs) -
 
 
 def _ledger_trade(db, *, broker="FIRSTRADE", symbol="ZZZT", type_=BUY, quantity="10", price="12.5",
-                  day=date(2026, 6, 8), fee="0", adjustment_kind=None) -> Transaction:
+                  day=date(2025, 12, 8), fee="0", adjustment_kind=None) -> Transaction:
     row = Transaction(
         broker=broker, symbol=symbol, market="US", type=type_, position_side=PositionSide.LONG,
         quantity=Decimal(quantity), price=Decimal(price), currency="USD", fx_rate_to_twd=RATE,
@@ -160,9 +160,9 @@ def _scenario(db, *, cash="884.75", held=None):
         _deposit(db, conn, run),
         _staged(db, conn, run, "buy"),
         _staged(db, conn, run, "buy", symbol="QQQXZZ", quantity="5", price="20",
-                posting=date(2026, 6, 10), when="2026-06-09T00:00:00Z"),
+                posting=date(2025, 12, 10), when="2025-12-09T00:00:00Z"),
         _staged(db, conn, run, "sell", symbol="QQQXZZ", quantity="-5", price="22", fees="0.25",
-                posting=date(2026, 6, 12), when="2026-06-11T00:00:00Z"),
+                posting=date(2025, 12, 12), when="2025-12-11T00:00:00Z"),
     ]
     _holdings(db, conn, held if held is not None else {"ZZZT": "10"}, cash)
     return conn, run, rows
@@ -259,18 +259,18 @@ def test_the_report_writes_nothing_and_shows_what_the_write_then_does(db_session
         for t in trades
     ] == [
         ("ZZZT", "US", BUY, PositionSide.LONG, Decimal("10"), Decimal("12.5"), 0, 0, "USD", "SCHWAB",
-         date(2026, 6, 8), RATE, None),
+         date(2025, 12, 8), RATE, None),
         ("QQQXZZ", "US", BUY, PositionSide.LONG, Decimal("5"), Decimal("20"), 0, 0, "USD", "SCHWAB",
-         date(2026, 6, 9), RATE, None),
+         date(2025, 12, 9), RATE, None),
         ("QQQXZZ", "US", SELL, PositionSide.LONG, Decimal("5"), Decimal("22"), Decimal("0.25"), 0, "USD", "SCHWAB",
-         date(2026, 6, 11), RATE, None),
+         date(2025, 12, 11), RATE, None),
     ]
     assert [t.import_fingerprint for t in trades] == [
         transaction_fingerprint("SCHWAB", row.source_transaction_id) for row in (buy, buy2, sell)
     ]
     [flow] = db_session.query(BrokerCashFlow).all()
     assert (flow.broker, flow.date, flow.type, flow.amount, flow.currency, flow.fx_rate_to_twd) == (
-        "SCHWAB", date(2026, 6, 4), "deposit", Decimal("1000"), "USD", RATE,
+        "SCHWAB", date(2025, 12, 4), "deposit", Decimal("1000"), "USD", RATE,
     )
     assert flow.import_fingerprint == cash_flow_fingerprint("SCHWAB", deposit.source_transaction_id)
 
@@ -281,11 +281,11 @@ def test_the_report_writes_nothing_and_shows_what_the_write_then_does(db_session
     assert batch.confirmation == report.confirmation
     assert _states(db_session, conn) == [
         (deposit.id, "posted", None, None, flow.id, None, None, batch.id, posting._row_digest(flow)),
-        (buy.id, "posted", None, trades[0].id, None, date(2026, 6, 8), "owner_confirmed", batch.id,
+        (buy.id, "posted", None, trades[0].id, None, date(2025, 12, 8), "owner_confirmed", batch.id,
          posting._row_digest(trades[0])),
-        (buy2.id, "posted", None, trades[1].id, None, date(2026, 6, 9), "owner_confirmed", batch.id,
+        (buy2.id, "posted", None, trades[1].id, None, date(2025, 12, 9), "owner_confirmed", batch.id,
          posting._row_digest(trades[1])),
-        (sell.id, "posted", None, trades[2].id, None, date(2026, 6, 11), "owner_confirmed", batch.id,
+        (sell.id, "posted", None, trades[2].id, None, date(2025, 12, 11), "owner_confirmed", batch.id,
          posting._row_digest(trades[2])),
     ]
     assert len({state[-1] for state in _states(db_session, conn)}) == 4
@@ -321,7 +321,7 @@ def test_the_value_no_longer_fits_once_the_ledger_changed(db_session):
     conn, _run_, _rows = _scenario(db_session)
     report = review_posting(db_session, conn)
     # A row of another broker in a symbol of the batch: realized P&L pools it, so the report is out of date.
-    _ledger_trade(db_session, symbol="QQQXZZ", quantity="1", day=date(2026, 3, 2))
+    _ledger_trade(db_session, symbol="QQQXZZ", quantity="1", day=date(2025, 9, 8))
 
     _refused(db_session, conn, "confirmation value does not match", confirm=report.confirmation)
 
@@ -368,9 +368,9 @@ def _set(row_of, **values):
 )
 def test_the_value_names_everything_the_plan_and_its_checks_read(db_session, change):
     conn, run, _rows = _scenario(db_session, cash="887.75")
-    _ledger_trade(db_session, symbol="QQQXZZ", quantity="1", day=date(2026, 3, 2))
+    _ledger_trade(db_session, symbol="QQQXZZ", quantity="1", day=date(2025, 9, 8))
     _staged(db_session, conn, run, "dividend", quantity="0", price="0", amount="-3",
-            posting=date(2026, 6, 15), when=None)
+            posting=date(2025, 12, 15), when=None)
     before = _value(db_session, conn)
     assert before == review_posting(db_session, conn).confirmation
 
@@ -490,7 +490,7 @@ def test_rows_of_an_account_that_is_not_enabled_are_left_alone(db_session):
 def test_every_other_kind_goes_to_review_and_its_cash_is_counted_as_not_in_the_ledger(db_session, kind):
     conn, run, rows = _scenario(db_session, cash="887.75")
     extra = _staged(db_session, conn, run, kind, symbol="ZZZT", quantity="0", price="0", amount="-3",
-                    posting=date(2026, 6, 15), when=None)
+                    posting=date(2025, 12, 15), when=None)
 
     report = review_posting(db_session, conn)
 
@@ -515,10 +515,10 @@ def test_every_other_kind_goes_to_review_and_its_cash_is_counted_as_not_in_the_l
     "kwargs, reason",
     [
         ({"when": None}, "the source gave no transaction datetime"),
-        ({"when": "2026-06-05T00:00:00Z"}, "the market day before the posting date 2026-06-09 is 2026-06-08"),
-        ({"when": "2026-06-09T00:00:00Z"}, "the transaction datetime says 2026-06-09"),
+        ({"when": "2025-12-05T00:00:00Z"}, "the market day before the posting date 2025-12-09 is 2025-12-08"),
+        ({"when": "2025-12-09T00:00:00Z"}, "the transaction datetime says 2025-12-09"),
         ({"when": "not-a-date"}, "the transaction datetime is not a date and time"),
-        ({"when": "2026-06-08"}, "the transaction datetime is not a date and time"),
+        ({"when": "2025-12-08"}, "the transaction datetime is not a date and time"),
         ({"security_type": None}, "the security's type is not known"),
         ({"security_type": "mutual fund"}, "security type mutual fund is not posted"),
         ({"security_type": "derivative"}, "security type derivative is not posted"),
@@ -570,7 +570,7 @@ def test_a_deposit_that_raises_a_doubt_goes_to_review(db_session, kwargs, reason
     conn = _connection(db_session)
     _rates(db_session)
     run = _run(db_session, conn, "transactions")
-    values = dict(symbol=None, quantity="0", price="0", amount="-1000", posting=date(2026, 6, 4), when=None,
+    values = dict(symbol=None, quantity="0", price="0", amount="-1000", posting=date(2025, 12, 4), when=None,
                   security_type=None)
     values.update(kwargs)
     row = _staged(db_session, conn, run, "deposit", **values)
@@ -629,7 +629,7 @@ def test_a_row_the_source_no_longer_returns_excuses_no_position_and_no_cash(db_s
     """Its shares and cash are not in the source's figures any more, so they explain no difference."""
     conn, run, rows = _scenario(db_session, cash="879.75", held={"ZZZT": "10", "VVVT": "1"})
     gone = _staged(db_session, conn, run, "buy", symbol="VVVT", quantity="1", price="5",
-                   posting=date(2026, 6, 16), when="2026-06-15T00:00:00Z")
+                   posting=date(2025, 12, 16), when="2025-12-15T00:00:00Z")
     later = _run(db_session, conn, "transactions")
     for row in rows:
         row.last_seen_run_id = later.id
@@ -649,7 +649,7 @@ def test_a_row_the_source_no_longer_returns_excuses_no_position_and_no_cash(db_s
 def test_a_row_in_another_currency_explains_no_difference_in_this_one(db_session, cash, agrees):
     conn, run, _rows = _scenario(db_session, cash=cash)
     _staged(db_session, conn, run, "dividend", quantity="0", price="0", amount="-3", currency="EUR",
-            posting=date(2026, 6, 15), when=None)
+            posting=date(2025, 12, 15), when=None)
 
     report = review_posting(db_session, conn)
 
@@ -689,7 +689,7 @@ def test_an_amount_the_source_rounded_to_the_cent_is_taken_out_row_by_row(db_ses
     _staged(db_session, conn, run, "buy", quantity="2", price="10")
     # 2 x 10.3125 is 20.625; the source says 20.62. The ledger keeps price and quantity, so its cash is 20.625.
     _staged(db_session, conn, run, "sell", quantity="-2", price="10.3125", amount="-20.62",
-            posting=date(2026, 6, 12), when="2026-06-11T00:00:00Z")
+            posting=date(2025, 12, 12), when="2025-12-11T00:00:00Z")
     _holdings(db_session, conn, {}, "100.62")
 
     report = review_posting(db_session, conn)
@@ -712,9 +712,9 @@ def test_a_cent_of_real_difference_shows_however_many_trades_the_ledger_holds(db
     _deposit(db_session, conn, run, amount="1000")
     for day in range(1, 6):  # ten trades, each rounded by the source
         _staged(db_session, conn, run, "buy", quantity="2", price="10.3125", amount="20.62",
-                posting=date(2026, 6, day + 7), when=f"2026-06-{day + 6:02d}T00:00:00Z", symbol=f"ZZT{day}")
+                posting=date(2025, 12, day + 7), when=f"2025-12-{day + 6:02d}T00:00:00Z", symbol=f"ZZT{day}")
         _staged(db_session, conn, run, "sell", quantity="-2", price="10.3125", amount="-20.62",
-                posting=date(2026, 6, day + 14), when=f"2026-06-{day + 13:02d}T00:00:00Z", symbol=f"ZZT{day}")
+                posting=date(2025, 12, day + 14), when=f"2025-12-{day + 13:02d}T00:00:00Z", symbol=f"ZZT{day}")
     _holdings(db_session, conn, {}, "1000.01")
 
     report = review_posting(db_session, conn)
@@ -733,7 +733,7 @@ def test_a_posted_row_whose_ledger_row_no_longer_gives_the_sources_amount_stops_
     for row in db_session.query(BrokerSourceTransaction):
         row.last_seen_run_id = later.id
     _staged(db_session, conn, later, "buy", symbol="VVVT", quantity="1", price="5",
-            posting=date(2026, 6, 16), when="2026-06-15T00:00:00Z")
+            posting=date(2025, 12, 16), when="2025-12-15T00:00:00Z")
     _holdings(db_session, conn, {"ZZZT": "10", "VVVT": "1"}, "879.75")
 
     report = review_posting(db_session, conn)
@@ -767,8 +767,8 @@ def test_a_sell_of_more_than_this_brokers_rows_hold_stops_the_batch(db_session):
     conn = _connection(db_session)
     _rates(db_session)
     run = _run(db_session, conn, "transactions")
-    _ledger_trade(db_session, broker="FIRSTRADE", quantity="20", day=date(2026, 3, 2))  # held elsewhere
-    _staged(db_session, conn, run, "sell", quantity="-10", posting=date(2026, 6, 12), when="2026-06-11T00:00:00Z")
+    _ledger_trade(db_session, broker="FIRSTRADE", quantity="20", day=date(2025, 9, 8))  # held elsewhere
+    _staged(db_session, conn, run, "sell", quantity="-10", posting=date(2025, 12, 12), when="2025-12-11T00:00:00Z")
     _holdings(db_session, conn, {}, "125")
 
     report = review_posting(db_session, conn)
@@ -795,7 +795,7 @@ def test_a_position_with_a_row_in_review_is_not_required_to_be_equal(db_session)
 
 def test_a_row_of_any_broker_that_looks_like_the_trade_sends_it_to_review_until_accepted(db_session):
     conn, _run_, (_deposit_, buy, _buy2, _sell) = _scenario(db_session)
-    _ledger_trade(db_session, broker="FIRSTRADE", day=date(2026, 6, 11), price="13")  # 3 days later
+    _ledger_trade(db_session, broker="FIRSTRADE", day=date(2025, 12, 11), price="13")  # 3 days later
 
     report = review_posting(db_session, conn)
 
@@ -818,7 +818,7 @@ def test_a_row_of_any_broker_that_looks_like_the_trade_sends_it_to_review_until_
 @pytest.mark.parametrize(
     "kwargs",
     [
-        {"day": date(2026, 6, 12)},                 # four days away
+        {"day": date(2025, 12, 12)},                 # four days away
         {"quantity": "10.0001"},                    # another quantity at four decimals
         {"type_": SELL},                            # the other side
         {"symbol": "YYYT"},                         # another symbol
@@ -828,7 +828,7 @@ def test_a_row_of_any_broker_that_looks_like_the_trade_sends_it_to_review_until_
 )
 def test_what_does_not_look_like_the_trade(db_session, kwargs):
     conn, _run_, _rows = _scenario(db_session)
-    _ledger_trade(db_session, broker="FIRSTRADE", day=date(2026, 3, 2), quantity="50", symbol=kwargs.get("symbol", "ZZZT"))
+    _ledger_trade(db_session, broker="FIRSTRADE", day=date(2025, 9, 8), quantity="50", symbol=kwargs.get("symbol", "ZZZT"))
     _ledger_trade(db_session, broker="FIRSTRADE", **kwargs)
 
     assert review_posting(db_session, conn).review == ()
@@ -836,7 +836,7 @@ def test_what_does_not_look_like_the_trade(db_session, kwargs):
 
 def test_a_look_alike_among_this_brokers_own_rows_counts_as_in_the_ledger(db_session):
     conn, _run_, (_deposit_, buy, _buy2, _sell) = _scenario(db_session)
-    _ledger_trade(db_session, broker="SCHWAB", day=date(2026, 6, 8))  # entered by hand or from a file
+    _ledger_trade(db_session, broker="SCHWAB", day=date(2025, 12, 8))  # entered by hand or from a file
 
     report = review_posting(db_session, conn)
 
@@ -849,15 +849,15 @@ def test_a_look_alike_among_this_brokers_own_rows_counts_as_in_the_ledger(db_ses
 def test_a_cash_flow_that_looks_like_the_deposit_sends_it_to_review(db_session):
     conn, _run_, (deposit, *_rest) = _scenario(db_session)
     db_session.add(BrokerCashFlow(
-        broker="IB", date=date(2026, 6, 7), type="deposit", amount=Decimal("1000"), currency="USD",
+        broker="IB", date=date(2025, 12, 7), type="deposit", amount=Decimal("1000"), currency="USD",
         fx_rate_to_twd=RATE,
     ))
     db_session.add(BrokerCashFlow(  # another amount, another type: neither looks like it
-        broker="IB", date=date(2026, 6, 4), type="deposit", amount=Decimal("1000.01"), currency="USD",
+        broker="IB", date=date(2025, 12, 4), type="deposit", amount=Decimal("1000.01"), currency="USD",
         fx_rate_to_twd=RATE,
     ))
     db_session.add(BrokerCashFlow(
-        broker="IB", date=date(2026, 6, 4), type="interest", amount=Decimal("1000"), currency="USD",
+        broker="IB", date=date(2025, 12, 4), type="interest", amount=Decimal("1000"), currency="USD",
         fx_rate_to_twd=RATE,
     ))
     db_session.commit()
@@ -892,7 +892,7 @@ def test_two_source_rows_alike_are_two_trades(db_session):
     later = _run(db_session, conn, "transactions")
     for row in db_session.query(BrokerSourceTransaction):
         row.last_seen_run_id = later.id
-    second = _staged(db_session, conn, later, "buy", posting=date(2026, 6, 10), when="2026-06-09T00:00:00Z")
+    second = _staged(db_session, conn, later, "buy", posting=date(2025, 12, 10), when="2025-12-09T00:00:00Z")
     _holdings(db_session, conn, {"ZZZT": "20"}, "-250")
 
     report = review_posting(db_session, conn)
@@ -915,9 +915,9 @@ def test_the_same_rows_under_new_ids_are_not_posted_again(db_session):
         _deposit(db_session, conn, later),
         _staged(db_session, conn, later, "buy"),
         _staged(db_session, conn, later, "buy", symbol="QQQXZZ", quantity="5", price="20",
-                posting=date(2026, 6, 10), when="2026-06-09T00:00:00Z"),
+                posting=date(2025, 12, 10), when="2025-12-09T00:00:00Z"),
         _staged(db_session, conn, later, "sell", symbol="QQQXZZ", quantity="-5", price="22", fees="0.25",
-                posting=date(2026, 6, 12), when="2026-06-11T00:00:00Z"),
+                posting=date(2025, 12, 12), when="2025-12-11T00:00:00Z"),
     ]
     _holdings(db_session, conn, {"ZZZT": "10"}, "884.75")
 
@@ -955,9 +955,9 @@ def test_rows_last_seen_in_an_incomplete_fetch_do_not_hide_the_same_trades_under
     later = _run(db_session, conn, "transactions")
     new = [
         _staged(db_session, conn, later, "buy", symbol="QQQXZZ", quantity="5", price="20",
-                posting=date(2026, 6, 10), when="2026-06-09T00:00:00Z"),
+                posting=date(2025, 12, 10), when="2025-12-09T00:00:00Z"),
         _staged(db_session, conn, later, "sell", symbol="QQQXZZ", quantity="-5", price="22", fees="0.25",
-                posting=date(2026, 6, 12), when="2026-06-11T00:00:00Z"),
+                posting=date(2025, 12, 12), when="2025-12-11T00:00:00Z"),
     ]
     _holdings(db_session, conn, {"ZZZT": "10"}, "884.75")
 
@@ -985,7 +985,7 @@ def test_a_row_alike_is_another_trade_only_once_one_complete_fetch_returned_both
     # A fetch that did not finish returns the posted row and a new one alike.
     partial = _run(db_session, conn, "transactions", complete=False)
     first.last_seen_run_id = partial.id
-    second = _staged(db_session, conn, partial, "buy", posting=date(2026, 6, 10), when="2026-06-09T00:00:00Z")
+    second = _staged(db_session, conn, partial, "buy", posting=date(2025, 12, 10), when="2025-12-09T00:00:00Z")
     complete = _run(db_session, conn, "transactions")
     second.last_seen_run_id = complete.id  # the complete fetch after it returned only the new row
     db_session.commit()
@@ -1018,7 +1018,7 @@ def test_a_second_connection_of_the_broker_does_not_post_what_the_first_did(db_s
     run = _run(db_session, second, "transactions")
     same_id = _staged(db_session, second, run, "buy", source_id=old[1].source_transaction_id)
     new_id = _staged(db_session, second, run, "sell", symbol="QQQXZZ", quantity="-5", price="22", fees="0.25",
-                     posting=date(2026, 6, 12), when="2026-06-11T00:00:00Z")
+                     posting=date(2025, 12, 12), when="2025-12-11T00:00:00Z")
     _holdings(db_session, second, {"ZZZT": "10"}, "884.75")
 
     report = review_posting(db_session, second, accept=[same_id.id, new_id.id])
@@ -1043,7 +1043,7 @@ def test_a_ledger_row_with_the_fingerprint_is_never_written_twice(db_session):
         ledger = real(db, connection)
         return posting.replace(ledger, trade_fingerprints=frozenset(), trades=())
 
-    stray = _ledger_trade(db_session, broker="SCHWAB", symbol="VVVT", day=date(2026, 1, 5))
+    stray = _ledger_trade(db_session, broker="SCHWAB", symbol="VVVT", day=date(2025, 7, 7))
     stray.import_fingerprint = transaction_fingerprint("SCHWAB", buy.source_transaction_id)
     db_session.commit()
     ledger, states = _ledger(db_session), _states(db_session, conn)
@@ -1121,8 +1121,8 @@ def test_the_report_shows_events_of_other_brokers_that_get_another_figure(db_ses
     conn = _connection(db_session)
     _rates(db_session)
     run = _run(db_session, conn, "transactions")
-    _ledger_trade(db_session, broker="FIRSTRADE", quantity="10", price="10", day=date(2026, 3, 2))
-    _ledger_trade(db_session, broker="FIRSTRADE", type_=SELL, quantity="4", price="15", day=date(2026, 6, 20))
+    _ledger_trade(db_session, broker="FIRSTRADE", quantity="10", price="10", day=date(2025, 9, 8))
+    _ledger_trade(db_session, broker="FIRSTRADE", type_=SELL, quantity="4", price="15", day=date(2025, 12, 20))
     _staged(db_session, conn, run, "buy", quantity="10", price="20")  # raises the pooled cost of the later sell
     _holdings(db_session, conn, {"ZZZT": "10"}, "-200")
 
@@ -1141,7 +1141,7 @@ def test_the_report_shows_events_of_other_brokers_that_get_another_figure(db_ses
 
 def test_undoing_the_newest_batch_removes_its_ledger_rows_and_the_rows_wait_again(db_session):
     conn, _run_, rows = _scenario(db_session)
-    other = _ledger_trade(db_session, broker="FIRSTRADE", symbol="VVVT", day=date(2026, 2, 2))
+    other = _ledger_trade(db_session, broker="FIRSTRADE", symbol="VVVT", day=date(2025, 8, 4))
     before = _states(db_session, conn)
     first = _post(db_session, conn)
     ledger = _ledger(db_session)
@@ -1231,7 +1231,7 @@ def test_only_the_newest_batch_can_be_undone(db_session):
     _staged(db_session, conn, run, "buy")
     _holdings(db_session, conn, {"ZZZT": "10"}, "-125")
     first = _post(db_session, conn)
-    _staged(db_session, conn, run, "buy", symbol="QQQXZZ", posting=date(2026, 6, 10), when="2026-06-09T00:00:00Z")
+    _staged(db_session, conn, run, "buy", symbol="QQQXZZ", posting=date(2025, 12, 10), when="2025-12-09T00:00:00Z")
     _holdings(db_session, conn, {"ZZZT": "10", "QQQXZZ": "10"}, "-250")
     second = _post(db_session, conn)
 
@@ -1248,10 +1248,10 @@ _TRADE_EDITS = {
     "position_side": PositionSide.SHORT, "currency": "EUR", "fx_rate_to_twd": Decimal("30"),
     "tax": Decimal("1"), "broker": "FIRSTRADE", "broker_day_trade_marker": "Y", "import_fingerprint": "f" * 64,
     "paid_with_points": True, "adjustment_kind": "rounding_residue",
-    "trade_date": datetime(2026, 6, 8, 14, 30, tzinfo=timezone.utc),  # the same day, another time of day
+    "trade_date": datetime(2025, 12, 8, 14, 30, tzinfo=timezone.utc),  # the same day, another time of day
 }
 _FLOW_EDITS = {
-    "broker": "FIRSTRADE", "date": date(2026, 6, 5), "type": "withdrawal", "currency": "EUR",
+    "broker": "FIRSTRADE", "date": date(2025, 12, 5), "type": "withdrawal", "currency": "EUR",
     "fx_rate_to_twd": Decimal("30"), "note": "edited by hand", "import_fingerprint": "f" * 64,
 }
 
@@ -1298,7 +1298,7 @@ def test_an_undo_report_is_out_of_date_once_the_ledger_changed(db_session):
     first = _post(db_session, conn)
     value = review_undo(db_session, conn).confirmation
     # Another broker's row in a symbol of the batch: the realized P&L the report showed is not what the undo does.
-    _ledger_trade(db_session, symbol="QQQXZZ", quantity="1", day=date(2026, 3, 2))
+    _ledger_trade(db_session, symbol="QQQXZZ", quantity="1", day=date(2025, 9, 8))
     ledger = _ledger(db_session)
 
     with pytest.raises(NotUndoable, match="confirmation value does not match"):
@@ -1331,7 +1331,7 @@ def test_a_batch_whose_ledger_rows_were_changed_since_is_not_undone(db_session, 
     elif change == "quantity":
         trade.quantity = Decimal("9")
     elif change == "day":
-        trade.trade_date = datetime(2026, 6, 5, tzinfo=timezone.utc)
+        trade.trade_date = datetime(2025, 12, 5, tzinfo=timezone.utc)
     elif change == "fee":
         trade.fee = Decimal("1")
     elif change == "deleted":
@@ -1354,7 +1354,7 @@ def test_a_batch_whose_ledger_rows_were_changed_since_is_not_undone(db_session, 
 def test_a_batch_under_a_rounding_adjustment_is_not_undone(db_session):
     conn, _run_, _rows = _scenario(db_session)
     _post(db_session, conn)
-    _ledger_trade(db_session, broker="SCHWAB", type_=SELL, quantity="0.00001", price="0", day=date(2026, 6, 8),
+    _ledger_trade(db_session, broker="SCHWAB", type_=SELL, quantity="0.00001", price="0", day=date(2025, 12, 8),
                   adjustment_kind="rounding_residue")
 
     with pytest.raises(NotUndoable, match="rounding adjustment rests on a symbol of the batch"):
@@ -1414,17 +1414,17 @@ def test_the_report_looks_the_deposit_up_and_the_write_does_not(db_session, tmp_
 
     def fetch(base_url, bearer, params):
         calls.append((base_url, bearer, dict(params)))
-        return [{"entry_date": "2026-06-04", "amount": "1000.00", "currency": "USD", "kind": "transfer_in"}]
+        return [{"entry_date": "2025-12-04", "amount": "1000.00", "currency": "USD", "kind": "transfer_in"}]
 
     report = review_posting(db_session, conn, environ=environ, accounting_fetch=fetch)
 
     [line] = report.accounting
     assert (line.staged_id, line.outcome, line.account_id, line.entry_date) == (
-        deposit.id, "matched", 9021, date(2026, 6, 4),
+        deposit.id, "matched", 9021, date(2025, 12, 4),
     )
     assert calls == [(
         "http://accounting.invalid/api", "invented-token",
-        {"account_id": 9021, "kind": "transfer_in", "date_from": "2026-05-30", "date_to": "2026-06-09", "limit": 100},
+        {"account_id": 9021, "kind": "transfer_in", "date_from": "2025-11-29", "date_to": "2025-12-09", "limit": 100},
     )]
 
     def never(*_args):
@@ -1472,15 +1472,15 @@ def test_cli_report_post_and_undo(db_session, capsys):
     # Every column the ledger row gets is shown by name.
     assert (
         f"  row {buy.id} buy -> transactions: symbol=ZZZT market=US name=- type=BUY position_side=LONG "
-        "quantity=10 price=12.5 currency=USD fx_rate_to_twd=32.1 trade_date=2026-06-08T00:00:00+00:00 fee=0 "
+        "quantity=10 price=12.5 currency=USD fx_rate_to_twd=32.1 trade_date=2025-12-08T00:00:00+00:00 fee=0 "
         f"tax=0 broker=SCHWAB import_fingerprint={transaction_fingerprint('SCHWAB', buy.source_transaction_id)} "
-        "| source: posting_date=2026-06-09 basis=source_datetime_date amount=125"
+        "| source: posting_date=2025-12-09 basis=source_datetime_date amount=125"
     ) in out
     assert (
-        f"  row {deposit.id} deposit -> broker_cash_flows: broker=SCHWAB date=2026-06-04 type=deposit amount=1000 "
+        f"  row {deposit.id} deposit -> broker_cash_flows: broker=SCHWAB date=2025-12-04 type=deposit amount=1000 "
         "currency=USD fx_rate_to_twd=32.1 note=broker sync "
         f"import_fingerprint={cash_flow_fingerprint('SCHWAB', deposit.source_transaction_id)} "
-        "| source: posting_date=2026-06-04 amount=-1000"
+        "| source: posting_date=2025-12-04 amount=-1000"
     ) in out
     assert "ZZZT ledger=0 -> 10 source=10 kind=equal" in out
     assert (
@@ -1524,7 +1524,7 @@ def test_cli_report_post_and_undo(db_session, capsys):
 
 def test_cli_shows_blockers_and_look_alikes(db_session, capsys):
     conn, _run_, (_deposit_, buy, *_rest) = _scenario(db_session)
-    _ledger_trade(db_session, broker="FIRSTRADE", day=date(2026, 6, 9))
+    _ledger_trade(db_session, broker="FIRSTRADE", day=date(2025, 12, 9))
     factory = sessionmaker(autocommit=False, autoflush=False, bind=db_session.get_bind())
 
     assert cli_main(["post", "--connection", str(conn.id)], db_factory=factory) == 0

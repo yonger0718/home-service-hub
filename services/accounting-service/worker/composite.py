@@ -223,7 +223,7 @@ def split(lines: list[Line], declared: dict[str, bool]) -> tuple[list[Section], 
             raise SplitError(f"{key}: no holdings row")
         if key not in declared:
             if any(k.startswith(f"{suffix}/") for k in declared):
-                # rev 9: a currency of a declared account the map leaves out (`50/USD` beside `50/JPY`) is skipped
+                # rev 9: a currency of a declared account the map leaves out (`87/USD` beside `87/JPY`) is skipped
                 # with its rows, like its holdings row; an undeclared account's rows still fail the file
                 skipped.append(key)
                 continue

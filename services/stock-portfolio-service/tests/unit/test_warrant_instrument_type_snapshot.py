@@ -18,12 +18,12 @@ CATHAY_HEADER = (
     "股名,日期,成交股數,淨收付金額,買賣別,成交價,成本,手續費,交易稅,"
     "融資金額/券擔保品,資自備款/券保證金,利息,稅款,券手續費/標借費,委託書號\n"
 )
-CATHAY_TRADE_DATE = datetime(2026, 5, 8, tzinfo=timezone.utc)
+CATHAY_TRADE_DATE = datetime(2026, 5, 12, tzinfo=timezone.utc)
 
 
 def _cathay_csv(name: str, *, order_id: str = "snap1") -> bytes:
     row = (
-        f'{name},2026/05/08,"1,000","-56,322",現買,"56.3","56,300",'
+        f'{name},2026/05/12,"1,000","-54,722",現買,"54.7","54,700",'
         f"22,0,0,0,0,0,0,{order_id}"
     )
     return (
@@ -39,7 +39,7 @@ def _legacy_fingerprint(symbol: str) -> str:
         symbol,
         "BUY",
         1000,
-        Decimal("56.3"),
+        Decimal("54.7"),
         CATHAY_TRADE_DATE,
         Decimal("22"),
         Decimal("0"),
@@ -57,11 +57,11 @@ def _seed_cathay_match(
         type=models.TransactionType.BUY,
         position_side=models.PositionSide.LONG,
         quantity=1000,
-        price=Decimal("56.3"),
+        price=Decimal("54.7"),
         trade_date=(
             CATHAY_TRADE_DATE
             if branch == "legacy"
-            else datetime(2026, 5, 8, 13, 30, tzinfo=timezone.utc)
+            else datetime(2026, 5, 12, 13, 30, tzinfo=timezone.utc)
         ),
         fee=Decimal("22"),
         tax=Decimal("0"),

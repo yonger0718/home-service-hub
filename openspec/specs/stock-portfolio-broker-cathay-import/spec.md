@@ -129,19 +129,19 @@ The whole batch SHALL run inside a single database transaction. Any row error (n
 
 #### Scenario: Existing legacy-hash row is rehashed in place, no duplicate inserted
 
-- **GIVEN** a `transactions` row exists with the legacy fingerprint `H_legacy` for `(symbol=0050, type=BUY, qty=1000, price=50, date=2026-05-08, fee=22, tax=0)`
-- **AND** a 國泰 CSV contains exactly one row matching those fields plus `order_id='aT532'`
+- **GIVEN** a `transactions` row exists with the legacy fingerprint `H_legacy` for `(symbol=0050, type=BUY, qty=1000, price=50, date=2026-05-12, fee=22, tax=0)`
+- **AND** a 國泰 CSV contains exactly one row matching those fields plus `order_id='bK417'`
 - **WHEN** the CSV is uploaded with `dry_run=false`
-- **THEN** the existing row's `import_fingerprint` SHALL be updated to `H_with_order_id` (the new hash including `|order_id=aT532`)
+- **THEN** the existing row's `import_fingerprint` SHALL be updated to `H_with_order_id` (the new hash including `|order_id=bK417`)
 - **AND** the import result SHALL report `rehashed=1`, `created=0`, `skipped_duplicates=0`
 - **AND** no new `transactions` row SHALL be inserted
 
 #### Scenario: Same-day collision twin previously dropped is recovered
 
 - **GIVEN** a single `transactions` row exists with `H_legacy` representing two identical same-day fills that collided pre-fix (one of two real fills silently dropped)
-- **AND** a 國泰 CSV contains both fills with distinct `order_id` values `aT532` and `aT699`
+- **AND** a 國泰 CSV contains both fills with distinct `order_id` values `bK417` and `aT699`
 - **WHEN** the CSV is uploaded
-- **THEN** the existing DB row SHALL be rehashed to `H_with_order_id=aT532` (first match wins)
+- **THEN** the existing DB row SHALL be rehashed to `H_with_order_id=bK417` (first match wins)
 - **AND** the second CSV row SHALL find no row at `H_legacy` (just rewritten), fall through to insert with `H_with_order_id=aT699`
 - **AND** the import result SHALL report `rehashed=1`, `created=1` — twin recovered
 

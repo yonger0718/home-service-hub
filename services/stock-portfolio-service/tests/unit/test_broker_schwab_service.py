@@ -31,7 +31,7 @@ def test_parse_schwab_sample_emits_wire_and_buy() -> None:
     buy = parsed.rows[1].payload
     assert cash["broker"] == "SCHWAB"
     assert cash["cash_flow_type"] == "deposit"
-    assert cash["amount"] == Decimal("1500.00")
+    assert cash["amount"] == Decimal("2200.00")
     assert buy["broker"] == "SCHWAB"
     assert buy["symbol"] == "AAPL"
     assert buy["market"] == "US"
@@ -42,7 +42,7 @@ def test_parse_schwab_sample_emits_wire_and_buy() -> None:
 
 
 def test_schwab_commit_populates_fx_and_is_idempotent(db_session) -> None:
-    _seed_usd_fx(db_session, date(2026, 6, 4))
+    _seed_usd_fx(db_session, date(2026, 7, 8))
     parsed = broker_schwab_service.parse(FIXTURE.read_bytes())
 
     first = import_service.commit_transactions(db_session, parsed, dry_run=False)
@@ -63,4 +63,4 @@ def test_schwab_missing_fx_rejects_transaction(db_session) -> None:
 
     assert result.created == 0
     assert len(result.errors) == 2
-    assert "missing FX rate for 2026-06-04 USD" in result.errors[0].message
+    assert "missing FX rate for 2026-07-08 USD" in result.errors[0].message

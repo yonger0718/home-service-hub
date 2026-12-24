@@ -30,11 +30,11 @@ def _row(
     price: str = "50",
     fee: str = "22",
     tax: str = "0",
-    order_id: str = "aT532",
+    order_id: str = "bK417",
 ) -> str:
     net = "50,000" if side == "現賣" else "-50,000"
     return (
-        f'晶宏,2026/05/08,"{quantity}","{net}",{side},"{price}","50,000",'
+        f'晶宏,2026/05/12,"{quantity}","{net}",{side},"{price}","50,000",'
         f"{fee},{tax},0,0,0,0,0,{order_id}"
     )
 
@@ -64,19 +64,19 @@ def _legacy_fp() -> str:
         "BUY",
         1000,
         Decimal("50"),
-        datetime(2026, 5, 8, tzinfo=timezone.utc),
+        datetime(2026, 5, 12, tzinfo=timezone.utc),
         Decimal("22"),
         Decimal("0"),
     )
 
 
-def _new_fp(order_id: str = "aT532") -> str:
+def _new_fp(order_id: str = "bK417") -> str:
     return import_service._transaction_fingerprint(
         "3141",
         "BUY",
         1000,
         Decimal("50"),
-        datetime(2026, 5, 8, tzinfo=timezone.utc),
+        datetime(2026, 5, 12, tzinfo=timezone.utc),
         Decimal("22"),
         Decimal("0"),
         order_id=order_id,
@@ -90,7 +90,7 @@ def _seed_legacy_transaction(db_session) -> models.Transaction:
         type=models.TransactionType.BUY,
         quantity=1000,
         price=Decimal("50"),
-        trade_date=datetime(2026, 5, 8, tzinfo=timezone.utc),
+        trade_date=datetime(2026, 5, 12, tzinfo=timezone.utc),
         fee=Decimal("22"),
         tax=Decimal("0"),
         import_fingerprint=_legacy_fp(),

@@ -36,15 +36,16 @@ def test_broker_csv_imports_stamp_broker_cash_flows_and_dedupe(client, db_sessio
     _seed_fx(
         db_session,
         "USD",
-        date(2026, 4, 16),
-        date(2026, 5, 14),
-        date(2026, 5, 15),
-        date(2026, 5, 18),
-        date(2026, 6, 1),
-        date(2026, 6, 2),
+        date(2026, 4, 22),
+        date(2026, 5, 20),
+        date(2026, 5, 21),
+        date(2026, 5, 22),
         date(2026, 6, 3),
         date(2026, 6, 4),
-        date(2026, 6, 5),
+        date(2026, 7, 8),
+        date(2026, 7, 21),
+        date(2026, 7, 22),
+        date(2026, 7, 23),
     )
 
     for filename, broker in [
@@ -73,15 +74,16 @@ def test_broker_cash_flow_endpoint_returns_one_row_per_active_broker(
     _seed_fx(
         db_session,
         "USD",
-        date(2026, 4, 16),
-        date(2026, 5, 14),
-        date(2026, 5, 15),
-        date(2026, 5, 18),
-        date(2026, 6, 1),
-        date(2026, 6, 2),
+        date(2026, 4, 22),
+        date(2026, 5, 20),
+        date(2026, 5, 21),
+        date(2026, 5, 22),
         date(2026, 6, 3),
         date(2026, 6, 4),
-        date(2026, 6, 5),
+        date(2026, 7, 8),
+        date(2026, 7, 21),
+        date(2026, 7, 22),
+        date(2026, 7, 23),
     )
     for filename in ("ib_sample.csv", "firstrade_sample.csv", "schwab_sample.csv"):
         assert _upload(client, filename).status_code == 200
@@ -227,18 +229,18 @@ def test_firstrade_csv_matches_existing_8dp_trade_by_content_key(client, db_sess
 
 _SCHWAB_FINE_CSV = (
     '"Date","Action","Symbol","Description","Quantity","Price","Fees & Comm","Amount"\n'
-    '"06/04/2026","Buy","ACME","ACME TEST CORP","0.12345678","100.00","0.00","-$12.35"\n'
-    '"06/04/2026","Buy","BETA","BETA TEST INC","0.12345","40.00","0.00","-$4.94"\n'
+    '"07/08/2026","Buy","ACME","ACME TEST CORP","0.12345678","100.00","0.00","-$12.35"\n'
+    '"07/08/2026","Buy","BETA","BETA TEST INC","0.12345","40.00","0.00","-$4.94"\n'
 ).encode("utf-8")
 _SCHWAB_FINE_FP = {
-    "ACME": "b3ac155f4ae13cba76bffe6ac0189653944aeb610a9441b857db242d53f42346",
-    "BETA": "b82169e73bdd1d02dafd01fdccec053f20262d26e10c54966bd3b33f36a54c1a",
+    "ACME": "5a4cee5e7bd7350f80e03836b54c0f92d1ab19072a18ad39f85bf48eb44176af",
+    "BETA": "3fc52bd61db1c25d0865f0b5ad09baec8d51c8ceadcc023d0b1ce3b557e6c880",
 }
-_IB_FINE_FP = "8dd5b7764eea0458c8af3c70ef2343a8b8ce27574331ed068c144fd0c4d3ab8b"
+_IB_FINE_FP = "882193fafd0dc2af0b56d5cedbda913625257f52b81b52e70456ab039445940f"
 
 
 def test_schwab_csv_stores_four_decimal_quantity_and_the_old_fingerprint(client, db_session) -> None:
-    _seed_fx(db_session, "USD", date(2026, 6, 4))
+    _seed_fx(db_session, "USD", date(2026, 7, 8))
 
     first = _upload_bytes(client, _SCHWAB_FINE_CSV, "schwab_fine.csv")
     assert first.status_code == 200
@@ -258,7 +260,7 @@ def test_schwab_csv_stores_four_decimal_quantity_and_the_old_fingerprint(client,
 def test_ib_csv_stores_four_decimal_quantity_and_the_old_fingerprint(client, db_session) -> None:
     _seed_fx(db_session, "USD", *(date(2026, 6, d) for d in range(1, 6)))
     raw = (FIXTURES / "ib_sample.csv").read_bytes()
-    fine = raw.replace("買,ACWD,1.0,".encode("utf-8"), "買,ACWD,0.12345678,".encode("utf-8"), 1)
+    fine = raw.replace("買,ACWD,3.0,".encode("utf-8"), "買,ACWD,0.12345678,".encode("utf-8"), 1)
     assert fine != raw
 
     first = _upload_bytes(client, fine, "ib_fine.csv")

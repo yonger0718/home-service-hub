@@ -42,7 +42,7 @@ class ItemInventoryWorkflowIntegrationTest extends IntegrationTestBase {
 
         ItemTransactionResultResponse consumeResult = itemService.createTransaction(
                 item.id(),
-                new InventoryTransactionRequest(InventoryTransactionType.CONSUME, 3, null, "日常使用", InventoryTransactionSource.MANUAL, "chihyi")
+                new InventoryTransactionRequest(InventoryTransactionType.CONSUME, 3, null, "日常使用", InventoryTransactionSource.MANUAL, "alex")
         );
 
         assertThat(consumeResult.item().quantity()).isEqualTo(2);
@@ -53,7 +53,7 @@ class ItemInventoryWorkflowIntegrationTest extends IntegrationTestBase {
 
         ItemTransactionResultResponse restockResult = itemService.createTransaction(
                 item.id(),
-                new InventoryTransactionRequest(InventoryTransactionType.RESTOCK, 4, null, "補貨", InventoryTransactionSource.MANUAL, "chihyi")
+                new InventoryTransactionRequest(InventoryTransactionType.RESTOCK, 4, null, "補貨", InventoryTransactionSource.MANUAL, "alex")
         );
 
         assertThat(restockResult.item().quantity()).isEqualTo(6);
@@ -63,7 +63,7 @@ class ItemInventoryWorkflowIntegrationTest extends IntegrationTestBase {
 
         ItemTransactionResultResponse adjustResult = itemService.createTransaction(
                 item.id(),
-                new InventoryTransactionRequest(InventoryTransactionType.ADJUST, null, 1, "盤點修正", InventoryTransactionSource.MANUAL, "chihyi")
+                new InventoryTransactionRequest(InventoryTransactionType.ADJUST, null, 1, "盤點修正", InventoryTransactionSource.MANUAL, "alex")
         );
 
         assertThat(adjustResult.item().quantity()).isEqualTo(1);
