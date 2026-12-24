@@ -201,6 +201,10 @@ class FeedTransaction(Base, TimestampMixin):
         # A row in state `pending` is one the provider calls pending. The other way round does not hold: a linked
         # or decided row the provider turns pending again keeps its state and only `provider_pending` follows.
         CheckConstraint("pending = false OR provider_pending = true", name="ck_feed_transaction_provider_pending"),
+        # Only a row the provider calls pending can have been replaced by a posted one.
+        CheckConstraint(
+            "superseded_by IS NULL OR provider_pending = true", name="ck_feed_transaction_superseded_pending"
+        ),
         # Only a pending row, or a row waiting for the owner, may lack an amount, a currency or a date.
         CheckConstraint(
             "state IN ('pending', 'review') "

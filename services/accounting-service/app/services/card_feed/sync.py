@@ -162,6 +162,10 @@ def _write_fields(stored: FeedTransaction, row: FeedRow) -> None:
     # What the provider says, kept apart from `pending` / `state`: a linked or decided row never goes back to
     # state `pending`, but it must not count as a posted successor while the provider calls it pending.
     stored.provider_pending = row.pending
+    if not row.pending:
+        # Only a row the provider calls pending has a successor. One that is posted under its own id again is
+        # nobody's predecessor any more, whatever became of the row that had taken its place.
+        stored.superseded_by = None
     stored.provider_account_id = row.provider_account_id
     stored.pending_transaction_id = row.pending_transaction_id
     stored.authorized_date = row.authorized_date
@@ -297,9 +301,10 @@ def _link_successors(
     """Set ``superseded_by`` of every pending row this update can have changed the answer for, from what is stored
     now: the one live posted row that names it, whichever of the two arrived first.
 
-    Live: a row the provider does not call pending (``provider_pending``, not the row's state) and not removed. No such row, or more than one, leaves the pointer empty; with more than one the
-    rows still waiting for nothing (``staged``) go to the owner, because picking one would be a guess. Rows that
-    are linked or decided are left as they are.
+    Live: a row the provider does not call pending (``provider_pending``, not the row's state) and not removed.
+    No such row, or more than one, leaves the pointer empty; with more than one the rows still waiting for nothing
+    (``staged``) go to the owner, because picking one would be a guess. Rows that are linked or decided are left
+    as they are. A row the provider stops calling pending loses its pointer where its fields are written.
     """
     touched = list(touched)
     db.flush()  # the queries below must see this update

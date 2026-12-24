@@ -361,6 +361,43 @@ def test_a_decided_or_linked_successor_the_provider_turns_pending_is_no_successo
     assert stored["tx-s1"].provider_pending is False
 
 
+@pytest.mark.parametrize("settle", [None, "ignored", "out_of_scope", "matched", "created"])
+@pytest.mark.parametrize("successor_removed", [True, False])
+def test_a_predecessor_the_provider_posts_again_keeps_no_pointer(db_session, cipher, settle, successor_removed):
+    """A row turns pending, another row takes its place, then the provider posts the first one again under its own
+    id: it is nobody's predecessor any more, whether or not the row that had replaced it is taken away."""
+    connection = make_connection(db_session, cipher)
+    run_sync(db_session, cipher, connection, page([tx("tx-a", 20, "2026-03-04")], cursor="cursor-01"))
+    if settle in ("matched", "created"):
+        db_session.execute(
+            text("UPDATE feed_transaction SET state = :s, ledger_entry_id = 4242 WHERE provider_transaction_id = 'tx-a'"),
+            {"s": settle},
+        )
+    elif settle:
+        db_session.execute(
+            text("UPDATE feed_transaction SET state = :s, reason = 'not mine' WHERE provider_transaction_id = 'tx-a'"),
+            {"s": settle},
+        )
+    db_session.commit()
+
+    run_sync(db_session, cipher, connection, page(
+        modified=[tx("tx-a", 20, "2026-03-04", pending=True)], cursor="cursor-02"))
+    run_sync(db_session, cipher, connection, page(
+        [tx("tx-b", 20, "2026-03-06", pending_id="tx-a")], cursor="cursor-03"))
+    stored = rows(db_session)
+    assert stored["tx-a"].provider_pending is True and stored["tx-a"].superseded_by == stored["tx-b"].id
+
+    run_sync(db_session, cipher, connection, page(
+        modified=[tx("tx-a", 20, "2026-03-04")], removed=["tx-b"] if successor_removed else [], cursor="cursor-04"))
+    stored = rows(db_session)
+    assert stored["tx-a"].provider_pending is False and stored["tx-a"].superseded_by is None
+    assert (stored["tx-b"].removed_at is not None) is successor_removed
+    if settle:
+        assert stored["tx-a"].state == "review"  # the owner's earlier decision is looked at again, not restaged
+    else:
+        assert stored["tx-a"].state == "staged"
+
+
 def test_the_provider_pending_flag_follows_the_provider_for_every_row(db_session, cipher):
     connection = make_connection(db_session, cipher)
     run_sync(db_session, cipher, connection, page(

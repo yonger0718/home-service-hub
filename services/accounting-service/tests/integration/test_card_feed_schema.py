@@ -152,6 +152,7 @@ def _row(connection, run, tx_id="tx-1", **fields) -> FeedTransaction:
     ({"pending": True, "state": "staged"}, "ck_feed_transaction_pending_state"),
     ({"pending": False, "state": "pending"}, "ck_feed_transaction_pending_state"),
     ({"pending": True, "state": "pending", "provider_pending": False}, "ck_feed_transaction_provider_pending"),
+    ({"superseded_by": -1}, "ck_feed_transaction_superseded_pending"),
     ({"amount": None}, "ck_feed_transaction_complete"),
     ({"currency": None, "state": "matched"}, "ck_feed_transaction_complete"),
     ({"state": "posted"}, "ck_feed_transaction_state"),

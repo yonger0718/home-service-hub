@@ -190,6 +190,9 @@ def upgrade() -> None:
             "pending = false OR provider_pending = true", name="ck_feed_transaction_provider_pending"
         ),
         sa.CheckConstraint(
+            "superseded_by IS NULL OR provider_pending = true", name="ck_feed_transaction_superseded_pending"
+        ),
+        sa.CheckConstraint(
             "state IN ('pending', 'review') "
             "OR (amount IS NOT NULL AND currency IS NOT NULL AND provider_date IS NOT NULL)",
             name="ck_feed_transaction_complete",
