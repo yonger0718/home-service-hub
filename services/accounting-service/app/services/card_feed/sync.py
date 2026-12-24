@@ -178,6 +178,7 @@ def _update_row(stored: FeedTransaction, row: FeedRow) -> None:
             row.pending
             or bool(row.bad_fields)
             or row.amount != stored.amount
+            or row.currency != stored.currency
             or row.provider_date != stored.provider_date
             or row.provider_account_id != stored.provider_account_id
         )

@@ -320,7 +320,7 @@ def link(db, tx_id: str, state: str = "matched", entry_id: int = 4242) -> None:
 
 
 @pytest.mark.parametrize("change", [
-    {"amount": 6}, {"day": "2026-03-02"}, {"account": OTHER_CARD}, {"pending": True}, {"currency": None},
+    {"amount": 6}, {"day": "2026-03-02"}, {"account": OTHER_CARD}, {"pending": True}, {"currency": None}, {"currency": "CAD"},
 ])
 def test_a_linked_row_the_provider_changes_goes_to_review(db_session, cipher, change):
     connection = make_connection(db_session, cipher, accounts=(CARD, OTHER_CARD))
