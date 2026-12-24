@@ -737,6 +737,25 @@ transaction. An undone batch stays in the table as a record; its rows can be pos
 Migration `l7postbatch` (the batch table, `posting_batch_id` and `posted_digest`) refuses to downgrade once a
 batch exists.
 
+**Closes after a write.** The scheduled price refresh stores the latest close of the symbols held today, so a
+batch that puts trades on past days leaves days without a close, and a snapshot replay values a held symbol at
+zero on a day its market was open and no close is stored. After the write has committed and its locks are
+released, `post` therefore fills `price_history` for the batch's traded symbols and nothing else: from the
+batch's earliest trade day to the last finished session of the symbol's market, the days on which the ledger
+held the symbol at the close (every broker together, counted as the replay counts) that the market traded
+(`us_market_calendar` for US; for another market the days the history source returns) and that have no row.
+The closes come from the service's yfinance history path, asked with no transaction open. It is add-only
+(`INSERT ... ON CONFLICT DO NOTHING`): a stored close is never changed, whatever its source, so it can run
+beside the price refresh or a replay. A day the source gives no close for is counted as missing and stays
+empty. It takes neither the sync lock nor the ledger locks. A failure never undoes or fails the post: `post`
+prints one warning and the command to run again. `fill-closes --connection N --batch B [--dry-run]` runs the
+same step for one batch; nothing runs for an older batch unless that command is called. `post` and
+`fill-closes` print counts only (symbols, days filled, days still without a close) and the day from which
+snapshots are stale — the batch's earliest ledger day, trade or deposit — with the replay request
+(`POST /api/portfolio/history/backfill-networth`, phase `snapshots`). **The replay is never started from
+here**; the owner runs it. `undo-post` leaves the closes: they are market data, not part of the batch. One
+log line, `broker_sync.closes_filled`, carries the counts: no symbol, no price. No alert rule reads it.
+
 **Accounting cross-check, read only.** For each deposit in a report the accounting service is asked for
 transfers into the account that stands for the broker (`GET /entries?account_id=…&kind=transfer_in` within
 five days). The report says: a transfer of the same amount, one of another amount (with the difference), none,

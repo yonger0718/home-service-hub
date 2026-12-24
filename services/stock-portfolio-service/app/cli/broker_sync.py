@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from collections import Counter
 from datetime import date, datetime
@@ -18,6 +19,13 @@ from shared_lib.plaid_link.client import PlaidApiError, PlaidTransportError
 from shared_lib.plaid_link.link import PurposeNotImplemented
 
 from app.models.broker_sync import BrokerConnection, BrokerConnectionAccount, BrokerSyncRun
+from app.services.broker_sync.close_fill import (
+    CloseFetchFailed,
+    CloseFillReport,
+    HistoryFetch,
+    NotFillable,
+    fill_closes,
+)
 from app.services.broker_sync.connections import (
     BrokerSyncError,
     CompleteResult,
@@ -245,6 +253,14 @@ def _build_parser() -> argparse.ArgumentParser:
     p_undo.add_argument(
         "--confirm", default=None, metavar="VALUE", help="Undo the batch; the confirmation value the report shows"
     )
+
+    p_fill = sub.add_parser(
+        "fill-closes",
+        help="Fill the daily closes a posted batch's symbols lack (add-only; a stored close is never changed)",
+    )
+    p_fill.add_argument("--connection", type=int, required=True, help="Connection id")
+    p_fill.add_argument("--batch", dest="batch_id", type=int, required=True, help="Batch id")
+    p_fill.add_argument("--dry-run", action="store_true", help="Count the days; write nothing")
 
     return parser
 
@@ -1022,7 +1038,63 @@ def _print_posting_report(conn: BrokerConnection, report: PostingReport) -> None
         print(f"accounting, read only: row {line.staged_id}: {text} ({account}{extra})")
 
 
-def _cmd_post(db: Session, args: argparse.Namespace, accounting_fetch) -> int:
+REPLAY_ROUTE = "/api/portfolio/history/backfill-networth"
+
+
+def _print_close_fill(conn: BrokerConnection, report: CloseFillReport, today: date) -> None:
+    """Counts only, and which snapshots the batch made stale. The replay is the owner's to start."""
+    filled = "would be filled" if report.dry_run else "filled"
+    print(
+        f"closes: {report.symbols} symbol(s) of the batch, {report.days_filled} day(s) {filled}, "
+        f"{report.days_missing} day(s) still without a close"
+    )
+    if report.not_covered:
+        print(f"note: {report.not_covered} symbol(s) are of a market the history source does not serve; left alone")
+    if report.unanswered:
+        print(f"note: the history source returned no close at all for {report.unanswered} symbol(s)")
+    if report.dry_run:
+        print("dry run: nothing was written")
+        print(f"  to write them: fill-closes --connection {conn.id} --batch {report.batch_id}")
+    elif report.days_missing:
+        print(f"  to try those days again: fill-closes --connection {conn.id} --batch {report.batch_id}")
+    if report.replay_from is not None:
+        body = json.dumps({"from": report.replay_from.isoformat(), "to": today.isoformat(), "phase": "snapshots"})
+        print(
+            f"snapshots from {report.replay_from.isoformat()} on are stale and need a replay; none was started. "
+            "To run it:"
+        )
+        print(f"  POST {REPLAY_ROUTE} {body}")
+
+
+def _fill_after_post(
+    db: Session,
+    conn: BrokerConnection,
+    batch_id: int,
+    close_fetch: HistoryFetch | None,
+    now: datetime | None,
+    today: date | None,
+) -> None:
+    """After the batch is committed and its locks are gone. Whatever happens here, the batch stays posted."""
+    try:
+        report = fill_closes(db, conn, batch_id=batch_id, fetch=close_fetch, now=now)
+    except Exception as exc:  # noqa: BLE001 - a failed fill must never look like a failed post
+        db.rollback()
+        # Only the service's own messages are printed: any other may carry a symbol or a statement's values.
+        reason = str(exc) if isinstance(exc, (CloseFetchFailed, NotFillable)) else type(exc).__name__
+        print(f"warning: the batch is posted, but its closes were not filled: {reason}")
+        print(f"  to fill them: fill-closes --connection {conn.id} --batch {batch_id}")
+        return
+    _print_close_fill(conn, report, today or ledger_today())
+
+
+def _cmd_post(
+    db: Session,
+    args: argparse.Namespace,
+    accounting_fetch,
+    close_fetch: HistoryFetch | None = None,
+    now: datetime | None = None,
+    today: date | None = None,
+) -> int:
     conn = _get_connection(db, args.connection)
     accept = args.accept or ()
     if args.confirm is not None:
@@ -1040,6 +1112,8 @@ def _cmd_post(db: Session, args: argparse.Namespace, accounting_fetch) -> int:
             f"{len(report.review)} row(s) sent to review"
         )
         _print_snapshots(report.before, report.after, report.realized_changes, report.broker)
+        if report.batch_id is not None:
+            _fill_after_post(db, conn, report.batch_id, close_fetch, now, today)
         return 0
 
     report = review_posting(db, conn, accept=accept, accounting_fetch=accounting_fetch)
@@ -1089,6 +1163,23 @@ def _cmd_undo_post(db: Session, args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_fill_closes(
+    db: Session,
+    args: argparse.Namespace,
+    close_fetch: HistoryFetch | None,
+    now: datetime | None,
+    today: date | None,
+) -> int:
+    conn = _get_connection(db, args.connection)
+    try:
+        report = fill_closes(db, conn, batch_id=args.batch_id, dry_run=args.dry_run, fetch=close_fetch, now=now)
+    except (NotFillable, CloseFetchFailed) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    _print_close_fill(conn, report, today or ledger_today())
+    return 0
+
+
 def main(
     argv: Sequence[str] | None = None,
     *,
@@ -1098,6 +1189,8 @@ def main(
     today: date | None = None,
     sleep: Callable[[float], None] | None = None,
     accounting_fetch=None,
+    close_fetch: HistoryFetch | None = None,
+    now: datetime | None = None,
 ) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
@@ -1136,9 +1229,11 @@ def main(
         if args.command == "remove-residue-adjustment":
             return _cmd_remove_residue_adjustment(db, args)
         if args.command == "post":
-            return _cmd_post(db, args, accounting_fetch)
+            return _cmd_post(db, args, accounting_fetch, close_fetch, now, today)
         if args.command == "undo-post":
             return _cmd_undo_post(db, args)
+        if args.command == "fill-closes":
+            return _cmd_fill_closes(db, args, close_fetch, now, today)
         parser.error(f"unknown command: {args.command}")
         return 2
     except PlaidApiError as exc:

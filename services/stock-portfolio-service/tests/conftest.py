@@ -75,6 +75,15 @@ def _no_fx_history_fetch_on_import(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_close_history_fetch_after_post(monkeypatch):
+    """A confirmed ``post`` asks yfinance for the closes its batch lacks; keep every test off the network. Tests
+    that exercise the fill pass a source of their own."""
+    from app.services.broker_sync import close_fill
+
+    monkeypatch.setattr(close_fill, "_fetch_history", lambda items, period: ([], []))
+
+
+@pytest.fixture(autouse=True)
 def _fresh_post_import_results():
     """The post-import chain keeps its latest results in process (latest_status prefers the newest import); an import
     chain run by an earlier test must not answer a later test's status read (#211)."""
