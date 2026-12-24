@@ -912,8 +912,9 @@ prints a report and writes nothing; the same command with `--confirm VALUE` writ
   before and after with each event that differs. As for posting, report and write are one code path: the report
   writes inside a transaction, measures with the real readers and rolls back.
 - The confirmation value covers the statement (broker, symbol, market, quantity, day, reason, by whom), every
-  column of the row and the digest of the ledger it was planned on. Another reason or another day is another
-  value.
+  column of the row, the digest of the ledger it was planned on, and every column of every row of that broker and
+  symbol the report read (so a price, fee or rate changed after the report, which would change the realized P&L
+  it showed, asks for the report again). Another reason or another day is another value.
 - The write holds the broker's way-in lock exclusively (see "File uploads for a synced broker"), without waiting:
   no file of that broker is on its way into the ledger and no connection of it becomes automatic meanwhile. Under
   it the ledger tables are locked as for `confirm-residue`, everything is read and planned again, the adjustment

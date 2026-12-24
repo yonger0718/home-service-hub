@@ -270,20 +270,27 @@ def test_the_value_covers_the_row_the_market_and_the_ledger_it_was_planned_on(db
     report = _review(db_session)
     stated, plan = report.declaration, report.plan
 
-    value = confirmation_value(stated, "US", plan, "d" * 64)
-    assert confirmation_value(stated, "US", plan, "d" * 64) == value
-    assert confirmation_value(stated, "LSE", plan, "d" * 64) != value
-    assert confirmation_value(stated, "US", plan, "e" * 64) != value
-    assert confirmation_value(stated, "US", replace(plan, quantity=Decimal("0.0002")), "d" * 64) != value
-    assert confirmation_value(stated, "US", replace(plan, type=SELL), "d" * 64) != value
+    value = confirmation_value(stated, "US", plan, "d" * 64, "f" * 64)
+    assert confirmation_value(stated, "US", plan, "d" * 64, "f" * 64) == value
+    assert confirmation_value(stated, "LSE", plan, "d" * 64, "f" * 64) != value
+    assert confirmation_value(stated, "US", plan, "e" * 64, "f" * 64) != value
+    assert confirmation_value(stated, "US", plan, "d" * 64, "a" * 64) != value
+    assert confirmation_value(stated, "US", replace(plan, quantity=Decimal("0.0002")), "d" * 64, "f" * 64) != value
+    assert confirmation_value(stated, "US", replace(plan, type=SELL), "d" * 64, "f" * 64) != value
 
 
 def test_a_value_from_before_a_later_change_of_the_ledger_is_refused(db_session):
     buy, *_rest = _negative(db_session)
     value = _review(db_session).confirmation
-    buy.price = Decimal("401")  # not part of the plan
+    buy.price = Decimal("401")  # not part of the plan, but of the realized P&L the report showed
     db_session.commit()
-    assert _review(db_session).confirmation == value
+    priced = _review(db_session).confirmation
+    assert priced != value
+    _refused(db_session, "read the report again", confirm=value)
+
+    buy.price = Decimal("400")
+    db_session.commit()
+    assert _review(db_session).confirmation == value  # the same ledger again: the same value
 
     buy.quantity = Decimal("1.2346")
     db_session.commit()

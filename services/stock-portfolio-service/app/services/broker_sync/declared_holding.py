@@ -36,7 +36,9 @@ from . import upload_guard
 from .connections import BrokerSyncError
 from .locks import LedgerBusy, broker_way_in_lock
 from .positions import is_equal_position
-from .posting import RealizedChange, RealizedFigures, _realized_changes, _realized_events, _realized_figures
+from .posting import (
+    RealizedChange, RealizedFigures, _realized_changes, _realized_events, _realized_figures, _row_digest,
+)
 from .residue import (
     ResidueNotPlannable,
     ResiduePlan,
@@ -113,11 +115,21 @@ class DeclaredHoldingReport:
     record_id: int | None = None
 
 
-def confirmation_value(declaration: Declaration, market: str, plan: ResiduePlan, planned_on: str) -> str:
+def rows_seen_digest(rows: Sequence[Transaction]) -> str:
+    """Every column of every ledger row the report read (the broker's rows of the symbol, both sides)."""
+    parts = [f"{row.id}:{_row_digest(row)}" for row in sorted(rows, key=lambda row: row.id)]
+    return sha256("\n".join(parts).encode("utf-8")).hexdigest()
+
+
+def confirmation_value(
+    declaration: Declaration, market: str, plan: ResiduePlan, planned_on: str, rows_seen: str
+) -> str:
     """What the owner repeats to have exactly this statement recorded and exactly this row written.
 
     It covers the statement (broker, symbol, market, quantity, day, reason, by whom), every column of the row,
-    and ``planned_on``, the digest of the symbol's rows and corporate actions.
+    ``planned_on`` (the digest of what the planner read: the symbol's rows and corporate actions), and
+    ``rows_seen`` (every column of the broker's rows of the symbol), so a price, fee or rate changed after the
+    report, which would change the realized P&L it showed, asks for the report to be read again.
     """
     stated = {
         "broker": declaration.broker,
@@ -129,7 +141,7 @@ def confirmation_value(declaration: Declaration, market: str, plan: ResiduePlan,
         "confirmed_by": declaration.confirmed_by,
     }
     row = {name: _confirmed_text(value) for name, value in adjustment_values(plan).items()}
-    text = json.dumps(["declared_holding", planned_on, stated, row], sort_keys=True)
+    text = json.dumps(["declared_holding", planned_on, rows_seen, stated, row], sort_keys=True)
     return sha256(text.encode("utf-8")).hexdigest()[:_CONFIRMATION_LENGTH]
 
 
@@ -234,7 +246,7 @@ def _run(db: Session, declared: Declaration, *, confirm: str | None, today: date
         return stop("one adjustment row would not bring it to the declared quantity", **known)
 
     digest = ledger_digest(rows, actions)
-    confirmation = confirmation_value(declaration, key[1], plan, digest)
+    confirmation = confirmation_value(declaration, key[1], plan, digest, rows_seen_digest(every_row))
     if confirm is not None and confirm.strip().lower() != confirmation:
         raise HoldingNotDeclarable(
             "the confirmation value does not match the statement and the row planned now; read the report again"
