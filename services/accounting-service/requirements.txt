@@ -2,6 +2,7 @@
 fastapi==0.129.0
 uvicorn==0.40.0
 requests==2.32.5
+cryptography==50.0.2  # token cipher of the card feed (shared_lib.plaid_link); same pin as the worker files
 httpx==0.28.1
 alembic==1.18.4
 sqlalchemy==2.0.49

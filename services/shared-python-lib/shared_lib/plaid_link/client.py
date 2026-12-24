@@ -39,7 +39,7 @@ class PlaidError(Exception):
 
 
 class EndpointNotAllowed(PlaidError):
-    """Raised when a caller attempts to invoke a path outside ALLOWED_PATHS."""
+    """Raised when a caller attempts to invoke a path outside the client's allow-list."""
 
 
 class PlaidApiError(PlaidError):
@@ -110,6 +110,8 @@ def _reject_constant(name: str) -> None:
 
 
 _SAFE_TOKEN = re.compile(r"[A-Za-z0-9_.-]{1,64}")
+# An endpoint path as the API documents them: lower-case words joined by slashes, nothing a URL could be bent with.
+_SAFE_PATH = re.compile(r"(/[a-z_]+){1,6}")
 # Error types and codes are documented as upper-case words joined by underscores.
 _SAFE_CODE = re.compile(r"[A-Z][A-Z0-9_]{1,63}")
 # The shape of the secrets this API hands out (access-sandbox-..., public-production-..., ...).
@@ -206,9 +208,19 @@ class PlaidClient:
         secret: str,
         transport: Transport | None = None,
         timeout: float = 90,
+        allowed_paths: frozenset[str] | None = None,
     ) -> None:
+        """``allowed_paths`` replaces ALLOWED_PATHS for this client: a service with another purpose passes its
+        own fixed list, and then nothing outside that list can be called, the paths of ALLOWED_PATHS included."""
         if env not in HOSTS:
             raise ValueError(f"unsupported Plaid environment: {env!r}")
+        if allowed_paths is None:
+            allowed_paths = ALLOWED_PATHS
+        elif not isinstance(allowed_paths, frozenset) or not allowed_paths or not all(
+            isinstance(path, str) and _SAFE_PATH.fullmatch(path) for path in allowed_paths
+        ):
+            raise ValueError("allowed_paths must be a non-empty frozenset of endpoint paths")
+        self._allowed_paths = allowed_paths
         self._env = env
         self._base_url = HOSTS[env]
         self._client_id = client_id
@@ -224,7 +236,7 @@ class PlaidClient:
         return f"PlaidClient(env={self._env!r})"
 
     def post(self, path: str, body: dict[str, Any]) -> PlaidResponse:
-        if path not in ALLOWED_PATHS:
+        if path not in self._allowed_paths:
             raise EndpointNotAllowed(f"endpoint not allowed: {path}")
 
         url = f"{self._base_url}{path}"

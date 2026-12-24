@@ -367,3 +367,60 @@ def test_a_deeply_nested_request_body_does_not_break_the_echo_check():
 
     secrets, others = _sent_values(body, ("client-test-0001", "secret-test-0001"))
     assert "access-sandbox-test-9001" in secrets and "acct-inv-777001" in others
+
+
+# --- A client with its own allow-list (another purpose) ---
+
+OTHER_PURPOSE_PATHS = frozenset({"/item/get", "/accounts/get", "/example/other_purpose"})
+
+
+def _recording_client(**kwargs):
+    calls = []
+
+    def fake_transport(url, headers, body_bytes, timeout):
+        calls.append(url)
+        return 200, json.dumps({"request_id": "rq7Kd2mXw9Pa"})
+
+    client = PlaidClient(
+        env="sandbox", client_id="client-test-0001", secret="secret-test-0001", transport=fake_transport, **kwargs
+    )
+    return client, calls
+
+
+def test_a_client_with_its_own_list_calls_only_that_list():
+    client, calls = _recording_client(allowed_paths=OTHER_PURPOSE_PATHS)
+
+    for path in sorted(OTHER_PURPOSE_PATHS):
+        assert client.post(path, {}).status == 200
+    assert calls == [f"https://sandbox.plaid.com{path}" for path in sorted(OTHER_PURPOSE_PATHS)]
+
+    # The default list is replaced, not added to: what only the default purpose may call is refused here.
+    for path in sorted(ALLOWED_PATHS - OTHER_PURPOSE_PATHS):
+        with pytest.raises(EndpointNotAllowed):
+            client.post(path, {})
+    assert len(calls) == len(OTHER_PURPOSE_PATHS)
+
+
+def test_the_default_client_does_not_gain_another_clients_paths():
+    client, calls = _recording_client()
+    with pytest.raises(EndpointNotAllowed):
+        client.post("/example/other_purpose", {})
+    assert calls == []
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        frozenset(),
+        {"/item/get"},  # a set can be changed after the client was built
+        ["/item/get"],
+        frozenset({"item/get"}),
+        frozenset({"/item/get?x=1"}),
+        frozenset({"/item/../identity/get"}),
+        frozenset({"//other.example/item/get"}),
+        frozenset({"/item/get", 7}),
+    ],
+)
+def test_a_malformed_allow_list_is_refused(bad):
+    with pytest.raises(ValueError):
+        PlaidClient(env="sandbox", client_id="client-test-0001", secret="secret-test-0001", allowed_paths=bad)
