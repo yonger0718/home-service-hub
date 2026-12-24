@@ -12,7 +12,14 @@ market was open and values the holding at zero. This fills those days, and only 
 Add-only: a row that exists is never changed (``INSERT ... ON CONFLICT DO NOTHING``), whatever its source. A
 day the history source gives no close for is counted as missing and stays empty; nothing is guessed or carried
 forward. Nothing here takes the connection's sync lock or the ledger locks, starts a replay, or runs by itself
-for an older batch. The log line carries counts: no symbol, no price.
+for an older batch. The log line carries counts: no symbol, no price; the history source is asked in its quiet
+mode, so it names no symbol either.
+
+Two limits, both on the side of filling late rather than wrong. A US session counts as finished at the regular
+closing time, so the day of a shortened session is filled only by a run after that time. A market the history
+source serves but no calendar here knows (LSE) gets the days the source returns, never a bar dated on the
+current day or later (nothing says that session has ended), and its missing days cannot be counted: the report
+says for how many symbols that is so instead of saying zero.
 """
 
 from __future__ import annotations
@@ -46,6 +53,8 @@ HISTORY_MARKETS = ("US", "LSE")
 SOURCE = "yfinance"
 
 _NEW_YORK = ZoneInfo("America/New_York")
+# Where the day of a market without a calendar is read. A market not named here is read in UTC only.
+_MARKET_ZONE = {"LSE": ZoneInfo("Europe/London")}
 # A shortened session ends earlier; its close is then taken a few hours late, never early.
 _US_CLOSE = time(16, 0)
 _FOUR_PLACES = Decimal("0.0001")
@@ -75,15 +84,22 @@ class CloseFillReport:
     unanswered: int         # of them: symbols the source returned no close at all for
     days_filled: int        # rows written (dry run: rows that would be written)
     days_missing: int       # held market days without a row that the source gave no close for
+    uncounted: int          # of them: asked symbols of a market without a calendar; their missing days are unknown
     replay_from: date | None  # the batch's earliest ledger day, trade or deposit: snapshots from here are stale
     dry_run: bool
 
 
-def _fetch_history(items: list[Key], period: str) -> tuple[list, list[str]]:
-    """The service's own history path: it drops a session that has not finished and skips empty closes."""
+def _quiet_history(items: list[Key], period: str) -> tuple[list, list[str]]:
+    """The service's own history path: it drops a session that has not finished and skips empty closes. Asked in
+    its quiet mode: what it skips is logged as a count and the kinds of error, with no symbol and no message of
+    the source."""
     from app.services.quotes import yfinance_fetcher  # imported late: it loads pandas and yfinance
 
-    return yfinance_fetcher.fetch_history(items, period=period)
+    return yfinance_fetcher.fetch_history(items, period=period, quiet=True)
+
+
+# The default source of a fill. A name of its own, so that the tests can stand in for it everywhere.
+_fetch_history = _quiet_history
 
 
 def _day(value: object) -> date:
@@ -98,6 +114,18 @@ def last_finished_us_session(now: datetime) -> date:
     if is_market_day(today) and local.time() >= _US_CLOSE:
         return today
     return previous_market_day(today)
+
+
+def first_day_not_taken(now: datetime, market: str) -> date:
+    """For a market without a calendar: the first day whose bar is not taken, because it may not be a close yet.
+
+    The current day, read both in UTC and where the market is, whichever is earlier: nothing here knows when that
+    market's session ends, and the source passes a bar of the running session on when its own session data is
+    missing. Such a day is filled by a later run.
+    """
+    today = now.astimezone(timezone.utc).date()
+    zone = _MARKET_ZONE.get(market)
+    return min(today, now.astimezone(zone).date()) if zone else today
 
 
 def period_covering(first: date, today: date) -> str:
@@ -300,7 +328,9 @@ def fill_closes(
             continue
         answered.add(key)
         cell = (*key, row.date)
-        if cell in wanted or (row.date in open_ended.get(key, ()) and cell not in stored):
+        if cell in wanted:
+            to_write[cell] = values
+        elif row.date in open_ended.get(key, ()) and cell not in stored and row.date < first_day_not_taken(now, key[1]):
             to_write[cell] = values
 
     missing = len(wanted - set(to_write))
@@ -321,13 +351,14 @@ def fill_closes(
         unanswered=len(set(asked) - answered),
         days_filled=filled,
         days_missing=missing,
+        uncounted=sum(1 for days in open_ended.values() if days),
         replay_from=replay_from,
         dry_run=dry_run,
     )
     logger.info(
         "broker_sync.closes_filled connection_id=%s batch_id=%s symbols=%s not_covered=%s unanswered=%s "
-        "filled=%s missing=%s dry_run=%s",
+        "filled=%s missing=%s uncounted=%s dry_run=%s",
         report.connection_id, report.batch_id, report.symbols, report.not_covered, report.unanswered,
-        report.days_filled, report.days_missing, str(report.dry_run).lower(),
+        report.days_filled, report.days_missing, report.uncounted, str(report.dry_run).lower(),
     )
     return report

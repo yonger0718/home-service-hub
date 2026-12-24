@@ -11,8 +11,11 @@ import logging
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 
+import pandas as pd
 import pytest
-from sqlalchemy.orm import sessionmaker
+import structlog
+from sqlalchemy.exc import OperationalError
+from sqlalchemy.orm import Session, sessionmaker
 
 from app.cli.broker_sync import main as cli_main
 from app.models.broker_sync import BrokerPostingBatch
@@ -248,12 +251,52 @@ def test_a_market_without_a_calendar_takes_the_days_the_source_returns(db_sessio
     report = fill_closes(db_session, conn, batch_id=batch_id, fetch=source, now=NOW)
 
     # The first day is before the buy. The last is a holiday of another market only. No day is called missing:
-    # there is no calendar to say which days the market traded.
+    # there is no calendar to say which days the market traded, and the report says so instead of saying zero.
     assert _days(db_session, "ZZZT") == [BUY_DAY, date(2025, 8, 29), LABOR_DAY]
     assert set(_closes(db_session).values()) == {(Decimal("15.25"), "GBp", "yfinance")}
     # The other symbol's market has its own feed: it is counted and not asked for.
     assert (report.symbols, report.not_covered, report.days_filled, report.days_missing) == (2, 1, 3, 0)
+    assert report.uncounted == 1
     assert [items for items, _period in source.calls] == [[("ZZZT", "LSE")]]
+
+
+def _to_a_market_without_a_calendar(db):
+    conn, batch_id = _posted(db)
+    db.query(Transaction).filter_by(symbol="ZZZT").update({"market": "LSE"})
+    db.query(Transaction).filter_by(symbol="QQQXZZ").update({"market": "TW"})
+    db.commit()
+    return conn, batch_id
+
+
+@pytest.mark.parametrize("now, written_last", [
+    # Noon in London on the 16th: the bar of the 16th may be an intraday value.
+    (datetime(2025, 9, 16, 11, 0, tzinfo=timezone.utc), date(2025, 9, 15)),
+    # Half past midnight in London on the 17th, still the 16th in UTC: the earlier of the two days is the limit.
+    (datetime(2025, 9, 16, 23, 30, tzinfo=timezone.utc), date(2025, 9, 15)),
+    # The next morning the bar of the 16th is a close.
+    (datetime(2025, 9, 17, 9, 0, tzinfo=timezone.utc), date(2025, 9, 16)),
+])
+def test_a_market_without_a_calendar_never_takes_a_bar_of_the_current_day_or_later(db_session, now, written_last):
+    """Nothing says whether that market's session has ended, and the source passes the bar on when its own
+    session data is missing: a bar dated today could be an intraday value kept as a close for good."""
+    conn, batch_id = _to_a_market_without_a_calendar(db_session)
+    days = [BUY_DAY, date(2025, 9, 15), date(2025, 9, 16), date(2025, 9, 17), date(2025, 9, 18)]
+    source = _Source([_bar("ZZZT", day, market="LSE", currency="GBp") for day in days])
+
+    report = fill_closes(db_session, conn, batch_id=batch_id, fetch=source, now=now)
+
+    expected = [day for day in days if day <= written_last]
+    assert _days(db_session, "ZZZT") == expected
+    assert (report.days_filled, report.days_missing, report.uncounted) == (len(expected), 0, 1)
+
+
+def test_a_dry_run_counts_no_bar_of_the_current_day_for_a_market_without_a_calendar(db_session):
+    conn, batch_id = _to_a_market_without_a_calendar(db_session)
+    source = _Source([_bar("ZZZT", day, market="LSE", currency="GBp") for day in (BUY_DAY, TODAY)])
+
+    report = fill_closes(db_session, conn, batch_id=batch_id, dry_run=True, fetch=source, now=NOW)
+
+    assert (report.days_filled, report.uncounted) == (1, 1) and _closes(db_session) == {}
 
 
 def test_the_markets_are_the_ones_the_history_source_serves():
@@ -311,6 +354,124 @@ def test_a_source_that_fails_writes_nothing_and_is_named_by_its_kind_only(db_ses
     assert _closes(db_session) == {}
 
 
+class _Ticker:
+    """Stands for ``yf.Ticker``: the metadata of each symbol, or the error asking for it raises."""
+
+    metadata: dict[str, object] = {}
+
+    def __init__(self, yf_symbol: str) -> None:
+        self.yf_symbol = yf_symbol
+
+    def get_history_metadata(self):
+        value = self.metadata[self.yf_symbol]
+        if isinstance(value, Exception):
+            raise value
+        return value
+
+
+def _history(symbols, days, close=15.25) -> pd.DataFrame:
+    index = pd.to_datetime(days)
+    one = pd.DataFrame(
+        {"Open": close, "High": close + 1, "Low": close - 1, "Close": close, "Volume": 1000.0}, index=index
+    )
+    return pd.concat({symbol: one for symbol in symbols}, axis=1)
+
+
+def _everything_logged(caplog, logs) -> str:
+    """Every stdlib record and every structlog event of the test, as one text."""
+    return " | ".join([record.getMessage() for record in caplog.records] + [repr(event) for event in logs])
+
+
+SECRETS = ("ZZZT", "QQQXZZ", "15.25", "no data", "delisted")
+
+
+def test_the_real_history_source_names_no_symbol_and_no_source_message_when_the_download_fails(
+    monkeypatch, caplog
+):
+    def failing(tickers, **kwargs):
+        logging.getLogger("yfinance").error("%s: possibly delisted; no data at 15.25", tickers)
+        raise RuntimeError(f"no data for {tickers} at 15.25")
+
+    monkeypatch.setattr(yfinance_fetcher.yf, "download", failing)
+    monkeypatch.setattr(yfinance_fetcher.yf, "Ticker", _Ticker)
+    caplog.set_level(logging.DEBUG)
+
+    with structlog.testing.capture_logs() as logs:
+        rows, errors = close_fill._quiet_history([("ZZZT", "US"), ("QQQXZZ", "US")], "1mo")
+
+    assert rows == [] and errors == ["RuntimeError", "RuntimeError"]
+    text = _everything_logged(caplog, logs)
+    assert not any(secret in text for secret in SECRETS)
+    assert [(e["event"], e["count"], e["kinds"]) for e in logs] == [
+        ("quotes.yfinance.history_skipped", 2, ["RuntimeError"])
+    ]
+    assert logging.getLogger("yfinance").disabled is False  # the library's own logger is given back
+
+
+def test_the_real_history_source_names_no_symbol_when_one_symbol_fails_and_one_answers(monkeypatch, caplog):
+    days = [BUY_DAY, date(2025, 8, 29)]
+    monkeypatch.setattr(yfinance_fetcher.yf, "download", lambda tickers, **kw: _history(["ZZZT", "QQQXZZ"], days))
+    monkeypatch.setattr(yfinance_fetcher.yf, "Ticker", _Ticker)
+    monkeypatch.setattr(_Ticker, "metadata", {
+        "ZZZT": {"currency": "USD"},
+        "QQQXZZ": ValueError("QQQXZZ: no data found, symbol may be delisted"),
+    })
+    caplog.set_level(logging.DEBUG)
+
+    with structlog.testing.capture_logs() as logs:
+        rows, errors = close_fill._quiet_history([("ZZZT", "US"), ("QQQXZZ", "US"), ("ZZZT", "XX")], "1mo")
+
+    assert [(row.symbol, row.date, row.close) for row in rows] == [
+        ("ZZZT", day, Decimal("15.25")) for day in days
+    ]
+    assert sorted(errors) == ["UnsupportedMarket", "ValueError"]
+    text = _everything_logged(caplog, logs)
+    assert not any(secret in text for secret in SECRETS)
+    assert [(e["event"], e["count"], e["kinds"]) for e in logs] == [
+        ("quotes.yfinance.history_skipped", 2, ["UnsupportedMarket", "ValueError"])
+    ]
+
+
+def test_every_other_caller_of_the_history_source_still_gets_the_symbol_and_the_reason(monkeypatch):
+    def failing(tickers, **kwargs):
+        raise RuntimeError("no data")
+
+    monkeypatch.setattr(yfinance_fetcher.yf, "download", failing)
+    monkeypatch.setattr(yfinance_fetcher.yf, "Ticker", _Ticker)
+
+    with structlog.testing.capture_logs() as logs:
+        rows, errors = yfinance_fetcher.fetch_history([("ZZZT", "US")], period="1mo")
+
+    assert rows == [] and errors == ["ZZZT: ZZZT download failed: no data"]
+    assert [(e["event"], e["symbol"]) for e in logs] == [("quotes.yfinance.skip", "ZZZT")]
+
+
+def test_a_fill_through_the_real_history_source_logs_counts_only_when_the_source_fails(
+    db_session, monkeypatch, caplog
+):
+    conn, batch_id = _posted(db_session)
+
+    def failing(tickers, **kwargs):
+        raise RuntimeError(f"no data for {tickers} at 15.25")
+
+    monkeypatch.setattr(yfinance_fetcher.yf, "download", failing)
+    monkeypatch.setattr(yfinance_fetcher.yf, "Ticker", _Ticker)
+    caplog.set_level(logging.DEBUG)
+
+    with structlog.testing.capture_logs() as logs:
+        report = fill_closes(db_session, conn, batch_id=batch_id, fetch=close_fill._quiet_history, now=NOW)
+
+    assert (report.unanswered, report.days_filled, report.days_missing) == (2, 0, 14)
+    text = _everything_logged(caplog, logs)
+    assert not any(secret in text for secret in SECRETS)
+    assert _closes(db_session) == {}
+
+
+def test_the_default_source_of_a_fill_is_the_quiet_one(monkeypatch):
+    monkeypatch.undo()  # conftest's stand-in for the default source
+    assert close_fill._fetch_history is close_fill._quiet_history
+
+
 def test_a_year_outside_the_market_calendar_is_refused(db_session):
     conn, batch_id = _posted(db_session)
 
@@ -327,7 +488,7 @@ def test_the_log_line_carries_counts_only(db_session, caplog):
     lines = [record.getMessage() for record in caplog.records if record.name == close_fill.__name__]
     assert lines == [
         f"broker_sync.closes_filled connection_id={conn.id} batch_id={batch_id} symbols=2 not_covered=0 "
-        "unanswered=0 filled=13 missing=1 dry_run=false"
+        "unanswered=0 filled=13 missing=1 uncounted=0 dry_run=false"
     ]
     assert "ZZZT" not in lines[0] and "15.25" not in lines[0]
 
@@ -455,6 +616,107 @@ def test_cli_a_fill_that_breaks_in_any_other_way_leaves_the_batch_posted(db_sess
     assert db_session.query(Transaction).count() == 3
 
 
+class _FragileSession(Session):
+    """A session whose database can go away: from then on anything that needs the database raises, a rollback
+    and the reload of an expired row included."""
+
+    dead = False
+
+    def _gone(self):
+        return OperationalError("SELECT 1", {}, Exception("server closed the connection unexpectedly"))
+
+    def _connection_for_bind(self, *args, **kwargs):
+        if self.dead:
+            raise self._gone()
+        return super()._connection_for_bind(*args, **kwargs)
+
+    def rollback(self):
+        if self.dead:
+            raise self._gone()
+        return super().rollback()
+
+
+def _fragile_factory(db):
+    return sessionmaker(autocommit=False, autoflush=False, bind=db.get_bind(), class_=_FragileSession)
+
+
+def test_cli_a_database_that_goes_away_during_the_fill_leaves_the_post_a_success(db_session, capsys, monkeypatch):
+    conn, _run_, _rows = _scenario(db_session)
+    connection_id = conn.id
+    value = review_posting(db_session, conn).confirmation
+
+    def broken(db, connection, **kwargs):
+        db.dead = True
+        db.expire_all()  # every loaded row, the connection included, would have to be read again
+        raise db._gone()
+
+    monkeypatch.setattr("app.cli.broker_sync.fill_closes", broken)
+
+    code = cli_main(
+        ["post", "--connection", str(connection_id), "--confirm", value], db_factory=_fragile_factory(db_session)
+    )
+
+    captured = capsys.readouterr()
+    assert code == 0
+    assert f"connection {connection_id}: batch 1, 4 row(s) written to the ledger" in captured.out
+    assert "warning: the batch is posted, but its closes were not filled: OperationalError" in captured.out
+    assert f"  to fill them: fill-closes --connection {connection_id} --batch 1" in captured.out
+    assert captured.err == ""
+    db_session.expire_all()
+    assert db_session.query(BrokerPostingBatch).filter_by(undone_at=None).count() == 1
+
+
+@pytest.mark.parametrize("command", ["post", "fill-closes"])
+def test_cli_a_database_that_goes_away_after_the_fill_still_prints_the_whole_result(
+    db_session, capsys, monkeypatch, command
+):
+    if command == "post":
+        conn, _run_, _rows = _scenario(db_session)
+        argv = ["post", "--connection", str(conn.id), "--confirm", review_posting(db_session, conn).confirmation]
+    else:
+        conn, batch_id = _posted(db_session)
+        argv = ["fill-closes", "--connection", str(conn.id), "--batch", str(batch_id)]
+    connection_id = conn.id
+
+    def then_gone(db, connection, **kwargs):
+        report = close_fill.fill_closes(db, connection, **kwargs)
+        db.dead = True
+        db.expire_all()
+        return report
+
+    monkeypatch.setattr("app.cli.broker_sync.fill_closes", then_gone)
+
+    code = cli_main(
+        argv, db_factory=_fragile_factory(db_session),
+        close_fetch=_Source(without={("ZZZT", date(2025, 9, 8))}), now=NOW, today=TODAY,
+    )
+
+    captured = capsys.readouterr()
+    assert code == 0 and captured.err == ""
+    assert "closes: 2 symbol(s) of the batch, 13 day(s) filled, 1 day(s) still without a close" in captured.out
+    assert f"  to try those days again: fill-closes --connection {connection_id} --batch 1" in captured.out
+    assert "snapshots from 2025-08-27 on are stale and need a replay; none was started. To run it:" in captured.out
+
+
+def test_cli_says_when_missing_days_cannot_be_counted(db_session, capsys):
+    conn, batch_id = _to_a_market_without_a_calendar(db_session)
+    source = _Source([_bar("ZZZT", day, market="LSE", currency="GBp") for day in (BUY_DAY, date(2025, 8, 29))])
+
+    code = cli_main(
+        ["fill-closes", "--connection", str(conn.id), "--batch", str(batch_id)],
+        db_factory=_factory(db_session), close_fetch=source, now=NOW, today=TODAY,
+    )
+
+    out = capsys.readouterr().out
+    assert code == 0
+    assert "closes: 2 symbol(s) of the batch, 2 day(s) filled, 0 day(s) still without a close" in out
+    assert (
+        "note: missing days cannot be counted for 1 symbol(s) of a market without a calendar; rerun later" in out
+    )
+    assert f"  to try those days again: fill-closes --connection {conn.id} --batch {batch_id}" in out
+    assert "note: 1 symbol(s) are of a market the history source does not serve; left alone" in out
+
+
 def test_cli_a_report_and_a_refused_post_ask_for_no_close(db_session, capsys):
     conn, _run_, _rows = _scenario(db_session)
     source = _Source()
@@ -510,3 +772,10 @@ def test_cli_undo_post_leaves_the_closes(db_session, capsys):
 def test_no_test_reaches_the_history_source_by_default():
     """conftest replaces the default source, so a ``post`` in any test file stays off the network."""
     assert close_fill._fetch_history([("ZZZT", "US")], "1mo") == ([], [])
+
+
+def test_the_fill_commands_say_that_a_shortened_session_is_filled_late(capsys):
+    with pytest.raises(SystemExit):
+        cli_main(["fill-closes", "--help"])
+    text = " ".join(capsys.readouterr().out.split())
+    assert "Run it again later" in text and "shortened US session" in text

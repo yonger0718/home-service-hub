@@ -747,14 +747,25 @@ held the symbol at the close (every broker together, counted as the replay count
 The closes come from the service's yfinance history path, asked with no transaction open. It is add-only
 (`INSERT ... ON CONFLICT DO NOTHING`): a stored close is never changed, whatever its source, so it can run
 beside the price refresh or a replay. A day the source gives no close for is counted as missing and stays
-empty. It takes neither the sync lock nor the ledger locks. A failure never undoes or fails the post: `post`
+empty. A day is filled only once its session has surely finished, late rather than wrong: a US session counts
+as finished at the regular closing time, so the day of a shortened session is filled by a run after that time;
+for a market without a calendar a bar dated on the current day or later (read in UTC and where the market is,
+whichever is earlier) is never taken, because nothing says that session has ended and an intraday value would
+stay as a close for good. Those days are filled by running the command again later. For such a market the
+missing days cannot be counted, and the output says for how many symbols that is so instead of saying zero.
+It takes neither the sync lock nor the ledger locks. A failure never undoes or fails the post: `post`
 prints one warning and the command to run again. `fill-closes --connection N --batch B [--dry-run]` runs the
 same step for one batch; nothing runs for an older batch unless that command is called. `post` and
 `fill-closes` print counts only (symbols, days filled, days still without a close) and the day from which
 snapshots are stale — the batch's earliest ledger day, trade or deposit — with the replay request
 (`POST /api/portfolio/history/backfill-networth`, phase `snapshots`). **The replay is never started from
 here**; the owner runs it. `undo-post` leaves the closes: they are market data, not part of the batch. One
-log line, `broker_sync.closes_filled`, carries the counts: no symbol, no price. No alert rule reads it.
+log line, `broker_sync.closes_filled`, carries the counts: no symbol, no price. The history source is asked
+in a quiet mode of its own (`fetch_history(..., quiet=True)`): what it skips is logged as a count and the kinds
+of error, without the symbol or the source's message, and the yfinance library's own logger is muted for the
+call; every other caller of the history source logs as before. Nothing printed after the write reads a row of
+the session again (the connection id is read before it), so a database that goes away during or after the fill
+still leaves `post` a success with the command to run again. No alert rule reads the log line.
 
 **Accounting cross-check, read only.** For each deposit in a report the accounting service is asked for
 transfers into the account that stands for the broker (`GET /entries?account_id=…&kind=transfer_in` within

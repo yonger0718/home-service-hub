@@ -257,6 +257,12 @@ def _build_parser() -> argparse.ArgumentParser:
     p_fill = sub.add_parser(
         "fill-closes",
         help="Fill the daily closes a posted batch's symbols lack (add-only; a stored close is never changed)",
+        description=(
+            "Fill the daily closes a posted batch's symbols lack. Add-only: a stored close is never changed. "
+            "A day is filled once its session has finished: the day of a shortened US session only after the "
+            "regular closing time, and for a market without a calendar never the current day. Run it again later "
+            "for those days; a second run writes only what is still missing."
+        ),
     )
     p_fill.add_argument("--connection", type=int, required=True, help="Connection id")
     p_fill.add_argument("--batch", dest="batch_id", type=int, required=True, help="Batch id")
@@ -1041,8 +1047,12 @@ def _print_posting_report(conn: BrokerConnection, report: PostingReport) -> None
 REPLAY_ROUTE = "/api/portfolio/history/backfill-networth"
 
 
-def _print_close_fill(conn: BrokerConnection, report: CloseFillReport, today: date) -> None:
-    """Counts only, and which snapshots the batch made stale. The replay is the owner's to start."""
+def _print_close_fill(report: CloseFillReport, today: date) -> None:
+    """Counts only, and which snapshots the batch made stale. The replay is the owner's to start.
+
+    Everything printed comes from the report: no row of the session is read here, so the result is printed
+    whole even when the database went away after the fill."""
+    rerun = f"fill-closes --connection {report.connection_id} --batch {report.batch_id}"
     filled = "would be filled" if report.dry_run else "filled"
     print(
         f"closes: {report.symbols} symbol(s) of the batch, {report.days_filled} day(s) {filled}, "
@@ -1052,11 +1062,16 @@ def _print_close_fill(conn: BrokerConnection, report: CloseFillReport, today: da
         print(f"note: {report.not_covered} symbol(s) are of a market the history source does not serve; left alone")
     if report.unanswered:
         print(f"note: the history source returned no close at all for {report.unanswered} symbol(s)")
+    if report.uncounted:
+        print(
+            f"note: missing days cannot be counted for {report.uncounted} symbol(s) of a market without a "
+            "calendar; rerun later"
+        )
     if report.dry_run:
         print("dry run: nothing was written")
-        print(f"  to write them: fill-closes --connection {conn.id} --batch {report.batch_id}")
-    elif report.days_missing:
-        print(f"  to try those days again: fill-closes --connection {conn.id} --batch {report.batch_id}")
+        print(f"  to write them: {rerun}")
+    elif report.days_missing or report.uncounted:
+        print(f"  to try those days again: {rerun}")
     if report.replay_from is not None:
         body = json.dumps({"from": report.replay_from.isoformat(), "to": today.isoformat(), "phase": "snapshots"})
         print(
@@ -1069,22 +1084,30 @@ def _print_close_fill(conn: BrokerConnection, report: CloseFillReport, today: da
 def _fill_after_post(
     db: Session,
     conn: BrokerConnection,
+    connection_id: int,
     batch_id: int,
     close_fetch: HistoryFetch | None,
     now: datetime | None,
     today: date | None,
 ) -> None:
-    """After the batch is committed and its locks are gone. Whatever happens here, the batch stays posted."""
+    """After the batch is committed and its locks are gone. Whatever happens here, the batch stays posted.
+
+    ``connection_id`` was read before the write: after a commit or a rollback ``conn`` is expired, and reading
+    an attribute of it asks the database again, which may be the very thing that failed. Nothing below reads
+    one."""
     try:
         report = fill_closes(db, conn, batch_id=batch_id, fetch=close_fetch, now=now)
     except Exception as exc:  # noqa: BLE001 - a failed fill must never look like a failed post
-        db.rollback()
+        try:
+            db.rollback()
+        except Exception:  # noqa: BLE001 - the database is gone; the session is closed by the caller
+            pass
         # Only the service's own messages are printed: any other may carry a symbol or a statement's values.
         reason = str(exc) if isinstance(exc, (CloseFetchFailed, NotFillable)) else type(exc).__name__
         print(f"warning: the batch is posted, but its closes were not filled: {reason}")
-        print(f"  to fill them: fill-closes --connection {conn.id} --batch {batch_id}")
+        print(f"  to fill them: fill-closes --connection {connection_id} --batch {batch_id}")
         return
-    _print_close_fill(conn, report, today or ledger_today())
+    _print_close_fill(report, today or ledger_today())
 
 
 def _cmd_post(
@@ -1096,6 +1119,7 @@ def _cmd_post(
     today: date | None = None,
 ) -> int:
     conn = _get_connection(db, args.connection)
+    connection_id = conn.id  # read once: the write expires the row
     accept = args.accept or ()
     if args.confirm is not None:
         try:
@@ -1108,12 +1132,12 @@ def _cmd_post(
             return 1
         batch = f"batch {report.batch_id}" if report.batch_id is not None else "no batch"
         print(
-            f"connection {conn.id}: {batch}, {len(report.rows)} row(s) written to the ledger, "
+            f"connection {connection_id}: {batch}, {len(report.rows)} row(s) written to the ledger, "
             f"{len(report.review)} row(s) sent to review"
         )
         _print_snapshots(report.before, report.after, report.realized_changes, report.broker)
         if report.batch_id is not None:
-            _fill_after_post(db, conn, report.batch_id, close_fetch, now, today)
+            _fill_after_post(db, conn, connection_id, report.batch_id, close_fetch, now, today)
         return 0
 
     report = review_posting(db, conn, accept=accept, accounting_fetch=accounting_fetch)
@@ -1176,7 +1200,7 @@ def _cmd_fill_closes(
     except (NotFillable, CloseFetchFailed) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
-    _print_close_fill(conn, report, today or ledger_today())
+    _print_close_fill(report, today or ledger_today())
     return 0
 
 
