@@ -2,10 +2,10 @@
 import logging
 
 import pytest
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
 
-from shared_lib.token_auth import EnvNames, auth_status, install_token_auth, load_config
+from shared_lib.token_auth import EnvNames, auth_status, install_token_auth, load_config, require_scope
 
 TOKENS = "spa:spa-secret,feed:feed-secret,jobs:jobs-secret"
 SCOPES = "spa=read,write; feed=read; jobs=write"
@@ -216,3 +216,55 @@ def test_runtime_misconfiguration_is_logged_without_a_token(env, monkeypatch, ca
     assert client.get("/api/things").status_code == 500
     assert "token auth misconfigured: DEMO_API_TOKENS is set: DEMO_TOKEN_SCOPES is required" in caplog.text
     assert "runtime-secret" not in caplog.text
+
+
+# --- a route that asks for a scope of its own ---
+
+CONFIRM_TOKENS = "owner:owner-secret,spa:spa-secret,odd:odd-secret"
+CONFIRM_SCOPES = "owner=read,write,confirm; spa=read,write; odd=read,confirm"
+
+
+def _confirm_client(*, install=True) -> TestClient:
+    from shared_lib.errors import register_error_handlers
+
+    app = _app()
+    register_error_handlers(app)  # its HTTPException handler must not reshape the 403
+
+    @app.post("/api/things/1/confirm", dependencies=[Depends(require_scope("confirm", "DEMO"))])
+    def confirm():
+        return {"ok": True}
+
+    if install:
+        install_token_auth(app, "DEMO")
+    return TestClient(app)
+
+
+def test_a_route_can_ask_for_the_confirm_scope(env):
+    env(CONFIRM_TOKENS, CONFIRM_SCOPES)
+    client = _confirm_client()
+    assert client.post("/api/things/1/confirm", headers=_auth("owner-secret")).status_code == 200
+    refused = client.post("/api/things/1/confirm", headers=_auth("spa-secret"))
+    assert (refused.status_code, refused.json()) == (403, {"detail": "scope"})
+    assert client.post("/api/things/1/confirm").status_code == 401
+
+
+def test_the_confirm_scope_does_not_change_what_read_and_write_cover(env):
+    env(CONFIRM_TOKENS, CONFIRM_SCOPES)
+    client = _confirm_client()
+    assert client.post("/api/things", headers=_auth("spa-secret")).status_code == 200
+    assert client.post("/api/things", headers=_auth("odd-secret")).status_code == 403
+    assert client.post("/api/things/1/confirm", headers=_auth("odd-secret")).status_code == 403  # a POST needs write too
+
+
+def test_the_confirm_scope_is_not_asked_for_while_auth_is_off(env):
+    assert _confirm_client().post("/api/things/1/confirm").status_code == 200
+
+
+def test_a_request_without_a_label_is_refused_while_auth_is_on(env):
+    env(CONFIRM_TOKENS, CONFIRM_SCOPES)
+    assert _confirm_client(install=False).post("/api/things/1/confirm").status_code == 403
+
+
+def test_an_unknown_scope_cannot_be_asked_for():
+    with pytest.raises(ValueError, match="unknown scope"):
+        require_scope("admin", "DEMO")
