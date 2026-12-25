@@ -53,6 +53,19 @@ def cash_flow_fingerprint(
     return sha256(canonical.encode("utf-8")).hexdigest()
 
 
+def cash_flow_model(row: CashFlowRow, fingerprint: str | None) -> models.BrokerCashFlow:
+    return models.BrokerCashFlow(
+        broker=row.broker,
+        date=row.date,
+        type=row.type,
+        amount=row.amount,
+        currency=row.currency.upper(),
+        fx_rate_to_twd=row.fx_rate_to_twd,
+        note=row.note,
+        import_fingerprint=fingerprint,
+    )
+
+
 def write_cash_flows(
     db: Session,
     rows: list[CashFlowRow],
@@ -83,16 +96,7 @@ def write_cash_flows(
         seen.add(fingerprint)
         if dry_run:
             continue
-        db_row = models.BrokerCashFlow(
-            broker=row.broker,
-            date=row.date,
-            type=row.type,
-            amount=row.amount,
-            currency=row.currency.upper(),
-            fx_rate_to_twd=row.fx_rate_to_twd,
-            note=row.note,
-            import_fingerprint=fingerprint,
-        )
+        db_row = cash_flow_model(row, fingerprint)
         db.add(db_row)
         try:
             with db.begin_nested():

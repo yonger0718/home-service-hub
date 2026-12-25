@@ -107,6 +107,7 @@ def _serialize_parse(parsed: import_service.ParseResult) -> list[dict]:
                 for key, value in row.payload.items()
             },
             "status": row.status,
+            "fx_pending": row.fx_pending,
         }
         for row in parsed.rows
     ]
@@ -138,7 +139,7 @@ def _serialize_result(
         "skipped_duplicates": result.skipped_duplicates,
         "dry_run": result.dry_run,
         "errors": [
-            {**asdict(error), "reason": error.message}
+            {"row_index": error.row_index, "message": error.message, "reason": error.message, "code": error.code}
             for error in result.errors
         ],
         "created_ids": result.created_ids,

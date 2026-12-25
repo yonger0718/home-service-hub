@@ -181,11 +181,12 @@ def test_broker_dry_run_marks_new_then_duplicate_after_commit(db_session):
 
 def test_broker_missing_fx_rows_are_error(db_session):
     parsed = import_service.parse_transactions_csv(_firstrade())
-    result = import_service.commit_transactions(db_session, parsed, dry_run=True)
+    result = import_service.commit_transactions(db_session, parsed, dry_run=False)
 
     errored = {row.row_index for row in parsed.rows if row.status == "error"}
     assert errored == {error.row_index for error in result.errors}
     assert errored  # USD rows without an FX rate
+    assert {error.code for error in result.errors} == {"fx_missing"}
     assert result.skipped_duplicates == Counter(_statuses(parsed.rows))["duplicate"]
 
 
