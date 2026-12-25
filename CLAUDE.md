@@ -34,6 +34,12 @@ How to work with that:
 - If you find such a value in the repository, do not quote it anywhere. Tell the owner the file and the kind of
   value, outside the repository.
 
+## Branches
+
+- After a pull request is merged, delete its branch: the remote branch and the local one. Check first that the
+  remote branch still points at the merged head; if it moved, leave it and tell the owner.
+- Never delete `main` or a `contrib/*` branch.
+
 ## Architecture
 
 ```
