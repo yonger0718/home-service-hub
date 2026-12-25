@@ -112,6 +112,8 @@ def render_daily(rep: DailyReport, cfg: NotifyConfig) -> list[str]:
         blocks.append("\n".join(["**國泰對帳單**"] + [f"• {line.text}" for line in rep.cathay]))
     if rep.futures:
         blocks.append("\n".join(["**永豐期貨對帳單**"] + [f"• {line.text}" for line in rep.futures]))
+    if rep.firstrade:
+        blocks.append("\n".join(["**Firstrade 匯入**"] + [f"• {line.text}" for line in rep.firstrade]))
     if not blocks:
         return []
     return split_blocks([f"🔔 扣款提醒 {rep.today.isoformat()}{weekday_zh(rep.today)}"] + blocks)
@@ -233,6 +235,8 @@ def render_weekly(rep: WeeklyReport, cfg: NotifyConfig) -> list[str]:
         blocks.append("\n".join(["**國泰對帳單待處理**"] + [f"• {line.text}" for line in rep.cathay]))
     if rep.futures:
         blocks.append("\n".join(["**永豐期貨對帳單待處理**"] + [f"• {line.text}" for line in rep.futures]))
+    if rep.firstrade:
+        blocks.append("\n".join(["**Firstrade 匯入待處理**"] + [f"• {line.text}" for line in rep.firstrade]))
     if rep.calendar is not None:
         blocks.append(_calendar_block(rep.calendar))
     gaps = rep.gaps

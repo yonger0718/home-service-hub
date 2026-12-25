@@ -14,11 +14,11 @@
 
 ## 2. Host job and reminder (PR 2)
 
-- [ ] 2.1 Service: folder runs and mail days (tables, routes), summary with the last run and the reminder
-- [ ] 2.2 Folder job: preview only, recognised by the service, skip with a count, state file, lock, latch, run report
-- [ ] 2.3 Mail days file read by the job; reminder after three market days without a covering file, merged
-- [ ] 2.4 Notifier block with counts and days only
-- [ ] 2.5 Timer and service unit files (not installed by the change)
+- [x] 2.1 Service: folder runs and mail days (tables, routes), summary with the last run and the reminder
+- [x] 2.2 Folder job: preview only, recognised by the service, skip with a count, state file, lock, latch, run report
+- [x] 2.3 Mail days file read by the job; reminder after three market days without a covering file, merged
+- [x] 2.4 Notifier block with counts and days only
+- [x] 2.5 Timer and service unit files (not installed by the change)
 - [ ] 2.6 Mail script: permissions listed to the owner first; days only
 
 ## 3. Frontend (PR 3)

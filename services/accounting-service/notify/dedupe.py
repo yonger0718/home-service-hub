@@ -2,10 +2,13 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import date
+from datetime import date, timedelta
 
 from .debits import DailyReport, DebitItem
-from .state import SourceState, State, StatementState
+from .firstrade import UNREADABLE, WAITING, FirstradeLine
+from .state import SentLine, SourceState, State, StatementState
+
+FIRSTRADE_REPEAT = {WAITING: timedelta(days=3)}  # a line of another kind is sent once per state
 
 
 def _item_keys(items: list[DebitItem], state: State, today: date) -> set[str]:
@@ -66,3 +69,23 @@ def apply(report: DailyReport, state: State, today: date) -> tuple[DailyReport, 
 
     out = replace(report, blocks=blocks, manual=manual, skips=skips, cleared=cleared)
     return out, new, frozenset(keys)
+
+
+def apply_firstrade(lines: list[FirstradeLine], state: State, today: date) -> tuple[list[FirstradeLine], State]:
+    """Pure: the lines to send and the updated copy of state. A line passes when its state (its text) is not the one
+    last sent for its kind, when it was sent earlier today (a same-day re-run must find the same trigger keys), or
+    when its kind is repeated and that is due. A kind with no line is forgotten: if it comes back it is news. While
+    the summary cannot be read nothing is known about the other kinds, so what was sent of them is kept."""
+    sent: dict[str, SentLine] = {}
+    if any(line.kind == UNREADABLE for line in lines):
+        sent = dict(state.firstrade_sent)
+    out = []
+    for line in lines:
+        last = state.firstrade_sent.get(line.kind)
+        repeat = FIRSTRADE_REPEAT.get(line.kind)
+        if (last is None or last.text != line.text or last.day == today
+                or (repeat is not None and today - last.day >= repeat)):
+            out.append(line)
+            last = SentLine(line.text, today)
+        sent[line.kind] = last
+    return out, replace(state, firstrade_sent=sent)

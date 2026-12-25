@@ -24,6 +24,7 @@ from .cycles import (
     shift_period,
     statement_period,
 )
+from .firstrade import FirstradeLine
 from .sinopac_futures import FuturesLine
 
 REASON_TEXT: dict[str, str] = {
@@ -103,6 +104,7 @@ class DailyReport:
     cleared: list[SourceBlock] = field(default_factory=list)  # filled by dedupe (Task 5) only
     cathay: list[CathayLine] = field(default_factory=list)  # 國泰證券 statement status (spec §7.2), set by cli
     futures: list[FuturesLine] = field(default_factory=list)  # 永豐期貨 statement status, set by cli
+    firstrade: list[FirstradeLine] = field(default_factory=list)  # Firstrade import status, set by cli
 
 
 @dataclass(frozen=True)
