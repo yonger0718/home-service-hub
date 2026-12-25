@@ -1055,7 +1055,9 @@ def _commit_broker_rows(
                 skipped += 1
                 row.status = "duplicate"
                 continue
-            if dry_run:
+            if dry_run and payload["broker"] in _PRIOR_FX_BROKERS:
+                # Only for the broker whose dry run must say exactly what the import writes. Other brokers'
+                # dry runs report a cash row repeated in the file as they always did.
                 seen_flows.add(row.fingerprint)
             result = write_cash_flows(db, [broker_cash_flow(row, fx_rate)], dry_run=dry_run)
             skipped += result.skipped_duplicates
