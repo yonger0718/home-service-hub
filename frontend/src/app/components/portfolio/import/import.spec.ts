@@ -1852,6 +1852,14 @@ describe('Portfolio import controls', () => {
       expect(norm(query(fixture, '.commit-counts')?.textContent)).toBe('已新增 4；重複 0；錯誤 0；扣住 2');
     });
 
+    it('an outcome without rows is left out', () => {
+      expect(tags(previewed(answer({ counts: { ...none, new: 2 } })))).toBe('新增 2');
+    });
+
+    it('新增 is shown even at zero', () => {
+      expect(tags(previewed(answer({ counts: { ...none, duplicate: 3 } })))).toBe('新增 0 重複 3');
+    });
+
     it('a Firstrade file under 交易 sends the value too', () => {
       service.uploadCsv.mockReturnValue(of({
         ...preview, csv_format: 'FIRSTRADE', rows: [csvRow(1, { symbol: 'ZZZT' }, 'new')], import_check: answer().import_check,

@@ -40,7 +40,7 @@ The gap warning: the file's first day that is not held lies after the broker's l
 
 1. No `confirmation` form field: refused `409 confirmation_required`.
 2. Missing exchange rates of the file's days are fetched first, outside the ledger transaction (rates are reference data; this is what the import does today).
-3. The ledger write lock is taken, the check is computed again and its value compared with the one sent. Different: `409 preview_changed`. The answer carries no usable value: the client runs a dry run again and the owner looks again.
+3. The ledger write lock is taken, the clock is read again for the hold day, the check is computed again and its value compared with the one sent. Different: `409 preview_changed`. The answer carries no usable value: the client runs a dry run again and the owner looks again.
 4. A new row still without a rate: `409 fx_missing`, nothing written.
 5. All new rows are written in one transaction. A row the database refuses: everything is rolled back, `409 write_failed` names the row number and nothing else of the row.
 6. The answer has the same shape as today plus `import_check`; the recalculation is scheduled as today when rows were written.
@@ -49,7 +49,7 @@ A refusal body is `{code, message, detail}` with `detail` the machine code. No r
 
 ## D5. The import page
 
-For a Firstrade dry run the page shows the six counts, coverage, the held rows with their reason, the gap warning, and keeps the value together with the file it belongs to. 匯入 sends it. A changed file selection drops it. `confirmation_required` and `preview_changed` are shown as "the ledger or the file changed since the preview; nothing was written; preview again", and the page goes back to the state before the preview. Other refusals are shown as a message. Nothing is sent a second time by itself.
+For a Firstrade dry run the page shows the count of new rows and of every other outcome that has rows, coverage, the held rows with their reason, the gap warning, and keeps the value together with the file it belongs to. 匯入 sends it. A changed file selection drops it. `confirmation_required` and `preview_changed` are shown as "the ledger or the file changed since the preview; nothing was written; preview again", and the page goes back to the state before the preview. Other refusals are shown as a message. Nothing is sent a second time by itself.
 
 ## D6. The assistant
 

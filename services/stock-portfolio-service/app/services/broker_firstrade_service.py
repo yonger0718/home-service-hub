@@ -166,7 +166,7 @@ def parse(raw_bytes: bytes) -> ParseResult:
                 continue
             mapped = _cash_flow_type(action, note, amount)
             if mapped is None:
-                log.debug("broker.firstrade.skip", action=action, row_index=row_index)
+                log.debug("broker.firstrade.skip", row_index=row_index)
                 continue
             cash_flow_type, amount = mapped
             fingerprint = cash_flow_fingerprint(

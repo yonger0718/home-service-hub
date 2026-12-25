@@ -156,9 +156,8 @@ def check(db: Session, raw: bytes, *, held_from: date) -> Checked:
 def run(db: Session, raw: bytes, *, dry_run: bool, confirmation: str) -> Checked:
     """A dry run reports the check. A real import writes every new row in one transaction, or raises
     ``ImportRefused`` and writes none."""
-    held_from = held_from_day(_now())
     if dry_run:
-        return check(db, raw, held_from=held_from)
+        return check(db, raw, held_from=held_from_day(_now()))
     if not confirmation:
         raise ImportRefused(
             "confirmation_required",
@@ -167,13 +166,15 @@ def run(db: Session, raw: bytes, *, dry_run: bool, confirmation: str) -> Checked
     with _whole_or_nothing(db):
         # Rates are market data and are stored whatever becomes of the import, so they are fetched first, with no
         # lock held, and only for the result the owner saw. Everything is decided again below, under the lock.
-        seen = check(db, raw, held_from=held_from)
+        seen = check(db, raw, held_from=held_from_day(_now()))
         if seen.block["confirmation"] == confirmation:
             import_service._backfill_missing_fx(db, import_service.ParseResult(rows=seen.new_rows, errors=[]))
         db.rollback()
 
         lock_ledger_for_write(db, cash_flows=True)
-        checked = check(db, raw, held_from=held_from)
+        # The clock is read again: the rate fetch or the wait for the lock may have run into the next market day,
+        # and then the hold day of the dry run no longer applies.
+        checked = check(db, raw, held_from=held_from_day(_now()))
         if checked.block["confirmation"] != confirmation:
             raise ImportRefused(
                 "preview_changed",

@@ -2,11 +2,19 @@
 
 ### Requirement: The import page shows the check of a Firstrade file
 
-After the preview of a Firstrade file the import page SHALL show the six outcome counts, the coverage days, the number of held rows with the reason, and the gap warning with both days when there is one.
+After the preview of a Firstrade file the import page SHALL show the count of new rows and the count of every other outcome that has rows, the coverage days, the number of held rows with the reason, and the gap warning with both days when there is one.
 
 #### Scenario: Held rows
 - **GIVEN** a preview whose `import_check` counts 4 new and 2 held rows
 - **THEN** the page SHALL show 新增 4 and 扣住 2 with the reason that the two most recent market days come with a later file
+
+#### Scenario: Only new rows
+- **GIVEN** a preview whose `import_check` counts 2 new rows and no other
+- **THEN** the page SHALL show 新增 2 and no other count
+
+#### Scenario: Nothing new
+- **GIVEN** a preview whose `import_check` counts 3 duplicate rows and no other
+- **THEN** the page SHALL show 新增 0 and 重複 3
 
 #### Scenario: Gap
 - **GIVEN** a preview with a `coverage_gap` warning from 2026-03-06 to 2026-03-16

@@ -418,3 +418,29 @@ def test_the_ib_sample_imports_without_a_value(client, db_session):
     db_session.commit()
     response = post(client, (FIXTURES / "ib_sample.csv").read_bytes(), dry_run=False)
     assert response.json()["created"] > 0 and "import_check" not in response.json()
+
+
+def test_a_market_day_that_passes_while_the_lock_is_awaited_refuses(client, db_session, rates, clock, monkeypatch):
+    """The hold day is read again under the lock: the value of yesterday's dry run does not write today."""
+    raw = csv(buy())
+    value = post(client, raw, dry_run=True).json()["import_check"]["confirmation"]
+    monkeypatch.setattr(
+        firstrade_import_check, "lock_ledger_for_write",
+        lambda db, *, cash_flows=False: clock(NOW + timedelta(days=1)),
+    )
+    _refused(post(client, raw, dry_run=False, confirmation=value), "preview_changed")
+    assert _ledger(db_session) == (0, 0)
+
+
+def test_a_market_day_that_passes_while_the_rates_are_fetched_refuses(client, db_session, clock, monkeypatch):
+    raw = csv(buy())
+    value = post(client, raw, dry_run=True).json()["import_check"]["confirmation"]
+
+    def fetch(db, period):
+        _add_rates(db)
+        clock(NOW + timedelta(days=1))
+        return RefreshResult(ok_count=1, skipped_count=0, errors=[])
+
+    monkeypatch.setattr(import_service, "_fetch_fx_history", fetch)
+    _refused(post(client, raw, dry_run=False, confirmation=value), "preview_changed")
+    assert _ledger(db_session) == (0, 0)
