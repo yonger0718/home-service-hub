@@ -118,14 +118,22 @@ A confirmation SHALL NOT start the post-import chain, a price fetch or a snapsho
 - **WHEN** the summary is read
 - **THEN** it SHALL report 2 waiting batches and `rows_new` 5
 
-### Requirement: Undo by command while the rows are untouched
+### Requirement: Undo by command
 
-`python -m app.cli.import_batches undo <id>` SHALL print the number of rows it would remove and a confirmation value, and with `--confirm <value>` SHALL remove the rows of a `confirmed` batch in one transaction and set the state `undone`. It SHALL refuse when a row of the batch is missing or differs from its recorded digest, when the recorded items are not exactly the rows the confirmed preview lists as `new`, or when the remaining ledger would be refused by the ledger write guard. No HTTP route SHALL undo a batch.
+`python -m app.cli.import_batches undo <id>` SHALL print the number of rows it would remove and a confirmation value, and with `--confirm <value>` SHALL remove the rows of a `confirmed` batch in one transaction and set the state `undone`. No HTTP route SHALL undo a batch.
 
 #### Scenario: Untouched batch
 - **GIVEN** a confirmed batch that wrote 2 rows
 - **WHEN** undo runs with the printed confirmation value
 - **THEN** both rows SHALL be gone and the state SHALL be `undone`
+
+#### Scenario: A wrong value
+- **WHEN** undo runs with a value other than the printed one
+- **THEN** it SHALL refuse and remove nothing
+
+### Requirement: Undo is refused when the batch's rows are not as written
+
+An undo SHALL refuse and remove nothing when a row of the batch is missing or differs from its recorded digest, when the recorded items are not exactly the rows the confirmed preview lists as `new`, or when the remaining ledger would be refused by the ledger write guard.
 
 #### Scenario: A row was edited
 - **GIVEN** one of the batch's rows was changed after the confirmation
