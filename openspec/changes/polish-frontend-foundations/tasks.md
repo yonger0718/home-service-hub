@@ -14,7 +14,7 @@
 - [x] Keep `skel-shimmer`, `p-progressspinner` and the `busy` primitive perceivable under reduced motion
 - [x] Replace the 12 `transition: all` declarations with named properties (`styles.scss` ×3, `app.scss`, `item-list.scss` ×2, `_btn-shape.scss`, `bento.scss`, `seg-toggle.scss`, `sub-nav.scss`, `ui/timeline/timeline.scss`, `import.scss`)
 - [x] Add a spec: `styles.scss` carries the global rule; no stylesheet under `src/` declares `transition: all`
-- [ ] Manual check with the OS setting on: sheet open / close, toast, sidebar collapse, calendar day change, recon flow advance, a skeleton and a spinner
+- [x] Manual check with the OS setting on: sheet open / close, toast, sidebar collapse, calendar day change, recon flow advance, a skeleton and a spinner (owner, on a phone, 2026-12-25)
 
 ## 3. Token conformance, exact matches (PR B)
 
