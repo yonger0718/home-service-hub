@@ -27,9 +27,9 @@
 - [x] Credit row disabled with 「先設定信用額度」 while `credit_limit` is empty
 - [x] Credit row disabled with 「先設定共用額度」 on a master or a combined card without a sharing group (checked after the credit limit); a threshold already stored there is left alone. `account-settings.spec.ts` covers master and combined card, with and without a group
 - [x] `account-settings.spec.ts`: save, clear, disabled state, dirty-form behaviour
-- [ ] Rendered check at 1440 and 390, light and dark
+- [x] Rendered check at 1440 and 390, light and dark (run at 1440 / 1024 / 768 / 760 / 390 with stubbed, invented data; one finding, the 調整提醒 landing scroll at 760–768 px, is issue #559)
 
 ## 5. Close
 
-- [ ] `pytest`, `npm test`, `npm run build`
-- [ ] Archive `add-notification-center` first, or fold the `frontend-notification-center` delta into it
+- [x] `pytest`, `npm test`, `npm run build`
+- [x] Archive `add-notification-center` first, or fold the `frontend-notification-center` delta into it (archived first)
