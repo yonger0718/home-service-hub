@@ -1,0 +1,78 @@
+# Design
+
+## Owner rulings (2026-12-25)
+
+- Files are handed over in a Drive folder. A file is recognised by its content, never by its name.
+- The host job only ever previews. Only the owner confirms.
+- A confirmation is bound to the batch's file hash and to its preview, not to a count.
+- The original file is kept for the confirmation and deleted 30 days after the batch is confirmed or rejected.
+- Rows of the two most recent market days are held back, and the number of held rows is shown.
+- A confirmation writes all new rows or none. Flagged rows do not block the others.
+- An undo command exists from the first version.
+- A dry run writes nothing: not the ledger, not the exchange-rate table.
+- After an import the service names the closing prices to fill and the day to recalculate from. It runs neither.
+- A file that does not connect to the previous coverage gets a gap warning.
+- Notifications and log lines carry counts only.
+
+## D1. A batch is one file and one preview
+
+`broker_import_batch` holds the file (bytes, SHA-256, size, the name it was posted with), the preview (counts, a per-row list, a digest), the held-rows cutoff day, the coverage (first and last row day), warnings, and the state: `waiting`, `confirmed`, `rejected`, `undone`.
+
+The preview digest is the SHA-256 of a canonical text of: the file hash, the cutoff day, and for every parsed row in file order its row number, outcome, kind, ledger fingerprint and code. Two previews are the same preview exactly when their digests are equal.
+
+Posting a file whose hash already has a `waiting` batch refreshes that batch's preview and returns it. A hash with a `confirmed` batch returns that batch unchanged. A `rejected` or `undone` hash starts a new batch.
+
+## D2. Row outcomes
+
+| Outcome | Meaning | Written at confirmation |
+|---|---|---|
+| `new` | not in the ledger | yes |
+| `duplicate` | matches a ledger row (fingerprint or counted content) | no |
+| `held` | dated on one of the two most recent market days | no |
+| `flagged` | a known doubt: `reshaped_fill`, `unsupported_row` | no |
+| `error` | could not be read: `parse_error` | no |
+
+A `new` row whose exchange rate is not stored yet stays `new` and carries `fx_pending`. The preview does not fetch it.
+
+## D3. Held rows
+
+The cutoff is fixed when the batch is first previewed: with `m` the latest US market day not after the current day in New York, rows dated on or after the market day before `m` are `held`. The cutoff is stored with the batch and reused on every later preview of that batch, so the preview does not change just because days pass. Held rows arrive with a later file. A day outside the market calendar's covered years refuses the preview.
+
+## D4. Confirmation
+
+`POST /imports/batches/{id}/confirm` carries `file_sha256` and `preview_digest`. The server parses the stored bytes again with the stored cutoff against the ledger as it is now:
+
+- hash differs from the batch → `409 file_mismatch`;
+- digest differs → the batch's preview is replaced, the state stays `waiting`, answer `409 preview_changed` with the new preview;
+- an exchange rate for a `new` row cannot be found after fetching → `409 fx_missing`, nothing written;
+- otherwise every `new` row is written in one database transaction under the ledger write lock, each written row is recorded in `broker_import_batch_item` with a digest of the row, and the state becomes `confirmed`.
+
+Fetching exchange rates happens before the transaction and may store rates (market data). The post-import chain is not started. The answer carries `follow_up`: `recalc_from` (the earliest written trade day, or null) and `closes_missing` (for the written symbols, the days from the trade day to the last finished session that have no stored close; counts and keys only).
+
+Confirming needs the new token scope `confirm`. Creating and rejecting need `write`. With token auth off (development, tests) no scope is checked, as today.
+
+## D5. Undo
+
+Command line only, run by the owner: `python -m app.cli.import_batches undo <id>` prints what would be removed and a confirmation value; with `--confirm <value>` it removes the batch's rows in one transaction and sets the state to `undone`. It refuses when any row of the batch is missing or no longer equals its recorded digest, and when the ledger write guard refuses the ledger that would remain.
+
+The same module offers `list`, `show`, `preview <file>`, `confirm` and `reject`, so the first production use does not depend on the frontend.
+
+## D6. Coverage and the gap warning
+
+A batch's coverage is the first and last day among its rows that are not `held`. The previous coverage end is the latest coverage end among `confirmed` batches of the broker, or, with none, the latest ledger day of the broker. A batch is connected when its first day is not after that end, or when it has at least one `duplicate` row. Otherwise the preview carries the warning `coverage_gap` with both days. A warning never blocks.
+
+## D7. Retention
+
+A daily job clears `file_bytes` of batches confirmed, rejected or undone more than `IMPORT_BATCH_FILE_RETENTION_DAYS` (default 30) days ago. A confirmed batch whose bytes are gone can still be undone (undo needs the item rows, not the file). A `waiting` batch keeps its file.
+
+## D8. What stays as it is
+
+- `POST /imports/csv` and the import page keep working. Two changes: a dry run stores no exchange rate, and each row error carries a `code` (`reshaped_fill`, `unsupported_row`, `fx_missing`, `parse_error`).
+- The upload guard (a broker with an automatic connection refuses file imports) applies to batches too.
+- Only Firstrade files are accepted as batches. Another format is refused with `not_firstrade`.
+
+## Not in this change
+
+- Automatic download from the broker.
+- Batches for other brokers.
+- A change to how duplicates are recognised.
