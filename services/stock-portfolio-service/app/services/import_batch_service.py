@@ -27,12 +27,10 @@ from hashlib import sha256
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import case, func
-from sqlalchemy.dialects.postgresql import insert as pg_insert
-from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import DataError, IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from ..models.import_batch import BrokerImportBatch, BrokerImportBatchItem, BrokerImportFolderRun, BrokerImportMailDay
+from ..models.import_batch import BrokerImportBatch, BrokerImportBatchItem
 from ..models.portfolio import Broker, BrokerCashFlow, Transaction
 from . import broker_firstrade_service, import_service
 from .broker_dispatch_service import sniff
@@ -50,10 +48,6 @@ BROKER = Broker.FIRSTRADE.value
 MAX_FILE_BYTES = 5 * 1024 * 1024  # as the manual upload
 RETENTION_ENV = "IMPORT_BATCH_FILE_RETENTION_DAYS"
 DEFAULT_RETENTION_DAYS = 30
-FOLDER_RUNS_KEPT = 200
-FOLDER_RUN_COUNTS = ("files_seen", "files_posted", "files_known", "files_skipped", "files_failed")
-MAIL_DAY_MAX_AGE = timedelta(days=60)
-MAIL_REMINDER_MARKET_DAYS = 3
 
 NEW, DUPLICATE, HELD, FLAGGED, ERROR = OUTCOMES = ("new", "duplicate", "held", "flagged", "error")
 _OUTCOME_BY_CODE = {
@@ -163,16 +157,6 @@ def preview_digest(file_sha256: str, held_from: date, rows: Iterable[dict]) -> s
     return sha256(canonical.encode("utf-8")).hexdigest()
 
 
-def _latest_trade_day(db: Session) -> date | None:
-    """The broker's latest trade day in the ledger; an adjustment is no trade."""
-    trade = (
-        db.query(func.max(Transaction.trade_date))
-        .filter(Transaction.broker == BROKER, Transaction.adjustment_kind.is_(None))
-        .scalar()
-    )
-    return _trade_calendar_date(trade) if trade else None
-
-
 def _previous_coverage_end(db: Session) -> date | None:
     """The last day the broker's confirmed batches reach, or without one the broker's latest ledger day."""
     confirmed = (
@@ -182,8 +166,13 @@ def _previous_coverage_end(db: Session) -> date | None:
     )
     if confirmed is not None:
         return confirmed
+    trade = (
+        db.query(func.max(Transaction.trade_date))
+        .filter(Transaction.broker == BROKER, Transaction.adjustment_kind.is_(None))  # an adjustment is no trade
+        .scalar()
+    )
     flow = db.query(func.max(BrokerCashFlow.date)).filter(BrokerCashFlow.broker == BROKER).scalar()
-    return max((day for day in (_latest_trade_day(db), flow) if day), default=None)
+    return max((day for day in (_trade_calendar_date(trade) if trade else None, flow) if day), default=None)
 
 
 def build_preview(db: Session, raw: bytes, *, held_from: date) -> Preview:
@@ -382,8 +371,7 @@ def list_batches(db: Session, *, state: str | None = None, limit: int = 50) -> l
     return query.order_by(BrokerImportBatch.id.desc()).limit(limit).all()
 
 
-def summary(db: Session, *, now: datetime | None = None) -> dict:
-    """The waiting batches in numbers, the last folder run and the mail reminder: counts and days only."""
+def summary(db: Session) -> dict[str, int]:
     names = ("rows_new", "rows_flagged", "rows_error", "rows_held")
     waiting, *sums = (
         db.query(
@@ -393,14 +381,7 @@ def summary(db: Session, *, now: datetime | None = None) -> dict:
         .filter(BrokerImportBatch.state == "waiting")
         .one()
     )
-    warnings = db.query(BrokerImportBatch.warnings).filter(BrokerImportBatch.state == "waiting")
-    return {
-        "waiting": waiting,
-        **{name: int(value) for name, value in zip(names, sums)},
-        "coverage_gaps": sum(any(warning["code"] == "coverage_gap" for warning in found) for (found,) in warnings),
-        "last_folder_run": _last_folder_run(db),
-        "mail_reminder": mail_reminder(db, now=now or _now()),
-    }
+    return {"waiting": waiting, **{name: int(value) for name, value in zip(names, sums)}}
 
 
 def reject(db: Session, batch_id: int, *, now: datetime | None = None) -> BrokerImportBatch:
@@ -411,131 +392,6 @@ def reject(db: Session, batch_id: int, *, now: datetime | None = None) -> Broker
         db.commit()
     _log_counts("rejected", batch)
     return batch
-
-
-# ------------------------------------------------------------------------------------------- folder job, mail days
-
-
-def record_folder_run(
-    db: Session, *, result: str, error_kind: str | None, counts: dict[str, int], now: datetime | None = None
-) -> BrokerImportFolderRun:
-    """Keep a run the folder job reports at its end; the newest ``FOLDER_RUNS_KEPT`` stay."""
-    now = now or _now()
-    with _whole_or_nothing(db):
-        run = BrokerImportFolderRun(
-            broker=BROKER, finished_at=now, result=result, error_kind=error_kind, created_at=now,
-            **{name: counts[name] for name in FOLDER_RUN_COUNTS},
-        )
-        db.add(run)
-        db.flush()
-        oldest_kept = (
-            db.query(BrokerImportFolderRun.id)
-            .filter(BrokerImportFolderRun.broker == BROKER)
-            .order_by(BrokerImportFolderRun.id.desc())
-            .offset(FOLDER_RUNS_KEPT - 1)
-            .limit(1)
-            .scalar()
-        )
-        if oldest_kept is not None:
-            db.query(BrokerImportFolderRun).filter(
-                BrokerImportFolderRun.broker == BROKER, BrokerImportFolderRun.id < oldest_kept
-            ).delete(synchronize_session=False)
-        db.commit()
-    logger.info(
-        "import_batch.folder_run run_id=%s result=%s seen=%s posted=%s known=%s skipped=%s failed=%s",
-        run.id, run.result, *(getattr(run, name) for name in FOLDER_RUN_COUNTS),
-    )
-    return run
-
-
-def folder_run_out(run: BrokerImportFolderRun) -> dict:
-    finished_at = run.finished_at
-    if finished_at.tzinfo is None:  # SQLite gives the zone back as nothing; what was stored is UTC
-        finished_at = finished_at.replace(tzinfo=timezone.utc)
-    return {
-        "finished_at": finished_at.isoformat(), "result": run.result, "error_kind": run.error_kind,
-        **{name: getattr(run, name) for name in FOLDER_RUN_COUNTS},
-    }
-
-
-def _last_folder_run(db: Session) -> dict | None:
-    run = (
-        db.query(BrokerImportFolderRun)
-        .filter(BrokerImportFolderRun.broker == BROKER)
-        .order_by(BrokerImportFolderRun.id.desc())
-        .first()
-    )
-    return folder_run_out(run) if run else None
-
-
-def store_mail_days(db: Session, days: Iterable[date], *, now: datetime | None = None) -> dict[str, int]:
-    """Store each day once. A day older than ``MAIL_DAY_MAX_AGE`` or later than today in New York is ignored."""
-    now = now or _now()
-    today = now.astimezone(_NEW_YORK).date()
-    sent = set(days)
-    accepted = sorted(day for day in sent if today - MAIL_DAY_MAX_AGE <= day <= today)
-    stored = 0
-    with _whole_or_nothing(db):
-        insert = sqlite_insert if db.get_bind().dialect.name == "sqlite" else pg_insert
-        for day in accepted:
-            stored += db.execute(
-                insert(BrokerImportMailDay)
-                .values(broker=BROKER, day=day, first_seen_at=now)
-                .on_conflict_do_nothing(index_elements=["broker", "day"])
-            ).rowcount
-        db.commit()
-    out = {"stored": stored, "known": len(accepted) - stored, "ignored": len(sent) - len(accepted)}
-    logger.info("import_batch.mail_days stored=%s known=%s ignored=%s", *out.values())
-    return out
-
-
-def _market_days_ended(day: date, today: date, wanted: int) -> bool:
-    """Whether ``wanted`` market days after ``day`` are over, ``today`` being the day in New York."""
-    ended = 0
-    current = day + timedelta(days=1)
-    while current < today and ended < wanted:
-        ended += is_market_day(current)
-        current += timedelta(days=1)
-    return ended >= wanted
-
-
-def mail_reminder(db: Session, *, now: datetime) -> dict | None:
-    """The mail days no file covers although three US market days have ended since: how many, the first, the last.
-
-    A market day has ended when the next day has begun in New York. A mail day is left out when the market calendar
-    does not cover the years needed to count: the summary is still answered, without a reminder for that day.
-    """
-    today = now.astimezone(_NEW_YORK).date()
-    days = [
-        day
-        for (day,) in db.query(BrokerImportMailDay.day)
-        .filter(BrokerImportMailDay.broker == BROKER, BrokerImportMailDay.day >= today - MAIL_DAY_MAX_AGE)
-        .order_by(BrokerImportMailDay.day)
-    ]
-    if not days:
-        return None
-    coverages = (
-        db.query(BrokerImportBatch.coverage_start, BrokerImportBatch.coverage_end)
-        .filter(
-            BrokerImportBatch.broker == BROKER, BrokerImportBatch.state.in_(("waiting", "confirmed")),
-            BrokerImportBatch.coverage_start.isnot(None), BrokerImportBatch.coverage_end >= days[0],
-        )
-        .all()
-    )
-    latest_trade = _latest_trade_day(db)
-
-    def is_due(day: date) -> bool:
-        if latest_trade is not None and latest_trade >= day:
-            return False
-        if any(start <= day <= end for start, end in coverages):
-            return False
-        try:
-            return _market_days_ended(day, today, MAIL_REMINDER_MARKET_DAYS)
-        except CalendarNotCovered:
-            return False
-
-    due = [day for day in days if is_due(day)]
-    return {"days": len(due), "first_day": due[0].isoformat(), "last_day": due[-1].isoformat()} if due else None
 
 
 # ------------------------------------------------------------------------------------------- confirm

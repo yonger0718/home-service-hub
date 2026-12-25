@@ -71,30 +71,6 @@ A daily job clears `file_bytes` of batches confirmed, rejected or undone more th
 - The upload guard (a broker with an automatic connection refuses file imports) applies to batches too.
 - Only Firstrade files are accepted as batches. Another format is refused with `not_firstrade`.
 
-## D9. The folder job (PR 2)
-
-`python -m worker firstrade-batches`, in the accounting service's worker package next to the other statement jobs, run by a timer. It lists one Drive folder (`FIRSTRADE_DRIVE_FOLDER`), and for every file it has not handled posts the bytes to `POST /imports/batches`. That is all it can do: the module holds no call to the confirmation route, and its token label has no `confirm` scope.
-
-- The server recognises the file. `422 not_firstrade` (or an unreadable file) is counted as "skipped, not a Firstrade export"; the job does not look at the name.
-- A file is handled once: the state file keeps its Drive id and SHA-256. A file whose bytes changed under the same id is handled again.
-- The job never deletes or moves a file in the folder. It removes its own temporary copy.
-- One run at a time (file lock). A failed intake on three days in a row latches the job off until the latch file is removed. Days are counted, not runs: the job runs many times a day and an outage of a few hours must not switch it off. A problem with the mail days alone never latches.
-- At the end the job reports the run to the service: `POST /imports/batches/folder-runs` with counts only (files seen, posted, already known, skipped, failed) and the result. The service keeps the runs so that the notifier and the import page can show the last one.
-
-## D10. Trade mail days and the reminder (PR 2)
-
-A script in the owner's Google account looks for the broker's trade confirmation mails and writes the **days** of those mails (New York calendar day) to one small JSON file in Drive. Nothing else leaves the mailbox: no sender, subject, symbol, amount or text. The sender and subject it searches for are script properties the owner sets; they are not in this repository.
-
-The folder job reads that file and sends the days to the service (`PUT /imports/batches/mail-days`). The service stores each day once.
-
-A mail day `d` is **covered** when a waiting or confirmed batch has `coverage_start <= d <= coverage_end`, or the broker's latest ledger trade day is on or after `d`. A reminder exists when at least one mail day is not covered and three US market days have ended after it. All such days make one reminder: their number, the first and the last. A day drops out as soon as it is covered or is older than 60 days.
-
-The reminder is part of `GET /imports/batches/summary` (`mail_reminder`), next to the last folder run. The notifier sends it once per changed state, counts and days only.
-
-## D11. Notifier (PR 2)
-
-One block in the daily message, built from the summary only: waiting batches (number, new, flagged, held rows), files skipped by the last run, a coverage gap among the waiting batches, the mail reminder, and a folder run that failed or is missing for more than two days. No symbol, amount or file name. A state that did not change since the last message is not sent again, except a waiting batch, which is repeated every third day.
-
 ## Known limits
 
 - A row the database refuses (a quantity of zero, say) previews as `new`; the confirmation then answers `409 write_failed` naming the row number, and the batch can only be rejected.

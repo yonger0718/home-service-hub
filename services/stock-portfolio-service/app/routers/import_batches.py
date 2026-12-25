@@ -1,5 +1,4 @@
-"""Firstrade import batches: post a file, read its preview, reject it, confirm it; the folder job's run report and
-mail days.
+"""Firstrade import batches: post a file, read its preview, reject it, confirm it.
 
 Posting and rejecting need the ``write`` scope like every other write; confirming also needs ``confirm``. An undo
 has no route: it is a command of ``app.cli.import_batches``.
@@ -7,13 +6,11 @@ has no route: it is a command of ``app.cli.import_batches``.
 
 from __future__ import annotations
 
-import re
-from datetime import date
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, File, Path, Query, Response, UploadFile
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
 from shared_lib.token_auth import require_scope
@@ -77,65 +74,6 @@ def list_batches(
 @router.get("/summary")
 def batches_summary(db: Session = Depends(get_db)) -> dict:
     return service.summary(db)
-
-
-FileCount = Annotated[int, Field(strict=True, ge=0, le=10_000)]
-
-
-class FolderRunBody(BaseModel):
-    """A run of the folder job: result and counts. There is no field for a file."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    result: Literal["ok", "failed"]
-    # The job's fixed codes and nothing else: the field must not become a way to store free text.
-    error_kind: str | None = Field(
-        default=None,
-        pattern=(
-            r"^(drive_listing|drive_download|state_file|state_write|mail_days_file|mail_days_listing"
-            r"|portfolio_unreachable|portfolio_body|internal_error|portfolio_http_[0-9]{3})$"
-        ),
-    )
-    files_seen: FileCount
-    files_posted: FileCount
-    files_known: FileCount
-    files_skipped: FileCount
-    files_failed: FileCount
-
-
-@router.post("/folder-runs", status_code=201, response_model=None)
-def report_folder_run(body: FolderRunBody, db: Session = Depends(get_db)) -> dict | JSONResponse:
-    try:
-        run = service.record_folder_run(
-            db, result=body.result, error_kind=body.error_kind,
-            counts=body.model_dump(include=set(service.FOLDER_RUN_COUNTS)),
-        )
-    except service.BatchRefused as exc:
-        return _refusal(exc)
-    return service.folder_run_out(run)
-
-
-def _iso_day(value: object) -> date:
-    """A calendar day as ``YYYY-MM-DD`` and nothing else (no number, no time of day)."""
-    if not isinstance(value, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
-        raise ValueError("a day is written YYYY-MM-DD")
-    return date.fromisoformat(value)
-
-
-class MailDaysBody(BaseModel):
-    """The days of the broker's trade mails, and nothing else about them."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    days: list[Annotated[date, BeforeValidator(_iso_day)]] = Field(max_length=400)
-
-
-@router.put("/mail-days", response_model=None)
-def put_mail_days(body: MailDaysBody, db: Session = Depends(get_db)) -> dict | JSONResponse:
-    try:
-        return service.store_mail_days(db, body.days)
-    except service.BatchRefused as exc:
-        return _refusal(exc)
 
 
 @router.get("/{batch_id}", response_model=None)

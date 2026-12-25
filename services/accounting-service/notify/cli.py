@@ -23,10 +23,9 @@ from .cathay import cathay_lines
 from .config import ConfigError, NotifyConfig, load_config, read_token
 from .cycles import CalendarExhausted
 from .debits import build_daily
-from .dedupe import apply, apply_firstrade
+from .dedupe import apply
 from .digest import build_weekly
 from .finance import build_finance
-from .firstrade import firstrade_lines
 from .hermes_run import HermesError
 from .render import render_daily, render_failure, render_weekly
 from .sinopac_futures import futures_lines
@@ -113,17 +112,14 @@ def _run(args: argparse.Namespace, cfg: NotifyConfig, today: date) -> None:
     cathay_now = datetime.now(TZ) if args.as_of is None else datetime.combine(today, time(7, 0), TZ)
     cathay = cathay_lines(cfg, cathay_now) or []
     futures = futures_lines(cfg, cathay_now) or []
-    firstrade = firstrade_lines(cfg, cathay_now) or []
     with httpx.Client(base_url=cfg.api_base, timeout=30) as http:
         client = ReadClient(http, token)
         if args.command == "daily":
             report, state, keys = apply(build_daily(fetch_daily(client, today), cfg), state, today)
-            firstrade, state = apply_firstrade(firstrade, state, today)
-            report = replace(report, cathay=cathay, futures=futures, firstrade=firstrade)
-            keys = keys | {line.key for line in [*cathay, *futures, *firstrade]}
+            report = replace(report, cathay=cathay, futures=futures)
+            keys = keys | {line.key for line in cathay} | {line.key for line in futures}
             messages = render_daily(report, cfg)
-            items = sum(len(b.items) for b in report.blocks) + len(report.manual)
-            items += len(cathay) + len(futures) + len(firstrade)
+            items = sum(len(b.items) for b in report.blocks) + len(report.manual) + len(cathay) + len(futures)
             last = state.last_send
             if last is not None and last.day == today and last.triggers == keys:
                 messages = []  # same triggers already sent today
@@ -131,9 +127,7 @@ def _run(args: argparse.Namespace, cfg: NotifyConfig, today: date) -> None:
                 state.last_send = LastSend(today, keys)
         else:
             snap = fetch_weekly(client, today)
-            # the digest lists all that is open, as for the other sections; it leaves the daily's record alone
-            weekly = replace(build_weekly(snap, cfg, state.last_daily_run), cathay=cathay, futures=futures,
-                             firstrade=firstrade)
+            weekly = replace(build_weekly(snap, cfg, state.last_daily_run), cathay=cathay, futures=futures)
             if cfg.weekly_finance:
                 try:
                     finance = build_finance(fetch_finance(client, today), snap, cfg,

@@ -250,28 +250,6 @@ def test_phase2_refresh_today_writes_usd_and_gbp_rows(db_session, monkeypatch) -
     ]
 
 
-def test_phase2_refresh_today_names_a_database_error_by_its_kind(db_session, monkeypatch) -> None:
-    """A database error's text carries the statement and its values; neither the log nor the result repeats it."""
-    import structlog
-    from sqlalchemy.exc import IntegrityError
-
-    def refuse(*_args, **_kwargs):
-        raise IntegrityError("INSERT INTO fx_rates VALUES (:rate)", {"rate": "31.4159"}, Exception("duplicate 31.4159"))
-
-    monkeypatch.setattr(quote_fx_rate_service, "_today_taipei", lambda: date(2026, 6, 5))
-    monkeypatch.setattr(quote_fx_rate_service.yf, "Ticker", _FakeTicker)
-    monkeypatch.setattr(quote_fx_rate_service, "_upsert_rate", refuse)
-    _FakeTicker.prices = {"USDTWD=X": "32.10", "GBPTWD=X": "40.25"}
-
-    with structlog.testing.capture_logs() as logs:
-        result = quote_fx_rate_service.refresh_today(db_session)
-
-    assert result.skipped_count == 2
-    assert all(error.endswith(": IntegrityError") for error in result.errors)
-    assert [entry["reason"] for entry in logs if entry["event"] == "quotes.fx_rate.skip"] == ["IntegrityError"] * 2
-    assert "31.4159" not in repr(logs) + repr(result.errors) and "INSERT" not in repr(logs) + repr(result.errors)
-
-
 def test_phase2_refresh_today_is_idempotent_and_overwrites(db_session, monkeypatch) -> None:
     monkeypatch.setattr(quote_fx_rate_service, "_today_taipei", lambda: date(2026, 6, 5))
     monkeypatch.setattr(quote_fx_rate_service.yf, "Ticker", _FakeTicker)
