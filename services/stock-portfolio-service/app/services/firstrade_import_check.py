@@ -1,0 +1,241 @@
+"""The check of a Firstrade file: what a dry run reports, and what a real import has to match before it writes.
+
+Parsing, fingerprints and duplicate rules are those of ``import_service``; this module sorts the rows into outcomes,
+holds back the two most recent market days and names the whole with one value. A real import carries the value of the
+dry run the owner looked at. The check is made again under the ledger write lock, and when it still gives that value
+every new row is written in that same transaction, or none.
+
+Log lines and refusals name a row by its number and an error by its kind, never by the row's content.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from collections import Counter
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import date, datetime, timezone
+from hashlib import sha256
+from zoneinfo import ZoneInfo
+
+from sqlalchemy import func
+from sqlalchemy.exc import DataError, IntegrityError, SQLAlchemyError
+from sqlalchemy.orm import Session
+
+from ..models.portfolio import Broker, BrokerCashFlow, Transaction
+from . import broker_firstrade_service, import_service
+from .broker_sync.locks import LedgerBusy, lock_ledger_for_write
+from .broker_sync.us_market_calendar import is_market_day, previous_market_day
+from .cash_flow_service import cash_flow_model
+from .portfolio_service import _recompute_day_trade_flags, _trade_calendar_date
+
+logger = logging.getLogger(__name__)
+
+BROKER = Broker.FIRSTRADE.value
+NEW, DUPLICATE, HELD, FLAGGED, UNSUPPORTED, ERROR = OUTCOMES = (
+    "new", "duplicate", "held", "flagged", "unsupported", "error",
+)
+_OUTCOME_BY_CODE = {
+    import_service.RESHAPED_FILL: FLAGGED,
+    import_service.UNSUPPORTED_ROW: UNSUPPORTED,
+    import_service.PARSE_ERROR: ERROR,
+}
+_NEW_YORK = ZoneInfo("America/New_York")
+
+
+class ImportRefused(Exception):
+    """The import was refused and wrote no ledger row. ``code`` is for programs, the message for people."""
+
+    def __init__(self, code: str, message: str, *, status: int = 409) -> None:
+        super().__init__(message)
+        self.code = code
+        self.status = status
+
+
+@dataclass
+class Checked:
+    parsed: import_service.ParseResult  # every row of the file with its outcome; ``errors`` without held rows
+    result: import_service.ImportResult
+    block: dict                         # ``import_check`` of the answer
+
+    @property
+    def new_rows(self) -> list[import_service.ParsedRow]:
+        return [row for row in self.parsed.rows if row.status == NEW]
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def held_from_day(now: datetime) -> date:
+    """The first day whose rows are held: the market day before the latest one not after today in New York."""
+    today = now.astimezone(_NEW_YORK).date()
+    latest = today if is_market_day(today) else previous_market_day(today)
+    return previous_market_day(latest)
+
+
+def _row_day(row: import_service.ParsedRow) -> date:
+    payload = row.payload
+    return payload["date"] if payload["_kind"] == "cash_flow" else _trade_calendar_date(payload["trade_date"])
+
+
+def _latest_ledger_day(db: Session) -> date | None:
+    """The broker's latest day in the ledger, trade or cash row; an adjustment is no trade."""
+    trade = (
+        db.query(func.max(Transaction.trade_date))
+        .filter(Transaction.broker == BROKER, Transaction.adjustment_kind.is_(None))
+        .scalar()
+    )
+    flow = db.query(func.max(BrokerCashFlow.date)).filter(BrokerCashFlow.broker == BROKER).scalar()
+    return max((day for day in (_trade_calendar_date(trade) if trade else None, flow) if day), default=None)
+
+
+def _confirmation(file_sha256: str, held_from: date, rows: list[tuple]) -> str:
+    canonical = json.dumps([file_sha256, held_from.isoformat(), rows], separators=(",", ":"))
+    return sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def check(db: Session, raw: bytes, *, held_from: date) -> Checked:
+    """What an import of the file would do to the ledger as it is now. Reads only and asks no rate source."""
+    parsed = broker_firstrade_service.parse(raw)
+    held_rows = [row for row in parsed.rows if _row_day(row) >= held_from]
+    held_errors, open_errors = [], []
+    for error in parsed.errors:
+        (held_errors if error.day is not None and error.day >= held_from else open_errors).append(error)
+    # A held row is not looked at further. Fingerprints and content keys carry the day, so leaving it out changes
+    # nothing for the others.
+    rest = import_service.ParseResult(
+        rows=[row for row in parsed.rows if _row_day(row) < held_from], errors=open_errors
+    )
+    result = import_service.commit_transactions(db, rest, dry_run=True)
+    result.parsed = len(parsed.rows)
+
+    codes = {error.row_index: error.code for error in result.errors}
+    for row in held_rows:
+        row.status = HELD
+    for row in rest.rows:
+        if row.status == "error":
+            row.status = _OUTCOME_BY_CODE[codes[row.row_index]]
+
+    named = [
+        (row.row_index, row.status, row.payload["_kind"], row.fingerprint, codes.get(row.row_index))
+        for row in parsed.rows
+    ]
+    named += [(error.row_index, HELD, None, None, None) for error in held_errors]
+    named += [(error.row_index, _OUTCOME_BY_CODE[error.code], None, None, error.code) for error in open_errors]
+    named.sort(key=lambda row: row[0])
+
+    counts = Counter(row[1] for row in named)
+    days = [_row_day(row) for row in rest.rows] + [error.day for error in open_errors if error.day is not None]
+    first_day, last_day = min(days, default=None), max(days, default=None)
+    warnings = []
+    previous_end = _latest_ledger_day(db)
+    # A row the ledger has is dated on or before its latest day, so a file with such a row never gets here.
+    if first_day is not None and previous_end is not None and first_day > previous_end:
+        warnings.append({
+            "code": "coverage_gap", "previous_end": previous_end.isoformat(), "first_day": first_day.isoformat(),
+        })
+    file_sha256 = sha256(raw).hexdigest()
+    return Checked(
+        parsed=import_service.ParseResult(rows=parsed.rows, errors=open_errors),
+        result=result,
+        block={
+            "file_sha256": file_sha256,
+            "held_from": held_from.isoformat(),
+            "coverage_start": first_day.isoformat() if first_day else None,
+            "coverage_end": last_day.isoformat() if last_day else None,
+            "counts": {outcome: counts[outcome] for outcome in OUTCOMES},
+            "warnings": warnings,
+            "confirmation": _confirmation(file_sha256, held_from, named),
+        },
+    )
+
+
+def run(db: Session, raw: bytes, *, dry_run: bool, confirmation: str) -> Checked:
+    """A dry run reports the check. A real import writes every new row in one transaction, or raises
+    ``ImportRefused`` and writes none."""
+    held_from = held_from_day(_now())
+    if dry_run:
+        return check(db, raw, held_from=held_from)
+    if not confirmation:
+        raise ImportRefused(
+            "confirmation_required",
+            "a Firstrade file is imported with the confirmation value of its dry run; no ledger entries were written",
+        )
+    with _whole_or_nothing(db):
+        # Rates are market data and are stored whatever becomes of the import, so they are fetched first, with no
+        # lock held, and only for the result the owner saw. Everything is decided again below, under the lock.
+        seen = check(db, raw, held_from=held_from)
+        if seen.block["confirmation"] == confirmation:
+            import_service._backfill_missing_fx(db, import_service.ParseResult(rows=seen.new_rows, errors=[]))
+        db.rollback()
+
+        lock_ledger_for_write(db, cash_flows=True)
+        checked = check(db, raw, held_from=held_from)
+        if checked.block["confirmation"] != confirmation:
+            raise ImportRefused(
+                "preview_changed",
+                "the ledger or the file is not what the dry run saw; no ledger entries were written, "
+                "do the dry run again",
+            )
+        new_rows = checked.new_rows
+        if any(row.fx_pending for row in new_rows):
+            raise ImportRefused("fx_missing", "an exchange rate could not be found; no ledger entries were written")
+        created_ids = _write(db, new_rows)
+        db.commit()
+    result = checked.result
+    result.dry_run, result.created, result.created_ids = False, len(new_rows), created_ids
+    logger.info("firstrade_import.written new=%s held=%s", len(new_rows), checked.block["counts"][HELD])
+    return checked
+
+
+@contextmanager
+def _whole_or_nothing(db: Session) -> Iterator[None]:
+    """Whatever ends the block early rolls the session back. A database error is passed on by its kind only: its
+    message carries the values of the row."""
+    try:
+        yield
+    except LedgerBusy:
+        db.rollback()
+        raise ImportRefused(
+            "ledger_busy", "the ledger is being written by something else; no ledger entries were written, "
+            "try again in a moment"
+        ) from None
+    except SQLAlchemyError as exc:
+        db.rollback()
+        logger.error("firstrade_import.database_error error=%s", type(exc).__name__)
+        raise ImportRefused("database_error", "the database could not be used", status=500) from None
+    except BaseException:
+        db.rollback()
+        raise
+
+
+def _write(db: Session, rows: list[import_service.ParsedRow]) -> list[int]:
+    """Flush the rows; returns the ids of the trades. The caller commits."""
+    trade_ids: list[int] = []
+    trade_days: set[tuple[str, date]] = set()
+    for row in rows:
+        currency = import_service.normalize_currency(str(row.payload["currency"]))
+        rate = import_service._broker_fx_rate(db, BROKER, currency, _row_day(row))
+        is_trade = row.payload["_kind"] == "transaction"
+        if is_trade:
+            ledger_row = import_service.broker_transaction(row, rate)
+        else:
+            ledger_row = cash_flow_model(import_service.broker_cash_flow(row, rate), row.fingerprint)
+        db.add(ledger_row)
+        try:
+            db.flush()
+        except (IntegrityError, DataError) as exc:
+            # The kind and the row number only: the database's message carries the row's values.
+            logger.error("firstrade_import.row_refused error=%s row=%s", type(exc).__name__, row.row_index)
+            raise ImportRefused(
+                "write_failed", f"row {row.row_index} of the file cannot be written; no ledger entries were written"
+            ) from None
+        if is_trade:
+            trade_ids.append(ledger_row.id)
+            trade_days.add((ledger_row.symbol, _row_day(row)))
+    for symbol, day in sorted(trade_days):
+        _recompute_day_trade_flags(db, symbol, day)
+    return trade_ids

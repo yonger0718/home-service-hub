@@ -2,7 +2,6 @@
 
 from datetime import date, timedelta
 from decimal import Decimal
-from io import BytesIO
 
 import pytest
 
@@ -10,8 +9,8 @@ from app.database import Base
 from app.models.fx_rate import FXRate
 from app.services import import_service
 from app.services.quotes.fx_rate_service import RefreshResult
+from tests import firstrade_files
 
-HEADER = '"日期","交易類別","數量","說明","代號","賬戶類別","價格","金額"\n'
 BUY = '"2026/2/3","買進","4","Zeta Test Corp","ZZZT","現金","11.00","-44.00"'
 DEPOSIT = '"2026/2/4","存款","0","INVENTED DEPOSIT","","現金","0.00","70.00"'
 
@@ -29,11 +28,11 @@ def rate_calls(monkeypatch):
 
 
 def _post(client, *lines, dry_run=True):
-    raw = (HEADER + "\n".join(lines) + "\n").encode()
-    response = client.post(
-        "/api/portfolio/imports/csv", params={"dry_run": str(dry_run).lower()},
-        files={"file": ("x.csv", BytesIO(raw), "text/csv")},
-    )
+    raw = firstrade_files.csv(*lines)
+    if dry_run:
+        response = firstrade_files.post(client, raw, dry_run=True)
+    else:
+        response = firstrade_files.import_file(client, raw)
     assert response.status_code == 200, response.text
     return response.json()
 
@@ -55,6 +54,7 @@ def test_a_missing_rate_in_a_dry_run_is_pending_and_nothing_is_written_or_fetche
 
     assert [(row["status"], row["fx_pending"]) for row in body["rows"]] == [("new", True), ("new", True)]
     assert body["errors"] == []
+    assert body["import_check"]["counts"]["new"] == 2 and body["import_check"]["confirmation"]
     assert rate_calls == []
     assert _tables(db_session) == before
 
@@ -62,14 +62,6 @@ def test_a_missing_rate_in_a_dry_run_is_pending_and_nothing_is_written_or_fetche
 def test_a_row_with_a_stored_rate_is_not_pending(client, db_session):
     _rate(db_session, date(2026, 2, 1))
     assert [(r["status"], r["fx_pending"]) for r in _post(client, BUY)["rows"]] == [("new", False)]
-
-
-def test_an_import_still_fetches_and_reports_the_missing_rate_with_its_code(client, rate_calls):
-    body = _post(client, BUY, dry_run=False)
-
-    assert len(rate_calls) == 1
-    assert [(e["row_index"], e["code"]) for e in body["errors"]] == [(1, "fx_missing")]
-    assert body["errors"][0]["message"] == body["errors"][0]["reason"] == "missing FX rate for 2026-02-03 USD"
 
 
 def test_a_reshaped_fill_carries_its_code(client, db_session):

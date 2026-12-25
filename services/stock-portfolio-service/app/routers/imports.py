@@ -3,7 +3,8 @@
 POST a multipart ``file`` (the CSV) with optional ``?dry_run=true`` to
 preview without writing. 國泰 broker CSVs (detected by preamble row) are
 auto-routed to the rehash-capable parser — same upload UX, no extra
-parameter. The response is the structured ``ImportResult`` plus the
+parameter. A Firstrade file is imported only with the ``confirmation`` of
+its dry run (``firstrade_import_check``). The response is the structured ``ImportResult`` plus the
 parsed rows (so the UI can render a preview table).
 
 After a successful (non-dry-run) commit with ``created > 0`` the service
@@ -23,6 +24,7 @@ from datetime import date as dt_date, datetime, timedelta, timezone
 from typing import Literal, Optional
 
 from fastapi import APIRouter, BackgroundTasks, Body, Depends, File, Form, HTTPException, Path, Query, Response, UploadFile
+from fastapi.responses import JSONResponse
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 from sqlalchemy import case, func
 from sqlalchemy.orm import Session
@@ -32,7 +34,7 @@ from ..models import portfolio as portfolio_models
 from ..schemas.cathay_statement import StatementPayload
 from ..schemas.sinopac_futures_statement import FuturesPayload
 from ..services.broker_sync import locks as broker_locks, upload_guard
-from ..services import broker_cathay_service, broker_cathay_statement_service, broker_ib_flex_service, import_service, sinopac_futures_statement_service, per_date_verify, post_import_orchestrator
+from ..services import broker_cathay_service, broker_cathay_statement_service, broker_ib_flex_service, firstrade_import_check, import_service, sinopac_futures_statement_service, per_date_verify, post_import_orchestrator
 
 router = APIRouter(prefix="/api/portfolio/imports", tags=["Portfolio Imports"])
 logger = logging.getLogger(__name__)
@@ -119,6 +121,7 @@ def _serialize_result(
     *,
     recalc_scheduled: bool = False,
     csv_format: str = "generic",
+    import_check: dict | None = None,
 ) -> dict:
     serialized_rows = _serialize_parse(parsed)
     # Broker imports surface a separate UI that expects a ``counts`` /
@@ -165,6 +168,7 @@ def _serialize_result(
             "skipped": result.skipped_duplicates,
             "rejected": len(result.errors),
         },
+        **({"import_check": import_check} if import_check is not None else {}),
     }
 
 
@@ -225,20 +229,21 @@ def _maybe_schedule_chain(
     return True
 
 
-@router.post("/transactions")
+@router.post("/transactions", response_model=dict)
 def import_transactions(
     background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
     name_overrides: str = Form(default=""),
     confirmed_overrides: str = Form(default=""),
+    confirmation: str = Form(default=""),
     dry_run: bool = Query(default=False),
     has_header: bool = Query(default=True),
     db: Session = Depends(get_db),
-) -> dict:
+) -> dict | JSONResponse:
     # The way-in locks taken by the checks are held until every commit of this import is done.
     with _WayIn() as way_in:
         return _import_transactions(
-            way_in, background_tasks, file, name_overrides, confirmed_overrides, dry_run, has_header, db
+            way_in, background_tasks, file, name_overrides, confirmed_overrides, confirmation, dry_run, has_header, db
         )
 
 
@@ -248,10 +253,11 @@ def _import_transactions(
     file: UploadFile,
     name_overrides: str,
     confirmed_overrides: str,
+    confirmation: str,
     dry_run: bool,
     has_header: bool,
     db: Session,
-) -> dict:
+) -> dict | JSONResponse:
     raw = _read_upload(file)
     csv_format = import_service.detect_csv_format(raw)
     _refuse_synced_brokers(
@@ -286,6 +292,7 @@ def _import_transactions(
             detail="confirmed_overrides must be a JSON array of strings",
         )
     confirmed_set = set(confirmed_list)
+    import_check = None
     try:
         if csv_format == "cathay":
             parsed = broker_cathay_service.parse_cathay_rows(
@@ -303,7 +310,18 @@ def _import_transactions(
         else:
             parsed = import_service.parse_transactions_csv(raw, has_header=has_header)
             _refuse_synced_brokers(way_in, db, _row_brokers(parsed), route="transactions", dry_run=dry_run)
-            result = import_service.commit_transactions(db, parsed, dry_run=dry_run)
+            if csv_format == firstrade_import_check.BROKER:
+                checked = firstrade_import_check.run(
+                    db, raw, dry_run=dry_run, confirmation=confirmation.strip()
+                )
+                parsed, result, import_check = checked.parsed, checked.result, checked.block
+            else:
+                result = import_service.commit_transactions(db, parsed, dry_run=dry_run)
+    except firstrade_import_check.ImportRefused as exc:
+        logger.warning("firstrade import refused: cause=%s", exc.code)
+        return JSONResponse(
+            {"code": exc.status, "message": str(exc), "detail": exc.code}, status_code=exc.status
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     recalc_scheduled = False
@@ -312,24 +330,28 @@ def _import_transactions(
         recalc_scheduled = _maybe_schedule_chain(
             background_tasks, touched_symbols=symbols, recalc_from=min_trade
         )
-    return _serialize_result(parsed, result, recalc_scheduled=recalc_scheduled, csv_format=csv_format)
+    return _serialize_result(
+        parsed, result, recalc_scheduled=recalc_scheduled, csv_format=csv_format, import_check=import_check
+    )
 
 
-@router.post("/csv")
+@router.post("/csv", response_model=dict)
 def import_csv(
     background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
     name_overrides: str = Form(default=""),
     confirmed_overrides: str = Form(default=""),
+    confirmation: str = Form(default=""),
     dry_run: bool = Query(default=False),
     has_header: bool = Query(default=True),
     db: Session = Depends(get_db),
-) -> dict:
+) -> dict | JSONResponse:
     return import_transactions(
         background_tasks=background_tasks,
         file=file,
         name_overrides=name_overrides,
         confirmed_overrides=confirmed_overrides,
+        confirmation=confirmation,
         dry_run=dry_run,
         has_header=has_header,
         db=db,

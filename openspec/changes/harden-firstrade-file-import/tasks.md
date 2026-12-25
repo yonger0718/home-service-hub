@@ -1,9 +1,9 @@
 ## 1. Portfolio service
 
-- [ ] 1.1 Firstrade check: outcomes, hold day, coverage, gap warning, confirmation value
-- [ ] 1.2 Dry run answer carries `import_check`; held rows are not reported as errors
-- [ ] 1.3 Real import: value required and compared under the ledger lock; one transaction; refusals
-- [ ] 1.4 Tests, including two imports at once and a failure in the middle of a file
+- [x] 1.1 Firstrade check: outcomes, hold day, coverage, gap warning, confirmation value
+- [x] 1.2 Dry run answer carries `import_check`; held rows are not reported as errors
+- [x] 1.3 Real import: value required and compared under the ledger lock; one transaction; refusals
+- [x] 1.4 Tests, including two imports at once and a failure in the middle of a file
 
 ## 2. Frontend
 

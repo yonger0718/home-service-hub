@@ -10,6 +10,7 @@ import pytest
 from app.models import portfolio as models
 from app.models.broker_sync import BrokerConnection, BrokerSourceTransaction, BrokerSyncRun
 from app.models.fx_rate import FXRate
+from tests.firstrade_files import import_file
 
 FIXTURES = Path(__file__).parents[1] / "unit/fixtures"
 CATHAY_CSV = "根據您篩選的結果\n".encode()
@@ -94,7 +95,7 @@ def test_files_of_other_brokers_still_import(client, db_session):
     _connection(db_session)
 
     for filename, broker in [("ib_sample.csv", "IB"), ("firstrade_sample.csv", "FIRSTRADE")]:
-        response = _upload(client, filename)
+        response = import_file(client, (FIXTURES / filename).read_bytes(), filename=filename)
         assert response.status_code == 200, response.text
         assert response.json()["created"] > 0
         assert db_session.query(models.Transaction).filter_by(broker=broker).count() > 0

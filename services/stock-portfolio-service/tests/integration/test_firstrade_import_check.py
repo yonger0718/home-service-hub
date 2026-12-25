@@ -1,0 +1,420 @@
+"""A Firstrade file through the import routes: outcomes, held rows, the confirmation value, all rows or none.
+Invented rows only."""
+
+from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
+from pathlib import Path
+
+import pytest
+
+from app.database import Base
+from app.models.broker_sync import BrokerConnection
+from app.models.fx_rate import FXRate
+from app.models.portfolio import BrokerCashFlow, PositionSide, Transaction, TransactionType
+from app.services import broker_firstrade_service, firstrade_import_check, import_service, post_import_orchestrator
+from app.services.broker_sync.locks import LedgerBusy
+from app.services.quotes.fx_rate_service import RefreshResult
+from tests.firstrade_files import UNSUPPORTED, buy, csv, deposit, import_file, post, sell
+
+NOW = datetime(2026, 3, 11, 15, 0, tzinfo=timezone.utc)  # Wednesday, 11:00 in New York: the 10th and 11th are held
+FIXTURES = Path(__file__).parents[1] / "unit/fixtures"
+
+
+@pytest.fixture(autouse=True)
+def clock(monkeypatch):
+    def set_now(now):
+        monkeypatch.setattr(firstrade_import_check, "_now", lambda: now)
+
+    set_now(NOW)
+    return set_now
+
+
+@pytest.fixture
+def rates(db_session):
+    _add_rates(db_session)
+
+
+def _add_rates(db, rate="30"):
+    for n in range(80):
+        db.merge(FXRate(currency="USD", date=date(2026, 1, 1) + timedelta(days=n), rate_to_twd=Decimal(rate), source="test"))
+    db.commit()
+
+
+def _add_trade(db, day=date(2026, 3, 2), *, symbol="ZZZT", quantity="4", **over):
+    db.add(Transaction(**{
+        "symbol": symbol, "market": "US", "name": "Zeta Test Corp", "type": TransactionType.BUY,
+        "position_side": PositionSide.LONG, "quantity": Decimal(quantity), "price": Decimal("11.00"),
+        "currency": "USD", "fx_rate_to_twd": Decimal("30"), "fee": Decimal("0"), "tax": Decimal("0"),
+        "trade_date": datetime(day.year, day.month, day.day, tzinfo=timezone.utc), "broker": "FIRSTRADE", **over,
+    }))
+    db.commit()
+
+
+def _tables(db):
+    db.rollback()  # what is committed, not what a session still holds
+    return {t.name: sorted(map(repr, db.execute(t.select()).all())) for t in Base.metadata.sorted_tables}
+
+
+def _ledger(db):
+    return db.query(Transaction).count(), db.query(BrokerCashFlow).count()
+
+
+def _dry(client, *lines):
+    response = post(client, csv(*lines), dry_run=True)
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def _value(client, *lines):
+    return _dry(client, *lines)["import_check"]["confirmation"]
+
+
+def _refused(response, detail):
+    assert response.status_code == 409, response.text
+    body = response.json()
+    assert set(body) == {"code", "message", "detail"}
+    assert (body["code"], body["detail"]) == (409, detail)
+    return body["message"]
+
+
+def _counts(**counts):
+    return {"new": 0, "duplicate": 0, "held": 0, "flagged": 0, "unsupported": 0, "error": 0, **counts}
+
+
+# --- the check ----------------------------------------------------------------------------------------------
+
+
+def test_a_mixed_file_gives_every_row_one_outcome(client, db_session, rates):
+    _add_trade(db_session, date(2026, 3, 2))
+    _add_trade(db_session, date(2026, 3, 3))
+    _add_trade(db_session, date(2026, 3, 4), quantity="1")
+    _add_trade(db_session, date(2026, 3, 4), quantity="3")
+    before = _tables(db_session)
+
+    body = _dry(
+        client, buy(), buy("2026/3/3"), buy("2026/3/4"), buy(symbol="YYYT"), sell(), deposit(), UNSUPPORTED,
+        buy(quantity="four"),
+    )
+
+    check = body["import_check"]
+    assert check["counts"] == _counts(new=3, duplicate=2, flagged=1, unsupported=1, error=1)
+    assert sum(check["counts"].values()) == 8
+    assert (check["coverage_start"], check["coverage_end"], check["warnings"]) == ("2026-03-02", "2026-03-04", [])
+    assert [(r["row_index"], r["status"]) for r in body["rows"]] == [
+        (1, "duplicate"), (2, "duplicate"), (3, "flagged"), (4, "new"), (5, "new"), (6, "new"),
+    ]
+    assert sorted((e["row_index"], e["code"]) for e in body["errors"]) == [
+        (3, "reshaped_fill"), (7, "unsupported_row"), (8, "parse_error"),
+    ]
+    assert (body["parsed"], body["created"], body["skipped_duplicates"]) == (6, 0, 2)
+    assert _tables(db_session) == before
+
+
+@pytest.mark.parametrize(
+    "now, held_from",
+    [
+        (NOW, date(2026, 3, 10)),
+        (datetime(2026, 3, 12, 2, 0, tzinfo=timezone.utc), date(2026, 3, 10)),   # still the 11th in New York
+        (datetime(2026, 3, 14, 15, 0, tzinfo=timezone.utc), date(2026, 3, 12)),  # Saturday
+        (datetime(2026, 3, 16, 15, 0, tzinfo=timezone.utc), date(2026, 3, 13)),  # Monday
+        (datetime(2026, 4, 3, 15, 0, tzinfo=timezone.utc), date(2026, 4, 1)),    # Good Friday
+    ],
+)
+def test_the_hold_day_is_the_market_day_before_the_latest_one(now, held_from):
+    assert firstrade_import_check.held_from_day(now) == held_from
+
+
+def test_a_recent_fill_is_held_and_not_written(client, db_session, rates):
+    raw = csv(buy("2026/3/9"), buy("2026/3/10"), deposit("2026/3/11"))
+    body = post(client, raw, dry_run=True).json()
+    check = body["import_check"]
+    assert (check["held_from"], check["counts"]) == ("2026-03-10", _counts(new=1, held=2))
+    assert (check["coverage_start"], check["coverage_end"]) == ("2026-03-09", "2026-03-09")
+    assert [r["status"] for r in body["rows"]] == ["new", "held", "held"]
+
+    written = import_file(client, raw).json()
+
+    assert (written["parsed"], written["created"], written["skipped_duplicates"], written["errors"]) == (3, 1, 0, [])
+    assert written["counts"] == {"created": 1, "skipped": 0, "rejected": 0}
+    assert _ledger(db_session) == (1, 0)
+
+
+def test_held_wins_over_every_other_outcome_of_a_recent_day(client, db_session, rates):
+    _add_trade(db_session, date(2026, 3, 10))
+    _add_trade(db_session, date(2026, 3, 11), quantity="1")
+    body = _dry(
+        client, buy("2026/3/10"), buy("2026/3/11"), UNSUPPORTED.replace("2026/3/3", "2026/3/11"),
+        buy("2026/3/11", quantity="four"),
+    )
+    assert body["import_check"]["counts"] == _counts(held=4)
+    assert (body["errors"], body["skipped_duplicates"]) == ([], 0)
+    assert body["import_check"]["coverage_start"] is body["import_check"]["coverage_end"] is None
+
+
+def test_an_export_that_starts_too_late_is_warned_about(client, db_session, rates, clock):
+    clock(NOW + timedelta(days=14))
+    _add_trade(db_session, date(2026, 2, 27))
+    db_session.add(BrokerCashFlow(
+        broker="FIRSTRADE", date=date(2026, 3, 6), type="deposit", amount=Decimal("70"), currency="USD",
+    ))
+    db_session.commit()
+    warning = [{"code": "coverage_gap", "previous_end": "2026-03-06", "first_day": "2026-03-16"}]
+    assert _dry(client, buy("2026/3/16"), buy("2026/3/18"))["import_check"]["warnings"] == warning
+    # A row repeated inside the file connects it to nothing.
+    assert _dry(client, deposit("2026/3/16"), deposit("2026/3/16"))["import_check"]["warnings"] == warning
+    assert import_file(client, csv(buy("2026/3/16"))).json()["created"] == 1  # a warning does not stop the import
+
+
+def test_an_overlapping_export_and_an_empty_ledger_give_no_warning(client, db_session, rates):
+    assert _dry(client, buy())["import_check"]["warnings"] == []
+    _add_trade(db_session)
+    assert _dry(client, buy(), buy("2026/3/6"))["import_check"]["warnings"] == []
+
+
+# --- the value ----------------------------------------------------------------------------------------------
+
+
+def test_the_value_holds_while_file_ledger_and_hold_day_do(client, db_session, clock):
+    _add_trade(db_session)
+    value = _value(client, buy(), buy("2026/3/5"))
+    assert _value(client, buy(), buy("2026/3/5")) == value
+
+    _add_rates(db_session)
+    assert _value(client, buy(), buy("2026/3/5")) == value  # a rate is not part of the result
+    db_session.query(Transaction).update({"name": "Zeta Renamed Corp"})
+    db_session.commit()
+    body = _dry(client, buy(), buy("2026/3/5"))
+    assert body["rows"][1]["payload"]["name"] == "Zeta Renamed Corp"
+    assert body["import_check"]["confirmation"] == value  # nor is a display name
+
+    clock(NOW + timedelta(days=1))
+    assert _value(client, buy(), buy("2026/3/5")) != value
+
+
+def test_the_value_changes_with_the_ledger_and_with_the_file(client, db_session, rates):
+    value = _value(client, buy(), buy("2026/3/5"))
+    assert _value(client, buy(), buy("2026/3/5"), "") != value  # one more line break
+    _add_trade(db_session, date(2026, 3, 5))
+    assert _value(client, buy(), buy("2026/3/5")) != value
+
+
+# --- the import ---------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("route", ["csv", "transactions"])
+@pytest.mark.parametrize("confirmation", [None, " "])
+def test_an_import_without_a_value_is_refused(client, db_session, rates, route, confirmation):
+    before = _tables(db_session)
+    _refused(post(client, csv(buy()), dry_run=False, confirmation=confirmation, route=route), "confirmation_required")
+    assert _tables(db_session) == before
+
+
+def test_a_ledger_change_after_the_dry_run_is_refused(client, db_session, rates):
+    value = _value(client, buy(), buy("2026/3/5"))
+    _add_trade(db_session)
+    before = _tables(db_session)
+    _refused(post(client, csv(buy(), buy("2026/3/5")), dry_run=False, confirmation=value), "preview_changed")
+    assert _tables(db_session) == before
+
+
+def test_the_value_of_another_file_is_refused_and_asks_no_rate_source(client, db_session, monkeypatch):
+    value = _value(client, buy())
+    monkeypatch.setattr(import_service, "_fetch_fx_history", lambda *a: pytest.fail("asked"))
+    _refused(post(client, csv(buy(symbol="YYYT")), dry_run=False, confirmation=value), "preview_changed")
+    assert _ledger(db_session) == (0, 0)
+
+
+def test_a_hold_day_that_moved_is_refused(client, db_session, rates, clock):
+    value = _value(client, buy())
+    clock(NOW + timedelta(days=1))
+    _refused(post(client, csv(buy()), dry_run=False, confirmation=value), "preview_changed")
+
+
+def test_the_second_import_of_the_same_file_is_refused(client, db_session, rates):
+    raw = csv(buy(), deposit())
+    value = post(client, raw, dry_run=True).json()["import_check"]["confirmation"]
+    assert post(client, raw, dry_run=False, confirmation=value).json()["created"] == 2
+    _refused(post(client, raw, dry_run=False, confirmation=value), "preview_changed")
+    assert _ledger(db_session) == (1, 1)
+
+
+def test_a_trade_that_arrives_while_the_rates_are_fetched_is_seen(client, db_session, monkeypatch):
+    """The check is made again under the lock, not taken from before the fetch."""
+    raw = csv(buy(), buy(symbol="YYYT"))
+    value = post(client, raw, dry_run=True).json()["import_check"]["confirmation"]
+
+    def fetch(db, period):
+        _add_rates(db)
+        _add_trade(db)
+        return RefreshResult(ok_count=1, skipped_count=0, errors=[])
+
+    monkeypatch.setattr(import_service, "_fetch_fx_history", fetch)
+    _refused(post(client, raw, dry_run=False, confirmation=value), "preview_changed")
+    assert _ledger(db_session) == (1, 0)
+
+
+def test_the_check_is_made_and_the_rows_are_written_under_the_ledger_lock(client, db_session, rates, monkeypatch):
+    raw = csv(buy())
+    value = post(client, raw, dry_run=True).json()["import_check"]["confirmation"]
+    steps = []
+    check, write = firstrade_import_check.check, firstrade_import_check._write
+    monkeypatch.setattr(
+        firstrade_import_check, "lock_ledger_for_write",
+        lambda db, *, cash_flows=False: steps.append(("lock", cash_flows)),
+    )
+    monkeypatch.setattr(firstrade_import_check, "check", lambda *a, **k: steps.append("check") or check(*a, **k))
+    monkeypatch.setattr(firstrade_import_check, "_write", lambda *a: steps.append("write") or write(*a))
+    assert post(client, raw, dry_run=False, confirmation=value).status_code == 200
+    assert steps == ["check", ("lock", True), "check", "write"]
+
+
+def test_a_busy_ledger_is_refused(client, db_session, rates, monkeypatch):
+    value = _value(client, buy())
+
+    def busy(db, *, cash_flows=False):
+        raise LedgerBusy("busy")
+
+    monkeypatch.setattr(firstrade_import_check, "lock_ledger_for_write", busy)
+    _refused(post(client, csv(buy()), dry_run=False, confirmation=value), "ledger_busy")
+    assert _ledger(db_session) == (0, 0)
+
+
+def test_missing_rates_are_fetched_and_a_rate_that_cannot_be_found_refuses(client, db_session, monkeypatch):
+    raw = csv(buy(), deposit())
+    value = post(client, raw, dry_run=True).json()["import_check"]["confirmation"]
+    _refused(post(client, raw, dry_run=False, confirmation=value), "fx_missing")
+    assert _ledger(db_session) == (0, 0)
+
+    def fetch(db, period):
+        _add_rates(db, "31")
+        return RefreshResult(ok_count=1, skipped_count=0, errors=[])
+
+    monkeypatch.setattr(import_service, "_fetch_fx_history", fetch)
+    body = post(client, raw, dry_run=False, confirmation=value).json()
+    assert (body["created"], [r["fx_pending"] for r in body["rows"]]) == (2, [False, False])
+    assert db_session.query(Transaction).one().fx_rate_to_twd == Decimal("31")
+
+
+def test_a_failure_in_the_middle_leaves_the_ledger_as_it_was(client, db_session, rates, caplog):
+    _add_trade(db_session, date(2026, 2, 2), symbol="XXXT")
+    lines = buy(), deposit(), buy(symbol="YYYT", quantity="0"), buy("2026/3/4"), buy("2026/3/5")  # quantity > 0
+    value = _value(client, *lines)
+    before = _tables(db_session)
+
+    message = _refused(post(client, csv(*lines), dry_run=False, confirmation=value), "write_failed")
+
+    assert "row 3 " in message and "YYYT" not in message and "YYYT" not in caplog.text
+    assert _tables(db_session) == before
+
+
+def test_a_crash_after_the_last_row_leaves_nothing_behind(client, db_session, rates, monkeypatch):
+    raw = csv(buy(), deposit())
+    value = post(client, raw, dry_run=True).json()["import_check"]["confirmation"]
+    before = _tables(db_session)
+
+    def crash(*_args):
+        raise RuntimeError("x")
+
+    monkeypatch.setattr(firstrade_import_check, "_recompute_day_trade_flags", crash)
+    with pytest.raises(RuntimeError):
+        post(client, raw, dry_run=False, confirmation=value)
+    assert _tables(db_session) == before
+
+
+def test_flagged_and_unsupported_rows_do_not_stop_the_new_ones(client, db_session, rates):
+    _add_trade(db_session, quantity="1")
+    _add_trade(db_session, quantity="3")
+    body = import_file(client, csv(buy(), buy(symbol="YYYT"), deposit(), UNSUPPORTED)).json()
+    assert body["import_check"]["counts"] == _counts(new=2, flagged=1, unsupported=1)
+    assert (body["created"], body["dry_run"], len(body["created_ids"])) == (2, False, 1)
+    assert sorted(e["code"] for e in body["errors"]) == ["reshaped_fill", "unsupported_row"]
+    assert _ledger(db_session) == (3, 1)
+
+
+def test_an_import_with_nothing_new_succeeds_and_writes_nothing(client, db_session, rates):
+    import_file(client, csv(buy(), deposit()))
+    before = _tables(db_session)
+    response = import_file(client, csv(buy(), deposit()))
+    assert response.status_code == 200
+    assert (response.json()["created"], response.json()["skipped_duplicates"]) == (0, 2)
+    assert response.json()["recalc_scheduled"] is False
+    assert _tables(db_session) == before
+
+
+def test_the_import_writes_what_the_row_by_row_write_does(client, db_session, rates):
+    raw = csv(buy(), sell(), deposit(), deposit())
+    columns = [c.name for c in Transaction.__table__.columns if c.name not in ("id", "created_at", "updated_at")]
+
+    def written():
+        return (
+            [[getattr(t, c) for c in columns] for t in db_session.query(Transaction).order_by(Transaction.id)],
+            [(f.date, f.type, f.amount, f.currency, f.fx_rate_to_twd, f.note, f.import_fingerprint)
+             for f in db_session.query(BrokerCashFlow)],
+        )
+
+    assert import_file(client, raw).json()["created"] == 3
+    by_route = written()
+    db_session.query(Transaction).delete()
+    db_session.query(BrokerCashFlow).delete()
+    db_session.commit()
+    import_service.commit_transactions(db_session, broker_firstrade_service.parse(raw), dry_run=False)
+    assert written() == by_route
+
+
+def test_the_day_trade_flags_of_a_written_day_are_computed_again(client, db_session, rates):
+    _add_trade(db_session, date(2026, 3, 2), quantity="1", price=Decimal("9"), is_day_trade=True)
+    _add_trade(db_session, date(2026, 3, 3), quantity="1", price=Decimal("9"), is_day_trade=True)
+    import_file(client, csv(buy("2026/3/2")))
+    flags = db_session.query(Transaction.trade_date, Transaction.is_day_trade).order_by(Transaction.id).all()
+    assert [(day.day, flag) for day, flag in flags] == [(2, False), (3, True), (2, False)]
+
+
+def test_the_recalculation_is_scheduled_for_written_trades_only(client, db_session, rates, monkeypatch):
+    calls = []
+    monkeypatch.setattr(post_import_orchestrator, "is_enabled", lambda: True)
+    monkeypatch.setattr(post_import_orchestrator, "schedule_chain_sync", lambda _s, **kwargs: calls.append(kwargs))
+    post(client, csv(buy()), dry_run=False)
+    value = _value(client, buy(), buy("2026/3/5"))
+    assert calls == []
+    body = post(client, csv(buy(), buy("2026/3/5")), dry_run=False, confirmation=value).json()
+    assert body["recalc_scheduled"] is True
+    assert [(c["recalc_from"], c["touched_symbols"]) for c in calls] == [(date(2026, 3, 2), {"ZZZT"})]
+
+
+def test_a_synced_broker_is_refused_before_the_value_is_asked(client, db_session):
+    db_session.add(BrokerConnection(
+        purpose="brokerage", broker="FIRSTRADE", environment="production", status="active", automatic=True,
+    ))
+    db_session.commit()
+    response = post(client, csv(buy()), dry_run=False)
+    assert response.status_code == 409
+    assert "FIRSTRADE" in response.json()["message"] and "detail" not in response.json()
+
+
+# --- other formats ------------------------------------------------------------------------------------------
+
+GENERIC = b"symbol,type,quantity,price,trade_date,fee,tax,name\n0000,BUY,10,6.00,2026-03-11T01:30:00Z,0,0,Zeta\n"
+SCHWAB = (
+    b'"Date","Action","Symbol","Description","Quantity","Price","Fees & Comm","Amount"\n'
+    b'"03/11/2026","Buy","ZZZT","ZETA TEST CORP","4","11.00","0.00","-$44.00"\n'
+)
+
+
+@pytest.mark.parametrize("raw", [GENERIC, SCHWAB], ids=["generic", "schwab"])
+@pytest.mark.parametrize("route", ["csv", "transactions"])
+def test_a_file_of_another_format_needs_no_value_and_holds_nothing(client, db_session, rates, raw, route, monkeypatch):
+    monkeypatch.setattr(firstrade_import_check, "run", lambda *a, **k: pytest.fail("a Firstrade file only"))
+    dry = post(client, raw, dry_run=True, route=route).json()
+    response = post(client, raw, dry_run=False, route=route)
+    assert response.status_code == 200, response.text
+    assert "import_check" not in dry and "import_check" not in response.json()
+    assert (response.json()["created"], _ledger(db_session)) == (1, (1, 0))
+    assert [r["status"] for r in response.json()["rows"]] == ["new"]
+
+
+def test_the_ib_sample_imports_without_a_value(client, db_session):
+    for n in range(60):
+        db_session.merge(FXRate(currency="USD", date=date(2026, 5, 20) + timedelta(days=n), rate_to_twd=Decimal("30"), source="test"))
+    db_session.commit()
+    response = post(client, (FIXTURES / "ib_sample.csv").read_bytes(), dry_run=False)
+    assert response.json()["created"] > 0 and "import_check" not in response.json()
