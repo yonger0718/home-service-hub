@@ -10,7 +10,7 @@
 - [x] 1.6 Confirmation: bound to hash and digest, all or nothing, follow-up hints, no chain
 - [x] 1.7 Undo and the command line module
 - [x] 1.8 Retention job
-- [ ] 1.9 Tests with invented data; migration checked on a PostgreSQL copy
+- [x] 1.9 Tests with invented data; migration checked on a PostgreSQL copy
 
 ## 2. Host job and reminder (PR 2)
 
