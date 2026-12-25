@@ -6,7 +6,7 @@
 
 .unm-intro {
   color: var(--app-text-muted);
-  font-size: 13px;
+  font-size: var(--fs-xs);
   line-height: 1.5;
   margin: 0;
 }
@@ -19,7 +19,7 @@
 
 .unm-group {
   background: var(--app-surface);
-  border-radius: 18px;
+  border-radius: var(--radius-lg);
   box-shadow: var(--app-card-shadow);
   overflow: hidden;
 }
@@ -92,7 +92,7 @@
 
 .unm-date,
 .unm-amount {
-  font-size: 14px;
+  font-size: var(--fs-md);
   font-weight: 700;
 }
 
@@ -115,13 +115,13 @@
   align-items: center;
   background: var(--app-surface);
   border: 1px solid var(--app-border);
-  border-radius: 10px;
+  border-radius: var(--radius-ctl);
   color: inherit;
   cursor: pointer;
   display: flex;
   flex: 1 1 0;
   font: inherit;
-  font-size: 13px;
+  font-size: var(--fs-xs);
   font-weight: 600;
   justify-content: center;
   min-height: 38px;
@@ -157,14 +157,14 @@
 
 .unm-error {
   color: var(--app-danger);
-  font-size: 13px;
+  font-size: var(--fs-xs);
   font-weight: 700;
   margin: 0;
 }
 
 .unm-more {
   color: var(--app-text-muted);
-  font-size: 13px;
+  font-size: var(--fs-xs);
   margin: 0;
   text-align: center;
 }
@@ -186,7 +186,7 @@
 
 .unm-empty-sub {
   color: var(--app-text-muted);
-  font-size: 13px;
+  font-size: var(--fs-xs);
   margin: 0;
 }
 
@@ -201,7 +201,7 @@
   align-self: center;
   color: var(--app-primary);
   display: inline-flex;
-  font-size: 0.8rem;
+  font-size: var(--fs-xs);
   font-weight: 700;
   gap: 4px;
   padding: 6px;

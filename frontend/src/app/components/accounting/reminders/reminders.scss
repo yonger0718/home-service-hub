@@ -71,7 +71,7 @@
 
 .section {
   color: var(--app-text-muted);
-  font-size: 0.8rem;
+  font-size: var(--fs-xs);
   font-weight: 800;
   margin: 14px 0 4px;
 }
@@ -103,7 +103,7 @@
   background: var(--app-primary-soft);
   border-radius: var(--radius-pill);
   color: var(--app-primary);
-  font-size: 0.72rem;
+  font-size: var(--fs-micro);
   font-weight: 800;
   padding: 2px 8px;
   text-decoration: none;
@@ -171,7 +171,7 @@
   background: var(--app-surface-soft);
   border-radius: var(--radius-pill);
   color: var(--app-text-muted);
-  font-size: 0.72rem;
+  font-size: var(--fs-micro);
   font-weight: 800;
   grid-area: countdown;
   justify-self: end;
@@ -208,7 +208,7 @@
 
 .due-date {
   color: var(--app-text-muted);
-  font-size: 0.72rem;
+  font-size: var(--fs-micro);
   min-width: 0;
 }
 
@@ -250,7 +250,7 @@
 
 .side-count {
   color: var(--app-text-muted);
-  font-size: 0.72rem;
+  font-size: var(--fs-micro);
 }
 
 /* An expanded closed original: 已結清 instead of a remaining. */
@@ -323,7 +323,7 @@
 .queue-item .due {
   border-radius: var(--radius-pill);
   color: var(--app-text-muted);
-  font-size: 0.72rem;
+  font-size: var(--fs-micro);
   font-weight: 800;
   grid-area: due;
   justify-self: end;
@@ -368,7 +368,7 @@
 
 .queue-error {
   color: var(--app-danger);
-  font-size: 0.72rem;
+  font-size: var(--fs-micro);
   grid-area: error;
 }
 
@@ -409,7 +409,7 @@
 .badge.partial {
   background: var(--app-state-warning-bg);
   border-radius: var(--radius-pill);
-  font-size: 0.72rem;
+  font-size: var(--fs-micro);
   font-weight: 800;
   padding: 1px 8px;
 }
@@ -464,7 +464,7 @@
 
   > .next {
     color: var(--app-text-muted);
-    font-size: 0.72rem;
+    font-size: var(--fs-micro);
     grid-area: next;
     white-space: nowrap;
   }
@@ -486,7 +486,7 @@
 
   .badge {
     border-radius: var(--radius-pill);
-    font-size: 0.72rem;
+    font-size: var(--fs-micro);
     font-weight: 800;
     padding: 0 8px;
   }
@@ -511,7 +511,7 @@
 .handled summary {
   color: var(--app-text-muted);
   cursor: pointer;
-  font-size: 0.8rem;
+  font-size: var(--fs-xs);
   font-weight: 700;
   padding: 6px 0;
 }
@@ -584,7 +584,7 @@
     background: var(--app-surface-soft);
     border-radius: var(--radius-pill);
     color: var(--app-text-muted);
-    font-size: 0.72rem;
+    font-size: var(--fs-micro);
     font-weight: 800;
     padding: 0 8px;
   }

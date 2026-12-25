@@ -27,9 +27,10 @@
 
 ## 4. Token conformance, non-matching values (PR C, after rulings)
 
-- [ ] Owner rulings on design D3 (type steps) and D4 (radii); record them in `design.md`
-- [ ] Fold or remove the Bootstrap-era width queries kept in PR B (design D5, as built), with the 768 check below
-- [ ] Decide the exact matches the D2 table does not name (`20px`, `1.75rem` / `28px`, `2rem` / `32px` type, `24px` sheet radius) and the `--fs-micro` override of the accounting layout
-- [ ] Add the agreed tokens; snap the clusters; shrink the allowlist
+- [x] Owner rulings on design D3 (type steps) and D4 (radii); record them in `design.md` (ruled 2026-12-25: two steps, 13 px and 14 px; radii as drafted; recorded under D2, D3, D4 and D5)
+- [x] Bootstrap-era width queries kept in PR B (design D5, as built): decided 2026-12-25, kept. None is folded or removed; they stay on the width allowlist with their reasons
+- [x] Decide the exact matches the D2 table does not name (`20px`, `1.75rem` / `28px`, `2rem` / `32px` type, `24px` sheet radius) and the `--fs-micro` override of the accounting layout (ruled 2026-12-25: the token only where the purpose matches, otherwise the literal with a written reason; `--fs-micro` is `0.72rem` everywhere and the override is gone)
+- [x] Add the agreed tokens (`--fs-xs`, `--fs-md`, `--radius-ctl`); snap the clusters; shrink the allowlist (351 declarations in 77 files; type 476 → 184 listed, radius 164 → 105; counts and pixel shifts in design D2, D3 and D4)
+- [x] `token-conformance.allowlist.json` carries a reason for every listed value that equals a token or was snapped to one; `token-conformance.spec.ts` requires it
 - [ ] Rendered check at 1440, 1024, 768 and 390, light and dark: accounting timeline, calendar, entry detail, reports, notifications, portfolio dashboard
-- [ ] Update `openspec/specs/frontend-design-system` token lists if D3 / D4 added tokens
+- [x] Update `openspec/specs/frontend-design-system` token lists if D3 / D4 added tokens (the deltas are in this change's `specs/frontend-design-system/spec.md`: the type and radius token lists, and the reason rule)

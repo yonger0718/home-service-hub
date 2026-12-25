@@ -239,7 +239,7 @@
 
 .fd-meta {
   color: var(--app-text-muted);
-  font-size: 0.8rem;
+  font-size: var(--fs-xs);
 }
 
 .fd-meta {
@@ -273,7 +273,7 @@
 
   th {
     color: var(--app-text-muted);
-    font-size: 0.8rem;
+    font-size: var(--fs-xs);
     font-weight: 500;
   }
 

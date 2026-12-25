@@ -1123,7 +1123,7 @@ describe('LedgerTimelineComponent', () => {
     expect(style.whiteSpace).toBe('nowrap'); // the component stylesheet is applied
     expect(style.overflow).toBe('visible');
     expect(style.textOverflow).not.toBe('ellipsis');
-    expect(getComputedStyle(el.querySelector('.sum small')!).fontSize).toBe('0.72rem');
+    expect(getComputedStyle(el.querySelector('.sum small')!).fontSize).toBe('var(--fs-micro)');
   });
 
   describe('calendar view', () => {
@@ -3013,8 +3013,8 @@ describe('LedgerTimelineComponent', () => {
       expect(bar.gap).toBe('2px');
       expect(bar.overflow).toBe('hidden');
       expect(getComputedStyle(el.querySelector('.dist-list')!).flexWrap).toBe('wrap');
-      expect(getComputedStyle(el.querySelector('.dist-row')!).fontSize).toBe('13px');
-      expect(getComputedStyle(el.querySelector('.dist-row b')!).fontSize).toBe('13px'); // not the 0.95rem figure size
+      expect(getComputedStyle(el.querySelector('.dist-row')!).fontSize).toBe('var(--fs-xs)'); // 13 px; jsdom keeps the expression
+      expect(getComputedStyle(el.querySelector('.dist-row b')!).fontSize).toBe('var(--fs-xs)'); // not the 0.95rem figure size
       expect(getComputedStyle(el.querySelector('.sum .dist')!).flexBasis).toBe('100%');
       expect(getComputedStyle(el.querySelector('.sum .dist')!).marginTop).toBe('4px'); // + the 4 px .sum row gap ≈ 8 px
       const swatch = getComputedStyle(el.querySelector('.dist-swatch')!);

@@ -42,7 +42,7 @@
   cursor: pointer;
   flex: none;
   font: inherit;
-  font-size: 13px;
+  font-size: var(--fs-xs);
   font-weight: var(--fw-bold);
   min-height: 34px;
   padding: 0 var(--space-3);
@@ -107,7 +107,7 @@ app-bento {
   align-items: center;
   display: flex;
   flex-wrap: wrap;
-  font-size: 14px;
+  font-size: var(--fs-md);
   gap: 8px;
 }
 
@@ -262,7 +262,7 @@ app-bento {
 
 .card-title {
   color: var(--app-text);
-  font-size: 1rem;
+  font-size: var(--fs-card-title);
   font-weight: 700;
   letter-spacing: 0.05em;
   margin: 0;
@@ -289,7 +289,7 @@ app-bento {
 .chart-legend {
   display: flex;
   flex-wrap: wrap;
-  font-size: 13px;
+  font-size: var(--fs-xs);
   gap: 8px 20px;
   margin-bottom: 0.75rem;
 
@@ -446,7 +446,7 @@ app-bento {
 .allocation-row {
   align-items: center;
   display: flex;
-  font-size: 14px;
+  font-size: var(--fs-md);
   gap: 10px;
 }
 
@@ -488,14 +488,14 @@ app-bento {
 
 .pending-title {
   color: var(--app-text);
-  font-size: 16px;
+  font-size: var(--fs-card-title);
   font-weight: 700;
   margin: 0;
 }
 
 .pending-link {
   color: var(--app-primary);
-  font-size: 13px;
+  font-size: var(--fs-xs);
   font-weight: 600;
   text-decoration: none;
 
@@ -541,7 +541,7 @@ app-bento {
 
 .pending-name {
   color: var(--app-text);
-  font-size: 14px;
+  font-size: var(--fs-md);
   font-weight: 700;
 }
 
@@ -552,18 +552,18 @@ app-bento {
 }
 
 .pending-amount {
-  font-size: 14px;
+  font-size: var(--fs-md);
 }
 
 .empty-line {
   color: var(--app-text-muted);
-  font-size: 13px;
+  font-size: var(--fs-xs);
   margin: 0;
 }
 
 .holdings-sub {
   color: var(--app-text-muted);
-  font-size: 0.8125rem;
+  font-size: var(--fs-xs);
   margin: -0.5rem 0 0.75rem;
 }
 
@@ -597,7 +597,7 @@ $holdings-cols: minmax(0, 2.2fr) minmax(0, 1fr) minmax(0, 1.2fr) minmax(0, 1.2fr
 
 .market-group-header {
   color: var(--app-text-muted);
-  font-size: 0.8125rem;
+  font-size: var(--fs-xs);
   font-weight: 700;
   padding: 0.75rem 0.5rem 0.375rem;
 }
@@ -643,7 +643,7 @@ $holdings-cols: minmax(0, 2.2fr) minmax(0, 1fr) minmax(0, 1.2fr) minmax(0, 1.2fr
   color: #fff;
   display: flex;
   flex: none;
-  font-size: 0.8125rem;
+  font-size: var(--fs-xs);
   font-weight: 800;
   height: 40px;
   justify-content: center;
@@ -685,7 +685,7 @@ $holdings-cols: minmax(0, 2.2fr) minmax(0, 1fr) minmax(0, 1.2fr) minmax(0, 1.2fr
 .stock-price,
 .stock-value {
   color: var(--app-text);
-  font-size: 0.875rem;
+  font-size: var(--fs-md);
   font-weight: 600;
 }
 
@@ -697,7 +697,7 @@ $holdings-cols: minmax(0, 2.2fr) minmax(0, 1fr) minmax(0, 1.2fr) minmax(0, 1.2fr
 .stock-pnl {
   display: flex;
   flex-direction: column;
-  font-size: 0.875rem;
+  font-size: var(--fs-md);
   font-weight: 700;
 
   .pnl-pct {
@@ -831,7 +831,7 @@ $holdings-cols: minmax(0, 2.2fr) minmax(0, 1fr) minmax(0, 1.2fr) minmax(0, 1.2fr
   .stock-pnl {
     align-items: baseline;
     flex-direction: row;
-    font-size: 0.8125rem;
+    font-size: var(--fs-xs);
     gap: 0.25rem;
     grid-area: pnl;
     justify-content: flex-end;

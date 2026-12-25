@@ -21,7 +21,7 @@
 }
 
 h1 {
-  font-size: 28px;
+  font-size: var(--fs-display);
   font-weight: 800;
   letter-spacing: var(--tracking-tighter);
   margin: 0;
@@ -32,7 +32,7 @@ h1 {
 
 .page-subtitle {
   color: var(--app-text-muted);
-  font-size: 13px;
+  font-size: var(--fs-xs);
   font-variant-numeric: tabular-nums;
 }
 

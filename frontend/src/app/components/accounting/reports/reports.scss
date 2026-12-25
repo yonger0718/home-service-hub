@@ -65,7 +65,7 @@
     width: 40px;
 
     &:focus-visible {
-      border-radius: 10px;
+      border-radius: var(--radius-ctl);
       box-shadow: 0 0 0 4px var(--app-focus-ring);
       outline: none;
     }
@@ -74,7 +74,7 @@
   .rp-next { color: var(--app-text-muted); }
 
   @media (max-width: 759.98px) {
-    border-radius: 14px;
+    border-radius: var(--radius-lg);
     justify-content: space-between;
 
     button { height: 40px; width: 40px; }
@@ -194,7 +194,7 @@
 
     .rp-tab {
       border: 0;
-      border-radius: 9px;
+      border-radius: var(--radius-ctl);
       font-size: var(--fs-sm);
       margin: 0;
       min-height: 36px;

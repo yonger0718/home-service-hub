@@ -1,7 +1,7 @@
 .seg-toggle {
   background: var(--app-surface-soft);
   border: 1px solid var(--app-border);
-  border-radius: 10px;
+  border-radius: var(--radius-ctl);
   display: inline-flex;
   flex-shrink: 0;
   padding: 3px;

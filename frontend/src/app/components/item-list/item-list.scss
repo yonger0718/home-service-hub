@@ -47,7 +47,7 @@
   color: var(--app-text-muted);
   cursor: pointer;
   display: inline-flex;
-  font-size: 0.8rem;
+  font-size: var(--fs-xs);
   font-weight: 700;
   gap: 7px;
   padding: 0.55rem 1rem;
@@ -157,7 +157,7 @@
 
   .tgt {
     color: var(--app-text-muted);
-    font-size: 0.8rem;
+    font-size: var(--fs-xs);
     font-weight: 600;
   }
 }

@@ -5,7 +5,7 @@
    --app-text (muted there is 4.26:1 in light, primary on primary-soft 4.2:1 in dark). */
 :host {
   background: var(--app-surface);
-  border-radius: 18px;
+  border-radius: var(--radius-lg);
   box-shadow: var(--app-card-shadow);
   box-sizing: border-box;
   color: var(--app-text);
@@ -106,7 +106,7 @@ h1.flow-title:only-child {
 }
 
 :host(.flow--panes) .flow-sub {
-  font-size: 13px;
+  font-size: var(--fs-xs);
 }
 
 .flow-statement {
@@ -114,7 +114,7 @@ h1.flow-title:only-child {
   align-self: flex-start;
   color: var(--app-primary);
   display: inline-flex;
-  font-size: 13px;
+  font-size: var(--fs-xs);
   font-weight: 700;
   min-height: 44px; /* tap target on phone */
   text-decoration: none;
@@ -149,7 +149,7 @@ app-banner ::ng-deep .banner {
 
 .flow-loading {
   color: var(--app-text-muted);
-  font-size: 14px;
+  font-size: var(--fs-md);
 }
 
 /* ---- Progress ------------------------------------------------------------------------------------------------- */
@@ -207,7 +207,7 @@ app-banner ::ng-deep .banner {
 
 .flow-progress-text {
   flex: none;
-  font-size: 13px;
+  font-size: var(--fs-xs);
   font-weight: 800;
   white-space: nowrap;
 }
@@ -248,7 +248,7 @@ app-banner ::ng-deep .banner {
   border-collapse: separate;
   border-radius: var(--radius-lg);
   border-spacing: 0;
-  font-size: 14px;
+  font-size: var(--fs-md);
   overflow: hidden;
   table-layout: fixed;
   width: 100%;
@@ -294,7 +294,7 @@ app-banner ::ng-deep .banner {
 }
 
 :host(.flow--panes) .flow-compare {
-  border-radius: 14px;
+  border-radius: var(--radius-lg);
 
   .flow-col-label {
     width: 72px;
@@ -328,7 +328,7 @@ app-banner ::ng-deep .banner {
 .flow-note {
   background: var(--app-surface-soft);
   border-radius: var(--radius-md);
-  font-size: 13px;
+  font-size: var(--fs-xs);
   line-height: 1.5;
   overflow-wrap: anywhere;
   padding: 10px 12px;
@@ -345,7 +345,7 @@ app-banner ::ng-deep .banner {
     align-items: center;
     background: var(--app-surface);
     border: 1px solid var(--app-border);
-    border-radius: 14px;
+    border-radius: var(--radius-lg);
     color: var(--app-text);
     cursor: pointer;
     display: flex;
@@ -424,7 +424,7 @@ kbd {
 
 .flow-error {
   color: var(--c-red-ink);
-  font-size: 13px;
+  font-size: var(--fs-xs);
   font-weight: 700;
   overflow-wrap: anywhere;
 }
@@ -439,7 +439,7 @@ kbd {
 .flow-retry {
   background: var(--app-surface);
   border: 1px solid var(--app-border);
-  border-radius: 10px;
+  border-radius: var(--radius-ctl);
   color: var(--app-text);
   cursor: pointer;
   font-weight: 700;
@@ -468,7 +468,7 @@ kbd {
 }
 
 .flow-learn-label {
-  font-size: 14px;
+  font-size: var(--fs-md);
   font-weight: 600;
   overflow-wrap: anywhere;
 }
@@ -552,7 +552,7 @@ kbd {
    beside or under it while stuck. */
 :host(.flow--panes) .flow-foot {
   background: var(--app-surface);
-  border-radius: 0 0 18px 18px;
+  border-radius: 0 0 var(--radius-lg) var(--radius-lg);
   border-top: 1px solid var(--app-border);
   bottom: 0;
   justify-content: space-between;
@@ -568,7 +568,7 @@ kbd {
   border-radius: var(--radius-sm);
   color: var(--app-text-muted);
   cursor: pointer;
-  font-size: 14px;
+  font-size: var(--fs-md);
   font-weight: 700;
   min-height: 44px;
   padding: 0 6px;
@@ -608,7 +608,7 @@ kbd {
 }
 
 :host(.flow--panes) .flow-check {
-  border-radius: 14px;
+  border-radius: var(--radius-lg);
   height: 48px;
   width: 48px;
 }
@@ -630,7 +630,7 @@ kbd {
 
 .flow-end-text {
   color: var(--app-text-muted);
-  font-size: 14px;
+  font-size: var(--fs-md);
   line-height: 1.5;
 }
 
@@ -643,7 +643,7 @@ kbd {
   button {
     background: var(--app-surface);
     border: 1px solid var(--app-border);
-    border-radius: 14px;
+    border-radius: var(--radius-lg);
     color: var(--app-text);
     cursor: pointer;
     font-size: 16px;

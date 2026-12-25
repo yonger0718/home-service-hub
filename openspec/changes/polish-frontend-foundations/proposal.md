@@ -13,7 +13,7 @@ The owner asked for this draft on 2026-12-24. It has not been reviewed against t
 - **Document metadata.** `lang="zh-Hant"`, a real document title, CJK faces in `--font-sans`, manifest colours from the tokens, manifest `start_url` and `scope` resolved under the base href (checked against the deployment, see `design.md` D7), and a `theme-color` meta that follows the resolved theme.
 - **Reduced motion.** One global rule in `styles.scss` that shortens every transition and animation under `prefers-reduced-motion: reduce`, with loading indicators kept perceivable. Every `transition: all` names its properties.
 - **Token conformance, exact matches first.** Literal values that equal a token are replaced by the token (no pixel changes). One canonical phone boundary. Named `--z-*` tokens with today's values. A scanning spec in `src/app/theme/` (same shape as `bootstrap-grid.spec.ts`) fails on new off-token `font-size`, `border-radius`, phone-boundary and overlay `z-index` values, with an allowlist that only shrinks.
-- **Token conformance, non-matching values** (0.72 / 0.78 / 0.8 / 0.82rem, 13 / 14 px, 10 / 14 px radii, …) change pixels, so they wait for the owner's rulings in `design.md` D3 and D4 and land as a second PR.
+- **Token conformance, non-matching values** (0.72 / 0.78 / 0.8 / 0.82rem, 13 / 14 px, 10 / 14 px radii, …) change pixels, so they waited for the owner's rulings (given 2026-12-25, recorded in `design.md` D2 – D5) and land as their own PR: two added type steps (`--fs-xs`, `--fs-md`), one added radius (`--radius-ctl`), `--fs-micro` at one value, and a written reason for every literal that equals a token and is kept.
 
 ## Non-goals
 
@@ -26,5 +26,5 @@ The owner asked for this draft on 2026-12-24. It has not been reviewed against t
 ## Impact
 
 - **Frontend**: `frontend/src/index.html`, `frontend/public/manifest.json`, `frontend/src/styles.scss`, the 12 `transition: all` sites, the 7 files (8 sites) with `max-width: 760px` / `759px`, the 8 files (9 sites) with overlay `z-index`, stylesheets with exact-match literals, new `frontend/src/app/theme/_breakpoints.scss`, `token-conformance.spec.ts` with `token-conformance.allowlist.json`, and `document-meta.spec.ts`.
-- **Specs**: `frontend-design-system` (typography stack modified; reduced motion, token conformance, breakpoints, layer scale added), `frontend-app-shell` (document metadata and manifest added).
+- **Specs**: `frontend-design-system` (typography stack and type tokens modified; radius tokens modified; reduced motion, token conformance, breakpoints, layer scale added), `frontend-app-shell` (document metadata and manifest added).
 - **API / Data / Migration**: none.

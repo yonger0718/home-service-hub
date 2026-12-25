@@ -613,7 +613,7 @@ describe('PortfolioRealizedPnlComponent filter-wide set', () => {
     const style = getComputedStyle(card);
     expect(style.display).toBe('block');
     expect(style.marginBottom).toBe('1.25rem');
-    expect(style.fontSize).not.toBe('0.8rem');
+    expect(style.fontSize).not.toBe('var(--fs-xs)'); // the caption rule's size
   });
 
   it('draws twelve monthly columns for the year', () => {

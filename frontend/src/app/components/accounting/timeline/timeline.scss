@@ -35,7 +35,7 @@ app-split-folder {
   background: var(--app-state-warning-bg);
   border-radius: var(--radius-sm);
   color: var(--app-text);
-  font-size: 0.72rem;
+  font-size: var(--fs-micro);
   margin: -6px 0 10px;
   padding: 4px 10px;
 }
@@ -216,7 +216,7 @@ app-split-folder {
 
   small {
     color: var(--app-text-muted);
-    font-size: 0.72rem;
+    font-size: var(--fs-micro);
     font-weight: 700;
     letter-spacing: 0.04em;
   }
@@ -482,7 +482,7 @@ app-split-folder {
 
 .sum-scope {
   color: var(--app-text-muted);
-  font-size: 0.72rem;
+  font-size: var(--fs-micro);
   font-weight: 700;
   flex: 1 1 100%;
   letter-spacing: 0.04em;
@@ -491,7 +491,7 @@ app-split-folder {
 .match-row {
   align-items: center;
   display: flex;
-  font-size: 0.8rem;
+  font-size: var(--fs-xs);
   gap: 8px;
   justify-content: space-between;
   margin: -4px 0 10px;
@@ -514,7 +514,7 @@ app-split-folder {
   color: var(--app-text);
   cursor: pointer;
   font: inherit;
-  font-size: 0.78rem;
+  font-size: var(--fs-xs);
   font-weight: 700;
   padding: 3px 10px;
 }
@@ -548,7 +548,7 @@ app-split-folder {
   margin: 0 0 8px;
 }
 
-.daily-updating { color: var(--app-text-muted); font-size: 0.72rem; margin: 0 0 8px; }
+.daily-updating { color: var(--app-text-muted); font-size: var(--fs-micro); margin: 0 0 8px; }
 
 /* Native controls projected into <app-filter-bar>: mirror the global .hub-filter-field input look. */
 .filter-q,
@@ -557,7 +557,7 @@ app-split-folder {
   min-height: 36px;
   width: 100%;
   border: 1px solid var(--app-border);
-  border-radius: 10px;
+  border-radius: var(--radius-ctl);
   background: var(--app-surface-soft);
   color: inherit;
   font: inherit;

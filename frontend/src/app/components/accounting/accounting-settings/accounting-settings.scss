@@ -1,6 +1,6 @@
 .accounting-settings { display: flex; flex-direction: column; max-width: 44rem; min-width: 0; }
 h2 { font-size: var(--fs-h3); font-weight: 800; margin: 0 0 4px; }
-.lbl { color: var(--app-text-muted); font-size: 0.72rem; font-weight: 800; letter-spacing: 0.06em; margin: 14px 0 4px; }
+.lbl { color: var(--app-text-muted); font-size: var(--fs-micro); font-weight: 800; letter-spacing: 0.06em; margin: 14px 0 4px; }
 
 .srow {
   align-items: center;
@@ -62,7 +62,7 @@ summary.srow::-webkit-details-marker { display: none; }
 .cat-icon { text-align: center; width: 2.5rem; }
 .cat-color { height: 28px; padding: 0; width: 32px; }
 .hidden-cat { opacity: 0.5; }
-.cp-open { color: var(--app-text-muted); font-size: 0.8rem; font-variant-numeric: tabular-nums; }
+.cp-open { color: var(--app-text-muted); font-size: var(--fs-xs); font-variant-numeric: tabular-nums; }
 .cp-filter { margin: 6px 0; max-width: 100%; width: 100%; }
 
 .kind-tabs {
@@ -107,9 +107,9 @@ summary.srow::-webkit-details-marker { display: none; }
   ul { margin: 0; padding-left: 1.2rem; }
 }
 
-.pill { border: 1px solid var(--app-border); border-radius: var(--radius-pill); color: var(--app-text-muted); font-size: 0.72rem; font-weight: 700; padding: 0 6px; }
+.pill { border: 1px solid var(--app-border); border-radius: var(--radius-pill); color: var(--app-text-muted); font-size: var(--fs-micro); font-weight: 700; padding: 0 6px; }
 .amount { font-variant-numeric: tabular-nums; font-weight: 700; }
-.muted { color: var(--app-text-muted); font-size: 0.8rem; }
+.muted { color: var(--app-text-muted); font-size: var(--fs-xs); }
 .data-message, .import-error { color: var(--app-danger); font-size: var(--fs-sm); }
 
 .schedules-link {
@@ -157,17 +157,17 @@ summary.srow::-webkit-details-marker { display: none; }
 .einvoice-head { cursor: default; }
 .einvoice-text { display: flex; flex-direction: column; gap: 1px; overflow: hidden; }
 .mute-meta, .dismissed-meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.dismissed-cap { font-size: 0.8rem; margin: 6px 0 0; }
+.dismissed-cap { font-size: var(--fs-xs); margin: 6px 0 0; }
 /* Right under the stepper row whose save failed: what it shows now, and 重試. */
 .pref-failed {
-  align-items: center; color: var(--app-danger); display: flex; flex-wrap: wrap; font-size: 0.8rem; gap: 4px 10px; margin: 0 0 6px 34px;
+  align-items: center; color: var(--app-danger); display: flex; flex-wrap: wrap; font-size: var(--fs-xs); gap: 4px 10px; margin: 0 0 6px 34px;
 }
 .pref-retry {
   background: none; border: 0; color: var(--app-primary); cursor: pointer; font: inherit; font-weight: 700; min-height: 32px; padding: 0;
   &:focus-visible { outline: 2px solid var(--app-primary); outline-offset: 2px; }
 }
 .dismissed-all, .dismissed-fold {
-  align-self: flex-start; background: none; border: 0; color: var(--app-primary); cursor: pointer; font: inherit; font-size: 0.8rem;
+  align-self: flex-start; background: none; border: 0; color: var(--app-primary); cursor: pointer; font: inherit; font-size: var(--fs-xs);
   font-weight: 700; margin-top: 6px; min-height: 36px; padding: 0;
   &:focus-visible { outline: 2px solid var(--app-primary); outline-offset: 2px; }
 }

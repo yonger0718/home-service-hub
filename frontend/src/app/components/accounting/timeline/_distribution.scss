@@ -26,12 +26,12 @@
   .dist-row {
     align-items: center;
     display: flex;
-    font-size: 13px;
+    font-size: var(--fs-xs);
     gap: 6px;
 
     /* Not the 0.95rem figure size of `.sum b`. */
     b {
-      font-size: 13px;
+      font-size: var(--fs-xs);
       font-weight: 700;
     }
   }

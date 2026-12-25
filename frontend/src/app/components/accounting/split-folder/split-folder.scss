@@ -28,7 +28,7 @@
   align-items: center;
   border-radius: 50%;
   display: flex;
-  font-size: 0.72rem;
+  font-size: var(--fs-micro);
   height: var(--cell);
   justify-content: center;
   line-height: 1;
@@ -51,7 +51,7 @@
   border-radius: 9px;
   color: #fff;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 0.72rem;
+  font-size: var(--fs-micro);
   font-weight: 800;
   height: 18px;
   line-height: 18px;

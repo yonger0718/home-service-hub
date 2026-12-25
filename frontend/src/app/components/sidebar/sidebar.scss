@@ -68,7 +68,7 @@
   align-items: center;
   background: transparent;
   border: 0;
-  border-radius: 10px;
+  border-radius: var(--radius-ctl);
   color: var(--app-text-muted);
   cursor: pointer;
   display: flex;
@@ -113,7 +113,7 @@
   border-radius: var(--radius-md);
   color: var(--app-on-primary);
   display: flex;
-  font-size: 14px;
+  font-size: var(--fs-md);
   font-weight: var(--fw-bold);
   gap: 8px;
   justify-content: center;
@@ -223,7 +223,7 @@
   border-radius: var(--radius-md);
   color: var(--app-text);
   display: flex;
-  font-size: 14px;
+  font-size: var(--fs-md);
   font-weight: var(--fw-regular);
   gap: 10px;
   min-height: 40px;
@@ -404,7 +404,7 @@
   color: var(--app-surface);
   display: none;
   flex-direction: column;
-  font-size: 13px;
+  font-size: var(--fs-xs);
   font-weight: var(--fw-semibold);
   gap: 2px;
   left: calc(var(--sidebar-w) + 6px);

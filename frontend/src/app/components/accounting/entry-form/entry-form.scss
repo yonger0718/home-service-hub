@@ -130,7 +130,7 @@
 
 .lbl {
   color: var(--app-text-muted);
-  font-size: 0.72rem;
+  font-size: var(--fs-micro);
   font-weight: 800;
   letter-spacing: 0.06em;
   margin: 6px 0 4px;
@@ -149,7 +149,7 @@
   border: 1px solid transparent;
   border-radius: var(--radius-md);
   display: flex;
-  font-size: 0.9rem;
+  font-size: var(--fs-md);
   font-weight: 600;
   gap: 6px;
   justify-content: center;
@@ -179,7 +179,7 @@
     border: 0;
     color: var(--app-text-muted);
     flex: 0 0 auto;
-    font-size: 0.72rem;
+    font-size: var(--fs-micro);
     font-weight: 700;
   }
 
@@ -203,7 +203,7 @@
 .tile.event-hint {
   background: none;
   color: var(--app-text-muted);
-  font-size: 0.8rem;
+  font-size: var(--fs-xs);
   font-weight: 400;
   justify-content: flex-start;
   margin: 0;
@@ -303,7 +303,7 @@
   color: var(--app-text);
   flex: 1 1 120px;
   font: inherit;
-  font-size: 0.8rem;
+  font-size: var(--fs-xs);
   min-width: 0;
   outline: none;
 }
@@ -311,7 +311,7 @@
 .rule-excluded-hint {
   color: var(--app-text-muted);
   display: block;
-  font-size: 0.78rem;
+  font-size: var(--fs-xs);
   margin: 2px 0 4px;
 }
 
@@ -363,7 +363,7 @@
 
 .schedule-block {
   color: var(--app-text-muted);
-  font-size: 0.8rem;
+  font-size: var(--fs-xs);
   grid-column: 1 / -1;
 
   .adv-row {
@@ -386,7 +386,7 @@
 
 .event-summary {
   color: var(--app-text-muted);
-  font-size: 0.78rem;
+  font-size: var(--fs-xs);
 }
 
 .entrybottom {
@@ -412,7 +412,7 @@
   background: var(--app-surface-soft);
   border-top: 1px solid var(--app-border);
   color: var(--app-text-muted);
-  font-size: 0.78rem;
+  font-size: var(--fs-xs);
   font-variant-numeric: tabular-nums;
   font-weight: 700;
   padding: 7px 14px;
@@ -549,7 +549,7 @@
 .split-hint,
 .remove-hint {
   color: var(--app-text-muted);
-  font-size: 0.78rem;
+  font-size: var(--fs-xs);
   margin: 0.25rem 0;
 }
 
@@ -584,7 +584,7 @@
   .split-count,
   .split-reward {
     color: var(--app-text-muted);
-    font-size: 0.8rem;
+    font-size: var(--fs-xs);
   }
 
   .tile input {

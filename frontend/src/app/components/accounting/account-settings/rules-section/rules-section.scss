@@ -18,7 +18,7 @@
   align-items: center;
   background: none;
   border: 0;
-  border-radius: 10px;
+  border-radius: var(--radius-ctl);
   color: var(--app-text-muted);
   display: inline-flex;
   flex: none;

@@ -4,7 +4,7 @@
 
 .summary-note {
   color: var(--app-text-muted);
-  font-size: 0.8rem;
+  font-size: var(--fs-xs);
   margin: -0.5rem 0 1.25rem;
 }
 
@@ -15,7 +15,7 @@
 
 .bars-caption {
   color: var(--app-text-muted);
-  font-size: 0.8rem;
+  font-size: var(--fs-xs);
   margin: -0.75rem 0 0.5rem;
 }
 
@@ -209,7 +209,7 @@
   color: var(--app-on-primary);
   display: flex;
   flex: none;
-  font-size: 0.8125rem;
+  font-size: var(--fs-xs);
   font-weight: 800;
   height: 40px;
   justify-content: center;
@@ -322,7 +322,7 @@
 .rz-detail {
   animation: slideDown 0.16s ease-out;
   background: var(--app-surface-soft);
-  border-radius: 14px;
+  border-radius: var(--radius-lg);
   display: grid;
   gap: 0 20px;
   grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));

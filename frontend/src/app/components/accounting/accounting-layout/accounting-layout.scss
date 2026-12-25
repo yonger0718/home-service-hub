@@ -1,5 +1,4 @@
 :host {
-  --fs-micro: 0.72rem;
   /* 支出收入顏色 (preference): every accounting page colours negative / positive amounts with these. */
   --tone-neg: var(--c-red);
   --tone-pos: var(--c-green);
@@ -130,7 +129,7 @@
 .cal-search-box {
   align-items: center;
   background: var(--app-surface-soft);
-  border-radius: 11px;
+  border-radius: var(--radius-ctl);
   color: var(--app-text-muted);
   display: flex;
   flex: 1;
@@ -150,7 +149,7 @@
   color: var(--app-text);
   flex: 1;
   font: inherit;
-  font-size: 14px;
+  font-size: var(--fs-md);
   min-width: 0;
   outline: 0;
 }
@@ -159,13 +158,13 @@
   align-items: center;
   background: var(--app-surface);
   border: 1px solid var(--app-border);
-  border-radius: 11px;
+  border-radius: var(--radius-ctl);
   color: var(--app-text);
   cursor: pointer;
   display: flex;
   flex: none;
   font: inherit;
-  font-size: 13px;
+  font-size: var(--fs-xs);
   font-weight: 700;
   gap: 6px;
   min-height: 38px;

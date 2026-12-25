@@ -18,7 +18,7 @@
 
 .ao-sub {
   color: var(--app-text-muted);
-  font-size: 0.8125rem;
+  font-size: var(--fs-xs);
   margin: 4px 0 12px;
 }
 
@@ -40,7 +40,7 @@
   align-items: center;
   border-top: 1px solid var(--app-border);
   display: grid;
-  font-size: 0.875rem;
+  font-size: var(--fs-md);
   grid-column: 1 / -1;
   grid-template-columns: subgrid;
   padding: 8px 0;
@@ -114,7 +114,7 @@
   border-top: 1px solid var(--app-border);
   color: var(--app-text);
   display: flex;
-  font-size: 0.875rem;
+  font-size: var(--fs-md);
   gap: 8px;
   justify-content: space-between;
   padding: 8px 0;
@@ -122,6 +122,6 @@
 
 .ao-closing {
   color: var(--app-text-muted);
-  font-size: 0.8125rem;
+  font-size: var(--fs-xs);
   margin: 0;
 }

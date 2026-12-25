@@ -94,7 +94,7 @@
 .ov-row {
   background: transparent;
   border: 0;
-  border-radius: 10px;
+  border-radius: var(--radius-ctl);
   color: var(--app-text);
   cursor: pointer;
   font: inherit;
@@ -125,7 +125,7 @@
 .ov-swatch { @include rc.swatch; }
 
 .ov-name {
-  font-size: 0.9rem;
+  font-size: var(--fs-md);
   font-weight: 600;
   min-width: 0;
   overflow: hidden;
@@ -141,7 +141,7 @@
 }
 
 .ov-amount {
-  font-size: 0.9rem;
+  font-size: var(--fs-md);
   font-variant-numeric: tabular-nums;
   font-weight: 700;
 }
@@ -186,7 +186,7 @@
 
 .ov-split-line {
   display: flex;
-  font-size: 0.9rem;
+  font-size: var(--fs-md);
   justify-content: space-between;
 
   b { font-variant-numeric: tabular-nums; font-weight: 700; }
@@ -280,7 +280,7 @@
 
 .ov-merchant-line {
   display: flex;
-  font-size: 0.9rem;
+  font-size: var(--fs-md);
   justify-content: space-between;
 
   b { font-variant-numeric: tabular-nums; font-weight: 700; }

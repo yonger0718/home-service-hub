@@ -65,7 +65,7 @@
   background: var(--app-primary-soft);
   border-radius: 4px;
   color: var(--app-primary);
-  font-size: 0.72rem;
+  font-size: var(--fs-micro);
   font-weight: 800;
   margin-left: 4px;
   padding: 0 4px;
@@ -92,7 +92,7 @@
   small {
     color: var(--app-text-muted);
     display: block;
-    font-size: 0.72rem;
+    font-size: var(--fs-micro);
     font-weight: 600;
   }
 }
@@ -110,7 +110,7 @@
   border: 1px solid var(--app-border);
   border-radius: var(--radius-pill);
   color: var(--app-text-muted);
-  font-size: 0.72rem;
+  font-size: var(--fs-micro);
   font-weight: 700;
   max-width: 100%;
   overflow: hidden;
@@ -140,7 +140,7 @@
 /* Under the title: invoice item names a search matched. */
 .invoice-hits {
   color: var(--app-text-muted);
-  font-size: 0.72rem;
+  font-size: var(--fs-micro);
   grid-column: 2 / -1;
   min-width: 0;
   overflow: hidden;

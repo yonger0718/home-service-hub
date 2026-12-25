@@ -1,6 +1,6 @@
 .sub {
   color: var(--app-text-muted);
-  font-size: 0.82rem;
+  font-size: var(--fs-xs);
   margin: -4px 0 10px;
   text-align: center;
   overflow-wrap: anywhere;
@@ -26,7 +26,7 @@
   align-items: center;
   color: var(--app-text-muted);
   display: flex;
-  font-size: 0.8rem;
+  font-size: var(--fs-xs);
   gap: 6px;
   margin-top: 10px;
 }

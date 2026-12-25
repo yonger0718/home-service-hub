@@ -76,7 +76,7 @@
   align-items: center;
   color: var(--app-text-muted);
   display: flex;
-  font-size: 0.72rem;
+  font-size: var(--fs-micro);
   font-weight: var(--fw-semibold);
   gap: 0.35rem;
   margin-top: 2px;
@@ -179,7 +179,7 @@
   padding: 0 6px;
 }
 
-.tl-month-label { font-size: 0.8125rem; font-weight: var(--fw-bold); }
+.tl-month-label { font-size: var(--fs-xs); font-weight: var(--fw-bold); }
 .tl-month-sum { font-size: var(--fs-label); font-variant-numeric: tabular-nums; }
 
 .tl-month-rows {
@@ -220,7 +220,7 @@
   color: var(--app-on-primary);
   display: flex;
   flex: none;
-  font-size: 0.8125rem;
+  font-size: var(--fs-xs);
   font-weight: 800;
   height: 40px;
   justify-content: center;
@@ -249,8 +249,8 @@
 }
 
 .tl-sub { margin-top: 2px; }
-.tl-broker { font-size: 0.8125rem; }
-.tl-qty-main { font-size: 0.875rem; font-weight: var(--fw-semibold); }
+.tl-broker { font-size: var(--fs-xs); }
+.tl-qty-main { font-size: var(--fs-md); font-weight: var(--fw-semibold); }
 .tl-qty,
 .tl-amt-col { font-variant-numeric: tabular-nums; min-width: 0; }
 

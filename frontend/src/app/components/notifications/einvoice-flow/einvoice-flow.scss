@@ -2,7 +2,7 @@
 
 .einv-reason {
   color: var(--app-text-muted);
-  font-size: 13px;
+  font-size: var(--fs-xs);
   font-weight: 700;
   margin: 0;
 }
@@ -10,7 +10,7 @@
 .einv-card {
   background: var(--app-surface-soft);
   border: 1px solid var(--app-border);
-  border-radius: 14px;
+  border-radius: var(--radius-lg);
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -39,7 +39,7 @@
 
 .einv-card-meta {
   color: var(--app-text-muted);
-  font-size: 13px;
+  font-size: var(--fs-xs);
   margin: 0;
   overflow-wrap: anywhere;
 }
@@ -55,7 +55,7 @@
 
   li {
     display: flex;
-    font-size: 13px;
+    font-size: var(--fs-xs);
     gap: 12px;
     justify-content: space-between;
   }
@@ -80,7 +80,7 @@
 }
 
 .einv-answer-sub {
-  font-size: 13px;
+  font-size: var(--fs-xs);
   font-weight: 600;
   opacity: 0.8;
 }
@@ -122,7 +122,7 @@
   border: 0;
   color: var(--app-primary);
   cursor: pointer;
-  font-size: 14px;
+  font-size: var(--fs-md);
   font-weight: 700;
   min-height: 44px;
   padding: 0;
@@ -139,7 +139,7 @@
   align-self: center;
   color: var(--app-primary);
   display: inline-flex;
-  font-size: 0.8rem;
+  font-size: var(--fs-xs);
   font-weight: 700;
   gap: 4px;
   padding: 6px;

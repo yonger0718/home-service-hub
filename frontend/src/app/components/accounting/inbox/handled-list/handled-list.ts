@@ -107,7 +107,7 @@ export function isNotRevertable(err: unknown): boolean {
   styles: `
     :host {
       display: block;
-      font-size: 14px;
+      font-size: var(--fs-md);
       color: var(--app-text);
     }
     .handled-rows {
@@ -131,7 +131,7 @@ export function isNotRevertable(err: unknown): boolean {
     .handled-error,
     .load-error {
       flex-basis: 100%;
-      font-size: 13px;
+      font-size: var(--fs-xs);
       color: var(--tone-neg, var(--c-red));
     }
   `,
