@@ -10,11 +10,6 @@ All routes are prefixed `/api/portfolio` (Angular dev proxies `/api/portfolio` h
 |---|---|---|
 | `GET` | `/transactions`, `/dividends`, `/summary`, `/holdings`, `/realized-pnl` | core portfolio reads |
 | `POST` | `/imports/transactions`, `/imports/dividends` | CSV upload (multipart, `dry_run=true` previews) |
-| `POST` | `/imports/batches` | keep a Firstrade CSV as a waiting batch with its preview (multipart `file`) |
-| `GET`  | `/imports/batches?state=`, `/imports/batches/summary`, `/imports/batches/{id}` | batches; counts of the waiting ones with the last folder run and the mail reminder; one batch with its rows |
-| `POST` | `/imports/batches/folder-runs` | the folder job reports a run: `result`, `error_kind`, counts of files; the newest 200 are kept |
-| `PUT`  | `/imports/batches/mail-days` | days of the broker's trade mails (body `{days: ["YYYY-MM-DD", …]}` and nothing else) |
-| `POST` | `/imports/batches/{id}/reject`, `/imports/batches/{id}/confirm` | close a batch; write its new rows (body `{file_sha256, preview_digest}`, scope `confirm`) |
 | `POST` | `/imports/recalc`, `/imports/refresh-quotes`, `/imports/verify-symbol` | post-import reconciliation |
 | `GET`  | `/imports/recalc/status` | recalc progress |
 | `POST` | `/imports/cathay-statement/days/{date}/ack`, `/imports/sinopac-futures-statement/days/{key}/ack?status=` | 已處理: 200 with an `undo_token` |
@@ -38,7 +33,7 @@ read per request and checked at startup, where a malformed one stops the service
 | Variable | Meaning |
 |---|---|
 | `PORTFOLIO_API_TOKENS` | `label:token` items, comma-separated. Unset or empty: no auth, every request passes. |
-| `PORTFOLIO_TOKEN_SCOPES` | Required with tokens: `label=read,write; label=read`. `read` covers `GET`/`HEAD`, `write` every other method. `confirm` is asked for by the route that confirms an import batch, on top of `write`. Every label needs an entry and every entry a token. |
+| `PORTFOLIO_TOKEN_SCOPES` | Required with tokens: `label=read,write; label=read`. `read` covers `GET`/`HEAD`, `write` every other method. Every label needs an entry and every entry a token. |
 | `PORTFOLIO_DOCS_PUBLIC` | `true` keeps `/docs`, `/redoc` and `/openapi.json` open without a token. |
 
 `GET`/`HEAD` `/health` and `/health/ready` are always open. Missing or unknown token: 401 `{"detail": "unauthorized"}`;
@@ -62,27 +57,8 @@ In-process APScheduler (`BackgroundScheduler`, `Asia/Taipei`) boots on FastAPI s
 | `portfolio_snapshot` | `15:30 mon-fri` | write today's networth snapshot row |
 | `fx_rate_refresh` | `17:00 daily` | fetch USD/TWD and GBP/TWD into `fx_rates` via yfinance |
 | `foreign_price_refresh` | `17:30 daily` | refresh yfinance OHLC for open non-TW holdings |
-| `import_batch_retention` | `03:30 daily` | remove the files of import batches closed more than `IMPORT_BATCH_FILE_RETENTION_DAYS` days ago (default 30) |
 
 Env toggle: `SCHEDULER_ENABLED=false` skips boot entirely (used in tests + CI).
-
-## Firstrade import batches
-
-A posted file waits with its preview until the owner confirms exactly that file and that preview. The confirmation
-writes every new row in one transaction or none, and starts nothing: it names the closes that are missing and the day
-to recalculate from. Rows of the two most recent US market days are held for a later file.
-
-The folder job (`python -m worker firstrade-batches` in the accounting service) posts files and reports its runs; it
-cannot confirm. `mail_reminder` in the summary counts the trade mail days that no waiting or confirmed batch covers, that
-are later than the broker's latest trade in the ledger, and after which three US market days have ended. A day older than
-60 days is dropped.
-
-```bash
-python -m app.cli.import_batches preview <file.csv>
-python -m app.cli.import_batches list | show <id> | reject <id>
-python -m app.cli.import_batches confirm <id> --file-sha256 <value> --preview-digest <value>
-python -m app.cli.import_batches undo <id> [--confirm <value>]    # only here; no route undoes a batch
-```
 
 ## Structured logging
 

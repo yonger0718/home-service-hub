@@ -24,7 +24,7 @@ During the interim deviation (rulings 3/11: `opc`, scope `export-masked` and `ve
 installed but the timers are NOT enabled:
 
     mkdir -p ~/.config/systemd/user
-    ln -sf ~/workspace/home-hub/services/accounting-service/deploy/statements/homehub-{statements,portfolio-flex,portfolio-cathay,portfolio-sinopac-futures,portfolio-firstrade,einvoice}*.{service,timer} ~/.config/systemd/user/
+    ln -sf ~/workspace/home-hub/services/accounting-service/deploy/statements/homehub-{statements,portfolio-flex,portfolio-cathay,portfolio-sinopac-futures,einvoice}*.{service,timer} ~/.config/systemd/user/
     systemctl --user daemon-reload
 
 Today's hard guard is the feature flag: with `ACCOUNTING_RECONCILIATION_ENABLED` off the statement routes answer 404, so a
@@ -814,52 +814,3 @@ Proposed; the owner confirms each step.
   whole-document settings save, the SPA's included, fails 422 until the key is gone. Before saving settings on the older
   release, remove `rules.dividend_labels` from the document. The policy side needs nothing: the older release reads only
   its own policy defaults, so a stored `book_dividend` key is ignored there.
-
-## Firstrade import folder timer (2026-12-25)
-
-`homehub-portfolio-firstrade.service` / `.timer` run `python -m worker firstrade-batches` every 30 minutes from 07:00 to
-23:30 Asia/Taipei. The job lists one Drive folder and posts every file it has not handled to the portfolio service, which
-recognises a Firstrade CSV by its content and keeps it as a waiting import batch with a preview. The job only previews:
-it cannot write to the ledger, and it never deletes, moves or renames a file in the folder.
-Design: `openspec/changes/add-firstrade-import-batches/design.md`, D9 and D10.
-
-Settings in `~/.config/homehub-statements.env`; both paths are relative to `STATEMENT_DRIVE_ROOT`:
-
-| Variable | Meaning |
-|---|---|
-| `FIRSTRADE_DRIVE_FOLDER` | the folder to read (with its subfolders); required, unset = exit 2 |
-| `FIRSTRADE_MAIL_DAYS_FILE` | the mail days file; unset = no mail days. Set it once the file exists: a missing file fails the run |
-
-`STATEMENT_PORTFOLIO_API_URL` and `STATEMENT_PORTFOLIO_TOKEN_FILE` as for the other jobs. The token's label needs the
-scopes `read,write` and must not have `confirm`.
-
-Mail days file: written by a script outside this repository, read on every run. Its whole format is
-
-    {"version": 1, "days": ["2026-03-02", "2026-03-03"]}
-
-`days` holds New York calendar days as `YYYY-MM-DD`, at most 400. Any other key or value refuses the file: the run
-handles the import files as usual and ends as failed with the error kind `mail_days_file`.
-
-What happens to a file:
-
-| Answer | Counted as | Handled |
-|---|---|---|
-| 201 | posted | yes |
-| 200, or handled by an earlier run | known | yes |
-| 422 `not_firstrade` / `unreadable_file` | skipped | yes; counted as skipped on every run while it lies in the folder |
-| over 5 MiB, or a document in Drive's own format | skipped, never posted | checked again on every run |
-| 409 `broker_synced` / `broker_switching` | seen only | no, the next run tries again |
-| anything else, or no answer | failed | no, the next run tries again |
-
-State files (0600) in `<state_dir>`: `firstrade-batches-state.json` (Drive id, SHA-256 and md5 of the handled files; changed
-bytes under the same id are a new file), `firstrade-batches-failures.json` (failed runs in a row), `firstrade-batches-disabled.json`
-(the latch), `.firstrade-batches.lock` (a second run prints `already running`, exit 3). Downloads are staged under
-`<state_dir>/staging` and removed at once.
-
-Latch rule, different from the other jobs: any failed run counts, whatever the cause, and the third in a row writes the
-latch. A latched run does nothing, posts no run report and exits 1. After fixing the cause remove the latch file, or run
-the job once with `--unlatch`, which removes it when the run ends without an error.
-Exit codes: 0 ok, 1 failed or latched, 2 setup, 3 already running.
-
-Every run ends with a report to the portfolio service (result, error kind, counts); the notifier reads the last one from
-the batches summary. Deploy the portfolio service (migration `o0importfolder`) before the job and the notifier.

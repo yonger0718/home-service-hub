@@ -523,3 +523,22 @@ def test_serializer_emits_null_status_for_unstamped_row():
 
     assert "status" in serialized[0]
     assert serialized[0]["status"] is None
+
+
+def _cash_row(broker: str, row_index: int) -> import_service.ParsedRow:
+    return import_service.ParsedRow(
+        row_index=row_index,
+        fingerprint="0000" + "c" * 60,
+        payload={
+            "_kind": "cash_flow", "broker": broker, "date": date(2026, 2, 4), "cash_flow_type": "deposit",
+            "amount": Decimal("70.00"), "currency": "TWD", "note": "INVENTED DEPOSIT",
+        },
+    )
+
+
+@pytest.mark.parametrize("broker,second", [("FIRSTRADE", "duplicate"), ("IB", "new"), ("SCHWAB", "new")])
+def test_a_dry_run_names_a_cash_row_repeated_in_the_file_only_for_firstrade(db_session, broker, second):
+    """Other brokers' dry runs report the second row as they did before: only the import finds it in the table."""
+    parsed = import_service.ParseResult(rows=[_cash_row(broker, 1), _cash_row(broker, 2)], errors=[])
+    import_service.commit_transactions(db_session, parsed, dry_run=True)
+    assert [row.status for row in parsed.rows] == ["new", second]
