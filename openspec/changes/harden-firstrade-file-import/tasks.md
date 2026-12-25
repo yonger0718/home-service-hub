@@ -9,9 +9,9 @@
 
 - [x] 2.1 Import page shows the check and sends the value
 - [x] 2.2 Refusals; back to "preview again"
-- [ ] 2.3 Rendered check with invented data
+- [x] 2.3 Rendered check with invented data
 
 ## 3. Close
 
-- [ ] 3.1 PostgreSQL copy check of the real import (two at once, failure in the middle)
+- [x] 3.1 PostgreSQL copy check of the real import (two at once, failure in the middle)
 - [ ] 3.2 The assistant's instructions (at deploy, with the owner)
