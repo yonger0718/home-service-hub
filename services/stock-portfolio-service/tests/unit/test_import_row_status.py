@@ -22,6 +22,7 @@ from app.models.fx_rate import FXRate
 from app.routers import imports as imports_router
 from app.services import broker_cathay_service, import_service
 from app.services.per_date_verify import OverrideValidation
+from tests.firstrade_files import post
 
 TX_HEADER = "symbol,type,quantity,price,trade_date,fee,tax,name\n"
 DIV_HEADER = "symbol,amount,ex_dividend_date,received_date\n"
@@ -497,19 +498,16 @@ def test_cathay_endpoint_dry_run_rows_carry_status(client, db_session, cathay_na
 
 def test_broker_csv_endpoint_dry_run_rows_carry_status(client, db_session):
     _seed_usd(db_session, *FIRSTRADE_DATES)
-    upload = lambda dry: client.post(  # noqa: E731
-        f"/api/portfolio/imports/csv?dry_run={'true' if dry else 'false'}",
-        files={"file": ("firstrade.csv", BytesIO(_firstrade()), "text/csv")},
-    )
 
-    preview = upload(True).json()
+    preview = post(client, _firstrade(), dry_run=True).json()
     assert preview["transactions"] and preview["cash_flows"]
     assert all(row["status"] == "new" for row in preview["transactions"] + preview["cash_flows"])
     assert preview["counts"]["skipped"] == 0
 
-    assert upload(False).json()["created"] > 0
+    confirmation = preview["import_check"]["confirmation"]
+    assert post(client, _firstrade(), dry_run=False, confirmation=confirmation).json()["created"] > 0
 
-    again = upload(True).json()
+    again = post(client, _firstrade(), dry_run=True).json()
     rows = again["transactions"] + again["cash_flows"]
     assert _wire_statuses(rows) == Counter({"duplicate": len(rows)})
     assert again["counts"]["skipped"] == _wire_statuses(rows)["duplicate"]

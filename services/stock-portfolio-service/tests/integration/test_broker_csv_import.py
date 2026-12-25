@@ -1,11 +1,11 @@
 from datetime import date, datetime, timezone
 from decimal import Decimal
-from io import BytesIO
 from pathlib import Path
 
 from app.models import portfolio as models
 from app.models.fx_rate import FXRate
 from app.services import broker_firstrade_service
+from tests.firstrade_files import import_file
 
 
 FIXTURES = Path(__file__).parents[1] / "unit/fixtures"
@@ -25,11 +25,7 @@ def _seed_fx(db_session, currency: str, *dates: date) -> None:
 
 
 def _upload(client, filename: str):
-    raw = (FIXTURES / filename).read_bytes()
-    return client.post(
-        "/api/portfolio/imports/csv",
-        files={"file": (filename, BytesIO(raw), "text/csv")},
-    )
+    return import_file(client, (FIXTURES / filename).read_bytes(), filename=filename)
 
 
 def test_broker_csv_imports_stamp_broker_cash_flows_and_dedupe(client, db_session) -> None:
@@ -104,10 +100,7 @@ _FIRSTRADE_INVENTED_CSV = (
 
 
 def _upload_bytes(client, raw: bytes, filename: str = "firstrade_invented.csv"):
-    return client.post(
-        "/api/portfolio/imports/csv",
-        files={"file": (filename, BytesIO(raw), "text/csv")},
-    )
+    return import_file(client, raw, filename=filename)
 
 
 def test_firstrade_reimport_matches_legacy_4dp_rows(client, db_session) -> None:

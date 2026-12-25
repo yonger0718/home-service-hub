@@ -55,8 +55,10 @@ import {
   attemptLine,
   brokerCountSummary,
   cashFlowRow,
+  checkView,
   classifyCommit,
   confirmCount,
+  confirmationOf,
   detectedFormat,
   extractImportErrors,
   failureBanner,
@@ -64,6 +66,8 @@ import {
   importCounts,
   importErrorDetail,
   importErrorText,
+  isFirstrade,
+  needsNewPreview,
   overrideMeta,
   previewCountSummary,
   previewRow,
@@ -88,6 +92,8 @@ interface UploadRequest {
   hasHeader: boolean;
   overrides: Record<string, string>;
   confirmed: string[];
+  /** The value of the preview of `file` (Firstrade). */
+  confirmation: string | null;
 }
 
 /** A status card opened from 通知 (`#cathay`, `#sinopac-futures`) is outlined this long, then the outline fades. */
@@ -215,6 +221,10 @@ export class PortfolioImportComponent implements OnInit, OnDestroy {
   readonly uploadDetail = signal<string | null>(null);
   /** 確認匯入 N 筆 (Decision 7). */
   readonly confirmN = computed(() => confirmCount(this.type(), this.activeResult(), this.result()?.csv_format ?? null));
+  /** What the 預覽 card shows of a Firstrade file; null for every other file. */
+  readonly check = computed(() => checkView(this.activeResult()));
+  /** A Firstrade file is imported only with the value of its preview, which lives and goes with that preview's result. */
+  readonly confirmationMissing = computed(() => isFirstrade(this.activeResult()) && !confirmationOf(this.activeResult()));
   /** 預覽 grid rows: 交易 / 股利 rows, or the broker transactions. */
   readonly previewRows = computed(() => {
     const r = this.activeResult();
@@ -603,6 +613,7 @@ export class PortfolioImportComponent implements OnInit, OnDestroy {
   }
 
   commit(): void {
+    if (this.confirmationMissing()) return;
     const unverified = this.unverifiedOverrideNames();
     if (unverified.length === 0) {
       this.upload(false);
@@ -674,6 +685,7 @@ export class PortfolioImportComponent implements OnInit, OnDestroy {
       hasHeader: this.hasHeader(),
       overrides: { ...this.nameOverrides() },
       confirmed: Array.from(this.confirmedOverrides()),
+      confirmation: dryRun ? null : confirmationOf(this.activeResult()),
     });
   }
 
@@ -702,9 +714,10 @@ export class PortfolioImportComponent implements OnInit, OnDestroy {
       this.onUploadError(err, req, apply);
       this.settle(dryRun);
     };
+    const confirmation: [] | [string] = req.confirmation ? [req.confirmation] : [];
     // 券商對帳單 detects its own header and never takes name overrides.
     this.upload$ = type === 'broker'
-      ? this.portfolioService.uploadBrokerCsv(file, dryRun).subscribe({
+      ? this.portfolioService.uploadBrokerCsv(file, dryRun, ...confirmation).subscribe({
         next: r => {
           record(r, null);
           this.onBrokerResult(r, dryRun, apply);
@@ -712,7 +725,7 @@ export class PortfolioImportComponent implements OnInit, OnDestroy {
         },
         error,
       })
-      : this.portfolioService.uploadCsv(type, file, dryRun, req.hasHeader, req.overrides, req.confirmed).subscribe({
+      : this.portfolioService.uploadCsv(type, file, dryRun, req.hasHeader, req.overrides, req.confirmed, ...confirmation).subscribe({
         next: r => {
           record(r, null);
           this.onCsvResult(r, type, dryRun, apply);
@@ -756,6 +769,10 @@ export class PortfolioImportComponent implements OnInit, OnDestroy {
     if (apply) {
       this.uploadErrors.set(extractImportErrors(err));
       this.uploadDetail.set(importErrorText(err));
+      if (needsNewPreview(err)) {
+        this.result.set(null);
+        this.brokerResult.set(null);
+      }
     }
     this.toasts.error(toastText('匯入失敗', importErrorDetail(err)), {
       retry: retryOnNetwork(err, () => this.sendUpload(req)),

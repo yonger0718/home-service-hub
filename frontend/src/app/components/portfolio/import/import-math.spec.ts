@@ -129,6 +129,9 @@ describe('ROW_RESULT_LABEL', () => {
       rehash: '更新',
       unresolved: '代號待確認',
       error: '錯誤',
+      held: '扣住',
+      flagged: '需要檢查',
+      unsupported: '不支援',
     });
   });
 });

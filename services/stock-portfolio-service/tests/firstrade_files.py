@@ -1,0 +1,39 @@
+"""Invented Firstrade files, and the two steps that import one."""
+
+from decimal import Decimal
+from io import BytesIO
+
+HEADER = '"日期","交易類別","數量","說明","代號","賬戶類別","價格","金額"\n'
+UNSUPPORTED = '"2026/3/3","其他","0","INVENTED CATEGORY","","現金","0.00","-3.00"'
+
+
+def buy(day="2026/3/2", symbol="ZZZT", quantity="4", price="11.00"):
+    return f'"{day}","買進","{quantity}","Zeta Test Corp","{symbol}","現金","{price}","-1.00"'
+
+
+def sell(day="2026/3/4", symbol="ZZZT", quantity="4", price="12.00"):
+    amount = Decimal(quantity) * Decimal(price)
+    return f'"{day}","賣出","-{quantity}","Zeta Test Corp","{symbol}","現金","{price}","{amount:.2f}"'
+
+
+def deposit(day="2026/3/3", amount="70.00", note="INVENTED DEPOSIT"):
+    return f'"{day}","存款","0","{note}","","現金","0.00","{amount}"'
+
+
+def csv(*lines) -> bytes:
+    return (HEADER + "\n".join(lines) + "\n").encode()
+
+
+def post(client, raw, *, dry_run, confirmation=None, route="csv", filename="x.csv"):
+    return client.post(
+        f"/api/portfolio/imports/{route}", params={"dry_run": str(dry_run).lower()},
+        files={"file": (filename, BytesIO(raw), "text/csv")},
+        data={} if confirmation is None else {"confirmation": confirmation},
+    )
+
+
+def import_file(client, raw, **kwargs):
+    """The import with the value of a dry run made just before, when the file's answer has one."""
+    dry = post(client, raw, dry_run=True, **kwargs)
+    check = dry.json().get("import_check") if dry.status_code == 200 else None
+    return post(client, raw, dry_run=False, confirmation=check and check["confirmation"], **kwargs)

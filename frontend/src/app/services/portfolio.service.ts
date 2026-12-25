@@ -211,6 +211,7 @@ export class PortfolioService extends BaseApiService<Transaction> {
     hasHeader: boolean = true,
     nameOverrides?: Record<string, string>,
     confirmedOverrides?: string[],
+    confirmation?: string,
   ): Observable<ImportResult> {
     const form = new FormData();
     form.append('file', file, file.name);
@@ -220,6 +221,9 @@ export class PortfolioService extends BaseApiService<Transaction> {
     if (confirmedOverrides && confirmedOverrides.length > 0) {
       form.append('confirmed_overrides', JSON.stringify(confirmedOverrides));
     }
+    if (confirmation) {
+      form.append('confirmation', confirmation);
+    }
     const url =
       `/api/portfolio/imports/${kind}` +
       `?dry_run=${dryRun ? 'true' : 'false'}` +
@@ -227,9 +231,13 @@ export class PortfolioService extends BaseApiService<Transaction> {
     return this.http.post<ImportResult>(url, form);
   }
 
-  uploadBrokerCsv(file: File, dryRun: boolean): Observable<BrokerCsvImportResult> {
+  /** `confirmation`: the value of the preview, for the import of a Firstrade file. */
+  uploadBrokerCsv(file: File, dryRun: boolean, confirmation?: string): Observable<BrokerCsvImportResult> {
     const form = new FormData();
     form.append('file', file, file.name);
+    if (confirmation) {
+      form.append('confirmation', confirmation);
+    }
     return this.http.post<BrokerCsvImportResult>(
       `/api/portfolio/imports/csv?dry_run=${dryRun ? 'true' : 'false'}`,
       form,

@@ -18,6 +18,19 @@ describe('PortfolioService', () => {
     httpMock = TestBed.inject(HttpTestingController);
   });
 
+  it('sends the confirmation value as a form field only when there is one', () => {
+    const file = new File(['x'], 'ft.csv');
+    service.uploadBrokerCsv(file, true).subscribe();
+    const dry = httpMock.expectOne('/api/portfolio/imports/csv?dry_run=true');
+    expect((dry.request.body as FormData).has('confirmation')).toBe(false);
+    service.uploadBrokerCsv(file, false, 'value-1').subscribe();
+    const real = httpMock.expectOne('/api/portfolio/imports/csv?dry_run=false');
+    expect((real.request.body as FormData).get('confirmation')).toBe('value-1');
+    service.uploadCsv('transactions', file, false, true, {}, [], 'value-2').subscribe();
+    const csv = httpMock.expectOne('/api/portfolio/imports/transactions?dry_run=false&has_header=true');
+    expect((csv.request.body as FormData).get('confirmation')).toBe('value-2');
+  });
+
   it('reads the 國泰 pending days and latest runs', () => {
     service.getCathayPending().subscribe();
     const pending = httpMock.expectOne('/api/portfolio/imports/cathay-statement/pending');

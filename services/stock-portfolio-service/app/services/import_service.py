@@ -93,7 +93,9 @@ TYPE_VALUE_SYNONYMS = {
 }
 
 
-RowStatus = Literal["new", "duplicate", "rehash", "covered", "unresolved", "error"]
+RowStatus = Literal[
+    "new", "duplicate", "rehash", "covered", "unresolved", "error", "held", "flagged", "unsupported"
+]
 
 
 @dataclass
@@ -110,7 +112,8 @@ class ParsedRow:
     # these rows sum to (nothing written), ``unresolved`` =
     # skipped for an unverified name override, ``error`` =
     # parsed but rejected at write time (FX missing, ledger guard, rows that
-    # differ from the owning statement). Rows that
+    # differ from the owning statement). ``held`` / ``flagged`` / ``unsupported`` =
+    # Firstrade files only, see ``firstrade_import_check``. Rows that
     # fail to parse never become a ParsedRow — they live in ``errors``.
     status: RowStatus | None = None
     # Dry run only, on a ``new`` row: no usable exchange rate is stored yet; the import fetches it.

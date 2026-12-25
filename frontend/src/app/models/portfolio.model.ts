@@ -63,8 +63,11 @@ export interface Transaction {
 
 export type ImportKind = 'transactions' | 'dividends';
 
-/** `rehash` (Cathay only): an existing trade re-fingerprinted in place, nothing inserted. `covered`: already booked by a 對帳單 import. */
-export type ImportRowStatus = 'new' | 'duplicate' | 'covered' | 'rehash' | 'unresolved' | 'error';
+/**
+ * `rehash` (Cathay only): an existing trade re-fingerprinted in place, nothing inserted. `covered`: already booked by a 對帳單 import.
+ * `held`, `flagged`, `unsupported`: Firstrade only (`FirstradeOutcome`).
+ */
+export type ImportRowStatus = 'new' | 'duplicate' | 'covered' | 'rehash' | 'unresolved' | 'error' | 'held' | 'flagged' | 'unsupported';
 
 export interface ImportRow {
   row_index: number;
@@ -100,6 +103,22 @@ export interface OverrideValidation {
   fetched_name?: string | null;
 }
 
+export type FirstradeOutcome = 'new' | 'duplicate' | 'held' | 'flagged' | 'unsupported' | 'error';
+
+/** The check of a Firstrade file, in the answer of its dry run and of its import. */
+export interface FirstradeImportCheck {
+  file_sha256: string;
+  /** First day (ISO) whose rows are held back. */
+  held_from: string;
+  /** First and last day among the rows that are not held; null when there is none. */
+  coverage_start: string | null;
+  coverage_end: string | null;
+  counts: Record<FirstradeOutcome, number>;
+  warnings: { code: string; previous_end: string; first_day: string }[];
+  /** The import of this file sends it back: it names the file and this result. */
+  confirmation: string;
+}
+
 export interface ImportResult {
   parsed: number;
   created: number;
@@ -118,7 +137,9 @@ export interface ImportResult {
   created_ids: number[];
   rows: ImportRow[];
   recalc_scheduled?: boolean;
-  csv_format?: 'generic' | 'cathay';
+  csv_format?: 'generic' | 'cathay' | 'IB' | 'FIRSTRADE' | 'SCHWAB';
+  /** Only for a Firstrade file. */
+  import_check?: FirstradeImportCheck;
 }
 
 export interface BrokerCashFlow {
@@ -143,6 +164,8 @@ export interface BrokerCashBalance {
 
 export interface BrokerCsvImportResult {
   detected_broker: string | null;
+  /** Only for a Firstrade file. */
+  import_check?: FirstradeImportCheck;
   dry_run: boolean;
   transactions: any[];
   cash_flows: any[];
