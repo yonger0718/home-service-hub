@@ -9,6 +9,10 @@ The page SHALL show one task in 今天 for each account whose figure is below it
 - **WHEN** the page renders
 - **THEN** 今天 SHALL show 「國泰活存 餘額偏低」 with 「剩 $3,200」 and 「提醒值 $5,000」, and the count SHALL include it
 
+#### Scenario: One unit below a large threshold
+- **GIVEN** a non-credit account with `balance_alert_below = 1000000000000.0001` and a balance of `1000000000000.0000`
+- **THEN** the task SHALL show (amounts are compared as exact decimals, not as floating-point numbers)
+
 #### Scenario: At the threshold
 - **GIVEN** an account with a balance of 5,000 and a threshold of 5,000
 - **THEN** no task SHALL show
@@ -43,6 +47,10 @@ Accounts sharing one credit limit SHALL produce at most one balance alert task: 
 - **GIVEN** two cards in one sharing group, each with an `available_credit` of 10,000, one of them with a threshold of 20,000
 - **WHEN** the page renders
 - **THEN** exactly one task SHALL show, with 「剩 $10,000」
+
+#### Scenario: Equal shortfalls
+- **GIVEN** two cards in one group, the first with threshold 0.30 and available credit 0.20, the second with threshold 0.20 and available credit 0.10
+- **THEN** the task SHALL be the one of the lower account id (both are 0.10 below)
 
 #### Scenario: Two members below their thresholds
 - **GIVEN** two cards in one sharing group, card A with an `available_credit` of 10,000 and a threshold of 20,000, card B with an `available_credit` of 10,000 and a threshold of 50,000

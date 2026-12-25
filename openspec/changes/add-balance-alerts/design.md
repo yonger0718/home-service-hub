@@ -19,7 +19,7 @@ One column and one settings row per account instead of two fields of which one i
 
 Rejected: a percentage of the limit for cards. An amount reads the same on both kinds of account and matches how the owner thinks about a card ("less than 20,000 left").
 
-Write path: a `PUT` that omits `balance_alert_below` keeps the stored value (as `cash_equivalent` does), so an older client body does not wipe it; an explicit `null` clears it; a `PUT` that changes `is_credit` without the key clears it. The SPA sends the key only when the value differs from the loaded one.
+Write path: a `PUT` that omits `balance_alert_below` keeps the stored value (as `cash_equivalent` does), so an older client body does not wipe it; an explicit `null` clears it; a `PUT` that changes `is_credit` without the key clears it. The SPA sends the key only when the value differs from the loaded one, and never while the row is disabled (an edit made before the row became disabled is dropped, the form shows the stored value again). When the save changes `is_credit` the loaded number belonged to the other kind: the typed value always goes out, the same number typed again included, and `null` replaces a stored value.
 
 ### D2. Tier and count (owner ruling 2026-12-25)
 
@@ -34,6 +34,8 @@ Alternative: a 追蹤中 row (「2 個帳戶低於提醒值」), never counted. 
 `balanceTasks({ accounts, today })` in `sources/balance.ts`, fed from `accountList()`. No endpoint, no stored alert state, nothing to acknowledge: the task exists exactly while the figure is below the threshold.
 
 Trade-off: the alert is only as fresh as the account list the center last loaded. That is the same freshness as the bill tasks.
+
+Amounts are compared in exact units of 0.0001 (`moneyUnits`, BigInt), never as floats: figures one unit apart differ, and equal shortfalls inside a sharing group tie.
 
 ### D4. Which accounts can alert
 

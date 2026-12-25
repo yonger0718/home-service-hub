@@ -178,12 +178,18 @@ function formFrom(account: AccountDetail): AccountForm {
 
 /**
  * `members`: the other cards sharing this account's limit; sent in full, the backend applies the diff (Task 16).
- * `balance_alert_below` goes out only when it differs from the loaded value (null clears it), so a save that did not
- * touch it never overwrites it; the server clears it itself when `is_credit` changes without it.
+ * `balance_alert_below` (`alertBlocked`: its row is disabled):
+ * - same kind as loaded: sent only when it differs from the loaded value (null clears it), and never while the row is
+ *   disabled, so a save that could not or did not touch it leaves the stored value alone;
+ * - `is_credit` changed: the stored number belonged to the other kind, so the typed value always goes out, the loaded
+ *   number typed again included, and null replaces a stored value (a disabled row sends null too).
  */
-function formToInput(form: AccountForm, members: number[], loaded: AccountDetail | null): AccountInput {
+function formToInput(form: AccountForm, members: number[], loaded: AccountDetail | null, alertBlocked: boolean): AccountInput {
   const credit = form.is_credit;
-  const alert = textOrNull(form.balance_alert_below);
+  const alert = alertBlocked ? null : textOrNull(form.balance_alert_below);
+  const storedAlert = textOrNull(decimalText(loaded?.balance_alert_below));
+  const kindChanged = loaded !== null && loaded.is_credit !== credit;
+  const sendAlert = kindChanged ? alert !== null || storedAlert !== null : !alertBlocked && alert !== storedAlert;
   return {
     name: form.name.trim(),
     currency: form.currency.trim().toUpperCase(),
@@ -209,7 +215,7 @@ function formToInput(form: AccountForm, members: number[], loaded: AccountDetail
     fx_fee_rounding: form.fx_fee_on ? form.fx_fee_rounding : null,
     fx_fee_refundable: form.fx_fee_on && form.fx_fee_refundable,
     ...(!credit && form.cash_equivalent !== (loaded?.cash_equivalent ?? false) ? { cash_equivalent: form.cash_equivalent } : {}),
-    ...(alert !== textOrNull(decimalText(loaded?.balance_alert_below)) ? { balance_alert_below: alert } : {}),
+    ...(sendAlert ? { balance_alert_below: alert } : {}),
   };
 }
 
@@ -1026,7 +1032,24 @@ export class AccountSettingsComponent implements OnInit, DirtyAware {
       }
       return next;
     });
+    this.dropBlockedAlertEdit();
     this.clearInvalid(key);
+  }
+
+  /**
+   * A 提醒值 edit does not outlive its row being disabled (the limit emptied, a 主帳戶 picked, the last 額度共用 box
+   * unticked): the form goes back to the stored value, which a save then leaves alone. After a 信用帳戶 switch there
+   * is no stored value for the new kind, so it goes back to empty.
+   */
+  private dropBlockedAlertEdit(): void {
+    if (this.alertBlock() === null) {
+      return;
+    }
+    const loaded = this.baseline();
+    const stored = this.form().is_credit === loaded.is_credit ? loaded.balance_alert_below : '';
+    if (this.form().balance_alert_below !== stored) {
+      this.form.update(form => ({ ...form, balance_alert_below: stored }));
+    }
   }
 
   /** Immediate image write; patches only logoHash so the dirty form and its baseline are untouched (spec 6.3). */
@@ -1129,6 +1152,7 @@ export class AccountSettingsComponent implements OnInit, DirtyAware {
 
   toggleSharing(id: number, checked: boolean): void {
     this.sharing.update(list => (checked ? [...list.filter(x => x !== id), id] : list.filter(x => x !== id)));
+    this.dropBlockedAlertEdit();
     this.clearInvalid('credit_sharing_members');
   }
 
@@ -1369,7 +1393,7 @@ export class AccountSettingsComponent implements OnInit, DirtyAware {
       this.jumpToFirstError(this.localErrors()); // shown inline beside their fields
       return;
     }
-    const input = formToInput(form, this.sharing(), this.detail());
+    const input = formToInput(form, this.sharing(), this.detail(), this.alertBlock() !== null);
     const request: Observable<AccountDetail> =
       editingId === null ? this.service.createAccount(input) : this.service.updateAccount(editingId, input);
     this.saving.set(true);

@@ -1,5 +1,6 @@
 import { LedgerAccount } from '../../../models/accounting.model';
 import { creditAlertBlock, inCombinedFamily } from '../../accounting/balance-alert';
+import { moneyUnits } from '../../accounting/amount-text';
 import { decimalText, formatMoney } from '../../accounting/format';
 import { NotifTask } from '../notif-task';
 
@@ -9,20 +10,28 @@ export interface BalanceTaskInput {
   readonly today: string;
 }
 
-/** An account whose figure is below its 提醒值. */
+/** An account whose figure is below its 提醒值; both in exact units of 0.0001. */
 interface LowAccount {
   readonly account: LedgerAccount;
-  readonly figure: number;
-  readonly threshold: number;
+  readonly figure: bigint;
+  readonly threshold: bigint;
 }
 
-/** A decimal string as a number; null for a missing or unreadable value. */
-function amountOf(text: string | null | undefined): number | null {
-  if (text === null || text === undefined || text.trim() === '') {
+/**
+ * A decimal string in exact units of 0.0001 (the scale the API stores), sign kept; null for a missing or unreadable
+ * value. Never a float: amounts one unit apart must compare as different, and equal shortfalls as equal.
+ */
+function amountOf(text: string | null | undefined): bigint | null {
+  const value = text?.trim() ?? '';
+  if (value === '') {
     return null;
   }
-  const value = Number(text);
-  return Number.isFinite(value) ? value : null;
+  try {
+    const units = moneyUnits(value);
+    return value.startsWith('-') ? -units : units;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -93,8 +102,8 @@ export function balanceTasks(input: BalanceTaskInput): NotifTask[] {
       continue;
     }
     const current = worst.get(group);
-    const gap = shortfall(item) - (current ? shortfall(current) : -Infinity);
-    if (gap > 0 || (gap === 0 && item.account.id < current!.account.id)) {
+    const gap = current ? shortfall(item) - shortfall(current) : 1n;
+    if (gap > 0n || (gap === 0n && item.account.id < current!.account.id)) {
       worst.set(group, item);
     }
   }

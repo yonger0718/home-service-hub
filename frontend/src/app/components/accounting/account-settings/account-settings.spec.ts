@@ -3618,6 +3618,27 @@ describe('AccountSettingsComponent', () => {
         expect('balance_alert_below' in saveBody(fixture, withAlert(DETAIL, '20000.0000'))).toBe(false);
       });
 
+      it('an edit, then the limit emptied: the row disables, shows the stored value again and the save leaves the key out', async () => {
+        await setup('11');
+        const fixture = render(withAlert(CARD, '20000.0000'));
+        typeInto(fixture, `${SELECTOR} .amt`, '30000');
+        typeInto(fixture, '.credit-limit .amt', '');
+        expect(field(fixture).disabled).toBe(true);
+        expect(field(fixture).value).toBe('20,000');
+        const body = saveBody(fixture, withAlert(CARD, '20000.0000', { credit_limit: null }));
+        expect(body['credit_limit']).toBeNull();
+        expect('balance_alert_below' in body).toBe(false);
+      });
+
+      it('the threshold emptied, then the limit emptied: the stored value is back and is not cleared by the save', async () => {
+        await setup('11');
+        const fixture = render(withAlert(CARD, '20000.0000'));
+        typeInto(fixture, `${SELECTOR} .amt`, '');
+        typeInto(fixture, '.credit-limit .amt', '');
+        expect(field(fixture).value).toBe('20,000');
+        expect('balance_alert_below' in saveBody(fixture, withAlert(CARD, '20000.0000', { credit_limit: null }))).toBe(false);
+      });
+
       it('a master without a shared limit: disabled with 先設定共用額度', async () => {
         await setup('11');
         const fixture = render(withAlert(CARD, null, { combined_child_ids: [12] }));
@@ -3651,6 +3672,21 @@ describe('AccountSettingsComponent', () => {
         const body = saveBody(child, withAlert(CARD, '20000.0000', { combined_account_id: 12, ...shared }));
         expect(body['balance_alert_below']).toBe('20000');
         expect(body['credit_sharing_members']).toEqual([12]);
+      });
+
+      it('an edit, then the shared limit unticked on a combined card: the stored value is back and the save leaves the key out', async () => {
+        await setup('11');
+        const shared = { credit_sharing_id: GROUP, credit_sharing_members: [11, 12] };
+        const fixture = render(withAlert(CARD, '20000.0000', { combined_account_id: 12, ...shared }));
+        typeInto(fixture, `${SELECTOR} .amt`, '30000');
+        fixture.componentInstance.toggleSharing(12, false);
+        fixture.detectChanges();
+        expect(field(fixture).disabled).toBe(true);
+        expect(field(fixture).value).toBe('20,000');
+        expect(texts(fixture, '#s-card .alert-hint')).toEqual(['先設定共用額度']);
+        const body = saveBody(fixture, withAlert(CARD, '20000.0000', { combined_account_id: 12 }));
+        expect(body['credit_sharing_members']).toEqual([]);
+        expect('balance_alert_below' in body).toBe(false);
       });
 
       it('the missing limit is named before the missing shared limit', async () => {
@@ -3699,6 +3735,17 @@ describe('AccountSettingsComponent', () => {
         const body = saveBody(fixture, withAlert(CARD, null));
         expect(body['is_credit']).toBe(true);
         expect(body['balance_alert_below']).toBeNull();
+      });
+
+      it('bank → card, then the stored number typed again for the card: it is sent, not taken for unchanged', async () => {
+        await setup('11');
+        const fixture = render(withAlert(BANK, '5000.0000'));
+        flip(fixture, 'credit-toggle');
+        typeInto(fixture, '.credit-limit .amt', '100000');
+        typeInto(fixture, `${SELECTOR} .amt`, '5000');
+        const body = saveBody(fixture, withAlert(CARD, '5000.0000'));
+        expect(body['is_credit']).toBe(true);
+        expect(body['balance_alert_below']).toBe('5000');
       });
 
       it('bank without a threshold → card: no key is sent; a threshold typed after the switch is', async () => {

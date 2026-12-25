@@ -74,6 +74,17 @@ describe('balanceTasks', () => {
       expect(run(bank({ balance: '-1.0000', balance_alert_below: '0.0000' }))).toHaveLength(1);
     });
 
+    it('compares exactly: one unit of 0.0001 below alerts however large the amounts, equal does not', () => {
+      const threshold = '1000000000000.0001';
+      expect(run(bank({ balance: '1000000000000.0000', balance_alert_below: threshold }))).toHaveLength(1);
+      expect(run(bank({ balance: '1000000000000.0001', balance_alert_below: threshold }))).toEqual([]);
+    });
+
+    it('an unreadable figure or threshold raises no task', () => {
+      expect(run(bank({ balance: 'n/a' }))).toEqual([]);
+      expect(run(bank({ balance_alert_below: '5e3' }))).toEqual([]);
+    });
+
     it('a negative balance keeps its sign', () => {
       const [task] = run(bank({ balance: '-1200.0000' }));
       expect(task.when).toBe('剩 −$1,200');
@@ -174,6 +185,15 @@ describe('balanceTasks', () => {
       );
       expect(ids(tasks)).toEqual(['balance:21']);
       expect(tasks[0].when).toBe('剩 $10,000');
+    });
+
+    it('equal shortfalls that floats would rank apart are a tie: the lowest account id', () => {
+      // 0.30 - 0.20 and 0.20 - 0.10 are both 0.10; as binary floats the first comes out smaller.
+      const tasks = run(
+        card({ id: 22, name: '測試副卡', credit_sharing_id: GROUP, available_credit: '0.1000', balance_alert_below: '0.2000' }),
+        card({ id: 21, name: '測試銀行卡', credit_sharing_id: GROUP, available_credit: '0.2000', balance_alert_below: '0.3000' }),
+      );
+      expect(ids(tasks)).toEqual(['balance:21']);
     });
 
     it('only one member has a threshold: one task, for that member', () => {

@@ -27,3 +27,17 @@ On a credit account that has a credit limit, belongs to a combined-card family (
 #### Scenario: Combined card in a shared limit group
 - **GIVEN** a card combined into another account, with a credit limit and a shared credit limit group
 - **THEN** 可用額度低於…時提醒 SHALL be enabled
+
+### Requirement: Balance alert row keeps a stored threshold it cannot edit
+
+While the alert row is disabled, a save SHALL NOT change the stored threshold: an edit made before the row became disabled SHALL be dropped and the row SHALL show the stored value again. When the same save changes 信用帳戶, the threshold typed for the new kind SHALL be saved even when it equals the number stored for the old kind, and a stored threshold with nothing typed SHALL be cleared.
+
+#### Scenario: Edit, then the limit removed
+- **GIVEN** a card with a credit limit and a stored threshold of 20,000
+- **WHEN** the owner types 30,000 in the alert row, empties 信用額度 and saves
+- **THEN** the row SHALL be disabled showing `$20,000` and the stored threshold SHALL stay 20,000
+
+#### Scenario: Same number after a kind change
+- **GIVEN** a bank account with a stored threshold of 5,000
+- **WHEN** the owner switches it to a credit account, sets a credit limit, types 5,000 in the alert row and saves
+- **THEN** the account SHALL be saved with `balance_alert_below = 5000`
