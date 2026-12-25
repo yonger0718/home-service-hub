@@ -97,12 +97,17 @@ A confirmation SHALL write every `new` row in one database transaction under the
 
 ### Requirement: Follow-up hints instead of an automatic recalculation
 
-A confirmation SHALL NOT start the post-import chain, a price fetch or a snapshot run. Its answer SHALL carry `follow_up.recalc_from`, the earliest written trade day or null, and `follow_up.closes_missing`, the symbol and day pairs without a stored close between each written trade day and the last finished session.
+A confirmation SHALL NOT start the post-import chain, a price fetch or a snapshot run. Its answer SHALL carry `follow_up.recalc_from`, the earliest day of a written row (trade or cash row) or null when nothing was written, and `follow_up.closes_missing`, the symbol and day pairs without a stored close among the market days on which the ledger holds a written symbol, from its first written trade day to the last finished session.
 
 #### Scenario: Trades written
-- **WHEN** a batch whose earliest written trade is dated 2026-03-02 is confirmed
+- **WHEN** a batch whose earliest written row is dated 2026-03-02 is confirmed
 - **THEN** `follow_up.recalc_from` SHALL be `2026-03-02`
 - **AND** the chain status endpoint SHALL show no new run
+
+#### Scenario: A position sold inside the batch
+- **GIVEN** a batch that buys a symbol on 2026-03-03 and sells all of it on 2026-03-05
+- **WHEN** it is confirmed and no close is stored
+- **THEN** `follow_up.closes_missing` SHALL name that symbol for 2026-03-03 and 2026-03-04 only
 
 ### Requirement: Reject and read
 

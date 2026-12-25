@@ -220,6 +220,7 @@ def test_a_late_row_the_database_refuses_leaves_nothing_behind(db_session):
     refused = _refused(_confirm, db_session, batch)
 
     assert (refused.code, refused.status) == ("write_failed", 409)
+    assert "row 3 " in str(refused)  # the owner can find the row; its content is not in the message
     assert "YYYT" not in str(refused) and refused.__cause__ is None
     assert other_tables(db_session) == before
     assert (batch.state, db_session.query(BrokerImportBatchItem).count()) == ("waiting", 0)
@@ -344,7 +345,7 @@ def test_the_same_file_posted_twice_at_once_stays_one_batch(db_session, monkeypa
 # --- follow-up hints ---------------------------------------------------------------------------------------
 
 
-def test_the_follow_up_names_the_earliest_trade_day_and_the_days_without_a_close(db_session):
+def test_the_follow_up_names_the_earliest_written_day_and_the_held_days_without_a_close(db_session):
     add_rates(db_session)
     for day in (date(2026, 3, 5), date(2026, 3, 9)):
         db_session.add(PriceHistory(
@@ -355,17 +356,27 @@ def test_the_follow_up_names_the_earliest_trade_day_and_the_days_without_a_close
 
     follow_up = _confirm(db_session, batch).follow_up
 
-    assert follow_up.recalc_from == date(2026, 3, 5)  # the deposit is no trade
+    assert follow_up.recalc_from == date(2026, 3, 2)  # the deposit changes the cash of every later day
     # 11:00 in New York on the 11th: the 10th is the last finished session. The 7th and 8th are a weekend.
     assert follow_up.closes_missing == [
         ("YYYT", date(2026, 3, 9)), ("YYYT", date(2026, 3, 10)), ("ZZZT", date(2026, 3, 6)), ("ZZZT", date(2026, 3, 10)),
     ]
 
 
-def test_a_confirmation_without_a_trade_has_no_day_to_recalculate_from(db_session):
+def test_a_day_after_the_position_was_sold_needs_no_close(db_session):
     add_rates(db_session)
-    follow_up = _confirm(db_session, _post(db_session, deposit())).follow_up
-    assert (follow_up.recalc_from, follow_up.closes_missing) == (None, [])
+    batch = _post(db_session, buy("2026/3/3"), sell("2026/3/5"))
+
+    follow_up = _confirm(db_session, batch).follow_up
+
+    # Held at the close of the 3rd and the 4th; sold on the 5th. The 6th, 9th and 10th are market days without it.
+    assert follow_up.closes_missing == [("ZZZT", date(2026, 3, 3)), ("ZZZT", date(2026, 3, 4))]
+
+
+def test_a_confirmation_of_cash_rows_only_names_their_first_day_and_no_close(db_session):
+    add_rates(db_session)
+    follow_up = _confirm(db_session, _post(db_session, deposit("2026/3/3"), deposit("2026/3/2", amount="5.00"))).follow_up
+    assert (follow_up.recalc_from, follow_up.closes_missing) == (date(2026, 3, 2), [])
 
 
 def test_a_trade_older_than_the_calendar_is_written_and_its_closes_are_unknown(db_session):

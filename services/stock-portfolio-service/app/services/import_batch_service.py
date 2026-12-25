@@ -35,7 +35,7 @@ from ..models.portfolio import Broker, BrokerCashFlow, Transaction
 from . import broker_firstrade_service, import_service
 from .broker_dispatch_service import sniff
 from .broker_sync import upload_guard
-from .broker_sync.close_fill import _stored_days, last_finished_us_session
+from .broker_sync.close_fill import _held_days, _stored_days, last_finished_us_session
 from .broker_sync.locks import LedgerBusy, broker_way_in_lock, lock_ledger_for_write
 from .broker_sync.posting import _broker_ledger_problem, _row_digest
 from .broker_sync.us_market_calendar import CalendarNotCovered, is_market_day, previous_market_day
@@ -83,7 +83,7 @@ class Preview:
 
 @dataclass(frozen=True)
 class FollowUp:
-    recalc_from: date | None                       # the earliest written trade day
+    recalc_from: date | None                       # the earliest day of a written row, trade or cash
     closes_missing: list[tuple[str, date]] | None  # None: the market calendar does not cover these days
 
 
@@ -433,7 +433,7 @@ def confirm(
         trades = _write_rows(db, batch, preview.new_rows)
         batch.state = "confirmed"
         batch.confirmed_at = now
-        follow_up = _follow_up(db, trades, now)
+        follow_up = _follow_up(db, trades, min((_row_day(row) for row in preview.new_rows), default=None), now)
         db.commit()
     _log_counts("confirmed", batch)
     return Confirmed(batch=batch, rows_written=len(preview.new_rows), follow_up=follow_up)
@@ -457,7 +457,14 @@ def _write_rows(
         else:
             ledger_row = import_service.broker_transaction(row, rates[row.row_index])
         db.add(ledger_row)
-        db.flush()
+        try:
+            db.flush()
+        except (IntegrityError, DataError) as exc:
+            # The kind and the row number only: the database's message carries the row's values.
+            logger.error("import_batch.database_error error=%s row=%s", type(exc).__name__, row.row_index)
+            raise BatchRefused(
+                "write_failed", f"row {row.row_index} of the file cannot be written; nothing was changed"
+            ) from None
         db.refresh(ledger_row)  # as the database returns it, for the digest
         is_trade = isinstance(ledger_row, Transaction)
         db.add(BrokerImportBatchItem(
@@ -476,29 +483,34 @@ def _write_rows(
     return trades
 
 
-def _follow_up(db: Session, trades: list[tuple[str, str, date]], now: datetime) -> FollowUp:
-    """What the owner may want to run next. Nothing is fetched or started here."""
+def _follow_up(db: Session, trades: list[tuple[str, str, date]], first_written: date | None, now: datetime) -> FollowUp:
+    """What the owner may want to run next. Nothing is fetched or started here.
+
+    A recalculation starts at the earliest written row, cash rows included: they change the cash of every later
+    day. A close is missing for a written symbol on a market day on which the ledger holds it and no close is stored.
+    """
     if not trades:
-        return FollowUp(recalc_from=None, closes_missing=[])
+        return FollowUp(recalc_from=first_written, closes_missing=[])
     first_day: dict[tuple[str, str], date] = {}
     for symbol, market, day in trades:
         first_day[symbol, market] = min(day, first_day.get((symbol, market), day))
     earliest = min(first_day.values())
     try:
         last = last_finished_us_session(now)
-        market_days = [
+        market_days = {
             day for day in (earliest + timedelta(days=n) for n in range((last - earliest).days + 1)) if is_market_day(day)
-        ]
+        }
     except CalendarNotCovered:
-        return FollowUp(recalc_from=earliest, closes_missing=None)
+        return FollowUp(recalc_from=first_written, closes_missing=None)
+    held = _held_days(db, first_day, earliest, last)
     stored = _stored_days(db, first_day, earliest, last)
     missing = sorted(
         (symbol, day)
         for (symbol, market), first in first_day.items()
-        for day in market_days
+        for day in held[symbol, market] & market_days
         if day >= first and (symbol, market, day) not in stored
     )
-    return FollowUp(recalc_from=earliest, closes_missing=missing)
+    return FollowUp(recalc_from=first_written, closes_missing=missing)
 
 
 # ------------------------------------------------------------------------------------------- undo

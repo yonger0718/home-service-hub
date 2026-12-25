@@ -47,7 +47,7 @@ The cutoff is fixed when the batch is first previewed: with `m` the latest US ma
 - an exchange rate for a `new` row cannot be found after fetching → `409 fx_missing`, nothing written;
 - otherwise every `new` row is written in one database transaction under the ledger write lock, each written row is recorded in `broker_import_batch_item` with a digest of the row, and the state becomes `confirmed`.
 
-Fetching exchange rates happens before the transaction and may store rates (market data). The post-import chain is not started. The answer carries `follow_up`: `recalc_from` (the earliest written trade day, or null) and `closes_missing` (for the written symbols, the days from the trade day to the last finished session that have no stored close; counts and keys only).
+Fetching exchange rates happens before the transaction and may store rates (market data). The post-import chain is not started. The answer carries `follow_up`: `recalc_from` (the earliest day of a written row, cash rows included, because a cash row changes the cash of every later day; null when nothing was written) and `closes_missing` (for the written symbols, the market days on which the ledger holds the symbol, from its first written trade day to the last finished session, that have no stored close).
 
 Confirming needs the new token scope `confirm`. Creating and rejecting need `write`. With token auth off (development, tests) no scope is checked, as today.
 
@@ -63,13 +63,18 @@ A batch's coverage is the first and last day among its rows that are not `held`.
 
 ## D7. Retention
 
-A daily job clears `file_bytes` of batches confirmed, rejected or undone more than `IMPORT_BATCH_FILE_RETENTION_DAYS` (default 30) days ago. A confirmed batch whose bytes are gone can still be undone (undo needs the item rows, not the file). A `waiting` batch keeps its file.
+A daily job clears `file_bytes` of batches confirmed, rejected or undone more than `IMPORT_BATCH_FILE_RETENTION_DAYS` (default 30) days ago. The per-row preview stays with the batch: it is the record of what the batch did with each row. A confirmed batch whose bytes are gone can still be undone (undo needs the item rows, not the file). A `waiting` batch keeps its file.
 
 ## D8. What stays as it is
 
 - `POST /imports/csv` and the import page keep working. Two changes: a dry run stores no exchange rate, and each row error carries a `code` (`reshaped_fill`, `unsupported_row`, `fx_missing`, `parse_error`).
 - The upload guard (a broker with an automatic connection refuses file imports) applies to batches too.
 - Only Firstrade files are accepted as batches. Another format is refused with `not_firstrade`.
+
+## Known limits
+
+- A row the database refuses (a quantity of zero, say) previews as `new`; the confirmation then answers `409 write_failed` naming the row number, and the batch can only be rejected.
+- Internal transfers between the cash and margin sub-accounts are skipped by the parser as today and do not appear in a preview.
 
 ## Not in this change
 
