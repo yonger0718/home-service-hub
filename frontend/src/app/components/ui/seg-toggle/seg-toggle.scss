@@ -16,7 +16,10 @@
     font-size: var(--fs-sm);
     font-weight: var(--fw-bold);
     padding: 0.45rem 0.9rem;
-    transition: all var(--dur-fast) var(--ease-ios);
+    transition:
+      background-color var(--dur-fast) var(--ease-ios),
+      box-shadow var(--dur-fast) var(--ease-ios),
+      color var(--dur-fast) var(--ease-ios);
     white-space: nowrap;
 
     &.active {

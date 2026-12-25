@@ -13,7 +13,16 @@
   justify-content: center;
   min-height: 38px;
   padding: 0.6rem 1.1rem;
-  transition: all var(--dur-fast) var(--ease-ios);
+  /* Every property a variant or a state changes. The element also carries Bootstrap's .btn, whose state rules set
+     background-color, border-color and color. */
+  transition:
+    background-color var(--dur-fast) var(--ease-ios),
+    border-color var(--dur-fast) var(--ease-ios),
+    box-shadow var(--dur-fast) var(--ease-ios),
+    color var(--dur-fast) var(--ease-ios),
+    filter var(--dur-fast) var(--ease-ios),
+    opacity var(--dur-fast) var(--ease-ios),
+    transform var(--dur-fast) var(--ease-ios);
   white-space: nowrap;
 
   i {

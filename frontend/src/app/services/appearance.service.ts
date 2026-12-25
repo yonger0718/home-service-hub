@@ -9,6 +9,13 @@ const LEGACY_DARK_KEY = 'hh-dark';
 const GAIN_LOSS_KEY = 'hh-gainloss';
 const DARK_QUERY = '(prefers-color-scheme: dark)';
 
+/**
+ * `<meta name="theme-color">` content per effective theme: the `--app-bg` of each theme in styles.scss. The pre-paint
+ * script in index.html holds the same two values (theme/document-meta.spec.ts checks all three places).
+ */
+export const THEME_COLOR_LIGHT = '#f1f3f6';
+export const THEME_COLOR_DARK = '#0f1218';
+
 @Injectable({ providedIn: 'root' })
 export class AppearanceService {
   private readonly osQuery: MediaQueryList | null = this.createOsQuery();
@@ -91,6 +98,10 @@ export class AppearanceService {
     const root = document.documentElement;
     root.classList.toggle('app-dark-mode', dark);
     root.setAttribute('data-gainloss', gainLoss);
+    // The browser chrome around the page follows the page background.
+    document
+      .querySelector('meta[name="theme-color"]')
+      ?.setAttribute('content', dark ? THEME_COLOR_DARK : THEME_COLOR_LIGHT);
   }
 
   /**

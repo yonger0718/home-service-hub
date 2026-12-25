@@ -6,7 +6,12 @@
   overflow: hidden;
   padding: var(--bento-pad, var(--space-6));
   position: relative;
-  transition: all 0.25s var(--ease-standard);
+  /* background-color and box-shadow do not change on hover; they change with the theme. */
+  transition:
+    background-color 0.25s var(--ease-standard),
+    border-color 0.25s var(--ease-standard),
+    box-shadow 0.25s var(--ease-standard),
+    transform 0.25s var(--ease-standard);
 
   &::before {
     border-radius: inherit;
