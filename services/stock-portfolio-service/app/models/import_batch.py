@@ -1,4 +1,4 @@
-"""One posted broker file with its preview, and the ledger rows its confirmation wrote."""
+"""One posted broker file with its preview, the ledger rows its confirmation wrote, and what the folder job reports."""
 
 from __future__ import annotations
 
@@ -85,3 +85,38 @@ class BrokerImportBatchItem(Base):
     ledger_transaction_id = Column(Integer, nullable=True)
     ledger_cash_flow_id = Column(Integer, nullable=True)
     row_digest = Column(String(64), nullable=False)       # what the row was when it was written
+
+
+FOLDER_RUN_RESULTS = ("ok", "failed")
+_RESULTS_SQL = ", ".join(f"'{result}'" for result in FOLDER_RUN_RESULTS)
+
+
+class BrokerImportFolderRun(Base):
+    """One run of the job that posts the files of the import folder: its result and counts, nothing about a file."""
+
+    __tablename__ = "broker_import_folder_run"
+    __table_args__ = (CheckConstraint(f"result IN ({_RESULTS_SQL})", name="ck_broker_import_folder_run_result"),)
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    broker = Column(String(32), nullable=False)
+    finished_at = Column(DateTime(timezone=True), nullable=False)
+    result = Column(String(16), nullable=False)
+    error_kind = Column(String(40), nullable=True)
+    files_seen = Column(Integer, nullable=False)
+    files_posted = Column(Integer, nullable=False)
+    files_known = Column(Integer, nullable=False)
+    files_skipped = Column(Integer, nullable=False)
+    files_failed = Column(Integer, nullable=False)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
+class BrokerImportMailDay(Base):
+    """A New York calendar day on which the broker sent a trade confirmation mail. The day is all that is known."""
+
+    __tablename__ = "broker_import_mail_day"
+    __table_args__ = (UniqueConstraint("broker", "day", name="uq_broker_import_mail_day"),)
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    broker = Column(String(32), nullable=False)
+    day = Column(Date, nullable=False)
+    first_seen_at = Column(DateTime(timezone=True), nullable=False)

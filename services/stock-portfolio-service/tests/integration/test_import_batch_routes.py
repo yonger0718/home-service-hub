@@ -240,15 +240,16 @@ def test_list_read_reject_and_summary(client):
     assert client.get(f"{URL}/{2**31}").status_code == 422
     assert client.get(f"{URL}/summary").json() == {
         "waiting": 2, "rows_new": 5, "rows_flagged": 1, "rows_error": 1, "rows_held": 1,
+        "coverage_gaps": 0, "last_folder_run": None, "mail_reminder": None,
     }
 
 
 def test_an_empty_summary_is_all_zero(client):
-    assert set(client.get(f"{URL}/summary").json().values()) == {0}
+    assert set(client.get(f"{URL}/summary").json().values()) == {0, None}
 
 
 def test_no_route_undoes_a_batch(client):
     paths = [path for path in client.app.openapi()["paths"] if path.startswith(URL)]
     assert sorted(path.removeprefix(URL) for path in paths) == [
-        "", "/summary", "/{batch_id}", "/{batch_id}/confirm", "/{batch_id}/reject",
+        "", "/folder-runs", "/mail-days", "/summary", "/{batch_id}", "/{batch_id}/confirm", "/{batch_id}/reject",
     ]
