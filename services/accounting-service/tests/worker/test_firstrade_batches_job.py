@@ -333,6 +333,50 @@ def test_a_mail_days_problem_alone_never_latches(with_mail):
     assert with_mail.go(today=days(5))["files_posted"] == 1
 
 
+def test_an_unexpected_error_in_the_mail_days_alone_never_latches(with_mail, monkeypatch):
+    def crash(self):
+        raise RuntimeError("invented")
+
+    monkeypatch.setattr(firstrade_batches._Job, "mail_days", crash)
+    with_mail.files["id-1"] = ("a.csv", b"invented one")
+    assert with_mail.go(today=days(0)) == {"result": "failed", **counts(seen=1, posted=1), "codes": ["internal_error"]}
+    for n in range(1, 5):
+        assert with_mail.go(today=days(n))["codes"] == ["internal_error"]
+    assert not with_mail.latch.exists()
+
+
+def test_a_failures_file_in_another_form_counts_as_empty(w):
+    firstrade_batches.inbox.private_dir(w.cfg.state_dir)
+    path = w.cfg.state_dir / firstrade_batches.FAILURES
+    w.list_rc = 1
+    for raw in ('{"failed_days": {"2026-03-02": 1, "2026-03-03": 1}}', "[" * 100_000, '{"failed_days": ["x"]}'):
+        path.write_text(raw)
+        assert w.go(today=days(5))["codes"] == ["drive_listing"]
+        assert not w.latch.exists()
+        assert json.loads(path.read_text()) == {"failed_days": [days(5).isoformat()]}
+    assert len(w.portfolio.runs) == 3  # the run report went out every time
+
+
+def test_a_state_that_cannot_be_written_fails_that_file_and_the_others_go_on(w, monkeypatch):
+    w.files["id-1"] = ("a.csv", b"invented one")
+    w.files["id-2"] = ("b.csv", b"invented two")
+    real = firstrade_batches._Job.remember
+    refused = []
+
+    def remember(self, item, sha, outcome):
+        if not refused:
+            refused.append(item.drive_file_id)
+            raise OSError("invented")
+        real(self, item, sha, outcome)
+
+    monkeypatch.setattr(firstrade_batches._Job, "remember", remember)
+    assert w.go(today=DAY) == {"result": "failed", **counts(seen=2, posted=1, failed=1), "codes": ["state_write"]}
+    # the next run posts the first file again; the service knows it and says so
+    w.portfolio.reply = lambda data: answer(200)
+    again = w.go(today=DAY)
+    assert (again["result"], again["files_known"]) == ("ok", 2)
+
+
 def test_unlatch_clears_the_latch_only_after_a_clean_run(w):
     w.list_rc = 1
     for n in range(3):

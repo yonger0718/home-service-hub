@@ -22,10 +22,10 @@
 
 ### Requirement: One run at a time, and a latch after repeated failures
 
-The job SHALL hold a file lock for the whole run and exit without work when another run holds it. When the intake of the folder's files failed on three days in a row, with no run in between whose intake worked, it SHALL write a latch file and do nothing on later runs until the latch file is removed. Several failed runs on one day SHALL count once. A problem with the mail days alone SHALL fail the run and SHALL NOT count.
+The job SHALL hold a file lock for the whole run and exit without work when another run holds it. When the intake of the folder's files failed on three different days, with no run in between whose intake worked, it SHALL write a latch file and do nothing on later runs until the latch file is removed. Several failed runs on one day SHALL count once; the days need not follow each other. A problem with the mail days alone, of any kind, SHALL fail the run and SHALL NOT count.
 
 #### Scenario: Latched
-- **GIVEN** the intake failed on three days in a row
+- **GIVEN** the intake failed on three different days with no good intake in between
 - **WHEN** the job runs again
 - **THEN** it SHALL post nothing and exit with a non-zero status
 
@@ -41,7 +41,7 @@ The job SHALL hold a file lock for the whole run and exit without work when anot
 
 ### Requirement: Folder runs are reported with counts only
 
-At the end of a run the job SHALL send `POST /api/portfolio/imports/batches/folder-runs` with the result (`ok` or `failed`), an error kind when failed, and the numbers of files seen, posted, already known, skipped and failed. The service SHALL store the run. No file name, symbol or amount SHALL be sent or stored.
+At the end of a run the job SHALL send `POST /api/portfolio/imports/batches/folder-runs` with the result (`ok` or `failed`), an error kind when failed, and the numbers of files seen, posted, already known, skipped and failed. The service SHALL accept only the job's fixed error kinds. The service SHALL store the run. No file name, symbol or amount SHALL be sent or stored.
 
 #### Scenario: A run with one skipped file
 - **WHEN** a run posts one file and skips one
@@ -107,7 +107,7 @@ The daily message SHALL carry one block for the Firstrade import when there is s
 
 ### Requirement: An unchanged state is not sent again
 
-A line of the block whose state did not change since it was last sent SHALL NOT be sent again, except the waiting batches line, which SHALL be repeated every third day.
+A line of the block whose state did not change since it was sent on an earlier day SHALL NOT be sent again, except the waiting batches line, which SHALL be repeated every third day. A second message on the same day MAY carry the lines already sent that day.
 
 #### Scenario: Nothing changed
 - **GIVEN** the reminder state was sent yesterday and is unchanged

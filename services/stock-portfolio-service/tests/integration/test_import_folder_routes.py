@@ -60,6 +60,7 @@ def test_a_reported_run_is_stored_and_is_the_last_one_in_the_summary(client, db_
     {"file_name": "x"}, {"result": "latched"}, {"files_seen": -1}, {"files_seen": 10_001}, {"files_seen": "1"},
     {"files_seen": True}, {"files_failed": None}, {"error_kind": ""}, {"error_kind": "Upper"},
     {"error_kind": "with space"}, {"error_kind": "a" * 41}, {"error_kind": "line\n"},
+    {"error_kind": "zzzt"}, {"error_kind": "portfolio_http_5000"}, {"error_kind": "drive_listing_zzzt"},
 ])
 def test_a_run_report_with_anything_else_is_refused(client, db_session, over):
     assert client.post(f"{URL}/folder-runs", json={**RUN, **over}).status_code == 422

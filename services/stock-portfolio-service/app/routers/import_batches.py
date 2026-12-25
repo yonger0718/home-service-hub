@@ -88,7 +88,14 @@ class FolderRunBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     result: Literal["ok", "failed"]
-    error_kind: str | None = Field(default=None, pattern=r"^[a-z0-9_]{1,40}$")
+    # The job's fixed codes and nothing else: the field must not become a way to store free text.
+    error_kind: str | None = Field(
+        default=None,
+        pattern=(
+            r"^(drive_listing|drive_download|state_file|state_write|mail_days_file|mail_days_listing"
+            r"|portfolio_unreachable|portfolio_body|internal_error|portfolio_http_[0-9]{3})$"
+        ),
+    )
     files_seen: FileCount
     files_posted: FileCount
     files_known: FileCount

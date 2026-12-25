@@ -179,8 +179,12 @@ class _Job:
             return
         else:
             raise FirstradeError(f"portfolio_http_{status}")
+        try:
+            self.remember(item, hashlib.sha256(data).hexdigest(), outcome)
+        except OSError:
+            # This file fails and is tried again; the service answers a file it has as known. The others go on.
+            raise FirstradeError("state_write") from None
         self.counts[f"files_{outcome}"] += 1
-        self.remember(item, hashlib.sha256(data).hexdigest(), outcome)
 
     def files(self) -> None:
         folder = f"{self.cfg.drive_root}/{self.cfg.firstrade_folder}"
@@ -232,6 +236,9 @@ class _Job:
                 self.fail(exc.code, intake=intake)
             except ListingError:
                 self.fail(listing_code, intake=intake)
+            except Exception as exc:  # noqa: BLE001 — kept at the step, so that the mail days stay no intake failure
+                log.info("firstrade-batches: internal error (%s)", type(exc).__name__)
+                self.fail("internal_error", intake=intake)
 
     def report(self) -> None:
         body = {"result": "failed" if self.codes else "ok", "error_kind": self.codes[0] if self.codes else None,
@@ -245,14 +252,17 @@ class _Job:
 def _failed_days(cfg: WorkerConfig) -> set[str]:
     try:
         days = json.loads((cfg.state_dir / FAILURES).read_text(encoding="utf-8"))["failed_days"]
+        if not isinstance(days, list):
+            return set()
         return {date.fromisoformat(day).isoformat() for day in days}
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
         return set()
 
 
 def _count_result(cfg: WorkerConfig, job: _Job, today: date) -> None:
     """Count the days on which the intake failed, with no run in between whose intake worked. The third such day
-    writes the latch and starts the count again for after it is removed.
+    writes the latch and starts the count again for after it is removed. The days need not follow each other: a
+    day on which the job did not run at all neither counts nor clears.
 
     Days, not runs: the job runs many times a day, and an outage of an hour or two must not switch it off.
     """
