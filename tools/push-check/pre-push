@@ -1,0 +1,24 @@
+#!/bin/sh
+# home-hub push check (installed by tools/push-check/install.sh; do not edit the installed copy)
+#
+# Runs before every push from any worktree of this clone. It checks the added lines and the commit messages of
+# what is being pushed for shapes that must not leave the machine. See tools/push-check/README.md.
+
+remote="$1"
+root=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
+checker="$root/tools/push-check/push_check.py"
+if [ -f "$checker" ]; then
+  exec python3 -I "$checker" --pre-push "$remote"
+fi
+
+# A branch older than the check has no checker file: use the one on the remote's main.
+tmp=$(mktemp) || exit 0
+if git show "$remote/main:tools/push-check/push_check.py" > "$tmp" 2>/dev/null; then
+  python3 -I "$tmp" --pre-push "$remote"
+  status=$?
+  rm -f "$tmp"
+  exit $status
+fi
+rm -f "$tmp"
+echo "push check: no checker found in this worktree or on $remote/main; this push was not checked" >&2
+exit 0
