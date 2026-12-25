@@ -2,7 +2,7 @@
 
 @mixin card {
   background: var(--app-surface);
-  border-radius: 20px;
+  border-radius: var(--radius-xl);
   box-shadow: var(--app-card-shadow), inset 0 1px 0 var(--app-inset-line);
   display: flex;
   flex-direction: column;
@@ -45,7 +45,7 @@
   button {
     background: var(--app-surface);
     border: 1px solid var(--app-border);
-    border-radius: 999px;
+    border-radius: var(--radius-pill);
     color: var(--app-text);
     cursor: pointer;
     font: inherit;

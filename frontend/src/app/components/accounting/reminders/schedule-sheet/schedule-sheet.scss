@@ -38,7 +38,7 @@
   padding-top: 6px;
 
   h4 {
-    font-size: 0.85rem;
+    font-size: var(--fs-sm);
     margin: 0 0 6px;
     text-align: center;
   }
@@ -86,7 +86,7 @@
 
 .next-period {
   display: flex;
-  font-size: 0.85rem;
+  font-size: var(--fs-sm);
   font-variant-numeric: tabular-nums;
   justify-content: space-between;
   padding: 2px 0;
@@ -116,7 +116,7 @@
 .muted,
 .load-error {
   color: var(--app-text-muted);
-  font-size: var(--fs-sm, 0.85rem);
+  font-size: var(--fs-sm);
   text-align: center;
 }
 
@@ -140,7 +140,7 @@
   padding: 8px;
 
   h4 {
-    font-size: 0.85rem;
+    font-size: var(--fs-sm);
     margin: 0;
     text-align: center;
   }
@@ -148,14 +148,14 @@
 
 .loan-hint {
   color: var(--app-text-muted);
-  font-size: 0.75rem;
+  font-size: var(--fs-label);
   margin: 0;
 }
 
 .loan-field {
   display: flex;
   flex-direction: column;
-  font-size: 0.85rem;
+  font-size: var(--fs-sm);
   gap: 2px;
 
   select,

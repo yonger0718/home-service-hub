@@ -100,9 +100,9 @@
 /* Warning ink on its soft fill (the banner-warn pair), as the other "differs" marks. */
 .einv-diff {
   background: var(--app-banner-warn-soft);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   color: var(--app-banner-warn);
-  font-size: 12px;
+  font-size: var(--fs-label);
   font-weight: 800;
   padding: 2px 8px;
 }

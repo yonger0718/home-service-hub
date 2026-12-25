@@ -128,7 +128,7 @@
 }
 
 .rk-amount {
-  font-size: 0.95rem;
+  font-size: var(--fs-body);
   font-variant-numeric: tabular-nums;
   font-weight: 700;
   text-align: right;
@@ -160,7 +160,7 @@
     letter-spacing: 0.08em;
   }
 
-  h2 { font-size: 1.25rem; }
+  h2 { font-size: var(--fs-h2); }
 }
 
 .rk-stats {
@@ -171,7 +171,7 @@
 
 .rk-stat {
   background: var(--app-surface-soft);
-  border-radius: 12px;
+  border-radius: var(--radius-md);
   display: flex;
   flex-direction: column;
   gap: 2px;

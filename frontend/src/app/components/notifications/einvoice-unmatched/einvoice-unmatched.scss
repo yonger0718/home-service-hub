@@ -34,7 +34,7 @@
 .unm-icon {
   align-items: center;
   background: var(--app-surface-soft);
-  border-radius: 12px;
+  border-radius: var(--radius-md);
   color: var(--app-text-muted);
   display: flex;
   flex: none;
@@ -61,7 +61,7 @@
 .unm-items,
 .unm-note {
   color: var(--app-text-muted);
-  font-size: 12px;
+  font-size: var(--fs-label);
 }
 
 .unm-total,

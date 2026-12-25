@@ -18,15 +18,18 @@
 
 ## 3. Token conformance, exact matches (PR B)
 
-- [ ] Replace exact-match `font-size` and `border-radius` literals with tokens (design D2 table); drop the mismatched `var(…, fallback)` fallbacks
-- [ ] Add `src/app/theme/_breakpoints.scss`; move the 8 `max-width: 760px` / `759px` sites to the `phone` mixin; review the Bootstrap-era boundaries (design D5)
-- [ ] Add `--z-sheet`, `--z-picker`, `--z-toast` and use them at the 9 overlay sites (design D6)
-- [ ] Add `src/app/theme/token-conformance.spec.ts` with a shrinking allowlist for `font-size`, `border-radius`, phone boundary and overlay `z-index`
-- [ ] `npm test` and `npm run build`; confirm no `anyComponentStyle` budget warning is new
+- [x] Replace exact-match `font-size` and `border-radius` literals with tokens (design D2 table); drop the mismatched `var(…, fallback)` fallbacks (353 declarations in 78 files, 35 of them fallbacks; counts in design D2)
+- [x] Add `src/app/theme/_breakpoints.scss`; move the 8 `max-width: 760px` / `759px` sites (7 files) to the `phone` mixin; review the Bootstrap-era boundaries (design D5: reviewed, none folded, each listed with its reason)
+- [x] Add `--z-sheet`, `--z-picker`, `--z-toast` and use them at the 9 overlay sites (design D6)
+- [x] Add `src/app/theme/token-conformance.spec.ts` with a shrinking allowlist for `font-size`, `border-radius`, phone boundary and overlay `z-index` (the type-size and radius list is `token-conformance.allowlist.json`)
+- [x] `npm test` and the production build (`npx ng build`); confirm no `anyComponentStyle` budget warning is new
+- [x] `reduced-motion.spec.ts` (PR A review): a `transition` part made only of times, easings and `var()` words names no property and is flagged
 
 ## 4. Token conformance, non-matching values (PR C, after rulings)
 
 - [ ] Owner rulings on design D3 (type steps) and D4 (radii); record them in `design.md`
+- [ ] Fold or remove the Bootstrap-era width queries kept in PR B (design D5, as built), with the 768 check below
+- [ ] Decide the exact matches the D2 table does not name (`20px`, `1.75rem` / `28px`, `2rem` / `32px` type, `24px` sheet radius) and the `--fs-micro` override of the accounting layout
 - [ ] Add the agreed tokens; snap the clusters; shrink the allowlist
 - [ ] Rendered check at 1440, 1024, 768 and 390, light and dark: accounting timeline, calendar, entry detail, reports, notifications, portfolio dashboard
 - [ ] Update `openspec/specs/frontend-design-system` token lists if D3 / D4 added tokens

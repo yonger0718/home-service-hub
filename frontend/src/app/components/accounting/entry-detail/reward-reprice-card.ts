@@ -24,7 +24,7 @@ type PreviewState = { status: 'loading' } | { status: 'failed' } | { status: 're
     .reprice-title { font-size: 0.9rem; font-weight: 800; margin: 0 0 6px; }
     .reprice-line { display: flex; flex-direction: column; font-size: 0.88rem; gap: 2px; padding: 4px 0; }
     .reprice-sub { color: var(--app-text-muted); font-size: 0.8rem; }
-    .reprice-error { color: var(--app-danger); font-size: 0.85rem; margin: 4px 0 0; }
+    .reprice-error { color: var(--app-danger); font-size: var(--fs-sm); margin: 4px 0 0; }
     .reprice-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
     .reprice-actions button { min-height: 44px; }
   `,

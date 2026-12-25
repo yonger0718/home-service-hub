@@ -7,7 +7,7 @@
   align-items: stretch;
   background: var(--app-surface-soft);
   border: 1px solid var(--app-border);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   display: inline-flex;
   height: 44px;
   overflow: hidden;
@@ -33,7 +33,7 @@ input {
 .dec,
 .inc {
   cursor: pointer;
-  font-size: 1.25rem;
+  font-size: var(--fs-h2);
   min-width: 44px;
 
   &:disabled {

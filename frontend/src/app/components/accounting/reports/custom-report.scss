@@ -86,7 +86,7 @@
   align-items: center;
   background: var(--app-surface);
   border: 1px solid var(--app-border);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   color: var(--app-text);
   display: inline-flex;
   font-size: 0.9rem;
@@ -102,7 +102,7 @@
     font-weight: 700;
   }
 
-  .pi { font-size: 0.75rem; }
+  .pi { font-size: var(--fs-label); }
 }
 
 .cr-new {
@@ -162,7 +162,7 @@
 
   button {
     border: 1px solid var(--app-border);
-    border-radius: 12px;
+    border-radius: var(--radius-md);
     background: var(--app-surface);
     color: var(--app-text);
     cursor: pointer;
@@ -264,7 +264,7 @@
   align-items: center;
   background: var(--app-bg);
   border: 1px solid var(--app-border);
-  border-radius: 12px;
+  border-radius: var(--radius-md);
   display: grid;
   gap: 8px;
   grid-template-columns: 84px minmax(0, 1fr);
@@ -369,7 +369,7 @@
 
 .cr-chart-seg {
   background: var(--app-surface-soft);
-  border-radius: 12px;
+  border-radius: var(--radius-md);
   display: grid;
   gap: 2px;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -429,7 +429,7 @@
   padding: 48px 32px;
   text-align: center;
 
-  b { font-size: 1.25rem; font-weight: 800; }
+  b { font-size: var(--fs-h2); font-weight: 800; }
   > span { color: var(--app-text-muted); font-size: 0.9rem; line-height: 1.6; max-width: 420px; }
 }
 
@@ -443,7 +443,7 @@
   button {
     background: var(--app-bg);
     border: 1px solid var(--app-border);
-    border-radius: 12px;
+    border-radius: var(--radius-md);
     color: var(--app-text);
     cursor: pointer;
     font: inherit;
@@ -467,13 +467,13 @@
 
 .cr-figure {
   @include rc.card;
-  border-radius: 16px;
+  border-radius: var(--radius-lg);
   gap: 2px;
   padding: 12px 14px;
 
   b { font-size: 1.375rem; font-variant-numeric: tabular-nums; font-weight: 800; }
 
-  .cr--phone & b { font-size: 1.25rem; }
+  .cr--phone & b { font-size: var(--fs-h2); }
 }
 
 .cr-figure-label {
@@ -554,7 +554,7 @@
 .cr-tip {
   background: var(--app-surface);
   border: 1px solid var(--app-border);
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   box-shadow: 0 4px 14px rgb(0 0 0 / 14%);
   display: flex;
   flex-direction: column;
@@ -579,9 +579,9 @@
 .cr-line { fill: none; stroke: var(--app-primary); stroke-linejoin: round; stroke-width: 3; }
 .cr-compare-line { fill: none; stroke: var(--app-text-muted); stroke-dasharray: 6 5; stroke-width: 2; }
 .cr-point { fill: var(--app-primary); }
-.cr-x { fill: var(--app-text-muted); font-size: 12px; font-weight: 600; }
+.cr-x { fill: var(--app-text-muted); font-size: var(--fs-label); font-weight: 600; }
 .cr-x-year { font-size: 10px; font-weight: 400; }
-.cr-total { fill: var(--app-text); font-size: 12px; font-weight: 800; }
+.cr-total { fill: var(--app-text); font-size: var(--fs-label); font-weight: 800; }
 
 .cr--phone {
   .cr-x,
@@ -602,7 +602,7 @@
   width: 220px;
 }
 
-.cr-donut-label { fill: var(--app-text-muted); font-size: 12px; font-weight: 700; }
+.cr-donut-label { fill: var(--app-text-muted); font-size: var(--fs-label); font-weight: 700; }
 .cr-donut-total { fill: var(--app-text); font-size: 22px; font-variant-numeric: tabular-nums; font-weight: 800; }
 
 .cr-table-card {
@@ -692,7 +692,7 @@
 .cr-edit {
   background: var(--app-primary-soft);
   border: 0;
-  border-radius: 12px;
+  border-radius: var(--radius-md);
   color: var(--app-primary);
   flex: 0 0 auto;
   min-height: 40px;
@@ -717,7 +717,7 @@
 .cr-apply {
   background: var(--app-primary);
   border: 0;
-  border-radius: 12px;
+  border-radius: var(--radius-md);
   color: var(--app-on-primary);
   min-height: 40px;
   padding: 0 14px;

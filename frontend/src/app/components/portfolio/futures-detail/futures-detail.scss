@@ -1,3 +1,5 @@
+@use '../../../theme/breakpoints' as bp;
+
 :host {
   display: block;
 }
@@ -287,7 +289,7 @@
 /* C9–C11 and 留倉 cards: a little less padding on a phone, the title's right-hand note pinned like the 本月摘要 chip. */
 .fd-day,
 .fd-positions-card {
-  @media (max-width: 759px) {
+  @include bp.phone {
     --bento-pad: var(--space-4);
   }
 }
@@ -376,7 +378,7 @@
   white-space: nowrap;
 
   i {
-    font-size: 0.7rem;
+    font-size: var(--fs-micro);
   }
 
   &:hover {
@@ -446,7 +448,7 @@
 .fd-quiet {
   --bento-pad: var(--space-1) var(--space-6);
 
-  @media (max-width: 759px) {
+  @include bp.phone {
     --bento-pad: var(--space-1) var(--space-4);
   }
 

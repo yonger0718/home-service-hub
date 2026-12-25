@@ -38,7 +38,7 @@
   width: 100%;
 
   a {
-    border-radius: 8px;
+    border-radius: var(--radius-sm);
     color: var(--app-text-muted);
     flex: 1 0 auto;
     min-width: 56px;
@@ -60,7 +60,7 @@
   a {
     background: var(--app-surface);
     border: 1px solid var(--app-border);
-    border-radius: 999px;
+    border-radius: var(--radius-pill);
     color: var(--app-text-muted);
     padding: 0.4rem 0.9rem;
 

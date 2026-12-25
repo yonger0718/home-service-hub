@@ -9,7 +9,7 @@
    overlays; keep it there. No popover / top layer: it would change the focus handling in toast-focus.ts. */
 :host {
   position: fixed;
-  z-index: 10000;
+  z-index: var(--z-toast);
   left: calc(var(--sidebar-w, 0px) + 24px);
   bottom: 30px;
   width: max(240px, min(440px, calc(100vw - var(--sidebar-w, 0px) - 48px)));

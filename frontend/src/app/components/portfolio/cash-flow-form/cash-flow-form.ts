@@ -105,7 +105,7 @@ const BROKER_CURRENCY_DEFAULT: Record<Broker, string> = {
     .cash-flow-form { display: flex; flex-direction: column; gap: 0.75rem; padding-top: 0.5rem; }
     .field-row { display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; }
     .field { display: flex; flex-direction: column; gap: 0.25rem; }
-    .field label { font-size: 0.85rem; color: var(--p-text-muted-color); }
+    .field label { font-size: var(--fs-sm); color: var(--p-text-muted-color); }
     .actions { display: flex; justify-content: flex-end; gap: 0.5rem; margin-top: 0.5rem; }
   `],
 })

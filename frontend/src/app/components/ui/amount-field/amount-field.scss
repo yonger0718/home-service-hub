@@ -6,7 +6,7 @@
   align-items: center;
   background: var(--app-surface-soft);
   border: 1px solid var(--app-border);
-  border-radius: 12px;
+  border-radius: var(--radius-md);
   display: flex;
   gap: 6px;
   min-height: 44px;

@@ -131,7 +131,7 @@
   }
 
   .pi {
-    font-size: 0.95rem;
+    font-size: var(--fs-body);
   }
 
   kbd {
@@ -208,7 +208,7 @@
 }
 
 .group-chevron {
-  font-size: 0.7rem;
+  font-size: var(--fs-micro);
   transition: transform var(--dur-fast) var(--ease-standard);
 
   &.folded {
@@ -266,7 +266,7 @@
   width: 32px;
 
   i {
-    font-size: 0.95rem;
+    font-size: var(--fs-body);
   }
 
   /* The inline SVG takes the PrimeIcons glyph's box and the icon box's colour (`currentColor`, active state too). */

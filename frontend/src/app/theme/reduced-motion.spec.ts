@@ -30,8 +30,12 @@ const styleSources = (): string[] =>
 /** The text with every block comment blanked out, line breaks kept so offsets still give line numbers. */
 const withoutComments = (text: string): string => text.replace(/\/\*[\s\S]*?\*\//g, (c) => c.replace(/[^\n]/g, ' '));
 
-/** A word of a transition shorthand that is a time, an easing or a behaviour, not a property name. */
-const TIMING_WORD = /^(-?[\d.]+m?s|ease(-in|-out|-in-out)?|linear(\(\))?|step-(start|end)|cubic-bezier\(\)|steps\(\)|normal|allow-discrete)$/;
+/**
+ * A word of a transition shorthand that is a time, an easing or a behaviour, not a property name. `var()` counts as
+ * one: the duration and easing tokens (`var(--dur-fast)`, `var(--ease-ios)`) are written that way, and no stylesheet
+ * keeps a property name in a custom property.
+ */
+const TIMING_WORD = /^(-?[\d.]+m?s|ease(-in|-out|-in-out)?|linear(\(\))?|step-(start|end)|cubic-bezier\(\)|steps\(\)|var\(\)|normal|allow-discrete)$/;
 
 const lineAt = (text: string, index: number): number => text.slice(0, index).split('\n').length;
 
@@ -43,12 +47,19 @@ function transitionAllLines(source: string): number[] {
   const text = withoutComments(source);
   const out: number[] = [];
   for (const m of text.matchAll(/(?<![\w-])(?:-webkit-)?(transition(?:-property)?)\s*:\s*([^;{}]+)/gi)) {
-    // Commas inside cubic-bezier() / steps() do not separate parts.
-    const parts = m[2].replace(/\([^)]*\)/g, '()').split(',');
+    // Commas inside cubic-bezier() / steps() / var() do not separate parts; innermost brackets first, so a nested
+    // fallback (`var(--ease, cubic-bezier(…))`) empties too.
+    let value = m[2];
+    for (let prev = ''; prev !== value; ) {
+      prev = value;
+      value = value.replace(/\([^()]*\)/g, '\u0001');
+    }
+    const parts = value.replace(/\u0001/g, '()').split(',');
     const all = parts.some((part) => {
       const words = part.trim().toLowerCase().split(/\s+/);
       if (words.includes('all')) return true;
-      // A shorthand part made only of times, easings and behaviours names no property (`0.2s color` names one).
+      // A shorthand part made only of times, easings, behaviours and `var()` words names no property
+      // (`0.2s var(--ease-ios)` means `all`; `0.2s color` names one).
       return m[1].toLowerCase() === 'transition' && words.every((word) => TIMING_WORD.test(word));
     });
     if (all) out.push(lineAt(text, m.index));
@@ -94,6 +105,12 @@ describe('reduced motion (polish-frontend-foundations)', () => {
       'a { transition: 0.2s ease; }',
       'a { transition: .2s; }',
       'a { transition: color 0.2s, cubic-bezier(0.4, 0, 0.2, 1) 0.2s; }',
+      'a { transition: 0.2s var(--ease-ios); }',
+      'a { transition: var(--dur-fast) var(--ease-ios); }',
+      'a { transition: var(--dur-fast); }',
+      'a { transition: color var(--dur-fast) var(--ease-ios), var(--dur-base) var(--ease-standard); }',
+      'a { transition: var(--dur-fast, 0.2s) ease; }',
+      'a { transition: var(--dur-fast) var(--ease-ios, cubic-bezier(0.2, 0.8, 0.2, 1)); }',
       'a { transition-property: all; }',
       'a { transition: ALL 0.2s; }',
       'a { -webkit-transition: all 0.2s; }',
@@ -104,6 +121,10 @@ describe('reduced motion (polish-frontend-foundations)', () => {
       'a { transition: none; }',
       'a { transition: color 0.2s; }',
       'a { transition: 0.2s color; }',
+      'a { transition: color var(--dur-fast) var(--ease-ios); }',
+      'a { transition: var(--dur-fast) var(--ease-ios) opacity; }',
+      'a { transition: width var(--dur-base) var(--ease-standard), opacity 0.2s; }',
+      'a { transition-duration: var(--dur-fast); transition-timing-function: var(--ease-ios); }',
       'a { transition: color 0.2s cubic-bezier(0.4, 0, 0.2, 1), transform var(--dur-fast) var(--ease-ios); }',
       'a {\n  transition:\n    border-color 0.25s var(--ease-standard),\n    transform 0.25s var(--ease-standard);\n}',
       'a { transition-property: opacity, transform; transition-duration: 0.2s; }',

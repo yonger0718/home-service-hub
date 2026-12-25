@@ -249,7 +249,7 @@
 
 .pl-tag {
   background: var(--app-surface-soft);
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   color: var(--app-text-muted);
   flex: none;
   font-size: var(--fs-micro);

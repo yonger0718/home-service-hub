@@ -106,6 +106,13 @@
   --radius-xl: 20px;    /* bento tiles */
   --radius-sheet: 24px; /* mobile bottom sheets */
 
+  /* ---- Layers ------------------------------------------------------------
+     Overlay layers, lowest first. Local stacking inside a component (1–30) and
+     the navigation ladder (990–1002) stay literal in their stylesheets. */
+  --z-sheet: 1100;   /* sheets, sticky page header, filter popovers */
+  --z-picker: 1200;  /* pickers opened from a sheet */
+  --z-toast: 10000;  /* toast outlet */
+
   /* ---- Spacing scale (rem) ----------------------------------------------- */
   --space-1: 0.25rem;
   --space-2: 0.5rem;
@@ -413,7 +420,7 @@ html:has(.overlay, .filter-overlay) body {
 .card {
   background-color: var(--app-surface);
   border: 1px solid var(--app-border);
-  border-radius: 12px;
+  border-radius: var(--radius-md);
   box-shadow: var(--app-card-shadow);
   position: relative;
   padding: 1rem;
@@ -530,7 +537,7 @@ html:has(.overlay, .filter-overlay) body {
       max-width: 100% !important;
       padding-left: 0.5rem !important; /* 縮小到最小內距 */
       padding-right: 0.5rem !important;
-      font-size: 0.95rem !important;
+      font-size: var(--fs-body) !important;
       text-align: left !important; /* 強制靠左對齊 */
     }
 
@@ -663,7 +670,7 @@ html:has(.overlay, .filter-overlay) body {
   p {
     max-width: 300px;
     margin-bottom: 1.5rem;
-    font-size: 0.95rem;
+    font-size: var(--fs-body);
   }
 }
 
@@ -702,7 +709,7 @@ html:has(.overlay, .filter-overlay) body {
   .hub-list-item {
     background: var(--app-surface);
     border: 1px solid var(--app-border);
-    border-radius: 16px;
+    border-radius: var(--radius-lg);
     padding: 1rem 1.25rem;
     display: flex;
     justify-content: space-between;
@@ -736,11 +743,11 @@ html:has(.overlay, .filter-overlay) body {
       align-items: flex-end;
       justify-content: center;
       .amount-text { 
-        font-size: 1.15rem; 
+        font-size: var(--fs-h3); 
         font-weight: 800; 
         color: var(--app-text); /* 確保繼承高對比色 */
       }
-      .sub-text { font-size: 0.75rem; font-weight: 600; color: var(--app-text-muted); text-align: right; }
+      .sub-text { font-size: var(--fs-label); font-weight: 600; color: var(--app-text-muted); text-align: right; }
     }
   }
 }
@@ -806,19 +813,19 @@ html:has(.overlay, .filter-overlay) body {
 }
 
 .hub-mini-select .p-select {
-  border-radius: 12px !important;
+  border-radius: var(--radius-md) !important;
   background: var(--app-surface) !important;
 }
 
 .hub-mini-datepicker .p-datepicker,
 .hub-mini-datepicker .p-inputtext {
-  border-radius: 12px !important;
+  border-radius: var(--radius-md) !important;
   background: var(--app-surface) !important;
 }
 
 .hub-filter-field {
   display: flex; flex-direction: column; gap: 4px; min-width: 0;
-  > .field-label { color: var(--app-text-muted); font-size: 0.75rem; font-weight: 700; }
+  > .field-label { color: var(--app-text-muted); font-size: var(--fs-label); font-weight: 700; }
   > select, > input { min-height: 36px; width: 100%; border: 1px solid var(--app-border); border-radius: 10px;
     background: var(--app-surface-soft); color: inherit; font: inherit; padding: 0 10px; }
   > select:focus-visible, > input:focus-visible { outline: none; border-color: var(--app-primary); box-shadow: 0 0 0 3px var(--app-focus-ring); }
@@ -863,14 +870,14 @@ html:has(.overlay, .filter-overlay) body {
   display: flex;
   background: var(--app-surface-soft);
   padding: 4px;
-  border-radius: 12px;
+  border-radius: var(--radius-md);
   
   button {
     border: none;
     background: transparent;
     padding: 0.4rem 1rem;
-    border-radius: 8px;
-    font-size: 0.85rem;
+    border-radius: var(--radius-sm);
+    font-size: var(--fs-sm);
     font-weight: 700;
     color: var(--app-text-muted);
     cursor: pointer;

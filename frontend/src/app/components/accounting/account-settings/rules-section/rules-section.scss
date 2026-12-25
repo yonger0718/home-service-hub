@@ -76,7 +76,7 @@
   position: absolute;
   right: 0;
   top: calc(100% + 4px);
-  z-index: 1100;
+  z-index: var(--z-sheet);
 }
 /* Set by the component when the menu would end below the viewport: it opens above ⋯ instead. */
 .rule-more-wrap.up .rule-menu { bottom: calc(100% + 4px); top: auto; }
@@ -103,7 +103,7 @@
 .rule-open {
   background: none;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   color: inherit;
   cursor: pointer;
   display: flex;
@@ -123,9 +123,9 @@
 .rule-label { color: var(--app-text); font-size: 15px; font-weight: 700; min-width: 0; overflow-wrap: anywhere; }
 .rule-rate {
   background: var(--app-primary-soft);
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   color: var(--app-primary);
-  font-size: 12px;
+  font-size: var(--fs-label);
   font-variant-numeric: tabular-nums;
   font-weight: 800;
   padding: 2px 8px;
@@ -133,7 +133,7 @@
 }
 .rule-posting, .rule-excluded, .rule-until, .rule-muted {
   color: var(--app-text-muted);
-  font-size: 12px;
+  font-size: var(--fs-label);
   font-variant-numeric: tabular-nums;
   min-width: 0;
   overflow-wrap: anywhere;
@@ -144,7 +144,7 @@
 /* Tags: 基本 in the primary tint; 已停用 / 未開始 / 來自 MOZE neutral; 已過期 in the warning tint. */
 .badge {
   background: var(--app-primary-soft);
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   color: var(--app-primary);
   font-size: 11px;
   font-weight: 700;

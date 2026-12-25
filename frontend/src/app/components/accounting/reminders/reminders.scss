@@ -16,7 +16,7 @@
 
   h1 {
     flex: 1 1 auto;
-    font-size: 1.15rem;
+    font-size: var(--fs-h3);
     font-weight: 800;
     margin: 0;
     min-width: 0;
@@ -53,7 +53,7 @@
     color: var(--app-text-muted);
     cursor: pointer;
     font: inherit;
-    font-size: var(--fs-label, 0.75rem);
+    font-size: var(--fs-label);
     font-weight: 700;
     padding: 3px 10px;
 
@@ -193,7 +193,7 @@
 .figs {
   display: flex;
   flex-wrap: wrap;
-  font-size: 0.75rem;
+  font-size: var(--fs-label);
   font-variant-numeric: tabular-nums;
   font-weight: 700;
   gap: 0 10px;
@@ -242,7 +242,7 @@
 }
 
 .side-total {
-  font-size: 0.85rem;
+  font-size: var(--fs-sm);
   font-variant-numeric: tabular-nums;
   font-weight: 800;
   overflow-wrap: anywhere;
@@ -270,7 +270,7 @@
 .load-error,
 .muted {
   color: var(--app-text-muted);
-  font-size: var(--fs-sm, 0.85rem);
+  font-size: var(--fs-sm);
   text-align: center;
 }
 
@@ -344,7 +344,7 @@
 .queue-item .lines {
   display: flex;
   flex-direction: column;
-  font-size: 0.75rem;
+  font-size: var(--fs-label);
   grid-area: lines;
   min-width: 0;
 
@@ -386,7 +386,7 @@
     color: var(--app-primary);
     cursor: pointer;
     font: inherit;
-    font-size: var(--fs-label, 0.75rem);
+    font-size: var(--fs-label);
     font-weight: 700;
     padding: 2px 12px;
 
@@ -401,7 +401,7 @@
   }
 
   .skip-confirm {
-    font-size: 0.75rem;
+    font-size: var(--fs-label);
     font-weight: 700;
   }
 }
@@ -473,7 +473,7 @@
     align-items: baseline;
     display: flex;
     flex-wrap: wrap;
-    font-size: 0.75rem;
+    font-size: var(--fs-label);
     gap: 0 8px;
     grid-area: facts;
     min-width: 0;
@@ -568,13 +568,13 @@
 
   .sub {
     color: var(--app-text-muted);
-    font-size: var(--fs-label, 0.75rem);
+    font-size: var(--fs-label);
     grid-column: 1 / -1;
   }
 
   .review-now {
     color: var(--app-danger);
-    font-size: var(--fs-label, 0.75rem);
+    font-size: var(--fs-label);
     font-variant-numeric: tabular-nums;
     font-weight: 700;
     grid-column: 1 / -1;
@@ -596,7 +596,7 @@
     color: var(--app-primary);
     cursor: pointer;
     font: inherit;
-    font-size: var(--fs-label, 0.75rem);
+    font-size: var(--fs-label);
     font-weight: 700;
     min-height: 32px;
     padding: 2px 12px;

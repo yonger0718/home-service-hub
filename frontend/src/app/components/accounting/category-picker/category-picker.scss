@@ -46,7 +46,7 @@
   align-items: center;
   border-radius: 50%;
   display: flex;
-  font-size: 1.25rem;
+  font-size: var(--fs-h2);
   height: 42px;
   justify-content: center;
   width: 42px;
@@ -84,7 +84,7 @@
   .sel b {
     display: block;
   min-width: 0;
-    font-size: 0.85rem;
+    font-size: var(--fs-sm);
   }
 
   .sel small {
@@ -160,7 +160,7 @@
 
   .sel:focus-visible,
   .add:focus-visible {
-    border-radius: 0.5rem;
+    border-radius: var(--radius-sm);
     outline: 2px solid var(--app-primary);
     outline-offset: 2px;
   }
@@ -243,7 +243,7 @@
 
 .bubble-hint {
   color: var(--app-text-muted);
-  font-size: 0.75rem;
+  font-size: var(--fs-label);
   margin: 0 0.4rem 0.35rem;
   text-align: right;
 }

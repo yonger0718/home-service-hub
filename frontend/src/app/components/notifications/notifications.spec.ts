@@ -2490,7 +2490,7 @@ describe('NotificationsComponent', () => {
     });
 
     it('a sheet open in the pane lifts the pane above the sidebar (z-index 1000) to the sheet\'s layer', () => {
-      expect(css).toMatch(/\.notif-pane--card:has\(\.overlay\)\s*\{[^}]*z-index:\s*1100/);
+      expect(css).toMatch(/\.notif-pane--card:has\(\.overlay\)\s*\{[^}]*z-index:\s*var\(--z-sheet\)/);
     });
 
     it('with the split open the list column never gets narrower than a row needs (360 px)', () => {

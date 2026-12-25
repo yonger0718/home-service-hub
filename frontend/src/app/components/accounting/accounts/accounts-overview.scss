@@ -57,7 +57,7 @@
 
 .ao-bar-track {
   background: var(--app-surface-soft);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   display: block;
   height: 8px;
   overflow: hidden;
@@ -65,7 +65,7 @@
 
 .ao-bar {
   background: var(--app-primary);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   display: block;
   height: 100%;
 
@@ -96,7 +96,7 @@
 
 .ao-hint {
   color: var(--app-text-muted);
-  font-size: 0.75rem;
+  font-size: var(--fs-label);
 }
 
 // A group that has a subtotal but left some accounts out of it: the hint sits under the name, so the bar keeps its track.

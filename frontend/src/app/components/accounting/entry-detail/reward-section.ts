@@ -22,7 +22,7 @@ import { RewardAmountText, rewardCards } from './reward-cards';
     .reward-note { color: var(--app-text-muted); font-size: 0.8rem; margin: 0; }
     .reward-link {
       align-items: center; align-self: flex-start; color: var(--app-primary); display: inline-flex;
-      font-size: 0.85rem; font-weight: 700; min-height: 44px; text-decoration: none;
+      font-size: var(--fs-sm); font-weight: 700; min-height: 44px; text-decoration: none;
     }
   `,
   changeDetection: ChangeDetectionStrategy.OnPush,

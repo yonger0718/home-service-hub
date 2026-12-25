@@ -6,12 +6,12 @@
   align-items: center;
   background: var(--app-surface-soft, transparent);
   border: 0;
-  border-radius: 16px;
+  border-radius: var(--radius-lg);
   color: inherit;
   cursor: pointer;
   display: flex;
   font: inherit;
-  font-size: var(--fs-sm, 0.85rem);
+  font-size: var(--fs-sm);
   gap: 12px;
   min-height: 56px;
   padding: 0 14px;
@@ -47,7 +47,7 @@
 .tb-names {
   display: block;
   color: var(--app-text-muted);
-  font-size: var(--fs-micro, 0.72rem);
+  font-size: var(--fs-micro);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

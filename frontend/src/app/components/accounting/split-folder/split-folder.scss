@@ -4,7 +4,7 @@
 
   align-content: center;
   background: var(--app-surface-soft);
-  border-radius: 12px;
+  border-radius: var(--radius-md);
   display: grid;
   flex: 0 0 auto;
   gap: 2px;

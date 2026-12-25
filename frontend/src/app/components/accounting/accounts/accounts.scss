@@ -1,11 +1,11 @@
 .ledger-accounts { display: flex; flex-direction: column; max-width: 100%; min-width: 0; }
 
-.import-status { color: var(--app-text-muted); font-size: 0.85rem; font-weight: 600; margin: 0.25rem 0; overflow-wrap: anywhere; }
+.import-status { color: var(--app-text-muted); font-size: var(--fs-sm); font-weight: 600; margin: 0.25rem 0; overflow-wrap: anywhere; }
 .import-status--failed { color: var(--app-danger); }
 
 .nw {
   background: var(--app-surface-soft);
-  border-radius: var(--radius-md, 0.75rem);
+  border-radius: var(--radius-md);
   margin: 4px 0;
   padding: 10px 12px;
 
@@ -97,12 +97,12 @@
   vertical-align: middle;
 }
 
-.pill { border: 1px solid var(--app-border); border-radius: 999px; color: var(--app-text-muted); font-size: 0.72rem; font-weight: 700; padding: 0 6px; white-space: nowrap; }
+.pill { border: 1px solid var(--app-border); border-radius: var(--radius-pill); color: var(--app-text-muted); font-size: 0.72rem; font-weight: 700; padding: 0 6px; white-space: nowrap; }
 .pill.rv { background: var(--app-primary-soft); border-color: transparent; color: var(--app-primary); }
 .pill.warn { background: var(--app-state-warning-bg); border-color: transparent; color: var(--app-text); }
 .pill.warn.overdue { color: var(--tone-neg-pill-ink, var(--c-red-pill-ink)); }
 .neg { color: var(--tone-neg, var(--c-red)); }
-.muted { color: var(--app-text-muted); font-size: 0.85rem; }
+.muted { color: var(--app-text-muted); font-size: var(--fs-sm); }
 
 .empty-state {
   color: var(--app-text-muted);

@@ -35,7 +35,7 @@
 
 .weekdays span {
   color: var(--app-text-muted);
-  font-size: var(--fs-micro, 0.72rem);
+  font-size: var(--fs-micro);
   font-weight: 700;
   padding: 2px 0;
   text-align: center;
@@ -51,7 +51,7 @@
   align-items: stretch;
   background: transparent;
   border: 1.5px solid transparent;
-  border-radius: 12px;
+  border-radius: var(--radius-md);
   box-sizing: border-box;
   color: inherit;
   cursor: pointer;
@@ -133,7 +133,7 @@
 }
 
 .fig {
-  font-size: var(--fs-micro, 0.72rem);
+  font-size: var(--fs-micro);
   font-variant-numeric: tabular-nums;
   font-weight: 700;
   overflow: hidden;
@@ -148,7 +148,7 @@
 
 .d {
   align-items: center;
-  border-radius: 12px;
+  border-radius: var(--radius-md);
   box-sizing: border-box;
   display: flex;
   height: 24px;
@@ -198,7 +198,7 @@
 }
 
 .net {
-  font-size: var(--fs-micro, 0.72rem);
+  font-size: var(--fs-micro);
   font-variant-numeric: tabular-nums;
   font-weight: 700;
   overflow: hidden;
@@ -237,13 +237,13 @@
 
 .more {
   color: var(--app-text-muted);
-  font-size: var(--fs-micro, 0.72rem);
+  font-size: var(--fs-micro);
   line-height: 1;
 }
 
 .inv-mark {
   color: var(--app-warning);
-  font-size: var(--fs-micro, 0.72rem);
+  font-size: var(--fs-micro);
   line-height: 1.1;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -311,7 +311,7 @@
 
 .legend {
   color: var(--app-text-muted);
-  font-size: 12px;
+  font-size: var(--fs-label);
   margin-top: 2px;
 }
 

@@ -83,7 +83,7 @@
 .rr-filter {
   background: var(--app-surface);
   border: 1px solid var(--app-border);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   color: var(--app-text);
   cursor: pointer;
   font: inherit;
@@ -121,7 +121,7 @@
 .rr-card {
   background: var(--app-surface);
   border: 1px solid var(--app-border);
-  border-radius: 20px;
+  border-radius: var(--radius-xl);
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -162,7 +162,7 @@
 .rr-row-window,
 .rr-footer-stats {
   color: var(--app-text-muted);
-  font-size: 0.75rem;
+  font-size: var(--fs-label);
 }
 
 .rr-card-total {
@@ -209,9 +209,9 @@
 
 .rr-rate {
   background: var(--app-primary-soft);
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   color: var(--app-primary);
-  font-size: 0.75rem;
+  font-size: var(--fs-label);
   font-weight: 800;
   padding: 2px 8px;
   white-space: nowrap;
@@ -219,7 +219,7 @@
 
 .rr-state {
   background: var(--app-surface-soft);
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   color: var(--app-text-muted);
   font-size: 0.6875rem;
   font-weight: 700;
@@ -257,7 +257,7 @@
 .rr-bare {
   align-items: center;
   border: 1px dashed var(--app-border);
-  border-radius: 16px;
+  border-radius: var(--radius-lg);
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
@@ -274,7 +274,7 @@
   align-items: center;
   background: var(--app-surface);
   border: 1px solid var(--app-border);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   color: var(--app-text);
   display: flex;
   font-size: 0.8125rem;

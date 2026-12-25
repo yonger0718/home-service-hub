@@ -7,7 +7,7 @@ fieldset {
 
 legend {
   color: var(--app-text-muted);
-  font-size: 0.75rem;
+  font-size: var(--fs-label);
   font-weight: 700;
   padding: 8px 0 2px;
 }
@@ -54,7 +54,7 @@ legend {
   color: var(--app-danger);
   display: flex;
   flex-wrap: wrap;
-  font-size: 0.85rem;
+  font-size: var(--fs-sm);
   gap: 8px;
   margin: 8px 0 0;
 }
@@ -100,7 +100,7 @@ legend {
   cursor: pointer;
   flex: 0 0 auto;
   font: inherit;
-  font-size: 0.85rem;
+  font-size: var(--fs-sm);
   font-weight: 700;
   min-height: 34px;
   padding: 4px 10px;
@@ -122,7 +122,7 @@ legend {
 
 .rule-excluded-heading {
   color: var(--app-text-muted);
-  font-size: 0.75rem;
+  font-size: var(--fs-label);
   font-weight: 700;
   margin: 4px 0 2px;
 }
@@ -159,7 +159,7 @@ legend {
 
 .rule-excluded-error {
   color: var(--app-danger);
-  font-size: 0.85rem;
+  font-size: var(--fs-sm);
   margin: 0;
 }
 

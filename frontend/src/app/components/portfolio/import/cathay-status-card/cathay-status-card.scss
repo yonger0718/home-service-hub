@@ -1,3 +1,5 @@
+@use '../../../../theme/breakpoints' as bp;
+
 // The side column's type and row rhythm (import.scss `.imp-side`, `.recent-row`): this card's content lives in its
 // own view, so the column's rules do not reach it.
 :host {
@@ -29,7 +31,7 @@ small,
 .cathay-unlatch,
 .cathay-last-ok {
   color: var(--app-text-muted);
-  font-size: 0.75rem;
+  font-size: var(--fs-label);
   line-height: 1.5;
 }
 
@@ -109,7 +111,7 @@ app-banner + .cathay-last-ok {
   color: var(--app-text);
 }
 
-@media (max-width: 760px) {
+@include bp.phone {
   /* Tap target: 44 px high on a phone (the kit's button is 38). */
   .cathay-day app-btn ::ng-deep .btn {
     min-height: 44px;

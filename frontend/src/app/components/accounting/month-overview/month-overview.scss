@@ -62,7 +62,7 @@
   align-items: center;
   background: transparent;
   border: 1px solid var(--app-border);
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   color: inherit;
   cursor: pointer;
   display: flex;

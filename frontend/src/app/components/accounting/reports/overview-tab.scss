@@ -60,7 +60,7 @@
 
 .ov-donut-label {
   fill: var(--app-text-muted);
-  font-size: 12px;
+  font-size: var(--fs-label);
   font-weight: 700;
 }
 
@@ -238,7 +238,7 @@
   }
 
   b {
-    font-size: 0.95rem;
+    font-size: var(--fs-body);
     font-variant-numeric: tabular-nums;
     font-weight: 800;
   }

@@ -25,6 +25,6 @@ The owner asked for this draft on 2026-12-24. It has not been reviewed against t
 
 ## Impact
 
-- **Frontend**: `frontend/src/index.html`, `frontend/public/manifest.json`, `frontend/src/styles.scss`, the 12 `transition: all` sites, the 8 files with `max-width: 760px` / `759px`, the 9 files with overlay `z-index`, stylesheets with exact-match literals, new `frontend/src/app/theme/token-conformance.spec.ts` and `document-meta.spec.ts`.
+- **Frontend**: `frontend/src/index.html`, `frontend/public/manifest.json`, `frontend/src/styles.scss`, the 12 `transition: all` sites, the 7 files (8 sites) with `max-width: 760px` / `759px`, the 8 files (9 sites) with overlay `z-index`, stylesheets with exact-match literals, new `frontend/src/app/theme/_breakpoints.scss`, `token-conformance.spec.ts` with `token-conformance.allowlist.json`, and `document-meta.spec.ts`.
 - **Specs**: `frontend-design-system` (typography stack modified; reduced motion, token conformance, breakpoints, layer scale added), `frontend-app-shell` (document metadata and manifest added).
 - **API / Data / Migration**: none.

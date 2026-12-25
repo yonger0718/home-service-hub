@@ -223,7 +223,7 @@ app-split-folder {
 
   /* Never clipped: a figure that does not fit moves the row onto two lines (spec review focus 5). */
   b {
-    font-size: 0.95rem;
+    font-size: var(--fs-body);
     font-variant-numeric: tabular-nums;
     overflow: visible;
     white-space: nowrap;
@@ -250,7 +250,7 @@ app-split-folder {
     display: flex;
     flex: 1 1 100%;
     font: inherit;
-    font-size: var(--fs-label, 0.75rem);
+    font-size: var(--fs-label);
     font-weight: 700;
     margin-top: 4px;
     min-height: 32px;
@@ -268,7 +268,7 @@ app-split-folder {
   align-items: baseline;
   color: var(--app-text-muted);
   display: flex;
-  font-size: 0.75rem;
+  font-size: var(--fs-label);
   font-weight: 700;
   justify-content: space-between;
   margin: 12px 0 4px;
@@ -286,7 +286,7 @@ app-split-folder {
 
 /* The day net counts main-currency rows only; said when a row was left out. */
 .net-hint {
-  font-size: var(--fs-micro, 0.72rem);
+  font-size: var(--fs-micro);
   font-weight: 400;
 }
 
@@ -326,7 +326,7 @@ app-split-folder {
   button {
     border-radius: var(--radius-pill);
     color: var(--app-text-muted);
-    font-size: var(--fs-label, 0.75rem);
+    font-size: var(--fs-label);
     font-weight: 700;
     padding: 3px 10px;
 
@@ -351,7 +351,7 @@ app-split-folder {
   cursor: pointer;
   display: block;
   font: inherit;
-  font-size: var(--fs-label, 0.75rem);
+  font-size: var(--fs-label);
   font-weight: 700;
   margin: -6px 0 10px;
   padding: 5px 10px;
@@ -378,7 +378,7 @@ app-split-folder {
   color: var(--app-text);
   cursor: pointer;
   font: inherit;
-  font-size: var(--fs-sm, 0.85rem);
+  font-size: var(--fs-sm);
   font-variant-numeric: tabular-nums;
   font-weight: 700;
   min-width: 0;

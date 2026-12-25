@@ -9,7 +9,7 @@
   flex-direction: column;
   gap: 6px;
 
-  small { color: var(--app-text-muted); font-size: 0.75rem; }
+  small { color: var(--app-text-muted); font-size: var(--fs-label); }
 }
 
 .look-tile {
@@ -29,7 +29,7 @@
 }
 
 .look-body { flex: 1; min-width: 240px; display: flex; flex-direction: column; gap: 12px; }
-.look-current { margin: 0; color: var(--app-text-muted); font-size: 0.85rem; }
+.look-current { margin: 0; color: var(--app-text-muted); font-size: var(--fs-sm); }
 
 .drop {
   align-items: center;
@@ -45,16 +45,16 @@
 }
 
 .drop-arrow { color: var(--app-text-muted); flex: none; }
-.look-limits, .logo-hint { color: var(--app-text-muted); font-size: 0.75rem; }
+.look-limits, .logo-hint { color: var(--app-text-muted); font-size: var(--fs-label); }
 
 .logo-upload, .logo-remove {
   background: var(--app-surface-soft);
   border: 1px solid transparent;
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   color: var(--app-text);
   cursor: pointer;
   font: inherit;
-  font-size: 0.85rem;
+  font-size: var(--fs-sm);
   padding: 4px 10px;
 
   &:disabled { cursor: not-allowed; opacity: 0.5; }
@@ -73,7 +73,7 @@
   align-items: center;
   background: var(--app-surface-soft);
   border: 1px solid transparent;
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   color: var(--app-text);
   cursor: pointer;
   display: flex;
@@ -92,7 +92,7 @@
 .icon-input {
   background: var(--app-surface-soft);
   border: 1px solid var(--app-border);
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   color: var(--app-text);
   font: inherit;
   padding: 4px 8px;

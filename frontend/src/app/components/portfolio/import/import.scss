@@ -1,3 +1,5 @@
+@use '../../../theme/breakpoints' as bp;
+
 .import-page {
   display: flex;
   flex-direction: column;
@@ -16,7 +18,7 @@
   li {
     align-items: center;
     border: 1px solid var(--app-border);
-    border-radius: 16px;
+    border-radius: var(--radius-lg);
     color: var(--app-text-muted);
     display: flex;
     gap: 0.6rem;
@@ -36,7 +38,7 @@
   .step-num {
     align-items: center;
     background: var(--app-surface-soft);
-    border-radius: 999px;
+    border-radius: var(--radius-pill);
     display: flex;
     flex: none;
     font-size: 0.8rem;
@@ -160,7 +162,7 @@
 .dropzone {
   background: var(--app-surface-soft);
   border: 1.5px dashed var(--app-border);
-  border-radius: 12px;
+  border-radius: var(--radius-md);
   color: var(--app-text-muted);
   cursor: pointer;
   display: block;
@@ -268,13 +270,13 @@
 
 .fix-line, .override-block {
   background: var(--app-surface-soft);
-  border-radius: 12px;
+  border-radius: var(--radius-md);
   font-size: 0.875rem;
   padding: 0.6rem 0.75rem;
 
   small {
     color: var(--app-text-muted);
-    font-size: 0.75rem;
+    font-size: var(--fs-label);
   }
 }
 
@@ -330,7 +332,7 @@
   justify-content: flex-end;
 }
 
-@media (max-width: 760px) {
+@include bp.phone {
   .imp-footer {
     align-items: stretch;
     flex-direction: column-reverse;
@@ -389,7 +391,7 @@
 
   small {
     color: var(--app-text-muted);
-    font-size: 0.75rem;
+    font-size: var(--fs-label);
     line-height: 1.5;
   }
 }
@@ -418,7 +420,7 @@
 }
 
 .dot {
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   flex: none;
   height: 8px;
   width: 8px;

@@ -6,7 +6,7 @@
 .switch {
   background: var(--app-surface-soft);
   border: 1px solid var(--app-border);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   cursor: pointer;
   height: 32px;
   padding: 0;

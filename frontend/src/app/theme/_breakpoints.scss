@@ -1,0 +1,25 @@
+// The layout boundaries, written once for stylesheets (polish-frontend-foundations D5).
+//
+// A media query cannot read a custom property, so these are Sass values. They must equal the queries in
+// `services/layout-mode.service.ts` (`PHONE_QUERY`, `PANES_QUERY`); `token-conformance.spec.ts` compares them.
+//
+//   @use '../../theme/breakpoints' as bp;
+//   @include bp.phone { … }   // below 760 px: one screen per route
+//   @include bp.wide { … }    // 760 px and wider
+
+$phone-max: 759.98px;
+$wide-min: 760px;
+/// From here the accounting pages show two panes.
+$panes: 1024px;
+
+@mixin phone {
+  @media (max-width: $phone-max) {
+    @content;
+  }
+}
+
+@mixin wide {
+  @media (min-width: $wide-min) {
+    @content;
+  }
+}
