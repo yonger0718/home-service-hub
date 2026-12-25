@@ -12,7 +12,7 @@ weekly_anomaly_min = "500"                         # a category is listed as unu
 weekly_budget_lead = 0.10                          # a budget is listed when its use is this far ahead of the month's progress
 min_buffer = "0"                                   # projected balance must stay >= this
 state_file = "~/.local/state/homehub-notify/state.json"
-# portfolio_base = "http://127.0.0.1:8001"         # enables the 國泰證券 and 永豐期貨 statement sections; absent = both off
+# portfolio_base = "http://127.0.0.1:8001"         # enables the 國泰證券, 永豐期貨 and Firstrade import sections; absent = all off
 # portfolio_token_file = "~/.config/homehub-notify-portfolio-token"  # portfolio API bearer token (read label); absent = no header
 cathay_run_time = "06:40"                          # the worker's daily run, Asia/Taipei (HH:MM)
 cathay_run_grace_minutes = 15                      # a run later than this after cathay_run_time counts as missed (0-1439)

@@ -28,6 +28,13 @@ class LastSend:
     triggers: frozenset[str]
 
 
+@dataclass(frozen=True)
+class SentLine:
+    """A notice line as it was last sent."""
+    text: str
+    day: date
+
+
 @dataclass
 class State:
     statements: dict[int, StatementState] = field(default_factory=dict)
@@ -37,6 +44,7 @@ class State:
     last_weekly_run: datetime | None = None
     last_send: LastSend | None = None
     last_weekly_net_worth: Decimal | None = None
+    firstrade_sent: dict[str, SentLine] = field(default_factory=dict)  # by kind of line
 
     @classmethod
     def empty(cls) -> "State":
@@ -69,6 +77,7 @@ def _to_json(st: State) -> dict:
         if st.last_send is None
         else {"day": st.last_send.day.isoformat(), "triggers": sorted(st.last_send.triggers)},
         "last_weekly_net_worth": None if st.last_weekly_net_worth is None else str(st.last_weekly_net_worth),
+        "firstrade_sent": {k: {"text": v.text, "day": v.day.isoformat()} for k, v in st.firstrade_sent.items()},
     }
 
 
@@ -86,6 +95,10 @@ def _from_json(raw: dict) -> State:
         last_weekly_run=_dt(raw["last_weekly_run"]),
         last_send=None if send is None else LastSend(date.fromisoformat(send["day"]), frozenset(send["triggers"])),
         last_weekly_net_worth=None if net_worth is None else Decimal(net_worth),
+        # absent in files written before the Firstrade section
+        firstrade_sent={
+            k: SentLine(v["text"], date.fromisoformat(v["day"])) for k, v in raw.get("firstrade_sent", {}).items()
+        },
     )
 
 

@@ -12,6 +12,7 @@ from .config import NotifyConfig
 from .cycles import shift_period
 from .debits import CUTOFF, SKIPPED, Skip, activity_of, no_bill_expected
 from .finance import FinanceReport
+from .firstrade import FirstradeLine
 from .sinopac_futures import FuturesLine
 
 TAIPEI = ZoneInfo("Asia/Taipei")
@@ -76,6 +77,7 @@ class WeeklyReport:
     last_daily_run: datetime | None
     cathay: list[CathayLine] = field(default_factory=list)
     futures: list[FuturesLine] = field(default_factory=list)
+    firstrade: list[FirstradeLine] = field(default_factory=list)
     calendar: CalendarWarning | None = None
     finance: FinanceReport | None = None
     finance_error: bool = False
