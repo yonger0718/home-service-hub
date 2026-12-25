@@ -109,7 +109,8 @@ def test_two_imports_at_once_write_the_rows_once(engine, monkeypatch):
             while not waiting and time.monotonic() < deadline:
                 waiting = bool(watch.execute(text(
                     "select count(*) from pg_locks where locktype = 'relation' and not granted "
-                    "and relation = 'transactions'::regclass"
+                    "and relation = 'transactions'::regclass "
+                    "and database = (select oid from pg_database where datname = current_database())"
                 )).scalar())
                 watch.rollback()
                 time.sleep(0.05)
