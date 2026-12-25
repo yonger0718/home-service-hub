@@ -10,7 +10,8 @@ export type NotifSourceKey =
   | 'imports'
   | 'cathay'
   | 'sinopac_futures'
-  | 'autopay';
+  | 'autopay'
+  | 'balance';
 
 export interface NotifLink {
   readonly label: string;
@@ -32,7 +33,7 @@ export interface NotifCommandAction {
 }
 
 export interface NotifTask {
-  /** bill:<accountId>:<due> | sched:<definitionId> | recon:<statementId> | import:<runId|started_at> | einvoice */
+  /** bill:<accountId>:<due> | sched:<definitionId> | recon:<statementId> | import:<runId|started_at> | einvoice | balance:<accountId> */
   readonly id: string;
   readonly source: NotifSource;
   readonly from: NotifSourceKey;
@@ -106,6 +107,7 @@ export const SOURCE_NAMES: Record<NotifSourceKey, string> = {
   cathay: '國泰對帳單',
   sinopac_futures: '永豐期貨對帳單',
   autopay: '自動扣繳',
+  balance: '餘額提醒',
 };
 export const NO_TASKS: NotifSummary = { total: 0, overdue: 0, tone: 'primary', label: '通知' };
 

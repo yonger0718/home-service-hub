@@ -151,6 +151,11 @@ describe('notif-task', () => {
     expect(failureLine(['debts'])).toBe('無法讀取：借還款');
   });
 
+  it('failureLine names 餘額提醒 last: a failed account read reads 帳單、餘額提醒', () => {
+    expect(failureLine(['balance', 'bills'])).toBe('無法讀取：帳單、餘額提醒');
+    expect(failureLine(['balance', 'autopay', 'recon'])).toBe('無法讀取：對帳、自動扣繳、餘額提醒');
+  });
+
   it('equal sortKey orders by id', () => {
     const ids = sortTasks([
       task({ id: 'z', sortKey: '2026-10-24' }),

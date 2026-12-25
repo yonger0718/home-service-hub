@@ -129,6 +129,28 @@ describe('wakes', () => {
   });
 });
 
+describe('a snoozed balance alert (add-balance-alerts D6)', () => {
+  const now = at(2026, 10, 24, 12);
+  const alert = (over: Partial<NotifTask> = {}) =>
+    task({ id: 'balance:3', from: 'balance', title: '國泰活存 餘額偏低', when: '剩 $3,200', meta: '提醒值 $5,000', wake: { key: '5000' }, ...over });
+  const snoozed = snoozeEntry(alert(), at(2026, 10, 25, 9));
+
+  it('stores the threshold as its only wake value', () => {
+    expect(snoozed).toEqual({ until: at(2026, 10, 25, 9).toISOString(), tier: 'today', from: 'balance', wake: { key: '5000' } });
+  });
+
+  it('stays hidden while only the balance moves; a new threshold wakes it', () => {
+    expect(wakes(snoozed, alert({ when: '剩 $900' }), now)).toBe(false);
+    expect(wakes(snoozed, alert({ when: '剩 −$1,200' }), now)).toBe(false);
+    expect(wakes(snoozed, alert({ meta: '提醒值 $4,000', wake: { key: '4000' } }), now)).toBe(true);
+    expect(wakes(snoozed, alert(), at(2026, 10, 25, 9))).toBe(true); // its time has come
+  });
+
+  it('survives the stored round trip (`balance` is a known source)', () => {
+    expect(parseSnoozes(JSON.stringify({ 'balance:3': snoozed }), now)).toEqual({ 'balance:3': snoozed });
+  });
+});
+
 describe('parseSnoozes', () => {
   const good = entry({ count: 3 });
 

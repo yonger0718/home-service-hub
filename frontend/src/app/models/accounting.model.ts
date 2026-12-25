@@ -267,7 +267,16 @@ export interface LedgerAccount {
   fx_fee_refundable: boolean;
   sort_order: number;
   moze_id: string | null;
+  /**
+   * Credit accounts with a limit: the limit plus the balance, pooled by the API across a shared-limit group
+   * (`credit_sharing_id`); null otherwise. Shown and compared as it is, never recomputed here.
+   */
   available_credit: string | null;
+  /**
+   * 提醒值 in the account's currency: a task shows while the balance (non-credit) or `available_credit` (credit) is
+   * below it. Null = no alert; absent from an API older than the field.
+   */
+  balance_alert_below?: string | null;
   rule_summaries: string[];
   settings_locally_edited: boolean;
 }
@@ -698,6 +707,11 @@ export interface AccountInput {
   credit_sharing_members?: number[];
   /** Sent only when changed on a non-credit account; omitted keeps the stored value. */
   cash_equivalent?: boolean;
+  /**
+   * 提醒值; null clears it. Sent only when changed: omitted keeps the stored value, except that a write changing
+   * `is_credit` without it clears it on the server.
+   */
+  balance_alert_below?: string | null;
 }
 
 export interface AccountGroup {

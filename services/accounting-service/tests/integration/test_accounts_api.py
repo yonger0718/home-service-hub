@@ -67,7 +67,7 @@ def test_accounts_list_shows_computed_balances_sorted_by_group_then_order_then_n
         "balance_main", "family_balance", "combined_child_ids", "icon", "logo", "color", "is_archived", "include_in_total", "is_credit", "closing_day", "due_rule",
         "due_value", "credit_limit", "available_credit", "combined_account_id", "credit_sharing_id",
         "auto_pay_account_id", "fx_fee_pct", "fx_fee_rounding", "fx_fee_refundable", "sort_order",
-        "settings_locally_edited", "moze_id", "rule_summaries", "cash_equivalent",
+        "settings_locally_edited", "moze_id", "rule_summaries", "cash_equivalent", "balance_alert_below",
     }
 
 
@@ -900,3 +900,105 @@ def test_put_without_the_field_keeps_it(client, db_session):
     assert (kept.json()["name"], kept.json()["cash_equivalent"]) == ("改名", True)
     created = client.post("/accounts", json={"name": "另一個", "currency": "TWD", "cash_equivalent": True})
     assert created.json()["cash_equivalent"] is True
+
+
+# add-balance-alerts: `balance_alert_below` (提醒值) on every account read; `>= 0`; a PUT without the key keeps it,
+# unless the same PUT changes `is_credit`.
+BANK = {"name": "測試活存", "currency": "TWD"}
+
+
+def _bank_with_alert(client, amount="5000") -> int:
+    created = client.post("/accounts", json={**BANK, "balance_alert_below": amount})
+    assert created.status_code == 201, created.text
+    return created.json()["id"]
+
+
+def test_balance_alert_defaults_to_null_and_round_trips(client, db_session):
+    created = client.post("/accounts", json=BANK)
+    assert created.status_code == 201, created.text
+    account_id = created.json()["id"]
+    assert created.json()["balance_alert_below"] is None
+
+    saved = client.put(f"/accounts/{account_id}", json={**BANK, "balance_alert_below": 5000})
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["balance_alert_below"] == "5000.0000"
+    assert client.get(f"/accounts/{account_id}").json()["balance_alert_below"] == "5000.0000"
+    assert [a["balance_alert_below"] for a in client.get("/accounts").json()] == ["5000.0000"]
+    assert db_session.get(Account, account_id).balance_alert_below == Decimal("5000.0000")
+
+    zero = client.put(f"/accounts/{account_id}", json={**BANK, "balance_alert_below": "0"})
+    assert zero.json()["balance_alert_below"] == "0.0000"
+    cleared = client.put(f"/accounts/{account_id}", json={**BANK, "balance_alert_below": None})
+    assert cleared.status_code == 200 and cleared.json()["balance_alert_below"] is None
+
+
+def test_balance_alert_is_accepted_on_create_for_both_kinds(client, db_session):
+    assert client.get(f"/accounts/{_bank_with_alert(client, '1200.5')}").json()["balance_alert_below"] == "1200.5000"
+    card = client.post("/accounts", json={
+        "name": "測試信用卡", "currency": "TWD", "is_credit": True, "credit_limit": "100000", "balance_alert_below": "20000",
+    })
+    assert card.status_code == 201, card.text
+    assert (card.json()["balance_alert_below"], card.json()["available_credit"]) == ("20000.0000", "100000.0000")
+
+
+@pytest.mark.parametrize("amount", [-1, "-0.0001"])
+def test_a_negative_balance_alert_is_rejected_naming_the_field(client, db_session, amount):
+    account_id = _bank_with_alert(client)
+
+    for refused in (
+        client.put(f"/accounts/{account_id}", json={**BANK, "balance_alert_below": amount}),
+        client.post("/accounts", json={"name": "另一個活存", "currency": "TWD", "balance_alert_below": amount}),
+    ):
+        assert refused.status_code == 422, refused.text
+        assert {str(error["loc"][-1]) for error in refused.json()["detail"]} == {"balance_alert_below"}
+    assert client.get(f"/accounts/{account_id}").json()["balance_alert_below"] == "5000.0000"
+    assert [a["name"] for a in client.get("/accounts").json()] == ["測試活存"]
+
+
+def test_put_without_the_balance_alert_keeps_it(client, db_session):
+    account_id = _bank_with_alert(client)
+
+    renamed = client.put(f"/accounts/{account_id}", json={"name": "改名活存", "currency": "TWD"})
+
+    assert renamed.status_code == 200, renamed.text
+    assert (renamed.json()["name"], renamed.json()["balance_alert_below"]) == ("改名活存", "5000.0000")
+
+
+def test_balance_alert_is_cleared_when_is_credit_changes_without_it(client, db_session):
+    account_id = _bank_with_alert(client)
+
+    to_card = client.put(f"/accounts/{account_id}", json={**BANK, "is_credit": True, "credit_limit": "100000"})
+    assert to_card.status_code == 200, to_card.text
+    assert (to_card.json()["is_credit"], to_card.json()["balance_alert_below"]) == (True, None)
+
+    # the other direction: a card's threshold does not become a bank account's
+    client.put(f"/accounts/{account_id}", json={**BANK, "is_credit": True, "balance_alert_below": "20000"})
+    to_bank = client.put(f"/accounts/{account_id}", json=BANK)
+    assert (to_bank.json()["is_credit"], to_bank.json()["balance_alert_below"]) == (False, None)
+
+
+def test_balance_alert_set_in_the_request_that_changes_is_credit_is_kept(client, db_session):
+    account_id = _bank_with_alert(client)
+
+    to_card = client.put(
+        f"/accounts/{account_id}",
+        json={**BANK, "is_credit": True, "credit_limit": "100000", "balance_alert_below": "20000"},
+    )
+
+    assert to_card.status_code == 200, to_card.text
+    assert (to_card.json()["is_credit"], to_card.json()["balance_alert_below"]) == (True, "20000.0000")
+    # and an explicit null in such a request clears it, as in any other
+    to_bank = client.put(f"/accounts/{account_id}", json={**BANK, "balance_alert_below": None})
+    assert (to_bank.json()["is_credit"], to_bank.json()["balance_alert_below"]) == (False, None)
+
+
+def test_balance_alert_does_not_change_available_credit_or_balance(client, db_session):
+    card = _account(db_session, "測試信用卡", opening="-30000")
+    card.is_credit, card.credit_limit, card.balance_alert_below = True, Decimal("100000"), Decimal("80000")
+    db_session.commit()
+
+    body = client.get(f"/accounts/{card.id}").json()
+
+    assert (body["balance"], body["available_credit"], body["balance_alert_below"]) == (
+        "-30000.0000", "70000.0000", "80000.0000",
+    )

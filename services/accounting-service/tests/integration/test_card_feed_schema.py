@@ -29,20 +29,20 @@ def _state(url) -> tuple[set[str], str, int]:
 def test_upgrade_downgrade_upgrade(database_factory, alembic_config):
     url = database_factory()
     config = alembic_config(url)
-    command.upgrade(config, "head")
+    command.upgrade(config, HEAD)
     assert _state(url) == (FEED_TABLES, HEAD, 1)
 
     command.downgrade(config, PREVIOUS_HEAD)
     assert _state(url) == (set(), PREVIOUS_HEAD, 0)
 
-    command.upgrade(config, "head")
+    command.upgrade(config, HEAD)
     assert _state(url) == (FEED_TABLES, HEAD, 1)
 
 
 def test_downgrade_is_refused_once_a_connection_exists(database_factory, alembic_config):
     url = database_factory()
     config = alembic_config(url)
-    command.upgrade(config, "head")
+    command.upgrade(config, HEAD)
     engine = create_engine(url)
     with engine.begin() as conn:
         conn.execute(text(

@@ -156,6 +156,8 @@ class AccountOut(BaseModel):
     due_value: int | None
     credit_limit: Decimal | None
     available_credit: Decimal | None
+    # 提醒值: the balance (non-credit) or `available_credit` (credit) below which the SPA raises a task; null = off.
+    balance_alert_below: Decimal | None
     combined_account_id: int | None
     credit_sharing_id: UUID | None
     auto_pay_account_id: int | None

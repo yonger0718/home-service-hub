@@ -24,6 +24,7 @@ import {
   summarize,
 } from '../components/notifications/notif-task';
 import { autoPayTasks } from '../components/notifications/sources/auto-pay';
+import { balanceTasks } from '../components/notifications/sources/balance';
 import { billTasks } from '../components/notifications/sources/bills';
 import { CathayView, RUN_RESULTS, cathayMore, cathayTasks, cathayView } from '../components/notifications/sources/cathay';
 import { debtsRow, handledText, importReviewTask, upcomingRow } from '../components/notifications/sources/ledger-misc';
@@ -238,8 +239,8 @@ const IDLE: SourceStatus = { round: 0, state: 'idle' };
  * → card statements, schedule queue, reconciliation inbox, latest import, counterparties, every dividend page, the
  * recalc status, the 國泰 pending dates + latest run) plus the silent reads (statement progress, handled actions), with
  * `now` taken once from `NOTIF_CLOCK` at its start. An answer is applied only while its round is the newest started
- * one, so a superseded round changes nothing and never settles. `settledRound()` is the newest round whose nine task
- * sources — the card statements included — have all answered, ok or failed.
+ * one, so a superseded round changes nothing and never settles. `settledRound()` is the newest round whose task
+ * sources (`SOURCE_NAMES`) — the card statements included — have all answered, ok or failed.
  *
  * Each source fails on its own: its tasks and its dot leave, `failedSources()` names it, the others stay. No read
  * raises a toast. Every source is read whatever groups are hidden (R13).
@@ -265,7 +266,7 @@ export class NotificationCenterService {
   private readonly settledId = signal(0);
   private readonly status = signal<Readonly<Record<NotifSourceKey, SourceStatus>>>({
     bills: IDLE, schedules: IDLE, recon: IDLE, importReview: IDLE, debts: IDLE, dividends: IDLE, imports: IDLE, cathay: IDLE,
-    sinopac_futures: IDLE, autopay: IDLE,
+    sinopac_futures: IDLE, autopay: IDLE, balance: IDLE,
   });
   /** The clock as of the newest started round (P3: read once per round). */
   private readonly now = signal<Date>(this.clock());
@@ -358,6 +359,8 @@ export class NotificationCenterService {
             );
           },
         }),
+        // 餘額 / 可用額度提醒: from the same account list, with the API's own figures.
+        ...balanceTasks({ accounts, today }),
       );
     }
     if (autoPay) {
@@ -666,6 +669,8 @@ export class NotificationCenterService {
 
     this.read(round, this.accounting.getAccounts(), accounts => {
       this.accountList.set(accounts);
+      // The balance alerts need the account list alone, so they settle with it, before the card statements.
+      this.mark('balance', round, accounts ? 'ok' : 'failed');
       if (accounts) {
         this.readBills(round, today);
       } else {
@@ -884,7 +889,7 @@ export class NotificationCenterService {
   }
 
   /**
-   * Records a task source's answer for `round`; the round settles once all nine have answered for it. The first
+   * Records a task source's answer for `round`; the round settles once every source has answered for it. The first
    * answer of a source in a round is final (a late one, e.g. a statement landing after the bills timeout, is ignored).
    */
   private mark(source: NotifSourceKey, round: number, state: 'ok' | 'failed'): void {

@@ -123,6 +123,52 @@ def test_locally_edited_settings_survive_a_reimport(db_session, backup):
     assert "closing_day: 14 → kept 20" in skipped["differences"]
 
 
+# add-balance-alerts D9: the backup has no 提醒值, so an import never writes `balance_alert_below`.
+@pytest.mark.parametrize("locally_edited", [False, True])
+def test_reimport_never_changes_the_balance_alert(db_session, backup, locally_edited):
+    _import_backup(db_session, _settings_backup(backup))
+    card, bank = _account(db_session, "華航卡"), _account(db_session, "台新")
+    card.balance_alert_below, bank.balance_alert_below = Decimal("20000"), Decimal("5000")
+    card.settings_locally_edited = bank.settings_locally_edited = locally_edited
+    db_session.commit()
+
+    data = _settings_backup(
+        backup,
+        accounts=[
+            backup.account("A-BANK", "台新", group="G-BANK", originalAmount=800, desc="薪轉"),
+            backup.account("A-MAIN", "主卡", isCreditAccount=True, startDay=15, group="G-CARD"),
+            {**_card(backup), "creditLimit": 250000},
+        ],
+    )
+    _import_backup(db_session, data)
+
+    db_session.refresh(card)
+    db_session.refresh(bank)
+    # the import did overwrite the settings it owns (unless they are locally edited) ...
+    assert card.credit_limit == Decimal("300000.0000" if locally_edited else "250000.0000")
+    assert bank.note == (None if locally_edited else "薪轉")
+    assert bank.opening_balance == Decimal("800.0000")
+    # ... and left the threshold alone either way
+    assert (card.balance_alert_below, bank.balance_alert_below) == (Decimal("20000.0000"), Decimal("5000.0000"))
+    assert (card.settings_locally_edited, bank.settings_locally_edited) == (locally_edited, locally_edited)
+
+
+def test_reimport_that_changes_the_account_kind_keeps_the_balance_alert(db_session, backup):
+    # "An import SHALL NOT change it": only an account write clears the threshold on an is_credit change.
+    _import_backup(db_session, backup.data(accounts=[backup.account("A-1", "測試帳戶")]))
+    account = _account(db_session, "測試帳戶")
+    account.balance_alert_below = Decimal("5000")
+    db_session.commit()
+
+    _import_backup(db_session, backup.data(accounts=[
+        backup.account("A-1", "測試帳戶", isCreditAccount=True, creditLimit=100000),
+    ]))
+
+    db_session.refresh(account)
+    assert (account.is_credit, account.credit_limit) == (True, Decimal("100000.0000"))
+    assert account.balance_alert_below == Decimal("5000.0000")
+
+
 def test_currency_change_refused_while_a_hermes_entry_remains(db_session, backup):
     _import_backup(db_session, backup.data(accounts=[backup.account("A-1", "錢包", "TWD")]))
     account = _account(db_session, "錢包")

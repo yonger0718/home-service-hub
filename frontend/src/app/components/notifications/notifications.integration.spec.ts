@@ -1048,4 +1048,174 @@ describe('NotificationsComponent with the real services (入帳 interleavings)',
       expect(emptyBlock()).not.toBeNull();
     });
   });
+
+  describe('餘額提醒 over the real center (add-balance-alerts)', () => {
+    /** 國泰活存: 3,200 left against a threshold of 5,000 → `balance:3`. */
+    const BANK = makeAccount({ id: 3, name: '國泰活存', balance: '3200.0000', balance_alert_below: '5000.0000' });
+    /** A card with no due rule (so no statement read): limit 100,000, 12,000 available, threshold 20,000 → `balance:21`. */
+    const LOW_CARD = makeAccount({
+      id: 21, name: '測試聯名卡', is_credit: true, balance: '-88000.0000', credit_limit: '100000.0000',
+      available_credit: '12000.0000', balance_alert_below: '20000.0000',
+    });
+    const row = (id: number) => root.querySelector<HTMLElement>(`app-notif-row[data-task-id="balance:${id}"]`);
+    const text = (node: Element | null | undefined) => node?.textContent?.replace(/\s+/g, ' ').trim();
+    let clock = new Date(2026, 9, 24, 10, 0, 0).getTime();
+
+    /** Every read of the round with `accounts` as the account list and nothing else to do. */
+    async function answer(round: RoundRequests, accounts: unknown[] | null): Promise<void> {
+      if (accounts) {
+        round.accounts.flush(accounts);
+      } else {
+        round.accounts.flush('boom', { status: 500, statusText: 'Server Error' });
+      }
+      round.counterparties.flush([]);
+      round.queue.flush([]);
+      round.inbox.flush(makeInbox([]));
+      round.latest.flush('', { status: 404, statusText: 'Not Found' });
+      round.actions.flush([]);
+      flushPortfolio(round);
+      await settle();
+    }
+
+    async function open(accounts: unknown[] | null): Promise<void> {
+      localStorage.clear();
+      clock = new Date(2026, 9, 24, 10, 0, 0).getTime();
+      boot(false);
+      center.start();
+      TestBed.tick();
+      http.expectOne(get(`${API}/calendar/business-days`)).flush({ holidays: [], workdays: [], last_known_day: '2027-12-31' });
+      fixture = TestBed.createComponent(NotificationsComponent);
+      fixture.autoDetectChanges();
+      root = fixture.nativeElement as HTMLElement;
+      await answer(take(), accounts);
+      expect(center.settledRound()).toBe(1);
+    }
+
+    /** The center reloads (a window focus 31 s later) and the account list answers with `accounts`. */
+    async function reload(accounts: unknown[]): Promise<void> {
+      const before = center.round();
+      clock += 31_000;
+      vi.setSystemTime(new Date(clock));
+      window.dispatchEvent(new Event('focus'));
+      TestBed.tick();
+      expect(center.round()).toBe(before + 1);
+      await answer(take(), accounts);
+      expect(center.settledRound()).toBe(before + 1);
+    }
+
+    async function snooze(id: number, option: string): Promise<void> {
+      row(id)!.querySelector<HTMLButtonElement>('.notif-snooze .pk-trigger')!.click();
+      await settle();
+      document.querySelector<HTMLElement>(`.pk-option[data-value="${option}"]`)!.click();
+      await settle();
+    }
+
+    afterEach(() => localStorage.clear());
+
+    it('a bank account below its threshold: one 財務 row in 今天 with 剩 / 提醒值 and both links, counted once everywhere', async () => {
+      await open([BANK]);
+      const nav = TestBed.inject(NavBadgeService);
+      expect(root.querySelectorAll('app-notif-row').length).toBe(1);
+      const task = row(3)!;
+      expect(text(task.closest('section.notif-section')?.querySelector('h2'))).toBe('今天 1');
+      expect(text(task.querySelector('.notif-title'))).toBe('國泰活存 餘額偏低');
+      expect(text(task.querySelector('.notif-tag'))).toBe('財務');
+      expect(text(task.querySelector('.notif-when'))).toBe('剩 $3,200');
+      expect(text(task.querySelector('.notif-meta'))).toBe('· 提醒值 $5,000');
+      expect(task.querySelector('.notif-amount')).toBeNull();
+      const primary = task.querySelector<HTMLAnchorElement>('a.notif-primary')!;
+      expect(text(primary)).toBe('查看帳戶');
+      expect(primary.getAttribute('href')).toBe('/accounting/accounts/3');
+      const secondary = task.querySelector<HTMLAnchorElement>('a.notif-secondary')!;
+      expect(text(secondary)).toBe('調整提醒');
+      expect(secondary.getAttribute('href')).toBe('/accounting/accounts/3/settings#s-basic');
+      expect(task.querySelector('.notif-snooze')).not.toBeNull();
+
+      expect(center.summary().total).toBe(1);
+      expect(center.failedSources()).toEqual([]);
+      expect(nav.summary().total).toBe(1);
+      expect(nav.summary().label).toBe('通知，1 件要處理');
+      expect(text(root.querySelector('.notif-chips button'))).toBe('全部1');
+      expect(root.querySelector('.page-subtitle')?.textContent).toContain('1 件要處理');
+    });
+
+    it('at the threshold there is no row and the page says 都處理好了', async () => {
+      await open([{ ...BANK, balance: '5000.0000' }]);
+      expect(row(3)).toBeNull();
+      expect(center.summary().total).toBe(0);
+      expect(root.querySelector('.notif-empty h2')?.textContent).toContain('都處理好了');
+    });
+
+    it('topped up: after the center reloads the row is gone and the count drops by one', async () => {
+      await open([BANK, LOW_CARD]);
+      expect(center.summary().total).toBe(2);
+      await reload([{ ...BANK, balance: '8000.0000' }, LOW_CARD]);
+      expect(row(3)).toBeNull();
+      expect(row(21)).not.toBeNull();
+      expect(center.summary().total).toBe(1);
+      expect(TestBed.inject(NavBadgeService).summary().total).toBe(1);
+    });
+
+    it("a card close to its limit: 可用額度偏低 with the API's available credit, the card settings anchor", async () => {
+      await open([LOW_CARD]);
+      const task = row(21)!;
+      expect(text(task.closest('section.notif-section')?.querySelector('h2'))).toBe('今天 1');
+      expect(text(task.querySelector('.notif-title'))).toBe('測試聯名卡 可用額度偏低');
+      expect(text(task.querySelector('.notif-when'))).toBe('剩 $12,000');
+      expect(text(task.querySelector('.notif-meta'))).toBe('· 提醒值 $20,000 · 額度 $100,000');
+      expect(task.querySelector<HTMLAnchorElement>('a.notif-secondary')!.getAttribute('href')).toBe('/accounting/accounts/21/settings#s-card');
+      expect(center.summary().total).toBe(1);
+    });
+
+    it('two cards on one limit give exactly one row; a combined family without a shared limit gives none', async () => {
+      const group = '5b1f0c1e-0000-4000-8000-000000000001';
+      await open([
+        { ...LOW_CARD, credit_sharing_id: group, available_credit: '10000.0000' },
+        { ...LOW_CARD, id: 22, name: '測試副卡', credit_sharing_id: group, available_credit: '10000.0000', balance_alert_below: null },
+        { ...LOW_CARD, id: 50, name: '測試主卡', combined_child_ids: [51] },
+        { ...LOW_CARD, id: 51, name: '測試子卡', combined_account_id: 50 },
+      ]);
+      expect(Array.from(root.querySelectorAll('app-notif-row')).map(r => r.getAttribute('data-task-id'))).toEqual(['balance:21']);
+      expect(text(row(21)!.querySelector('.notif-when'))).toBe('剩 $10,000');
+      expect(center.summary().total).toBe(1);
+    });
+
+    it('snoozed: a new entry that lowers the balance keeps it hidden; a changed threshold shows it again', async () => {
+      await open([BANK]);
+      await snooze(3, 'tomorrow');
+      expect(row(3)).toBeNull();
+      expect(center.summary().total).toBe(0);
+      expect(JSON.parse(localStorage.getItem('hh-notif-snooze')!)['balance:3']).toEqual(
+        expect.objectContaining({ from: 'balance', tier: 'today', wake: { key: '5000' } }),
+      );
+
+      await reload([{ ...BANK, balance: '2100.0000' }]);
+      expect(row(3)).toBeNull();
+      expect(center.summary().total).toBe(0);
+      expect(center.snoozedCount()).toBe(1);
+
+      await reload([{ ...BANK, balance: '2100.0000', balance_alert_below: '4000.0000' }]);
+      expect(text(row(3)!.querySelector('.notif-meta'))).toBe('· 提醒值 $4,000');
+      expect(center.summary().total).toBe(1);
+      expect(localStorage.getItem('hh-notif-snooze')).toBeNull();
+    });
+
+    it('snoozed, then the threshold lowered under the balance: no row, and the snooze is dropped with its task', async () => {
+      await open([BANK]);
+      await snooze(3, 'tomorrow');
+      await reload([{ ...BANK, balance_alert_below: '3000.0000' }]); // 3,200 is above the new threshold
+      expect(row(3)).toBeNull();
+      expect(center.summary().total).toBe(0);
+      expect(center.snoozedCount()).toBe(0);
+      expect(localStorage.getItem('hh-notif-snooze')).toBeNull();
+    });
+
+    it('a failed account read: no balance row, 無法讀取 names 帳單 and 餘額提醒', async () => {
+      await open(null);
+      expect(root.querySelectorAll('app-notif-row').length).toBe(0);
+      expect(center.failedSources()).toEqual(['bills', 'balance']);
+      expect(root.querySelector('.notif-failed')?.textContent).toContain('無法讀取：帳單、餘額提醒');
+      expect(root.querySelector('.notif-empty')).toBeNull();
+    });
+  });
 });
