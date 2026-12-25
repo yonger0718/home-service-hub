@@ -70,7 +70,9 @@
   box-shadow: var(--app-card-shadow);
   padding: 1rem;
   position: relative;
+  /* background-color changes with the theme, not on hover. */
   transition:
+    background-color 0.2s var(--ease-ios),
     border-color 0.2s var(--ease-ios),
     box-shadow 0.2s var(--ease-ios),
     transform 0.2s var(--ease-ios);

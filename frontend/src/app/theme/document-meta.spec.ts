@@ -72,10 +72,11 @@ describe('document metadata (polish-frontend-foundations)', () => {
   });
 
   it('the manifest starts and scopes the app under the base href', () => {
+    expect(html).toMatch(/<base href="\/hub\/">/);
     expect(html).toMatch(/<link rel="manifest" href="manifest\.json">/);
     expect(manifest.start_url).toBe('./');
     expect(manifest.scope).toBe('./');
-    for (const shortcut of manifest.shortcuts) expect(shortcut.url, shortcut.url).not.toMatch(/^([a-z]+:)?\//i);
+    for (const shortcut of manifest.shortcuts) expect(shortcut.url, shortcut.url).not.toMatch(/^([a-z]+:)?\/|(^|\/)\.\.(\/|$)/i);
   });
 
   it('--font-sans names the Traditional Chinese faces after Roboto and before sans-serif', () => {

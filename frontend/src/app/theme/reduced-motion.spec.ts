@@ -30,6 +30,9 @@ const styleSources = (): string[] =>
 /** The text with every block comment blanked out, line breaks kept so offsets still give line numbers. */
 const withoutComments = (text: string): string => text.replace(/\/\*[\s\S]*?\*\//g, (c) => c.replace(/[^\n]/g, ' '));
 
+/** A word of a transition shorthand that is a time, an easing or a behaviour, not a property name. */
+const TIMING_WORD = /^(-?[\d.]+m?s|ease(-in|-out|-in-out)?|linear(\(\))?|step-(start|end)|cubic-bezier\(\)|steps\(\)|normal|allow-discrete)$/;
+
 const lineAt = (text: string, index: number): number => text.slice(0, index).split('\n').length;
 
 /**
@@ -39,14 +42,14 @@ const lineAt = (text: string, index: number): number => text.slice(0, index).spl
 function transitionAllLines(source: string): number[] {
   const text = withoutComments(source);
   const out: number[] = [];
-  for (const m of text.matchAll(/(?<![\w-])(transition(?:-property)?)\s*:\s*([^;{}]+)/g)) {
+  for (const m of text.matchAll(/(?<![\w-])(?:-webkit-)?(transition(?:-property)?)\s*:\s*([^;{}]+)/gi)) {
     // Commas inside cubic-bezier() / steps() do not separate parts.
     const parts = m[2].replace(/\([^)]*\)/g, '()').split(',');
     const all = parts.some((part) => {
-      const words = part.trim().split(/\s+/);
+      const words = part.trim().toLowerCase().split(/\s+/);
       if (words.includes('all')) return true;
-      // A part without a property name starts with its duration or its easing.
-      return m[1] === 'transition' && /^([\d.]|ease|linear|step-|cubic-bezier|steps)/.test(words[0]);
+      // A shorthand part made only of times, easings and behaviours names no property (`0.2s color` names one).
+      return m[1].toLowerCase() === 'transition' && words.every((word) => TIMING_WORD.test(word));
     });
     if (all) out.push(lineAt(text, m.index));
   }
@@ -92,12 +95,15 @@ describe('reduced motion (polish-frontend-foundations)', () => {
       'a { transition: .2s; }',
       'a { transition: color 0.2s, cubic-bezier(0.4, 0, 0.2, 1) 0.2s; }',
       'a { transition-property: all; }',
+      'a { transition: ALL 0.2s; }',
+      'a { -webkit-transition: all 0.2s; }',
       'a {\n  transition:\n    color 0.2s,\n    all 0.2s;\n}',
     ];
     for (const css of flagged) expect(transitionAllLines(css).length, css).toBe(1);
     const fine = [
       'a { transition: none; }',
       'a { transition: color 0.2s; }',
+      'a { transition: 0.2s color; }',
       'a { transition: color 0.2s cubic-bezier(0.4, 0, 0.2, 1), transform var(--dur-fast) var(--ease-ios); }',
       'a {\n  transition:\n    border-color 0.25s var(--ease-standard),\n    transform 0.25s var(--ease-standard);\n}',
       'a { transition-property: opacity, transform; transition-duration: 0.2s; }',
