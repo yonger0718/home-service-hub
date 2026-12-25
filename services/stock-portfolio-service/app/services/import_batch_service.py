@@ -548,6 +548,15 @@ def _undo(db: Session, batch_id: int, *, confirm: str | None, now: datetime | No
         .order_by(BrokerImportBatchItem.id)
         .all()
     )
+    # The items are the only record of what the batch wrote. A list that is not the confirmed preview's new rows
+    # is damaged, and removing what is left of it would leave a ledger row behind.
+    written = sorted(row["row"] for row in batch.preview_rows if row["outcome"] == NEW)
+    if sorted(item.row_number for item in items) != written or len(items) != batch.rows_new:
+        raise BatchRefused(
+            "items_incomplete",
+            f"the record of what batch {batch_id} wrote is not complete; nothing was changed",
+        )
+
     confirmation = sha256(
         json.dumps([
             "undo-import-batch", batch.id, batch.preview_digest,

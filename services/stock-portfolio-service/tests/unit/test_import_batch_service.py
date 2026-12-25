@@ -454,6 +454,22 @@ def test_only_an_adjustment_written_after_the_batch_stops_the_undo(db_session, l
         assert service.review_undo(db_session, batch.id).rows == 1
 
 
+def test_a_batch_whose_record_lost_an_item_is_not_undone(db_session):
+    batch = _confirmed(db_session, buy(), deposit())
+    db_session.query(BrokerImportBatchItem).filter(BrokerImportBatchItem.row_number == 2).delete()
+    db_session.commit()
+    before = other_tables(db_session)
+
+    for attempt in (
+        lambda: service.review_undo(db_session, batch.id),
+        lambda: service.undo(db_session, batch.id, confirm="0" * 12, now=NOW),
+    ):
+        refused = _refused(attempt)
+        assert refused.code == "items_incomplete"
+    assert other_tables(db_session) == before
+    assert service.get_batch(db_session, batch.id).state == "confirmed"
+
+
 def test_a_waiting_batch_has_nothing_to_undo(db_session):
     assert _refused(service.review_undo, db_session, _post(db_session, buy()).id).code == "not_confirmed"
 
@@ -519,6 +535,42 @@ def test_the_log_lines_carry_ids_states_and_counts_only(db_session, caplog):
     assert lines[5] == f"import_batch.undone batch_id={batch.id} state=undone removed=2"
     for private in ("ZZZT", "YYYT", "4.3217", "17.29", "83.61", "INVENTED", "invented.csv"):
         assert private not in caplog.text
+
+
+def test_a_rate_that_cannot_be_stored_is_logged_by_the_kind_of_error(db_session, monkeypatch):
+    """The rate fetch of a confirmation runs outside the batch's own error masking."""
+    import pandas
+    import structlog
+
+    from app.services.quotes import fx_rate_service
+
+    class Ticker:
+        def __init__(self, _symbol):
+            pass
+
+        def history(self, **_kwargs):
+            return pandas.DataFrame({"Close": [31.4159]}, index=pandas.to_datetime(["2026-03-02"]))
+
+    def refuse(*_args, **_kwargs):
+        raise IntegrityError("INSERT INTO fx_rates VALUES (:rate)", {"rate": "31.4159"}, Exception("duplicate 31.4159"))
+
+    monkeypatch.setattr(fx_rate_service.yf, "Ticker", Ticker)
+    monkeypatch.setattr(fx_rate_service, "_upsert_rate", refuse)
+    # The suite switches the fetch off for every test; this one wants the real one, with the source faked above.
+    monkeypatch.setattr(
+        import_service, "_fetch_fx_history", lambda db, period: fx_rate_service.backfill_range(db, period=period)
+    )
+    batch = _post(db_session, buy())  # no rate stored
+
+    with structlog.testing.capture_logs() as logs:
+        refused = _refused(_confirm, db_session, batch)
+
+    assert refused.code == "fx_missing"
+    events = {entry["event"]: entry for entry in logs}
+    assert events["quotes.fx_rate.backfill_skip"]["reason"] == "IntegrityError"
+    assert events["import.fx_backfill"]["errors"] >= 1
+    assert "31.4159" not in repr(logs) and "INSERT" not in repr(logs)
+    assert ledger_counts(db_session) == (0, 0)
 
 
 def test_a_database_error_is_logged_by_its_kind(db_session, caplog):

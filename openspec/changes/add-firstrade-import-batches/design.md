@@ -18,7 +18,7 @@
 
 `broker_import_batch` holds the file (bytes, SHA-256, size, the name it was posted with), the preview (counts, a per-row list, a digest), the held-rows cutoff day, the coverage (first and last row day), warnings, and the state: `waiting`, `confirmed`, `rejected`, `undone`.
 
-The preview digest is the SHA-256 of a canonical text of: the file hash, the cutoff day, and for every parsed row in file order its row number, outcome, kind, ledger fingerprint and code. Two previews are the same preview exactly when their digests are equal.
+The preview digest is the SHA-256 of a canonical text of: the file hash, the cutoff day, and for every parsed row in file order its row number, outcome, kind, ledger fingerprint and code. Two previews are the same preview exactly when their digests are equal. The digest binds which rows are written and what they are in the file (the fingerprint covers symbol, day, quantity, price and amount). It does not bind two things the server adds when it writes: the exchange rate of the row's day, which may be fetched between preview and confirmation, and the stored display name of a symbol.
 
 Posting a file whose hash already has a `waiting` batch refreshes that batch's preview and returns it. A hash with a `confirmed` batch returns that batch unchanged. A `rejected` or `undone` hash starts a new batch.
 

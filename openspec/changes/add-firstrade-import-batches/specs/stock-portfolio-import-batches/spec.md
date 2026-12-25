@@ -120,7 +120,7 @@ A confirmation SHALL NOT start the post-import chain, a price fetch or a snapsho
 
 ### Requirement: Undo by command while the rows are untouched
 
-`python -m app.cli.import_batches undo <id>` SHALL print the number of rows it would remove and a confirmation value, and with `--confirm <value>` SHALL remove the rows of a `confirmed` batch in one transaction and set the state `undone`. It SHALL refuse when a row of the batch is missing or differs from its recorded digest, or when the remaining ledger would be refused by the ledger write guard. No HTTP route SHALL undo a batch.
+`python -m app.cli.import_batches undo <id>` SHALL print the number of rows it would remove and a confirmation value, and with `--confirm <value>` SHALL remove the rows of a `confirmed` batch in one transaction and set the state `undone`. It SHALL refuse when a row of the batch is missing or differs from its recorded digest, when the recorded items are not exactly the rows the confirmed preview lists as `new`, or when the remaining ledger would be refused by the ledger write guard. No HTTP route SHALL undo a batch.
 
 #### Scenario: Untouched batch
 - **GIVEN** a confirmed batch that wrote 2 rows
@@ -129,6 +129,11 @@ A confirmation SHALL NOT start the post-import chain, a price fetch or a snapsho
 
 #### Scenario: A row was edited
 - **GIVEN** one of the batch's rows was changed after the confirmation
+- **WHEN** undo runs
+- **THEN** it SHALL refuse and remove nothing
+
+#### Scenario: The record lost an item
+- **GIVEN** a confirmed batch that wrote 2 rows and whose record holds only 1 item
 - **WHEN** undo runs
 - **THEN** it SHALL refuse and remove nothing
 
@@ -143,7 +148,7 @@ A daily job SHALL clear the stored file bytes of every batch confirmed, rejected
 
 ### Requirement: Log lines carry counts only
 
-Creating, confirming, rejecting and undoing a batch SHALL each write one log line with the batch id, the state and counts. No log line SHALL carry a symbol, an amount, a quantity or a file name.
+Creating, confirming, rejecting and undoing a batch SHALL each write one log line with the batch id, the state and counts. No log line SHALL carry a symbol, an amount, a quantity or a file name. A database error SHALL be logged by its kind, never by its text, on the rate fetch of a confirmation too.
 
 #### Scenario: Confirmation line
 - **WHEN** a batch is confirmed

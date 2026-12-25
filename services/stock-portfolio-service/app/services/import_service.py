@@ -958,7 +958,7 @@ def _backfill_missing_fx(db: Session, parsed: ParseResult, *, today: date_type |
         missing_days=len(missing),
         period=period,
         ok_count=result.ok_count,
-        errors=result.errors,
+        errors=len(result.errors),  # a count: the texts are in the rate service's own log line
     )
 
 

@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 import structlog
 import yfinance as yf
 from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from ...models.fx_rate import FXRate
@@ -117,13 +118,15 @@ def backfill_range(db: Session, *, period: str = "6mo") -> RefreshResult:
         except Exception as exc:  # noqa: BLE001 - per-ticker isolation
             db.rollback()
             skipped_count += 1
-            error = f"{currency} ({yf_symbol}): {exc}"
+            # A database error's text carries the statement and its values: name its kind only.
+            reason = type(exc).__name__ if isinstance(exc, SQLAlchemyError) else str(exc)
+            error = f"{currency} ({yf_symbol}): {reason}"
             errors.append(error)
             log.warning(
                 "quotes.fx_rate.backfill_skip",
                 currency=currency,
                 yf_symbol=yf_symbol,
-                reason=str(exc),
+                reason=reason,
             )
 
     return RefreshResult(ok_count=ok_count, skipped_count=skipped_count, errors=errors)
