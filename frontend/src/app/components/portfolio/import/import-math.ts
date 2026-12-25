@@ -1,10 +1,14 @@
-import { BrokerCsvImportResult, ImportResult, ImportRow, RecalcStatus, RecalcStepStatus, UnresolvedName } from '../../../models/portfolio.model';
+import {
+  BrokerCsvImportResult, FirstradeImportCheck, FirstradeOutcome, ImportResult, ImportRow, ImportRowStatus, RecalcStatus, RecalcStepStatus,
+  UnresolvedName,
+} from '../../../models/portfolio.model';
+import { slashDate } from '../../accounting/dates';
 import type { TagVariant } from '../../ui/tag/tag';
 
 export type ImportType = 'transactions' | 'dividends' | 'broker';
 
 /** Per-row preview result; read from `row.status` when the API sends it (Task 1b). */
-export type RowResult = 'new' | 'duplicate' | 'covered' | 'rehash' | 'unresolved' | 'error';
+export type RowResult = ImportRowStatus;
 
 export const ROW_RESULT_LABEL: Record<RowResult, string> = {
   new: '新增',
@@ -13,6 +17,9 @@ export const ROW_RESULT_LABEL: Record<RowResult, string> = {
   rehash: '更新',
   unresolved: '代號待確認',
   error: '錯誤',
+  held: '扣住',
+  flagged: '需要檢查',
+  unsupported: '不支援',
 };
 
 export interface ImportAttempt {
@@ -37,7 +44,7 @@ export interface ImportCounts {
 
 type AnyResult = ImportResult | BrokerCsvImportResult;
 
-const ROW_RESULTS: ReadonlySet<string> = new Set<RowResult>(['new', 'duplicate', 'covered', 'rehash', 'unresolved', 'error']);
+const ROW_RESULTS: ReadonlySet<string> = new Set(Object.keys(ROW_RESULT_LABEL));
 
 /** Title / screen-reader hint on a 更新 row tag. */
 export const REHASH_HINT = '既有交易原地更新：指紋、多空、當沖標記與現金腳';
@@ -47,7 +54,7 @@ const NAME_KEYS = ['name', '名稱', '股票', 'stock_name'];
 
 const MANUAL_WARNING = '將以通用手動 CSV 解析';
 
-/** `row.status` when it is one of the six known values; tolerant of models without the field. */
+/** `row.status` when it is a known value; tolerant of models without the field. */
 function statusOf(row: unknown): RowResult | null {
   const status = (row as { status?: unknown } | null)?.status;
   return typeof status === 'string' && ROW_RESULTS.has(status) ? (status as RowResult) : null;
@@ -112,6 +119,56 @@ export function confirmCount(type: ImportType, r: AnyResult | null, csvFormat: s
   if (cathayDryRun(t, csvFormat)) return Math.max(0, t.would_insert ?? 0);
   const counts = importCounts(type, r, csvFormat);
   return Math.max(0, (t.parsed ?? 0) - counts.duplicates - counts.updated - counts.covered);
+}
+
+/** A Firstrade file is imported only with the value of its preview. */
+export function isFirstrade(r: AnyResult | null): boolean {
+  const format = (r as BrokerCsvImportResult | null)?.detected_broker ?? (r as ImportResult | null)?.csv_format ?? '';
+  return format.toUpperCase() === 'FIRSTRADE';
+}
+
+/** The value to send with the import: only a preview's, never the one in the answer of a finished import. */
+export function confirmationOf(r: AnyResult | null): string | null {
+  return (r?.dry_run && r.import_check?.confirmation) || null;
+}
+
+const OUTCOMES: readonly { outcome: FirstradeOutcome; label: string; variant: TagVariant }[] = [
+  { outcome: 'new', label: '新增', variant: 'primary' },
+  { outcome: 'duplicate', label: '重複', variant: 'neutral' },
+  { outcome: 'held', label: '扣住', variant: 'neutral' },
+  { outcome: 'flagged', label: '需要檢查', variant: 'warning' },
+  { outcome: 'unsupported', label: '不支援', variant: 'warning' },
+  { outcome: 'error', label: '無法讀取', variant: 'danger' },
+];
+
+/** One count per outcome that has rows; 新增 is always there, since it is what the import writes. */
+export function outcomeCounts(check: FirstradeImportCheck): { outcome: FirstradeOutcome; label: string; variant: TagVariant; count: number }[] {
+  return OUTCOMES.map(o => ({ ...o, count: check.counts[o.outcome] })).filter(o => o.count > 0 || o.outcome === 'new');
+}
+
+export interface CheckView {
+  counts: ReturnType<typeof outcomeCounts>;
+  coverage: string;
+  /** Why rows are held back; null when none is. */
+  held: string | null;
+  /** Both days of a gap to what was imported before; null when there is none. */
+  gap: string | null;
+}
+
+/** What the 預覽 card shows of a Firstrade file; null for every other file. */
+export function checkView(r: AnyResult | null): CheckView | null {
+  const check = r?.import_check;
+  if (!check) return null;
+  const { coverage_start: start, coverage_end: end } = check;
+  const gap = check.warnings.find(w => w.code === 'coverage_gap');
+  return {
+    counts: outcomeCounts(check),
+    coverage: !start || !end ? '沒有（所有資料都先扣住）' : start === end ? slashDate(start) : `${slashDate(start)} – ${slashDate(end)}`,
+    held: check.counts.held > 0
+      ? `扣住 ${check.counts.held} 筆（${slashDate(check.held_from)} 起）：最近兩個交易日的資料先扣住，等下次檔案再匯入`
+      : null,
+    gap: gap ? `之前匯入到 ${slashDate(gap.previous_end)}，這個檔案從 ${slashDate(gap.first_day)} 開始，中間可能缺資料` : null,
+  };
 }
 
 function rowName(row: ImportRow): string | null {
@@ -239,9 +296,36 @@ function httpErrorRows(body: unknown): number {
   return Array.isArray(b?.errors) ? b.errors.length : 0;
 }
 
+/** Why a Firstrade import was refused and what to do next; null for every other failure. */
+function refusal(err: unknown): { reason: string; next: string } | null {
+  const e = err as { status?: unknown; error?: { detail?: unknown; message?: unknown } | null } | null;
+  if (e?.status !== 409) return null;
+  switch (e.error?.detail) {
+    case 'confirmation_required':
+    case 'preview_changed':
+      return { reason: '預覽之後帳本或檔案有變動', next: '請重新預覽。' };
+    case 'fx_missing':
+      return { reason: '找不到需要的匯率', next: '請稍後再試。' };
+    case 'write_failed': {
+      // The message names the row number and nothing else of the row.
+      const row = /\brow (\d+)\b/.exec(String(e.error.message ?? ''))?.[1];
+      return { reason: row ? `檔案第 ${row} 列無法寫入` : '檔案有一列無法寫入', next: '' };
+    }
+    default:
+      return null;
+  }
+}
+
+/** The preview no longer stands: the next import needs a new one. */
+export function needsNewPreview(err: unknown): boolean {
+  const e = err as { status?: unknown; error?: { detail?: unknown } | null } | null;
+  return e?.status === 409 && (e.error?.detail === 'confirmation_required' || e.error?.detail === 'preview_changed');
+}
+
 function httpReason(err: unknown): string {
   const e = err as { status?: unknown; message?: unknown } | null;
   return (
+    refusal(err)?.reason ??
     bodyReason(err) ??
     (typeof e?.status === 'number' && e.status > 0 ? `HTTP ${e.status}` : null) ??
     nonEmptyString(e?.message) ??
@@ -304,6 +388,8 @@ export function extractImportErrors(err: unknown): ImportRowError[] {
  * string `detail`, then a pydantic 422 `detail` array's `msg`s; null otherwise.
  */
 function bodyReason(err: unknown): string | null {
+  const refused = refusal(err);
+  if (refused) return `${refused.reason}，沒有寫入任何資料。${refused.next}`;
   const body = (err as { error?: { message?: unknown; detail?: unknown } | null } | null)?.error;
   const fromArray = Array.isArray(body?.detail)
     ? body.detail
@@ -329,6 +415,9 @@ export function importErrorDetail(err: unknown): string {
 
 /** Dry-run toast counts (`可新增 N；重複 d；[更新 u；][對帳單已涵蓋 c；]錯誤 e`) from the preview's `importCounts` / `confirmCount`. */
 export function previewCountSummary(type: ImportType, r: AnyResult, csvFormat: string | null): string {
+  if (r.import_check) {
+    return outcomeCounts(r.import_check).map(c => `${c.label} ${c.count}`).join('；');
+  }
   const counts = importCounts(type, r, csvFormat);
   const parts = [`可新增 ${confirmCount(type, r, csvFormat)}`, `重複 ${counts.duplicates}`];
   if (counts.updated > 0) parts.push(`更新 ${counts.updated}`);
@@ -340,7 +429,8 @@ export function previewCountSummary(type: ImportType, r: AnyResult, csvFormat: s
 /** Broker toast: a dry run reads the preview counts; a commit reads the wire `counts`. */
 export function brokerCountSummary(r: BrokerCsvImportResult): string {
   if (r.dry_run) return previewCountSummary('broker', r, null);
-  return `已新增 ${r.counts.created}；重複 ${r.counts.skipped}；錯誤 ${r.counts.rejected}`;
+  const held = r.import_check?.counts.held ?? 0;
+  return `已新增 ${r.counts.created}；重複 ${r.counts.skipped}；錯誤 ${r.counts.rejected}${held > 0 ? `；扣住 ${held}` : ''}`;
 }
 
 /** A cell from a preview row: the nested `payload` first (real API), then the flat row (legacy fixtures); empty → null. */
@@ -360,7 +450,12 @@ const RESULT_VARIANT: Record<RowResult, TagVariant> = {
   rehash: 'neutral',
   unresolved: 'warning',
   error: 'danger',
+  held: 'neutral',
+  flagged: 'warning',
+  unsupported: 'warning',
 };
+
+const DIMMED: ReadonlySet<RowResult> = new Set<RowResult>(['duplicate', 'covered', 'held']);
 
 export interface PreviewRowView {
   rowIndex: number;
@@ -378,7 +473,7 @@ export interface PreviewRowView {
   variant: TagVariant;
   /** Title / screen-reader hint on the result tag (`rehash` only). */
   hint: string | null;
-  /** `duplicate` and `covered` rows are dimmed (a `rehash` row is updated, not skipped). */
+  /** `duplicate`, `covered` and `held` rows are dimmed (a `rehash` row is updated, not skipped). */
   dimmed: boolean;
 }
 
@@ -404,7 +499,7 @@ export function previewRow(row: ImportRow | Record<string, unknown>, r: AnyResul
     label: ROW_RESULT_LABEL[result],
     variant: RESULT_VARIANT[result],
     hint: result === 'rehash' ? REHASH_HINT : null,
-    dimmed: result === 'duplicate' || result === 'covered',
+    dimmed: DIMMED.has(result),
   };
 }
 
@@ -425,7 +520,7 @@ export function cashFlowRow(row: Record<string, unknown>, r: BrokerCsvImportResu
     kind: cell(row, ['cash_flow_type', 'type']) ?? '-',
     amount: cell(row, ['amount']) ?? '-',
     currency: cell(row, ['currency']) ?? '-',
-    dimmed: ['duplicate', 'covered'].includes(rowResult(row as unknown as ImportRow, r)),
+    dimmed: DIMMED.has(rowResult(row as unknown as ImportRow, r)),
   };
 }
 

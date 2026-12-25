@@ -9,7 +9,7 @@ import { ImportHistoryService } from '../../../services/import-history.service';
 import { ToastService } from '../../../services/toast.service';
 import { LayoutModeService } from '../../../services/layout-mode.service';
 import { PortfolioService } from '../../../services/portfolio.service';
-import { BrokerCsvImportResult, ImportResult, ImportRow } from '../../../models/portfolio.model';
+import { BrokerCsvImportResult, FirstradeImportCheck, ImportResult, ImportRow } from '../../../models/portfolio.model';
 import { NotificationCenterService } from '../../../services/notification-center.service';
 import { NO_TASKS, NotifSourceKey } from '../../notifications/notif-task';
 import { CathayView, cathayView } from '../../notifications/sources/cathay';
@@ -18,7 +18,7 @@ import { CARD_ARRIVED_MS, PortfolioImportComponent } from './import';
 
 const preview: ImportResult = { parsed: 1, created: 1, skipped_duplicates: 0, dry_run: true, errors: [], created_ids: [], rows: [] };
 const brokerPreview: BrokerCsvImportResult = {
-  detected_broker: 'firstrade', dry_run: true,
+  detected_broker: 'schwab', dry_run: true,
   transactions: [{ row_index: 2, fingerprint: 'a', payload: { symbol: 'AAPL' } }],
   cash_flows: [{ row_index: 3, fingerprint: 'b', payload: { amount: '10' } }],
   counts: { created: 2, skipped: 0, rejected: 0 }, errors: [],
@@ -40,12 +40,12 @@ const genericPreview: ImportResult = {
 };
 /** Nested-payload broker response as the real API returns it (`/imports/csv` dry-run). */
 const brokerNested: BrokerCsvImportResult = {
-  detected_broker: 'FIRSTRADE', dry_run: true,
+  detected_broker: 'SCHWAB', dry_run: true,
   transactions: [
-    { row_index: 2, fingerprint: 't2', status: 'new', payload: { symbol: 'MSFT', quantity: '2', price: '321.50', type: 'BUY', trade_date: '2026-06-05', broker: 'FIRSTRADE' } },
-    { row_index: 4, fingerprint: 't4', status: 'duplicate', payload: { symbol: 'AAPL', quantity: '1', price: '190.50', type: 'SELL', trade_date: '2026-06-01', broker: 'FIRSTRADE' } },
+    { row_index: 2, fingerprint: 't2', status: 'new', payload: { symbol: 'MSFT', quantity: '2', price: '321.50', type: 'BUY', trade_date: '2026-06-05', broker: 'SCHWAB' } },
+    { row_index: 4, fingerprint: 't4', status: 'duplicate', payload: { symbol: 'AAPL', quantity: '1', price: '190.50', type: 'SELL', trade_date: '2026-06-01', broker: 'SCHWAB' } },
   ],
-  cash_flows: [{ row_index: 3, fingerprint: 'c3', status: 'new', payload: { date: '2026-06-05', broker: 'FIRSTRADE', cash_flow_type: 'deposit', amount: '2500.00', currency: 'USD' } }],
+  cash_flows: [{ row_index: 3, fingerprint: 'c3', status: 'new', payload: { date: '2026-06-05', broker: 'SCHWAB', cash_flow_type: 'deposit', amount: '2500.00', currency: 'USD' } }],
   counts: { created: 2, skipped: 1, rejected: 0 }, errors: [],
 };
 
@@ -967,7 +967,7 @@ describe('Portfolio import controls', () => {
       expect(service.uploadBrokerCsv).toHaveBeenCalledWith(file, true);
       expect(service.uploadCsv).not.toHaveBeenCalled();
       expect(fixture.componentInstance.brokerResult()).toEqual(brokerPreview);
-      expect(text(fixture)).toContain('2 列 · 偵測格式：FIRSTRADE');
+      expect(text(fixture)).toContain('2 列 · 偵測格式：SCHWAB');
       expect(text(fixture)).not.toContain('將以通用手動 CSV 解析');
     });
 
@@ -1774,6 +1774,171 @@ describe('Portfolio import controls', () => {
       });
     });
   });
+  describe('a Firstrade file (import_check)', () => {
+    const norm = (t: string | null | undefined) => (t ?? '').replace(/\s+/g, ' ').trim();
+    const query = (fixture: { nativeElement: HTMLElement }, selector: string) => el(fixture).querySelector<HTMLElement>(selector);
+    const commitButton = (fixture: { nativeElement: HTMLElement }) =>
+      Array.from(el(fixture).querySelectorAll<HTMLButtonElement>('.imp-footer button')).find(b => norm(b.textContent).startsWith('確認匯入'))!;
+    const previewButton = (fixture: { nativeElement: HTMLElement }) => button(fixture, '重新預覽')!;
+    const fixText = (fixture: { nativeElement: HTMLElement }) => norm(query(fixture, 'app-bento.fix-card .fix-list')?.textContent);
+    const tags = (fixture: { nativeElement: HTMLElement }) =>
+      Array.from(el(fixture).querySelectorAll('.count-tags app-tag')).map(t => norm(t.textContent)).join(' ');
+    const none = { new: 0, duplicate: 0, held: 0, flagged: 0, unsupported: 0, error: 0 };
+    const file = new File(['x'], 'ft.csv');
+
+    function answer(over: Partial<FirstradeImportCheck> = {}): BrokerCsvImportResult {
+      return {
+        detected_broker: 'FIRSTRADE', dry_run: true, cash_flows: [],
+        transactions: [
+          { row_index: 1, fingerprint: 'a', status: 'new', payload: { symbol: 'ZZZT', type: 'BUY', trade_date: '2026-03-02' } },
+          { row_index: 2, fingerprint: 'b', status: 'held', payload: { symbol: 'YYYT', type: 'BUY', trade_date: '2026-03-10' } },
+          { row_index: 3, fingerprint: 'c', status: 'flagged', payload: { symbol: 'XXXT', type: 'BUY', trade_date: '2026-03-03' } },
+        ],
+        counts: { created: 0, skipped: 0, rejected: 0 }, errors: [],
+        import_check: {
+          file_sha256: 'f', held_from: '2026-03-10', coverage_start: '2026-03-02', coverage_end: '2026-03-06',
+          counts: { ...none, new: 4, held: 2 }, warnings: [], confirmation: 'value-1', ...over,
+        },
+      };
+    }
+
+    function previewed(result = answer()) {
+      service.uploadBrokerCsv.mockReturnValue(of(result));
+      const fixture = setup({ type: 'broker' });
+      fixture.componentInstance.onSelect({ files: [file] });
+      fixture.detectChanges();
+      return fixture;
+    }
+
+    const refuse = (detail: string, message = 'english text') =>
+      service.uploadBrokerCsv.mockReturnValue(
+        throwError(() => new HttpErrorResponse({ status: 409, error: { code: 409, message, detail } })));
+
+    it('shows 新增, the outcomes that have rows, the coverage and why rows are held', () => {
+      const fixture = previewed();
+      expect(tags(fixture)).toBe('新增 4 扣住 2');
+      expect(norm(query(fixture, '.check-coverage')?.textContent)).toBe('涵蓋日期：2026/03/02 – 2026/03/06');
+      expect(norm(query(fixture, '.check-held')?.textContent))
+        .toBe('扣住 2 筆（2026/03/10 起）：最近兩個交易日的資料先扣住，等下次檔案再匯入');
+      expect(query(fixture, '.check-gap')).toBeNull();
+      const results = Array.from(el(fixture).querySelectorAll('.preview-table tbody tr')).map(r => norm(r.querySelector('td:last-child')?.textContent));
+      expect(results).toEqual(['新增', '扣住', '需要檢查']);
+      expect(el(fixture).querySelectorAll('.preview-table tr.dimmed')).toHaveLength(1);
+    });
+
+    it('shows all six outcomes when all have rows, and 新增 0 when none is new', () => {
+      const all = previewed(answer({ counts: { new: 1, duplicate: 2, held: 3, flagged: 4, unsupported: 5, error: 6 } }));
+      expect(tags(all)).toBe('新增 1 重複 2 扣住 3 需要檢查 4 不支援 5 無法讀取 6');
+      TestBed.resetTestingModule();
+      const nothing = previewed(answer({ counts: { ...none, held: 1 }, coverage_start: null, coverage_end: null }));
+      expect(tags(nothing)).toBe('新增 0 扣住 1');
+      expect(norm(query(nothing, '.check-coverage')?.textContent)).toContain('沒有');
+    });
+
+    it('warns about a gap with both days', () => {
+      const fixture = previewed(answer({ warnings: [{ code: 'coverage_gap', previous_end: '2026-03-06', first_day: '2026-03-16' }] }));
+      const gap = norm(query(fixture, 'app-banner.check-gap')?.textContent);
+      expect(gap).toContain('2026/03/06');
+      expect(gap).toContain('2026/03/16');
+    });
+
+    it('sends one import with the value of the preview', () => {
+      const fixture = previewed();
+      service.uploadBrokerCsv.mockClear();
+      service.uploadBrokerCsv.mockReturnValue(of({ ...answer(), dry_run: false, counts: { created: 4, skipped: 0, rejected: 0 } }));
+      commitButton(fixture).click();
+      fixture.detectChanges();
+      expect(service.uploadBrokerCsv.mock.calls).toEqual([[file, false, 'value-1']]);
+      expect(norm(query(fixture, '.commit-counts')?.textContent)).toBe('已新增 4；重複 0；錯誤 0；扣住 2');
+    });
+
+    it('a Firstrade file under 交易 sends the value too', () => {
+      service.uploadCsv.mockReturnValue(of({
+        ...preview, csv_format: 'FIRSTRADE', rows: [csvRow(1, { symbol: 'ZZZT' }, 'new')], import_check: answer().import_check,
+      }));
+      const fixture = setup();
+      fixture.componentInstance.onSelect({ files: [file] });
+      fixture.detectChanges();
+      expect(tags(fixture)).toBe('新增 4 扣住 2');
+      commitButton(fixture).click();
+      expect(service.uploadCsv).toHaveBeenLastCalledWith('transactions', file, false, true, {}, [], 'value-1');
+    });
+
+    it('another file drops the value: its import waits for its own preview', () => {
+      const fixture = previewed();
+      const second = new Subject<BrokerCsvImportResult>();
+      service.uploadBrokerCsv.mockClear();
+      service.uploadBrokerCsv.mockReturnValue(second);
+      const other = new File(['y'], 'other.csv');
+      fixture.componentInstance.onSelect({ files: [other] });
+      fixture.detectChanges();
+      expect(commitButton(fixture).disabled).toBe(true);
+      second.next(answer({ confirmation: 'value-2' }));
+      second.complete();
+      fixture.detectChanges();
+      service.uploadBrokerCsv.mockReturnValue(of(answer()));
+      commitButton(fixture).click();
+      expect(service.uploadBrokerCsv.mock.calls).toEqual([[other, true], [other, false, 'value-2']]);
+    });
+
+    it('a Firstrade answer without a value cannot be imported', () => {
+      const fixture = previewed({ ...answer(), import_check: undefined });
+      expect(commitButton(fixture).disabled).toBe(true);
+      service.uploadBrokerCsv.mockClear();
+      fixture.componentInstance.commit();
+      expect(service.uploadBrokerCsv).not.toHaveBeenCalled();
+    });
+
+    it.each(['preview_changed', 'confirmation_required'])('%s: says so, sends nothing again and waits for a new preview', detail => {
+      const fixture = previewed();
+      service.uploadBrokerCsv.mockClear();
+      refuse(detail);
+      commitButton(fixture).click();
+      fixture.detectChanges();
+      expect(service.uploadBrokerCsv).toHaveBeenCalledTimes(1);
+      expect(fixText(fixture)).toBe('預覽之後帳本或檔案有變動，沒有寫入任何資料。請重新預覽。');
+      expect(query(fixture, '.preview-card')).toBeNull();
+      expect(fixture.componentInstance.file()).toBe(file);
+      expect(commitButton(fixture).disabled).toBe(true);
+      expect(TestBed.inject(ToastService).current()?.action ?? null).toBeNull();
+      expect(norm(query(fixture, 'app-banner.import-banner .banner-detail')?.textContent))
+        .toMatch(/ft\.csv · 預覽之後帳本或檔案有變動，沒有寫入任何資料。$/);
+
+      service.uploadBrokerCsv.mockReturnValue(of(answer({ confirmation: 'value-2' })));
+      previewButton(fixture).click();
+      fixture.detectChanges();
+      expect(commitButton(fixture).disabled).toBe(false);
+      expect(fixText(fixture)).toBe('');
+      commitButton(fixture).click();
+      expect(service.uploadBrokerCsv).toHaveBeenLastCalledWith(file, false, 'value-2');
+    });
+
+    it.each([
+      ['write_failed', 'row 3 of the file cannot be written; no ledger entries were written', '檔案第 3 列無法寫入，沒有寫入任何資料。'],
+      ['fx_missing', 'english text', '找不到需要的匯率，沒有寫入任何資料。請稍後再試。'],
+      ['ledger_busy', 'english text', 'english text'],
+    ])('%s is shown as a message and the preview stays', (detail, message, shown) => {
+      const fixture = previewed();
+      service.uploadBrokerCsv.mockClear();
+      refuse(detail, message);
+      commitButton(fixture).click();
+      fixture.detectChanges();
+      expect(service.uploadBrokerCsv).toHaveBeenCalledTimes(1);
+      expect(fixText(fixture)).toBe(shown);
+      expect(query(fixture, '.check-counts')).not.toBeNull();
+      expect(commitButton(fixture).disabled).toBe(false);
+    });
+
+    it('a file of another broker shows the old counts, is importable at once and sends no value', () => {
+      const fixture = previewed(brokerNested);
+      expect(query(fixture, '.check-counts')).toBeNull();
+      expect(tags(fixture)).toBe('解析 3 重複 1 錯誤 0');
+      expect(commitButton(fixture).disabled).toBe(false);
+      commitButton(fixture).click();
+      expect(service.uploadBrokerCsv.mock.calls.at(-1)).toEqual([file, false]);
+    });
+  });
+
   describe('#cathay (查看 on a 國泰 row of 通知)', () => {
     /** A healthy 國泰 answer (the card shows its run line). */
     const ANSWER = cathayView(

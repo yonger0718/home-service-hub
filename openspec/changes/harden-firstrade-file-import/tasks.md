@@ -7,8 +7,8 @@
 
 ## 2. Frontend
 
-- [ ] 2.1 Import page shows the check and sends the value
-- [ ] 2.2 Refusals; back to "preview again"
+- [x] 2.1 Import page shows the check and sends the value
+- [x] 2.2 Refusals; back to "preview again"
 - [ ] 2.3 Rendered check with invented data
 
 ## 3. Close

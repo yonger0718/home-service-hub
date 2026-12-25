@@ -240,6 +240,17 @@
   margin-bottom: 0.75rem;
 }
 
+.check-gap {
+  display: block;
+  margin-bottom: var(--space-3);
+}
+
+.check-lines {
+  color: var(--app-text-muted);
+  font-size: var(--fs-xs);
+  margin-bottom: var(--space-3);
+}
+
 .commit-counts {
   font-size: 0.84rem;
   font-weight: 700;
