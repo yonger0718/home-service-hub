@@ -15,8 +15,6 @@ to ``Asia/Taipei``:
   into ``price_history``.
 - ``foreign_price_refresh_morning`` — 06:30 Tue-Sat — refreshes foreign
   OHLC rows after the US market close.
-- ``import_batch_retention`` — 03:30 daily — removes the files of import
-  batches closed longer ago than ``IMPORT_BATCH_FILE_RETENTION_DAYS``.
 
 The scheduler is started from the FastAPI ``startup`` event when
 ``SCHEDULER_ENABLED`` is truthy (default ``true``) and stopped on
@@ -369,20 +367,6 @@ def run_broker_sync(session_factory: Callable[[], ContextManager]) -> dict:
     return summary
 
 
-def run_import_batch_retention(session_factory: Callable[[], ContextManager]) -> dict:
-    """Remove the stored files of import batches closed longer ago than the retention period."""
-    try:
-        from . import import_batch_service
-
-        with session_factory() as db:
-            purged = import_batch_service.purge_files(db)
-    except Exception as exc:  # noqa: BLE001 — scheduler must not die
-        err_name = type(exc).__name__  # a database error's message may carry stored values
-        logger.error("import_batch.purge_failed error=%s", err_name)
-        return {"status": "failed", "error": err_name}
-    return {"status": "ok", "purged": purged}
-
-
 def build_scheduler(session_factory: Callable[[], ContextManager]) -> BackgroundScheduler:
     """Construct a configured ``BackgroundScheduler``; caller starts it."""
     scheduler = BackgroundScheduler(timezone=TW_TIMEZONE)
@@ -425,13 +409,6 @@ def build_scheduler(session_factory: Callable[[], ContextManager]) -> Background
         run_fx_rate_daily,
         CronTrigger(hour=2, minute=0, timezone=TW_TIMEZONE),
         id="fx_rate_daily",
-        kwargs={"session_factory": session_factory},
-        replace_existing=True,
-    )
-    scheduler.add_job(
-        run_import_batch_retention,
-        CronTrigger(hour=3, minute=30, timezone=TW_TIMEZONE),
-        id="import_batch_retention",
         kwargs={"session_factory": session_factory},
         replace_existing=True,
     )

@@ -8,9 +8,6 @@
   and every entry needs a token. `read` covers GET and HEAD; `write` covers every other method.
 - `<PREFIX>_DOCS_PUBLIC`: `true` keeps the docs pages (`/docs`, `/redoc`, `/openapi.json`) open without a token.
 
-A third scope, `confirm`, is never checked by the method: a route asks for it with `Depends(require_scope("confirm",
-"<PREFIX>"))`, on top of the method's scope.
-
 `GET`/`HEAD` on `/health` and `/health/ready` never need a token. A missing or unknown token is 401
 `{"detail": "unauthorized"}`; a known token without the method's scope is 403 `{"detail": "scope"}`. A configuration
 the startup check would refuse (tokens set at runtime by a test, say) answers 500 `{"detail": "auth misconfigured"}`
@@ -23,11 +20,11 @@ import hashlib
 import hmac
 import logging
 import os
-from collections.abc import Callable, Iterable
+from collections.abc import Iterable
 from dataclasses import dataclass
 from functools import lru_cache
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI
 from starlette.middleware import Middleware
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
@@ -36,7 +33,7 @@ logger = logging.getLogger(__name__)
 
 ALWAYS_PUBLIC = frozenset({"/health", "/health/ready"})
 READ_METHODS = frozenset({"GET", "HEAD"})
-VALID_SCOPES = frozenset({"read", "write", "confirm"})
+VALID_SCOPES = frozenset({"read", "write"})
 
 
 @dataclass(frozen=True)
@@ -207,38 +204,6 @@ class TokenAuthMiddleware:
         return path in self.docs_paths and (os.getenv(self.names.docs_public) or "").strip().lower() == "true"
 
 
-class ScopeMissing(HTTPException):
-    """The caller's label lacks a scope the route asks for; answered like the middleware's own 403."""
-
-    def __init__(self) -> None:
-        super().__init__(status_code=403, detail="scope")
-
-
-async def _scope_missing(_request: Request, exc: ScopeMissing) -> JSONResponse:
-    return _json(exc.status_code, exc.detail)
-
-
-def require_scope(needed: str, prefix: str) -> Callable[[Request], None]:
-    """A route dependency: the caller's label must have `needed`, or the answer is 403 `{"detail": "scope"}`.
-
-    With token auth off it lets the request through, like the middleware. With auth on, a request the middleware did
-    not label is refused.
-    """
-    if needed not in VALID_SCOPES:
-        raise ValueError(f"unknown scope {needed!r}")
-    names = EnvNames.for_prefix(prefix)
-
-    def check(request: Request) -> None:
-        config = load_config(names)
-        if not config.enabled:
-            return
-        label = (request.scope.get("state") or {}).get("client_label")
-        if needed not in config.scopes.get(label, frozenset()):
-            raise ScopeMissing()
-
-    return check
-
-
 def docs_paths(app: FastAPI) -> frozenset[str]:
     """The app's enabled docs, ReDoc, OAuth2 redirect (only while the Swagger UI is served) and OpenAPI paths."""
     names = ["docs_url", "redoc_url", "openapi_url"]
@@ -257,6 +222,5 @@ def install_token_auth(app: FastAPI, prefix: str) -> str:
     names = EnvNames.for_prefix(prefix)
     status = auth_status(names)
     app.user_middleware.append(Middleware(TokenAuthMiddleware, names=names, docs_paths=docs_paths(app)))
-    app.add_exception_handler(ScopeMissing, _scope_missing)
     app.middleware_stack = None  # rebuilt on the first request with the new entry
     return status

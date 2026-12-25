@@ -86,6 +86,12 @@ def _upsert_rate(
     db.commit()
 
 
+def _reason(exc: Exception) -> str:
+    """What a log line and an error list may say of a failure. A database error's text carries the statement and
+    its values, so only its kind is named."""
+    return type(exc).__name__ if isinstance(exc, SQLAlchemyError) else str(exc)
+
+
 def backfill_range(db: Session, *, period: str = "6mo") -> RefreshResult:
     """Backfill USD/GBP TWD rates for the trailing ``period`` from yfinance.
 
@@ -118,8 +124,7 @@ def backfill_range(db: Session, *, period: str = "6mo") -> RefreshResult:
         except Exception as exc:  # noqa: BLE001 - per-ticker isolation
             db.rollback()
             skipped_count += 1
-            # A database error's text carries the statement and its values: name its kind only.
-            reason = type(exc).__name__ if isinstance(exc, SQLAlchemyError) else str(exc)
+            reason = _reason(exc)
             error = f"{currency} ({yf_symbol}): {reason}"
             errors.append(error)
             log.warning(
@@ -147,13 +152,14 @@ def refresh_today(db: Session) -> RefreshResult:
         except Exception as exc:  # noqa: BLE001 - per-ticker isolation
             db.rollback()
             skipped_count += 1
-            error = f"{currency} ({yf_symbol}): {exc}"
+            reason = _reason(exc)
+            error = f"{currency} ({yf_symbol}): {reason}"
             errors.append(error)
             log.warning(
                 "quotes.fx_rate.skip",
                 currency=currency,
                 yf_symbol=yf_symbol,
-                reason=str(exc),
+                reason=reason,
             )
 
     return RefreshResult(ok_count=ok_count, skipped_count=skipped_count, errors=errors)
