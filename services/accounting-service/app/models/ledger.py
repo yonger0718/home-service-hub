@@ -110,6 +110,7 @@ class Account(Base, TimestampMixin):
     __table_args__ = (
         CheckConstraint("closing_day BETWEEN 1 AND 31", name="ck_account_closing_day"),
         CheckConstraint("combined_account_id <> id", name="ck_account_combined_not_self"),
+        CheckConstraint("balance_alert_below >= 0", name="ck_account_balance_alert_nonneg"),
     )
 
     id = Column(Integer, primary_key=True)
@@ -129,6 +130,10 @@ class Account(Base, TimestampMixin):
     due_rule = Column(due_rule_enum, nullable=True)
     due_value = Column(SmallInteger, nullable=True)
     credit_limit = Column(Numeric(20, 4), nullable=True)
+    # 餘額 / 可用額度提醒 (add-balance-alerts D1): an amount in the account's currency, NULL = no alert. A non-credit
+    # account alerts when its balance is below it, a credit account when its available credit is. Only the account
+    # write path sets it; the MOZE backup import never does.
+    balance_alert_below = Column(Numeric(20, 4), nullable=True)
     combined_account_id = Column(Integer, ForeignKey("account.id"), nullable=True)
     credit_sharing_id = Column(Uuid, nullable=True)
     auto_pay_account_id = Column(Integer, ForeignKey("account.id"), nullable=True)

@@ -63,6 +63,8 @@
             <span class="row-k"><span class="row-label">1 點 = 1 元</span><small class="row-hint">回饋入這個帳戶時當成金額計算</small></span>
             <ng-container *ngTemplateOutlet="cashCtl" />
           </div>
+          <ng-container *ngTemplateOutlet="sheetRowButton; context: { $implicit: 'balance_alert_below', label: rowLabel('balance_alert_below'), hint: '' }" />
+          <ng-container *ngTemplateOutlet="fieldError; context: { $implicit: 'balance_alert_below' }" />
         }
       </div>
     } @else {
@@ -111,6 +113,12 @@
           <ng-container *ngTemplateOutlet="cashCtl" />
         </div>
         <small class="hint">回饋入這個帳戶時當成金額計算</small>
+
+        <div class="rw">
+          <span class="k">餘額低於…時提醒</span>
+          <ng-container *ngTemplateOutlet="alertCtl" />
+        </div>
+        <ng-container *ngTemplateOutlet="fieldError; context: { $implicit: 'balance_alert_below' }" />
       }
     }
   </section>
@@ -141,6 +149,8 @@
           }
           <ng-container *ngTemplateOutlet="sheetRowButton; context: { $implicit: 'credit_limit', label: rowLabel('credit_limit'), hint: '' }" />
           <ng-container *ngTemplateOutlet="fieldError; context: { $implicit: 'credit_limit' }" />
+          <ng-container *ngTemplateOutlet="sheetRowButton; context: { $implicit: 'balance_alert_below', label: rowLabel('balance_alert_below'), hint: alertHint(), disabled: alertBlock() !== null }" />
+          <ng-container *ngTemplateOutlet="fieldError; context: { $implicit: 'balance_alert_below' }" />
           <div class="set-row row-stack"><span class="row-k"><span class="row-label">額度共用</span></span><ng-container *ngTemplateOutlet="sharingCtl" /></div>
           <ng-container *ngTemplateOutlet="fieldError; context: { $implicit: 'credit_sharing_id' }" />
           <ng-container *ngTemplateOutlet="fieldError; context: { $implicit: 'credit_sharing_members' }" />
@@ -167,6 +177,12 @@
           <ng-container *ngTemplateOutlet="creditLimitCtl" />
         </div>
         <ng-container *ngTemplateOutlet="fieldError; context: { $implicit: 'credit_limit' }" />
+
+        <div class="rw child">
+          <span class="k">可用額度低於…時提醒@if (alertHint(); as hint) {<br /><small class="alert-hint">{{ hint }}</small>}</span>
+          <ng-container *ngTemplateOutlet="alertCtl" />
+        </div>
+        <ng-container *ngTemplateOutlet="fieldError; context: { $implicit: 'balance_alert_below' }" />
 
         <div class="rw child">
           <span class="k">額度共用</span>
@@ -328,6 +344,7 @@
             @case ('closing_day') { <ng-container *ngTemplateOutlet="closingCtl" /> <small class="sheet-hint">{{ cycleLabel() }}</small> }
             @case ('due_value') { <ng-container *ngTemplateOutlet="dueValueCtl" /> <small class="sheet-hint">{{ dueLabel() }}</small> }
             @case ('credit_limit') { <ng-container *ngTemplateOutlet="creditLimitCtl" /> }
+            @case ('balance_alert_below') { <ng-container *ngTemplateOutlet="alertCtl" /> }
             @case ('fx_fee_pct') { <ng-container *ngTemplateOutlet="fxPctCtl" /> }
             @case ('look') {
               <ng-container *ngTemplateOutlet="lookCtl; context: { stacked: true }" />
@@ -371,6 +388,9 @@
 </ng-template>
 <ng-template #creditLimitCtl>
   <app-amount-field class="credit-limit" ariaLabel="信用額度" prefix="$" [invalid]="!!error('credit_limit')" [value]="form().credit_limit" (valueChange)="set('credit_limit', $event)" />
+</ng-template>
+<ng-template #alertCtl>
+  <app-amount-field class="balance-alert" [ariaLabel]="rowLabel('balance_alert_below')" prefix="$" placeholder="未設定" [disabled]="alertBlock() !== null" [invalid]="!!error('balance_alert_below')" [value]="form().balance_alert_below" (valueChange)="set('balance_alert_below', $event)" />
 </ng-template>
 <ng-template #sharingCtl>
   <span class="v sharing-list">
@@ -417,9 +437,10 @@
 <ng-template #fieldError let-field>
   @if (error(field); as e) { <small class="field-error" [attr.data-field]="field">{{ e }}</small> }
 </ng-template>
-<!-- Phone: a stepper / amount row or the 圖示 row; tapping it opens the control in the page's bottom sheet. -->
-<ng-template #sheetRowButton let-row let-label="label" let-hint="hint">
-  <button type="button" [class]="'set-row row-' + row" [attr.aria-invalid]="error(row) ? 'true' : null" (click)="openSheet(row)">
+<!-- Phone: a stepper / amount row or the 圖示 row; tapping it opens the control in the page's bottom sheet. A row
+     passed `disabled: true` (the 可用額度 alert without a limit or a shared group) shows its hint and does not open. -->
+<ng-template #sheetRowButton let-row let-label="label" let-hint="hint" let-disabled="disabled">
+  <button type="button" [class]="'set-row row-' + row" [attr.aria-invalid]="error(row) ? 'true' : null" [disabled]="disabled === true" (click)="openSheet(row)">
     <span class="row-k">
       <span class="row-label">{{ label }}</span>
       @if (hint) { <small class="row-hint">{{ hint }}</small> }

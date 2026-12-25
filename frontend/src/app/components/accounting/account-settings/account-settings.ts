@@ -34,6 +34,7 @@ import { DueRule, cycleText, dueDate, statementPeriod } from '../cycle';
 import { DirtyAware, DirtyFormRegistry } from '../dirty-form.service';
 import { shortDate, todayIso } from '../dates';
 import { balanceNegative, balanceText, valuationHint } from '../account-balance';
+import { CREDIT_ALERT_BLOCK_HINT, CreditAlertBlock, creditAlertBlock, inCombinedFamily } from '../balance-alert';
 import { decimalText, formatMoney } from '../format';
 import { fieldErrors, writeErrorMessage } from '../http-errors';
 import { guardedRetry } from '../../../services/toast-retry';
@@ -85,6 +86,8 @@ interface AccountForm {
   due_rule: DueRule | '';
   due_value: string;
   credit_limit: string;
+  /** 提醒值 as typed; empty = no alert. Compared with the balance, or on a credit account the available credit. */
+  balance_alert_below: string;
   combined_account_id: number | null;
   credit_sharing_id: string | null;
   auto_pay_account_id: number | null;
@@ -97,7 +100,7 @@ interface AccountForm {
 const EMPTY_FORM: AccountForm = {
   name: '', currency: 'TWD', opening_balance: '0', group_id: null, icon: '', logo: null, color: '', note: '', sort_order: 0,
   include_in_total: true, cash_equivalent: false, is_archived: false, is_credit: false, closing_day: '', due_rule: '', due_value: '',
-  credit_limit: '', combined_account_id: null, credit_sharing_id: null, auto_pay_account_id: null,
+  credit_limit: '', balance_alert_below: '', combined_account_id: null, credit_sharing_id: null, auto_pay_account_id: null,
   fx_fee_on: false, fx_fee_pct: '', fx_fee_rounding: 'keep', fx_fee_refundable: false,
 };
 
@@ -162,6 +165,7 @@ function formFrom(account: AccountDetail): AccountForm {
     due_rule: account.due_rule ?? '',
     due_value: account.due_value === null ? '' : String(account.due_value),
     credit_limit: decimalText(account.credit_limit),
+    balance_alert_below: decimalText(account.balance_alert_below),
     combined_account_id: account.combined_account_id,
     credit_sharing_id: account.credit_sharing_id,
     auto_pay_account_id: account.auto_pay_account_id,
@@ -172,9 +176,20 @@ function formFrom(account: AccountDetail): AccountForm {
   };
 }
 
-/** `members`: the other cards sharing this account's limit; sent in full, the backend applies the diff (Task 16). */
-function formToInput(form: AccountForm, members: number[], loaded: AccountDetail | null): AccountInput {
+/**
+ * `members`: the other cards sharing this account's limit; sent in full, the backend applies the diff (Task 16).
+ * `balance_alert_below` (`alertBlocked`: its row is disabled):
+ * - same kind as loaded: sent only when it differs from the loaded value (null clears it), and never while the row is
+ *   disabled, so a save that could not or did not touch it leaves the stored value alone;
+ * - `is_credit` changed: the stored number belonged to the other kind, so the typed value always goes out, the loaded
+ *   number typed again included, and null replaces a stored value (a disabled row sends null too).
+ */
+function formToInput(form: AccountForm, members: number[], loaded: AccountDetail | null, alertBlocked: boolean): AccountInput {
   const credit = form.is_credit;
+  const alert = alertBlocked ? null : textOrNull(form.balance_alert_below);
+  const storedAlert = textOrNull(decimalText(loaded?.balance_alert_below));
+  const kindChanged = loaded !== null && loaded.is_credit !== credit;
+  const sendAlert = kindChanged ? alert !== null || storedAlert !== null : !alertBlocked && alert !== storedAlert;
   return {
     name: form.name.trim(),
     currency: form.currency.trim().toUpperCase(),
@@ -200,6 +215,7 @@ function formToInput(form: AccountForm, members: number[], loaded: AccountDetail
     fx_fee_rounding: form.fx_fee_on ? form.fx_fee_rounding : null,
     fx_fee_refundable: form.fx_fee_on && form.fx_fee_refundable,
     ...(!credit && form.cash_equivalent !== (loaded?.cash_equivalent ?? false) ? { cash_equivalent: form.cash_equivalent } : {}),
+    ...(sendAlert ? { balance_alert_below: alert } : {}),
   };
 }
 
@@ -234,7 +250,10 @@ export const SECTIONS: readonly { id: SectionId; title: string }[] = [
   { id: 'more', title: '其他' },
 ];
 
-/** The section each saveable field (and API error key) lives in: a save that fails jumps to the first (Task 8). */
+/**
+ * The section each saveable field (and API error key) lives in: a save that fails jumps to the first (Task 8).
+ * `balance_alert_below` is not listed: its row is in 基本 or 信用卡 depending on the form (`sectionOf`).
+ */
 export const FIELD_SECTION: Readonly<Record<string, SectionId>> = {
   name: 'basic', currency: 'basic', group_id: 'basic', opening_balance: 'basic', closing_day: 'basic',
   include_in_total: 'basic', cash_equivalent: 'basic', sort_order: 'basic',
@@ -246,7 +265,8 @@ export const FIELD_SECTION: Readonly<Record<string, SectionId>> = {
 };
 
 /** Phone rows whose control (a stepper, an amount field or the 外觀 look block) opens in the page's bottom sheet. */
-export type SheetRow = 'opening_balance' | 'closing_day' | 'due_value' | 'credit_limit' | 'fx_fee_pct' | 'look';
+export type SheetRow =
+  | 'opening_balance' | 'closing_day' | 'due_value' | 'credit_limit' | 'balance_alert_below' | 'fx_fee_pct' | 'look';
 
 /** Where 回饋規則總覽 sends the owner back to: its own path and query, never another page or a fragment. */
 const BACK_PATTERN = /^\/accounting\/reward-rules(\?[^#]*)?$/;
@@ -399,6 +419,31 @@ export class AccountSettingsComponent implements OnInit, DirtyAware {
     const rule = form.due_rule === 'days_after_closing' ? `結帳日後 ${value} 天` : `每月 ${value} 日`;
     return due ? `${rule} → ${shortDate(due)}` : rule;
   });
+  /**
+   * Why the 可用額度 alert row is disabled, read from the form as it would be saved (the limit typed, the 主帳戶
+   * picked, the 額度共用 boxes ticked) plus the cards the loaded account is master of; null when the row can be set,
+   * and always null on a non-credit account. A stored threshold stays as it is while the row is disabled.
+   */
+  readonly alertBlock = computed<CreditAlertBlock | null>(() => {
+    const form = this.form();
+    if (!form.is_credit) {
+      return null;
+    }
+    return creditAlertBlock({
+      hasLimit: form.credit_limit.trim() !== '',
+      inFamily: inCombinedFamily({
+        id: this.loadedId(),
+        combined_account_id: form.combined_account_id,
+        combined_child_ids: this.detail()?.combined_child_ids,
+      }),
+      shared: this.sharing().length > 0,
+    });
+  });
+  /** 「先設定信用額度」 / 「先設定共用額度」 for the disabled row; empty otherwise. */
+  readonly alertHint = computed(() => {
+    const block = this.alertBlock();
+    return block === null ? '' : CREDIT_ALERT_BLOCK_HINT[block];
+  });
   private readonly others = computed(() =>
     this.accounts().filter(account => account.id !== this.accountId() && !account.is_archived),
   );
@@ -490,6 +535,8 @@ export class AccountSettingsComponent implements OnInit, DirtyAware {
   /** `?rule=<id>` (from 回饋規則總覽): opens that rule once its account's detail is shown, then leaves the URL. */
   /** `?rule=<id>` to open that rule once loaded, or `'new'` for an empty sheet (the overview's ＋ links). */
   private pendingRuleId: number | 'new' | null = null;
+  /** `#s-<section>` on the URL (the notification centre's 調整提醒 link): shown once this navigation's form is in. */
+  private pendingSection: SectionId | null = null;
   /** The open rule sheet came from `?rule=` (the overview's links): closing it returns to `back`. A row tap clears it. */
   private ruleFromLink = false;
 
@@ -529,6 +576,8 @@ export class AccountSettingsComponent implements OnInit, DirtyAware {
       tap(id => {
         this.today.set(todayIso());
         this.accountId.set(id);
+        const fragment = this.route.snapshot?.fragment ?? null;
+        this.pendingSection = SECTIONS.find(section => `s-${section.id}` === fragment)?.id ?? null;
         // A save of the previous account may still be in flight; its answer is dropped (see save()).
         this.saving.set(false);
         this.loadedId.set(null);
@@ -662,6 +711,11 @@ export class AccountSettingsComponent implements OnInit, DirtyAware {
       this.loadUsage(loaded.loadId, loaded.id, loaded.detail);
     }
     this.openPendingRule();
+    const section = this.pendingSection;
+    if (section !== null) {
+      this.pendingSection = null;
+      afterNextRender(() => this.jumpTo(section), { injector: this.injector });
+    }
   }
 
   /** 本期 usage for the shown account; a failure only hides the lines. Dropped once another navigation has started. */
@@ -750,7 +804,7 @@ export class AccountSettingsComponent implements OnInit, DirtyAware {
    * or value button). Keys no section owns (`_`) jump nowhere.
    */
   private jumpToFirstError(fields: Record<string, string>): void {
-    const marked = new Set(Object.keys(fields).map(key => FIELD_SECTION[key]));
+    const marked = new Set(Object.keys(fields).map(key => this.sectionOf(key)));
     const first = SECTIONS.find(section => marked.has(section.id));
     if (!first) {
       return;
@@ -765,9 +819,14 @@ export class AccountSettingsComponent implements OnInit, DirtyAware {
     }, { injector: this.injector });
   }
 
+  /** The section holding a field's row: the 提醒值 row sits in 信用卡 on a credit account and in 基本 otherwise. */
+  private sectionOf(key: string): SectionId | undefined {
+    return key === 'balance_alert_below' ? (this.form().is_credit ? 'card' : 'basic') : FIELD_SECTION[key];
+  }
+
   /** An edit to a field whose section a failed save marked clears that chip. */
   private clearInvalid(key: string): void {
-    const section = FIELD_SECTION[key];
+    const section = this.sectionOf(key);
     if (section && this.invalidSections().has(section)) {
       this.invalidSections.update(marked => new Set([...marked].filter(id => id !== section)));
     }
@@ -820,6 +879,8 @@ export class AccountSettingsComponent implements OnInit, DirtyAware {
         return this.form().due_rule === 'fixed_day' ? '繳款日' : '結帳後天數';
       case 'credit_limit':
         return '信用額度';
+      case 'balance_alert_below':
+        return this.form().is_credit ? '可用額度低於…時提醒' : '餘額低於…時提醒';
       case 'fx_fee_pct':
         return '手續費 %';
       case 'look':
@@ -839,6 +900,8 @@ export class AccountSettingsComponent implements OnInit, DirtyAware {
         return form.due_value.trim() ? `${form.due_value.trim()} ${form.due_rule === 'fixed_day' ? '號' : '天'}` : '未設定';
       case 'credit_limit':
         return form.credit_limit.trim() ? `$${groupAmount(form.credit_limit.trim())}` : '未設定';
+      case 'balance_alert_below':
+        return form.balance_alert_below.trim() ? `$${groupAmount(form.balance_alert_below.trim())}` : '未設定';
       case 'fx_fee_pct':
         return form.fx_fee_pct.trim() ? `${form.fx_fee_pct.trim()}%` : '未設定';
       case 'look':
@@ -956,9 +1019,37 @@ export class AccountSettingsComponent implements OnInit, DirtyAware {
     });
   }
 
+  /**
+   * Switching 信用帳戶 also resets the 提醒值: the number would be compared with another figure (the server clears
+   * it on such a save too). Back on the loaded kind, the loaded value returns.
+   */
   set<K extends keyof AccountForm>(key: K, value: AccountForm[K]): void {
-    this.form.update(form => ({ ...form, [key]: value }));
+    this.form.update(form => {
+      const next = { ...form, [key]: value };
+      if (key === 'is_credit' && next.is_credit !== form.is_credit) {
+        const loaded = this.baseline();
+        next.balance_alert_below = next.is_credit === loaded.is_credit ? loaded.balance_alert_below : '';
+      }
+      return next;
+    });
+    this.dropBlockedAlertEdit();
     this.clearInvalid(key);
+  }
+
+  /**
+   * A 提醒值 edit does not outlive its row being disabled (the limit emptied, a 主帳戶 picked, the last 額度共用 box
+   * unticked): the form goes back to the stored value, which a save then leaves alone. After a 信用帳戶 switch there
+   * is no stored value for the new kind, so it goes back to empty.
+   */
+  private dropBlockedAlertEdit(): void {
+    if (this.alertBlock() === null) {
+      return;
+    }
+    const loaded = this.baseline();
+    const stored = this.form().is_credit === loaded.is_credit ? loaded.balance_alert_below : '';
+    if (this.form().balance_alert_below !== stored) {
+      this.form.update(form => ({ ...form, balance_alert_below: stored }));
+    }
   }
 
   /** Immediate image write; patches only logoHash so the dirty form and its baseline are untouched (spec 6.3). */
@@ -1061,6 +1152,7 @@ export class AccountSettingsComponent implements OnInit, DirtyAware {
 
   toggleSharing(id: number, checked: boolean): void {
     this.sharing.update(list => (checked ? [...list.filter(x => x !== id), id] : list.filter(x => x !== id)));
+    this.dropBlockedAlertEdit();
     this.clearInvalid('credit_sharing_members');
   }
 
@@ -1301,7 +1393,7 @@ export class AccountSettingsComponent implements OnInit, DirtyAware {
       this.jumpToFirstError(this.localErrors()); // shown inline beside their fields
       return;
     }
-    const input = formToInput(form, this.sharing(), this.detail());
+    const input = formToInput(form, this.sharing(), this.detail(), this.alertBlock() !== null);
     const request: Observable<AccountDetail> =
       editingId === null ? this.service.createAccount(input) : this.service.updateAccount(editingId, input);
     this.saving.set(true);

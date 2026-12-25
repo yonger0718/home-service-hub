@@ -487,6 +487,92 @@ describe('NotificationCenterService', () => {
     });
   });
 
+  // ---- 餘額提醒 (add-balance-alerts) ------------------------------------------------------------------------------
+
+  describe('餘額提醒 (add-balance-alerts)', () => {
+    /** 國泰活存: 3,200 left against a threshold of 5,000 unless overridden → `balance:3`. */
+    const bank = (overrides: Partial<LedgerAccount> = {}) =>
+      makeAccount({ id: 3, name: '國泰活存', balance: '3200.0000', balance_alert_below: '5000.0000', ...overrides });
+    const stored = () => JSON.parse(localStorage.getItem(SNOOZE_KEY) ?? '{}') as Record<string, unknown>;
+
+    it('an account below its threshold is one counted 今天 task of the 財務 source; a card statement still unread does not hold it back', async () => {
+      const entries = calls<{ items: never[]; total: number; limit: number; offset: number }>();
+      accountingStub['getEntries'] = vi.fn(entries.fn);
+      const svc = service();
+      svc.start();
+      await answer(0, { accounts: [bank(), card(11, 20)] });
+      // The card's payments read is open: the round has not settled, the balance task is already there.
+      expect(svc.settledRound()).toBe(0);
+      expect(svc.countedTasks().map(t => [t.id, t.tier, t.source, t.from])).toEqual([['balance:3', 'today', 'ledger', 'balance']]);
+      land(entries.subjects[0], { items: [], total: 0, limit: 100, offset: 0 });
+      await microtasks();
+      TestBed.tick();
+      expect(svc.settledRound()).toBe(1);
+      expect(svc.failedSources()).toEqual([]);
+      expect(ids(svc)).toEqual(['bill:11:2026-10-20', 'balance:3']);
+      expect(svc.summary().total).toBe(2);
+    });
+
+    it('no threshold, or a balance at the threshold: no task', async () => {
+      const svc = service();
+      svc.start();
+      await answer(0, { accounts: [bank({ balance_alert_below: null }), bank({ id: 4, balance: '5000.0000' })] });
+      expect(svc.settledRound()).toBe(1);
+      expect(ids(svc)).toEqual([]);
+      expect(svc.summary()).toEqual(NO_TASKS);
+    });
+
+    it('topped up: the next round drops the task and the count', async () => {
+      const svc = service();
+      svc.start();
+      await answer(0, { accounts: [bank()] });
+      expect(svc.summary().total).toBe(1);
+      svc.invalidate();
+      await answer(1, { accounts: [bank({ balance: '8000.0000' })] });
+      expect(ids(svc)).toEqual([]);
+      expect(svc.summary().total).toBe(0);
+    });
+
+    it('snoozed: a lower balance keeps the snooze; a changed threshold wakes the task and drops the entry', async () => {
+      const svc = service();
+      svc.start();
+      await answer(0, { accounts: [bank()] });
+      svc.snooze(svc.countedTasks()[0], 'tomorrow');
+      TestBed.tick();
+      expect(ids(svc)).toEqual([]);
+      expect(stored()).toEqual({
+        'balance:3': { until: new Date(2026, 9, 25, 9, 0).toISOString(), tier: 'today', from: 'balance', wake: { key: '5000' } },
+      });
+
+      svc.invalidate();
+      await answer(1, { accounts: [bank({ balance: '900.0000' })] });
+      expect(ids(svc)).toEqual([]);
+      expect(svc.snoozedCount()).toBe(1);
+
+      svc.invalidate();
+      await answer(2, { accounts: [bank({ balance: '900.0000', balance_alert_below: '4000.0000' })] });
+      expect(ids(svc)).toEqual(['balance:3']);
+      expect(svc.tasks()[0].meta).toBe('提醒值 $4,000');
+      expect(stored()).toEqual({});
+    });
+
+    it('a snoozed task whose account list cannot be read keeps its snooze', async () => {
+      const svc = service();
+      svc.start();
+      await answer(0, { accounts: [bank()] });
+      svc.snooze(svc.countedTasks()[0], 'tomorrow');
+      TestBed.tick();
+      svc.invalidate();
+      await answer(1, { accounts: 'error' });
+      expect(svc.failedSources()).toEqual(['bills', 'balance']);
+      expect(Object.keys(stored())).toEqual(['balance:3']);
+      svc.invalidate();
+      await answer(2, { accounts: [bank()] });
+      expect(ids(svc)).toEqual([]);
+      expect(svc.snoozedCount()).toBe(1);
+    });
+  });
+
   // ---- carried over from nav-badge.service.spec.ts ---------------------------------------------------------------
 
   it('a failed recalc chain → a 系統 task import:fail:… and the red 匯入 dot 最近一次匯入失敗', async () => {
@@ -702,7 +788,7 @@ describe('NotificationCenterService', () => {
     vi.advanceTimersByTime(READ_TIMEOUT_MS);
     TestBed.tick();
     expect(svc.settledRound()).toBe(1);
-    expect(svc.failedSources()).toEqual(['bills', 'schedules', 'recon', 'importReview', 'debts', 'dividends', 'imports', 'cathay', 'sinopac_futures', 'autopay']);
+    expect(svc.failedSources()).toEqual(['bills', 'schedules', 'recon', 'importReview', 'debts', 'dividends', 'imports', 'cathay', 'sinopac_futures', 'autopay', 'balance']);
     // Timed out reads are unsubscribed: round 1 can no longer answer.
     expect(latest.subjects[0].observed).toBe(false);
 
@@ -916,7 +1002,7 @@ describe('NotificationCenterService', () => {
     expect(ids(svc)).toEqual(['bill:11:2026-10-20']);
   });
 
-  it('a failed accounts read names 帳單 and hides the 帳戶 dot', async () => {
+  it('a failed accounts read names 帳單 and 餘額提醒 (both come from the account list) and hides the 帳戶 dot', async () => {
     const svc = service();
     svc.start();
     await answer(0, { accounts: [card(11, 20)] });
@@ -924,7 +1010,7 @@ describe('NotificationCenterService', () => {
 
     svc.invalidate();
     await answer(1, { accounts: 'error' });
-    expect(svc.failedSources()).toEqual(['bills']);
+    expect(svc.failedSources()).toEqual(['bills', 'balance']);
     expect('accounting' in svc.badges()).toBe(false);
     expect(ids(svc)).toEqual([]);
   });
@@ -1307,14 +1393,14 @@ describe('NotificationCenterService', () => {
     const id = svc.invalidate();
     await answer(1, { accounts: 'error' });
     expect(svc.settledRound()).toBe(id);
-    expect(svc.failedSources()).toEqual(['bills']);
+    expect(svc.failedSources()).toEqual(['bills', 'balance']);
 
     // Round 1's statement lands and its promise resolves: round 1 stays unsettled, round 2's failure stands.
     land(entries.subjects[0], { items: [], total: 0, limit: 100, offset: 0 });
     await microtasks();
     TestBed.tick();
     expect(svc.settledRound()).toBe(id);
-    expect(svc.failedSources()).toEqual(['bills']);
+    expect(svc.failedSources()).toEqual(['bills', 'balance']);
     expect(ids(svc)).toEqual([]);
   });
 

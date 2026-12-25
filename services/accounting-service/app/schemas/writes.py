@@ -238,6 +238,10 @@ class AccountIn(BaseModel):
     # 1 點 = 1 元. Optional on purpose: a PUT that omits it keeps the stored value (older SPA / Hermes bodies), and
     # a POST without it creates the account with false.
     cash_equivalent: bool | None = None
+    # 餘額 / 可用額度提醒值. A PUT that omits the key keeps the stored value (older SPA / Hermes bodies), except when
+    # the same PUT changes `is_credit`: the number then means something else, so it is cleared. An explicit null
+    # clears it.
+    balance_alert_below: NonNegativeMoney | None = None
 
 
 class AccountGroupIn(BaseModel):

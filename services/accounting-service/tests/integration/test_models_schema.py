@@ -116,6 +116,16 @@ def test_account_check_constraints(model_session):
     wallet.combined_account_id = wallet.id
     with pytest.raises(IntegrityError, match="ck_account_combined_not_self"):
         model_session.commit()
+    model_session.rollback()
+
+    wallet.balance_alert_below = Decimal("-1")
+    with pytest.raises(IntegrityError, match="ck_account_balance_alert_nonneg"):
+        model_session.commit()
+    model_session.rollback()
+
+    wallet.balance_alert_below = Decimal("0")
+    model_session.commit()
+    assert wallet.balance_alert_below == Decimal("0.0000")
 
 
 def test_new_enum_values_are_accepted(model_session):

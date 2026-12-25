@@ -234,7 +234,8 @@ describe('AccountSettingsComponent', () => {
 
     flip(fixture, 'credit-toggle');
 
-    expect(childLabels(fixture)).toEqual(['繳款期限', '信用額度', '額度共用', '主帳戶', '自動扣繳']);
+    // A new card has no limit yet, so the alert row carries its 先設定信用額度 hint.
+    expect(childLabels(fixture)).toEqual(['繳款期限', '信用額度', '可用額度低於…時提醒先設定信用額度', '額度共用', '主帳戶', '自動扣繳']);
   });
 
   it('due preview: cycle 本期 09/16–10/15 and 結帳日後 20 天 → 11/04', async () => {
@@ -2794,7 +2795,7 @@ describe('AccountSettingsComponent', () => {
       const fixture = render({ ...DETAIL, is_credit: false } as AccountDetail);
 
       expect(rowLabels(fixture, 'basic')).toEqual([
-        '名稱', '主幣種', '帳戶分組', '初始金額', '帳單週期結帳日', '納入總餘額', '1 點 = 1 元',
+        '名稱', '主幣種', '帳戶分組', '初始金額', '帳單週期結帳日', '納入總餘額', '1 點 = 1 元', '餘額低於…時提醒',
       ]);
       expect(el(fixture).querySelector('#s-basic .closing-day')).not.toBeNull();
       expect(el(fixture).querySelector('#s-basic .include-toggle')).not.toBeNull();
@@ -2813,7 +2814,10 @@ describe('AccountSettingsComponent', () => {
       expect(el(fixture).querySelector('#s-more .delete-account')).not.toBeNull();
 
       flip(fixture, 'credit-toggle');
-      expect(rowLabels(fixture, 'card')).toEqual(['繳款期限', '信用額度', '額度共用', '主帳戶', '自動扣繳']);
+      // DETAIL is combined into 玉山信用卡 with no shared limit: the alert row shows its 先設定共用額度 hint.
+      expect(rowLabels(fixture, 'card')).toEqual([
+        '繳款期限', '信用額度', '可用額度低於…時提醒先設定共用額度', '額度共用', '主帳戶', '自動扣繳',
+      ]);
       expect(el(fixture).querySelector('#s-card .card-hint')).toBeNull();
     });
   });
@@ -3336,6 +3340,458 @@ describe('AccountSettingsComponent', () => {
 
       typeInto(fixture, '.name-input', '玉山 Only');
       expect(fixture.componentInstance.invalidSections().size).toBe(0);
+    });
+  });
+
+  // ---- 提醒值: 餘額 / 可用額度低於…時提醒 (add-balance-alerts) -----------------------------------------------------
+
+  describe('提醒值 row (add-balance-alerts)', () => {
+    /** 國泰活存: a bank account, no threshold unless overridden. */
+    const BANK = {
+      ...DETAIL, name: '國泰活存', is_credit: false, closing_day: null, due_rule: null, due_value: null, credit_limit: null,
+      combined_account_id: null, auto_pay_account_id: null, group_id: null, group_name: null, reward_rules: [],
+    } as unknown as AccountDetail;
+    /** 玉山 Only as a card on its own: a limit of 300,000, no 主帳戶, no shared limit. */
+    const CARD = { ...DETAIL, combined_account_id: null, reward_rules: [] } as unknown as AccountDetail;
+    const GROUP = '5b1f0c1e-0000-4000-8000-000000000001';
+    const SELECTOR = 'app-amount-field.balance-alert';
+
+    afterEach(() => {
+      TestBed.inject(LayoutModeService).set(null);
+    });
+
+    const withAlert = (detail: AccountDetail, value: string | null, more: Record<string, unknown> = {}) =>
+      ({ ...detail, balance_alert_below: value, ...more }) as unknown as AccountDetail;
+    const field = (fixture: ComponentFixture<AccountSettingsComponent>) => amount(fixture, 'balance-alert');
+    const phoneRow = (fixture: ComponentFixture<AccountSettingsComponent>) =>
+      el(fixture).querySelector<HTMLButtonElement>('button.set-row.row-balance_alert_below')!;
+    const openSheet = (fixture: ComponentFixture<AccountSettingsComponent>) =>
+      el(fixture).ownerDocument.querySelector<HTMLElement>('.overlay[data-overlay] > .sheet[role=dialog]');
+
+    /** Saves and returns the PUT (or, for a new account, POST) body. */
+    function saveBody(fixture: ComponentFixture<AccountSettingsComponent>, answer: AccountDetail, url = '/api/accounting/accounts/11'): Record<string, unknown> {
+      el(fixture).querySelector<HTMLButtonElement>('.save')!.click();
+      const req = http.expectOne(url);
+      req.flush(answer);
+      return req.request.body as Record<string, unknown>;
+    }
+
+    function scrollSpy(): MockInstance<(arg?: boolean | ScrollIntoViewOptions) => void> {
+      const proto = Element.prototype as { scrollIntoView?: unknown };
+      const original = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollIntoView');
+      const spy = vi.fn<(arg?: boolean | ScrollIntoViewOptions) => void>();
+      proto.scrollIntoView = spy;
+      onTestFinished(() => {
+        if (original) {
+          Object.defineProperty(Element.prototype, 'scrollIntoView', original);
+        } else {
+          delete proto.scrollIntoView;
+        }
+      });
+      return spy;
+    }
+
+    describe('a non-credit account', () => {
+      it('餘額低於…時提醒 sits in 基本 only, empty reads 未設定; 5,000 typed is saved as 5000', async () => {
+        await setup('11');
+        const fixture = render(BANK);
+        expect(texts(fixture, '#s-basic .rw > .k')).toContain('餘額低於…時提醒');
+        expect(el(fixture).querySelector(`#s-basic ${SELECTOR}`)).not.toBeNull();
+        expect(el(fixture).querySelector(`#s-card ${SELECTOR}`)).toBeNull();
+        expect(field(fixture).value).toBe('');
+        expect(field(fixture).getAttribute('placeholder')).toBe('未設定');
+        expect(field(fixture).getAttribute('aria-label')).toBe('餘額低於…時提醒');
+        expect(field(fixture).disabled).toBe(false);
+
+        typeInto(fixture, `${SELECTOR} .amt`, '5,000');
+        expect(field(fixture).value).toBe('5,000');
+        expect(fixture.componentInstance.dirtyCount()).toBe(1);
+        expect(saveBody(fixture, withAlert(BANK, '5000.0000'))['balance_alert_below']).toBe('5000');
+        expect(fixture.componentInstance.isDirty()).toBe(false);
+        expect(navigate).toHaveBeenCalledWith(['/accounting/accounts', 11]);
+      });
+
+      it('a stored threshold shows grouped; a save that did not touch it leaves the key out', async () => {
+        await setup('11');
+        const fixture = render(withAlert(BANK, '5000.0000'));
+        expect(field(fixture).value).toBe('5,000');
+        expect(fixture.componentInstance.dirtyCount()).toBe(0);
+        typeInto(fixture, '.name-input', '國泰活存 2');
+        expect('balance_alert_below' in saveBody(fixture, withAlert(BANK, '5000.0000'))).toBe(false);
+      });
+
+      it('emptied and saved: null is sent and the row reads 未設定', async () => {
+        await setup('11');
+        const fixture = render(withAlert(BANK, '5000.0000'));
+        typeInto(fixture, `${SELECTOR} .amt`, '');
+        expect(field(fixture).value).toBe('');
+        expect(fixture.componentInstance.dirtyCount()).toBe(1);
+        const body = saveBody(fixture, withAlert(BANK, null));
+        expect('balance_alert_below' in body).toBe(true);
+        expect(body['balance_alert_below']).toBeNull();
+      });
+
+      it('a changed threshold is sent as typed; typing the stored value back leaves the form clean', async () => {
+        await setup('11');
+        const fixture = render(withAlert(BANK, '5000.0000'));
+        typeInto(fixture, `${SELECTOR} .amt`, '8,000.5');
+        expect(fixture.componentInstance.isDirty()).toBe(true);
+        typeInto(fixture, `${SELECTOR} .amt`, '5,000');
+        expect(fixture.componentInstance.isDirty()).toBe(false);
+        typeInto(fixture, `${SELECTOR} .amt`, '8,000.5');
+        expect(saveBody(fixture, withAlert(BANK, '8000.5000'))['balance_alert_below']).toBe('8000.5');
+      });
+
+      it('phone: the row reads 未設定, opens the amount sheet, then reads $5,000 and saves 5000; emptied it reads 未設定 again', async () => {
+        await setup('11');
+        TestBed.inject(LayoutModeService).set('phone');
+        const fixture = render(BANK);
+        expect(texts(fixture, '#s-basic .set-card .set-row .row-label')).toContain('餘額低於…時提醒');
+        expect(el(fixture).querySelector('#s-card .row-balance_alert_below')).toBeNull();
+        expect(texts(fixture, '.row-balance_alert_below .row-v')).toEqual(['未設定']);
+        expect(phoneRow(fixture).disabled).toBe(false);
+        expect(el(fixture).querySelector(SELECTOR)).toBeNull();
+
+        click(fixture, '.row-balance_alert_below');
+        const sheet = openSheet(fixture)!;
+        expect(sheet.getAttribute('aria-label')).toBe('餘額低於…時提醒');
+        expect(sheet.querySelector('h3')?.textContent?.trim()).toBe('餘額低於…時提醒');
+        expect(sheet.querySelector(`${SELECTOR} .amt`)?.getAttribute('inputmode')).toBe('decimal');
+        typeInto(fixture, `.sheet ${SELECTOR} .amt`, '5000');
+        click(fixture, '.sheet .sheet-done');
+        expect(openSheet(fixture)).toBeNull();
+        expect(texts(fixture, '.row-balance_alert_below .row-v')).toEqual(['$5,000']);
+        expect(texts(fixture, '.save-bar > span')).toEqual(['有 1 項未儲存']);
+
+        click(fixture, '.row-balance_alert_below');
+        typeInto(fixture, `.sheet ${SELECTOR} .amt`, '');
+        click(fixture, '.sheet .sheet-done');
+        expect(texts(fixture, '.row-balance_alert_below .row-v')).toEqual(['未設定']);
+        expect(el(fixture).querySelector('.save-bar')).toBeNull();
+
+        click(fixture, '.row-balance_alert_below');
+        typeInto(fixture, `.sheet ${SELECTOR} .amt`, '5000');
+        click(fixture, '.sheet .sheet-done');
+        click(fixture, '.save-bar .save-bar-save');
+        const put = http.expectOne(r => r.method === 'PUT' && r.url === '/api/accounting/accounts/11');
+        expect(put.request.body.balance_alert_below).toBe('5000');
+        put.flush(withAlert(BANK, '5000.0000'));
+      });
+
+      it('phone: 放棄 puts the loaded threshold back', async () => {
+        await setup('11');
+        TestBed.inject(LayoutModeService).set('phone');
+        const fixture = render(withAlert(BANK, '5000.0000'));
+        click(fixture, '.row-balance_alert_below');
+        typeInto(fixture, `.sheet ${SELECTOR} .amt`, '900');
+        click(fixture, '.sheet .sheet-done');
+        expect(texts(fixture, '.row-balance_alert_below .row-v')).toEqual(['$900']);
+        click(fixture, '.save-bar .discard');
+        expect(texts(fixture, '.row-balance_alert_below .row-v')).toEqual(['$5,000']);
+        expect(fixture.componentInstance.dirtyCount()).toBe(0);
+      });
+
+      it('a new account: the row is there; the threshold goes out with the POST only when one was typed', async () => {
+        await setup(null);
+        const fixture = render(null);
+        expect(el(fixture).querySelector(`#s-basic ${SELECTOR}`)).not.toBeNull();
+        typeInto(fixture, '.name-input', '國泰活存');
+        typeInto(fixture, `${SELECTOR} .amt`, '5000');
+        expect(saveBody(fixture, withAlert(BANK, '5000.0000'), '/api/accounting/accounts')['balance_alert_below']).toBe('5000');
+      });
+
+      it('a new account saved without a threshold sends no key', async () => {
+        await setup(null);
+        const fixture = render(null);
+        typeInto(fixture, '.name-input', '國泰活存');
+        expect('balance_alert_below' in saveBody(fixture, BANK, '/api/accounting/accounts')).toBe(false);
+      });
+
+      it('a 422 on balance_alert_below shows under the row, jumps to 基本 and marks its chip until the field is edited', async () => {
+        await setup('11');
+        const fixture = render(BANK);
+        const scroll = scrollSpy();
+        typeInto(fixture, `${SELECTOR} .amt`, '-1');
+        el(fixture).querySelector<HTMLButtonElement>('.save')!.click();
+        http.expectOne('/api/accounting/accounts/11').flush(
+          { detail: [{ loc: ['body', 'balance_alert_below'], msg: 'Input should be greater than or equal to 0' }] },
+          { status: 422, statusText: 'Unprocessable Entity' },
+        );
+        fixture.detectChanges();
+
+        expect(texts(fixture, '#s-basic .field-error[data-field="balance_alert_below"]')).toEqual(['Input should be greater than or equal to 0']);
+        expect(field(fixture).getAttribute('aria-invalid')).toBe('true');
+        expect((scroll.mock.contexts[0] as Element).id).toBe('s-basic');
+        expect(fixture.componentInstance.invalidSections()).toEqual(new Set(['basic']));
+        expect(fixture.componentInstance.isDirty()).toBe(true);
+        expect(el(fixture).querySelector('.form-message')).toBeNull();
+
+        typeInto(fixture, `${SELECTOR} .amt`, '1');
+        expect(fixture.componentInstance.invalidSections().size).toBe(0);
+      });
+    });
+
+    describe('a credit account', () => {
+      it('可用額度低於…時提醒 sits in 信用卡 after 信用額度, enabled on a card with a limit and no 主帳戶; 20,000 is saved', async () => {
+        await setup('11');
+        const fixture = render(CARD);
+        expect(childLabels(fixture).slice(0, 4)).toEqual(['繳款期限', '信用額度', '可用額度低於…時提醒', '額度共用']);
+        expect(el(fixture).querySelector(`#s-basic ${SELECTOR}`)).toBeNull();
+        expect(el(fixture).querySelector(`#s-card ${SELECTOR}`)).not.toBeNull();
+        expect(field(fixture).disabled).toBe(false);
+        expect(field(fixture).getAttribute('aria-label')).toBe('可用額度低於…時提醒');
+        expect(el(fixture).querySelector('.alert-hint')).toBeNull();
+
+        typeInto(fixture, `${SELECTOR} .amt`, '20000');
+        expect(saveBody(fixture, withAlert(CARD, '20000.0000'))['balance_alert_below']).toBe('20000');
+      });
+
+      it('without a credit limit the row is disabled with 先設定信用額度; typing a limit enables it', async () => {
+        await setup('11');
+        const fixture = render(withAlert(CARD, null, { credit_limit: null }));
+        expect(field(fixture).disabled).toBe(true);
+        expect(texts(fixture, '#s-card .alert-hint')).toEqual(['先設定信用額度']);
+
+        typeInto(fixture, '.credit-limit .amt', '100000');
+        expect(field(fixture).disabled).toBe(false);
+        expect(el(fixture).querySelector('.alert-hint')).toBeNull();
+      });
+
+      it('phone: without a credit limit the row is a disabled button showing 先設定信用額度 and opens no sheet', async () => {
+        await setup('11');
+        TestBed.inject(LayoutModeService).set('phone');
+        const fixture = render(withAlert(CARD, null, { credit_limit: null }));
+        expect(el(fixture).querySelector('#s-basic .row-balance_alert_below')).toBeNull();
+        const row = phoneRow(fixture);
+        expect(row.closest('#s-card')).not.toBeNull();
+        expect(row.disabled).toBe(true);
+        expect(texts(fixture, '.row-balance_alert_below .row-label')).toEqual(['可用額度低於…時提醒']);
+        expect(texts(fixture, '.row-balance_alert_below .row-hint')).toEqual(['先設定信用額度']);
+        expect(texts(fixture, '.row-balance_alert_below .row-v')).toEqual(['未設定']);
+        row.click();
+        fixture.detectChanges();
+        expect(openSheet(fixture)).toBeNull();
+      });
+
+      it('phone: with a limit the row opens the amount sheet under its own title', async () => {
+        await setup('11');
+        TestBed.inject(LayoutModeService).set('phone');
+        const fixture = render(withAlert(CARD, '20000.0000'));
+        expect(phoneRow(fixture).disabled).toBe(false);
+        expect(el(fixture).querySelector('.row-balance_alert_below .row-hint')).toBeNull();
+        expect(texts(fixture, '.row-balance_alert_below .row-v')).toEqual(['$20,000']);
+        click(fixture, '.row-balance_alert_below');
+        expect(openSheet(fixture)!.getAttribute('aria-label')).toBe('可用額度低於…時提醒');
+        expect(openSheet(fixture)!.querySelector(SELECTOR)).not.toBeNull();
+        click(fixture, '.sheet .sheet-done');
+      });
+
+      it('a 422 on balance_alert_below jumps to 信用卡 and shows under the row', async () => {
+        await setup('11');
+        const fixture = render(CARD);
+        const scroll = scrollSpy();
+        typeInto(fixture, `${SELECTOR} .amt`, '-5');
+        el(fixture).querySelector<HTMLButtonElement>('.save')!.click();
+        http.expectOne('/api/accounting/accounts/11').flush(
+          { detail: [{ loc: ['body', 'balance_alert_below'], msg: 'Input should be greater than or equal to 0' }] },
+          { status: 422, statusText: 'Unprocessable Entity' },
+        );
+        fixture.detectChanges();
+        expect(texts(fixture, '#s-card .field-error[data-field="balance_alert_below"]')).toEqual(['Input should be greater than or equal to 0']);
+        expect((scroll.mock.contexts[0] as Element).id).toBe('s-card');
+        expect(fixture.componentInstance.invalidSections()).toEqual(new Set(['card']));
+      });
+    });
+
+    // Owner ruling 2026-12-25: a combined-card family with no shared limit cannot alert (the API's available credit
+    // is wrong for both the master and its cards), so the row is disabled until 額度共用 is set.
+    describe('combined cards', () => {
+      it('a combined card without a shared limit: disabled with 先設定共用額度; a stored threshold stays and is not sent', async () => {
+        await setup('11');
+        const fixture = render(withAlert(DETAIL, '20000.0000')); // DETAIL: 主帳戶 = 玉山信用卡, no 額度共用
+        expect(field(fixture).disabled).toBe(true);
+        expect(field(fixture).value).toBe('20,000');
+        expect(texts(fixture, '#s-card .alert-hint')).toEqual(['先設定共用額度']);
+        expect(fixture.componentInstance.dirtyCount()).toBe(0);
+
+        typeInto(fixture, '.name-input', '玉山 Only 2');
+        expect('balance_alert_below' in saveBody(fixture, withAlert(DETAIL, '20000.0000'))).toBe(false);
+      });
+
+      it('an edit, then the limit emptied: the row disables, shows the stored value again and the save leaves the key out', async () => {
+        await setup('11');
+        const fixture = render(withAlert(CARD, '20000.0000'));
+        typeInto(fixture, `${SELECTOR} .amt`, '30000');
+        typeInto(fixture, '.credit-limit .amt', '');
+        expect(field(fixture).disabled).toBe(true);
+        expect(field(fixture).value).toBe('20,000');
+        const body = saveBody(fixture, withAlert(CARD, '20000.0000', { credit_limit: null }));
+        expect(body['credit_limit']).toBeNull();
+        expect('balance_alert_below' in body).toBe(false);
+      });
+
+      it('the threshold emptied, then the limit emptied: the stored value is back and is not cleared by the save', async () => {
+        await setup('11');
+        const fixture = render(withAlert(CARD, '20000.0000'));
+        typeInto(fixture, `${SELECTOR} .amt`, '');
+        typeInto(fixture, '.credit-limit .amt', '');
+        expect(field(fixture).value).toBe('20,000');
+        expect('balance_alert_below' in saveBody(fixture, withAlert(CARD, '20000.0000', { credit_limit: null }))).toBe(false);
+      });
+
+      it('a master without a shared limit: disabled with 先設定共用額度', async () => {
+        await setup('11');
+        const fixture = render(withAlert(CARD, null, { combined_child_ids: [12] }));
+        expect(field(fixture).disabled).toBe(true);
+        expect(texts(fixture, '#s-card .alert-hint')).toEqual(['先設定共用額度']);
+      });
+
+      it('phone: master and combined card without a shared limit are disabled buttons with the hint', async () => {
+        await setup('11');
+        TestBed.inject(LayoutModeService).set('phone');
+        for (const detail of [withAlert(CARD, null, { combined_child_ids: [12] }), withAlert(CARD, null, { combined_account_id: 10 })]) {
+          const fixture = render(detail);
+          expect(phoneRow(fixture).disabled).toBe(true);
+          expect(texts(fixture, '.row-balance_alert_below .row-hint')).toEqual(['先設定共用額度']);
+          fixture.destroy();
+        }
+      });
+
+      it('master and combined card WITH a shared limit: the row is enabled and saves', async () => {
+        await setup('11');
+        const shared = { credit_sharing_id: GROUP, credit_sharing_members: [11, 12] };
+        const master = render(withAlert(CARD, null, { combined_child_ids: [12], ...shared }));
+        expect(field(master).disabled).toBe(false);
+        expect(el(master).querySelector('.alert-hint')).toBeNull();
+        master.destroy();
+
+        const child = render(withAlert(CARD, null, { combined_account_id: 12, ...shared }));
+        expect(field(child).disabled).toBe(false);
+        expect(el(child).querySelector('.alert-hint')).toBeNull();
+        typeInto(child, `${SELECTOR} .amt`, '20000');
+        const body = saveBody(child, withAlert(CARD, '20000.0000', { combined_account_id: 12, ...shared }));
+        expect(body['balance_alert_below']).toBe('20000');
+        expect(body['credit_sharing_members']).toEqual([12]);
+      });
+
+      it('an edit, then the shared limit unticked on a combined card: the stored value is back and the save leaves the key out', async () => {
+        await setup('11');
+        const shared = { credit_sharing_id: GROUP, credit_sharing_members: [11, 12] };
+        const fixture = render(withAlert(CARD, '20000.0000', { combined_account_id: 12, ...shared }));
+        typeInto(fixture, `${SELECTOR} .amt`, '30000');
+        fixture.componentInstance.toggleSharing(12, false);
+        fixture.detectChanges();
+        expect(field(fixture).disabled).toBe(true);
+        expect(field(fixture).value).toBe('20,000');
+        expect(texts(fixture, '#s-card .alert-hint')).toEqual(['先設定共用額度']);
+        const body = saveBody(fixture, withAlert(CARD, '20000.0000', { combined_account_id: 12 }));
+        expect(body['credit_sharing_members']).toEqual([]);
+        expect('balance_alert_below' in body).toBe(false);
+      });
+
+      it('the missing limit is named before the missing shared limit', async () => {
+        await setup('11');
+        const fixture = render(withAlert(CARD, null, { credit_limit: null, combined_account_id: 10 }));
+        expect(texts(fixture, '#s-card .alert-hint')).toEqual(['先設定信用額度']);
+        typeInto(fixture, '.credit-limit .amt', '100000');
+        expect(texts(fixture, '#s-card .alert-hint')).toEqual(['先設定共用額度']);
+        expect(field(fixture).disabled).toBe(true);
+      });
+
+      it('the row follows the form: ticking 額度共用 or clearing 主帳戶 enables it, undoing that disables it again', async () => {
+        await setup('11');
+        const fixture = render({ ...withAlert(DETAIL, null), reward_rules: [] } as AccountDetail);
+        expect(field(fixture).disabled).toBe(true);
+
+        click(fixture, 'input[data-account-id="12"]');
+        expect(field(fixture).disabled).toBe(false);
+        expect(el(fixture).querySelector('.alert-hint')).toBeNull();
+        click(fixture, 'input[data-account-id="12"]');
+        expect(field(fixture).disabled).toBe(true);
+
+        fixture.componentInstance.setIdField('combined_account_id', '');
+        fixture.detectChanges();
+        expect(field(fixture).disabled).toBe(false);
+        fixture.componentInstance.setIdField('combined_account_id', '10');
+        fixture.detectChanges();
+        expect(texts(fixture, '#s-card .alert-hint')).toEqual(['先設定共用額度']);
+      });
+    });
+
+    describe('switching 信用帳戶 (the number would mean something else)', () => {
+      it('bank → card empties the threshold and sends null with is_credit; back again restores it and the form is clean', async () => {
+        await setup('11');
+        const fixture = render(withAlert(BANK, '5000.0000'));
+        flip(fixture, 'credit-toggle');
+        expect(el(fixture).querySelector(`#s-basic ${SELECTOR}`)).toBeNull();
+        expect(field(fixture).value).toBe('');
+        expect(fixture.componentInstance.dirtyCount()).toBe(2); // 信用帳戶 and the threshold it clears
+
+        flip(fixture, 'credit-toggle');
+        expect(field(fixture).value).toBe('5,000');
+        expect(fixture.componentInstance.dirtyCount()).toBe(0);
+
+        flip(fixture, 'credit-toggle');
+        const body = saveBody(fixture, withAlert(CARD, null));
+        expect(body['is_credit']).toBe(true);
+        expect(body['balance_alert_below']).toBeNull();
+      });
+
+      it('bank → card, then the stored number typed again for the card: it is sent, not taken for unchanged', async () => {
+        await setup('11');
+        const fixture = render(withAlert(BANK, '5000.0000'));
+        flip(fixture, 'credit-toggle');
+        typeInto(fixture, '.credit-limit .amt', '100000');
+        typeInto(fixture, `${SELECTOR} .amt`, '5000');
+        const body = saveBody(fixture, withAlert(CARD, '5000.0000'));
+        expect(body['is_credit']).toBe(true);
+        expect(body['balance_alert_below']).toBe('5000');
+      });
+
+      it('bank without a threshold → card: no key is sent; a threshold typed after the switch is', async () => {
+        await setup('11');
+        const fixture = render(BANK);
+        flip(fixture, 'credit-toggle');
+        typeInto(fixture, '.credit-limit .amt', '100000');
+        typeInto(fixture, `${SELECTOR} .amt`, '20000');
+        const body = saveBody(fixture, withAlert(CARD, '20000.0000'));
+        expect(body['is_credit']).toBe(true);
+        expect(body['balance_alert_below']).toBe('20000');
+      });
+
+      it('card → bank empties the card threshold', async () => {
+        await setup('11');
+        const fixture = render(withAlert(CARD, '20000.0000'));
+        flip(fixture, 'credit-toggle');
+        expect(el(fixture).querySelector(`#s-card ${SELECTOR}`)).toBeNull();
+        expect(field(fixture).value).toBe('');
+        expect(field(fixture).getAttribute('aria-label')).toBe('餘額低於…時提醒');
+        const body = saveBody(fixture, withAlert(BANK, null));
+        expect(body['is_credit']).toBe(false);
+        expect(body['balance_alert_below']).toBeNull();
+      });
+    });
+
+    describe('調整提醒 link (#s-basic / #s-card)', () => {
+      it('a section fragment on the URL scrolls to that section once the account is shown', async () => {
+        await setup('11');
+        (route as { snapshot?: unknown }).snapshot = { fragment: 's-card' };
+        const scroll = scrollSpy();
+        const fixture = render(CARD);
+        TestBed.tick();
+        expect(scroll.mock.contexts.map(target => (target as Element).id)).toEqual(['s-card']);
+        expect(fixture.componentInstance.activeSection()).toBe('card');
+      });
+
+      it('no fragment, or one that names no section: no scroll', async () => {
+        await setup('11');
+        (route as { snapshot?: unknown }).snapshot = { fragment: 'card-11' };
+        const scroll = scrollSpy();
+        const fixture = render(CARD);
+        TestBed.tick();
+        expect(scroll).not.toHaveBeenCalled();
+        expect(fixture.componentInstance.activeSection()).toBe('basic');
+      });
     });
   });
 

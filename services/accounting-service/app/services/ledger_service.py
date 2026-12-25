@@ -64,7 +64,7 @@ ACCOUNT_FIELDS = (
     "id", "name", "currency", "opening_balance", "group_id", "icon", "logo", "color", "is_archived", "include_in_total",
     "is_credit", "closing_day", "due_rule", "due_value", "credit_limit", "combined_account_id", "credit_sharing_id",
     "auto_pay_account_id", "fx_fee_pct", "fx_fee_rounding", "fx_fee_refundable", "cash_equivalent", "sort_order",
-    "settings_locally_edited", "moze_id", "settlement_source", "valuation_source",
+    "settings_locally_edited", "moze_id", "settlement_source", "valuation_source", "balance_alert_below",
 )
 
 
