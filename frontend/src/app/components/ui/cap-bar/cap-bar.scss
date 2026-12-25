@@ -8,7 +8,7 @@
 
 .cap-track {
   background: var(--app-surface-soft);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   display: flex;
   height: 8px;
   overflow: hidden;

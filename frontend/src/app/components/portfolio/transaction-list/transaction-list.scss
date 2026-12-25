@@ -19,7 +19,7 @@
   input {
     background: var(--app-surface);
     border: 1px solid var(--app-border);
-    border-radius: 16px;
+    border-radius: var(--radius-lg);
     color: var(--app-text);
     font: inherit;
     font-weight: 500;
@@ -43,13 +43,13 @@
 
 .result-meta {
   color: var(--app-text-muted);
-  font-size: 0.85rem;
+  font-size: var(--fs-sm);
   margin-bottom: 0.5rem;
 }
 
 .field-error {
   color: var(--app-trend-negative-ink);
-  font-size: 0.75rem;
+  font-size: var(--fs-label);
   font-weight: 700;
   margin-top: 0.35rem;
 }
@@ -101,9 +101,9 @@
 .short-badge {
   background: var(--app-state-warning-bg);
   border: 1px solid var(--app-warning);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   color: var(--app-warning);
-  font-size: 0.7rem;
+  font-size: var(--fs-micro);
   font-weight: 800;
   line-height: 1;
   margin-left: 0.4rem;
@@ -115,7 +115,7 @@
   align-items: baseline;
   background: var(--app-surface);
   border: 1px solid var(--app-border);
-  border-radius: var(--radius-lg, 16px);
+  border-radius: var(--radius-lg);
   color: var(--app-text-muted);
   display: flex;
   flex-wrap: wrap;

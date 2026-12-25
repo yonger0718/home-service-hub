@@ -1,7 +1,7 @@
 /* 支出類別分佈 bar + legend, shared by the timeline summary and the month overview. */
 @mixin distribution {
   .dist-bar {
-    border-radius: 999px;
+    border-radius: var(--radius-pill);
     display: flex;
     gap: 2px;
     height: 10px;

@@ -36,7 +36,7 @@
 
 .target-sub {
   color: var(--app-text-muted);
-  font-size: 0.85rem;
+  font-size: var(--fs-sm);
 }
 
 .target-amount {
@@ -54,9 +54,9 @@
 /* As the flow's 日期差 / 金額差 marks: warning ink on its soft fill. */
 .target-diff {
   background: var(--app-banner-warn-soft);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   color: var(--app-banner-warn);
-  font-size: 12px;
+  font-size: var(--fs-label);
   font-weight: 800;
   padding: 2px 8px;
 }

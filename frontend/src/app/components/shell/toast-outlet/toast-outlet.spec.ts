@@ -247,7 +247,10 @@ describe('ToastOutletComponent', () => {
 
   it('scss: z-index clears the PrimeNG counter ceiling and the app\'s own layers', () => {
     const css = readFileSync(join(process.cwd(), 'src/app/components/shell/toast-outlet/toast-outlet.scss'), 'utf8');
-    const z = Number(/:host\s*{[^}]*?z-index:\s*(\d+)/.exec(css)![1]);
+    // The outlet takes its layer from the --z-toast token; the token's value is what has to clear the ceiling.
+    expect(css).toMatch(/:host\s*{[^}]*?z-index:\s*var\(--z-toast\)/);
+    const tokens = readFileSync(join(process.cwd(), 'src/styles.scss'), 'utf8');
+    const z = Number(/^\s*--z-toast:\s*(\d+)\s*;/m.exec(tokens)![1]);
     // PrimeNG bases: modal / tooltip 1100, overlay / menu 1000; every key change adds its base + 2, same key +2.
     // Eight alternating layers (far beyond a real session) top out at 1100 + 8 * (1100 + 2) = 9916.
     expect(z).toBeGreaterThan(1100 + 8 * (1100 + 2));

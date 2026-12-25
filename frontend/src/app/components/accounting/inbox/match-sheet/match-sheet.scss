@@ -48,7 +48,7 @@ h4 {
 .muted,
 .search-error {
   color: var(--app-text-muted);
-  font-size: 0.85rem;
+  font-size: var(--fs-sm);
   margin: 8px 0;
 }
 

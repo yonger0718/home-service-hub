@@ -1,3 +1,5 @@
+@use '../../theme/breakpoints' as bp;
+
 .filter-controls {
   align-items: center;
   display: flex;
@@ -25,7 +27,7 @@
   input {
     background: var(--app-surface);
     border: 1px solid var(--app-border);
-    border-radius: 16px;
+    border-radius: var(--radius-lg);
     color: var(--app-text);
     font: inherit;
     padding: 0.75rem 1rem 0.75rem 2.75rem;
@@ -41,7 +43,7 @@
   align-items: center;
   background: var(--app-surface);
   border: 1px solid var(--app-border);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   color: var(--app-text-muted);
   cursor: pointer;
   display: inline-flex;
@@ -66,7 +68,7 @@
 .inv-card {
   background: var(--app-surface);
   border: 1px solid var(--app-border);
-  border-radius: 16px;
+  border-radius: var(--radius-lg);
   box-shadow: var(--app-card-shadow);
   padding: 1rem;
   position: relative;
@@ -97,7 +99,7 @@
 .inv-ph {
   align-items: center;
   background: var(--app-surface-soft);
-  border-radius: 12px;
+  border-radius: var(--radius-md);
   color: var(--app-text-muted);
   display: flex;
   font-size: 1.4rem;
@@ -196,7 +198,7 @@
   align-items: center;
   background: transparent;
   border: none;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   color: var(--app-text-muted);
   cursor: pointer;
   display: flex;
@@ -256,7 +258,7 @@
   color: var(--app-success);
 }
 
-@media (max-width: 760px) {
+@include bp.phone {
   .inv-grid {
     grid-template-columns: 1fr;
   }

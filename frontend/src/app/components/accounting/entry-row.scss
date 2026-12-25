@@ -45,7 +45,7 @@
   align-items: center;
   border-radius: 50%;
   display: flex;
-  font-size: 1.15rem;
+  font-size: var(--fs-h3);
   grid-area: ico;
   height: var(--ico-size);
   justify-content: center;
@@ -74,7 +74,7 @@
 
 .sub {
   color: var(--app-text-muted);
-  font-size: 0.75rem;
+  font-size: var(--fs-label);
   grid-area: sub;
   min-width: 0;
   overflow: hidden;

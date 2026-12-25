@@ -98,13 +98,13 @@
 }
 
 .futures-muted {
-  font-size: 12px;
+  font-size: var(--fs-label);
   font-weight: 400;
   margin-left: 6px;
 }
 
 .futures-label-note {
-  font-size: 12px;
+  font-size: var(--fs-label);
 }
 
 /* D3: 累計損益 row: bracket in small text; the amount keeps the first line, 「到 MM/DD」 wraps as a whole under the label. */
@@ -161,7 +161,7 @@
 
 .futures-margin-date {
   color: var(--app-text-muted);
-  font-size: 12px;
+  font-size: var(--fs-label);
 }
 
 /* Margin warning (spec §9): amber, never red (red means up here), with the ⚠ 追繳 tag so colour is not the only
@@ -176,7 +176,7 @@
   border-radius: var(--radius-sm);
   color: var(--app-banner-warn);
   display: inline-flex;
-  font-size: 12px;
+  font-size: var(--fs-label);
   font-weight: 700;
   gap: 4px;
   margin-right: 6px;

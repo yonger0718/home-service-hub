@@ -62,7 +62,7 @@
 
   h3 {
     color: var(--app-text);
-    font-size: 1.15rem;
+    font-size: var(--fs-h3);
     font-weight: 800;
     margin: 0;
   }
@@ -249,7 +249,7 @@
 }
 
 .amt {
-  font-size: 0.95rem;
+  font-size: var(--fs-body);
   font-weight: 700;
 
   &.up {
@@ -329,7 +329,7 @@
   align-items: center;
   color: var(--app-text-muted);
   display: flex;
-  font-size: 0.85rem;
+  font-size: var(--fs-sm);
   gap: 0.75rem;
   margin-bottom: 0.5rem;
 
@@ -375,7 +375,7 @@
   .balance-chart-card {
     background: var(--app-surface);
     border: 1px solid var(--app-border);
-    border-radius: 16px;
+    border-radius: var(--radius-lg);
     box-shadow: var(--app-card-shadow);
   }
 

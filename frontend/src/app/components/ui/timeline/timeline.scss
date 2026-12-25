@@ -1,3 +1,5 @@
+@use '../../../theme/breakpoints' as bp;
+
 .timeline {
   display: flex;
   flex-direction: column;
@@ -66,7 +68,7 @@
 
 .tl-name {
   color: var(--app-text);
-  font-size: 0.95rem;
+  font-size: var(--fs-body);
   font-weight: var(--fw-bold);
 }
 
@@ -83,7 +85,7 @@
 .tl-meta-badge {
   background: var(--app-accent-soft);
   border: 1px solid var(--app-accent-soft-strong);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   color: var(--app-accent);
   font-size: 0.68rem;
   font-weight: 800;
@@ -135,7 +137,7 @@
   color: var(--app-text);
   cursor: pointer;
   flex-shrink: 0;
-  font-size: 1.25rem;
+  font-size: var(--fs-h2);
   margin-left: 0.5rem;
   min-height: 44px;
   min-width: 44px;
@@ -157,7 +159,7 @@
 .tl-details { flex-basis: 100%; min-width: 0; }
 .tl-details:has(> :empty) { display: none; }
 
-@media (max-width: 760px) {
+@include bp.phone {
   .tl-card-expanded .tl-lhs { flex-basis: 100%; }
   .tl-card-expanded .tl-amt { margin-left: 0; }
 }
@@ -178,7 +180,7 @@
 }
 
 .tl-month-label { font-size: 0.8125rem; font-weight: var(--fw-bold); }
-.tl-month-sum { font-size: 0.75rem; font-variant-numeric: tabular-nums; }
+.tl-month-sum { font-size: var(--fs-label); font-variant-numeric: tabular-nums; }
 
 .tl-month-rows {
   background: var(--app-surface);
@@ -214,7 +216,7 @@
 /* Square initials, as on the dashboard holdings list. */
 .tl-square {
   align-items: center;
-  border-radius: 12px;
+  border-radius: var(--radius-md);
   color: var(--app-on-primary);
   display: flex;
   flex: none;
@@ -243,7 +245,7 @@
 .tl-amt-note,
 .tl-broker {
   color: var(--app-text-muted);
-  font-size: 0.75rem;
+  font-size: var(--fs-label);
 }
 
 .tl-sub { margin-top: 2px; }

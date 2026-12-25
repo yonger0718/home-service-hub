@@ -27,7 +27,7 @@
   align-items: center;
   border-radius: 50%;
   display: flex;
-  font-size: 1.25rem;
+  font-size: var(--fs-h2);
   height: 42px;
   justify-content: center;
   width: 42px;
@@ -70,7 +70,7 @@
   align-items: stretch;
   background: var(--app-surface-soft);
   border: 1px solid transparent;
-  border-radius: var(--radius-md, 0.75rem);
+  border-radius: var(--radius-md);
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -92,7 +92,7 @@
   min-width: 0;
 }
 
-.cur { font-size: 0.75rem; }
+.cur { font-size: var(--fs-label); }
 
 .amount-input {
   background: none;
@@ -120,6 +120,6 @@
 .neg { color: var(--tone-neg, var(--c-red)); }
 .pos { color: var(--tone-pos, var(--c-green)); }
 .foot { color: var(--app-text-muted); font-size: 0.78rem; margin: 8px 0 0; text-align: center; }
-.transfer-error { color: var(--app-danger); font-size: 0.85rem; margin: 6px 0 0; }
+.transfer-error { color: var(--app-danger); font-size: var(--fs-sm); margin: 6px 0 0; }
 
 /* .overlay, .sheet, .grab, h3, .kv and .btnrow come from ../sheet.scss. */

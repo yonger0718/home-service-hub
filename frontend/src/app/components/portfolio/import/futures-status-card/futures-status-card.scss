@@ -1,3 +1,5 @@
+@use '../../../../theme/breakpoints' as bp;
+
 // The 國泰 card's type and row rhythm (cathay-status-card.scss): this card's content lives in its own view.
 :host {
   display: block;
@@ -28,7 +30,7 @@ small,
 .futures-unlatch,
 .futures-last-ok {
   color: var(--app-text-muted);
-  font-size: 0.75rem;
+  font-size: var(--fs-label);
   line-height: 1.5;
 }
 
@@ -62,7 +64,7 @@ p {
   align-items: flex-start;
   color: var(--app-banner-warn);
   display: flex;
-  font-size: 0.75rem;
+  font-size: var(--fs-label);
   gap: 0.375rem;
   line-height: 1.5;
   margin-top: 2px;
@@ -147,7 +149,7 @@ app-banner + .futures-last-ok {
   color: var(--app-text);
 }
 
-@media (max-width: 760px) {
+@include bp.phone {
   /* Tap target: 44 px high on a phone (the kit's button is 38). */
   .futures-item app-btn ::ng-deep .btn {
     min-height: 44px;

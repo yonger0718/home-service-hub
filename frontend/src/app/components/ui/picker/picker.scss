@@ -55,7 +55,7 @@
   right: 0;
   top: 100%;
   width: max-content;
-  z-index: 1200;
+  z-index: var(--z-picker);
 
   .pk-label {
     overflow: hidden;

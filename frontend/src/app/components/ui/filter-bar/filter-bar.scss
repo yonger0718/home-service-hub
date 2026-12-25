@@ -69,7 +69,7 @@
   position: absolute;
   top: calc(100% + 6px);
   right: 0;
-  z-index: 1100;
+  z-index: var(--z-sheet);
   /* % resolves against .filter-bar (the containing block), so the popover never outgrows its pane. */
   width: min(560px, 100%);
   min-width: min(300px, 100%);
@@ -78,7 +78,7 @@
   font: inherit;
   background: var(--app-surface);
   border: 1px solid var(--app-border);
-  border-radius: 16px;
+  border-radius: var(--radius-lg);
   padding: 12px;
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.18);
 }
@@ -86,7 +86,7 @@
 .filter-overlay {
   position: fixed;
   inset: 0;
-  z-index: 1100;
+  z-index: var(--z-sheet);
   display: flex;
   align-items: flex-end;
   justify-content: center;

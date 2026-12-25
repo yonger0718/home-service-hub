@@ -1,7 +1,7 @@
 .rst {
   align-items: center;
   border: 1.5px solid transparent;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   display: inline-flex;
   font-size: var(--fs-micro);
   font-weight: var(--fw-bold);

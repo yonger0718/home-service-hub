@@ -40,7 +40,7 @@ $sub-nav-height: 48px;
   }
 
   .header-title {
-    font-size: 1.15rem;
+    font-size: var(--fs-h3);
     font-weight: 700;
     color: var(--app-text);
     letter-spacing: -0.02em;
@@ -58,7 +58,7 @@ $sub-nav-height: 48px;
   align-items: center;
   padding: 0.15rem 0.5rem;
   border-radius: 6px;
-  font-size: 0.7rem;
+  font-size: var(--fs-micro);
   font-weight: 700;
   border: 1px solid transparent;
   white-space: nowrap;
@@ -115,11 +115,11 @@ $sub-nav-height: 48px;
       flex: 1;
       border: none;
       background: transparent;
-      font-size: 0.75rem;
+      font-size: var(--fs-label);
       font-weight: 700;
       color: var(--app-text-muted);
       padding: 0.35rem 0;
-      border-radius: 8px;
+      border-radius: var(--radius-sm);
       transition:
         background-color 0.2s cubic-bezier(0.4, 0, 0.2, 1),
         box-shadow 0.2s cubic-bezier(0.4, 0, 0.2, 1),
@@ -159,7 +159,7 @@ $sub-nav-height: 48px;
     }
 
     span {
-      font-size: 0.7rem;
+      font-size: var(--fs-micro);
       font-weight: 700;
     }
 

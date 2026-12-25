@@ -50,7 +50,7 @@
    backdrop and stay clickable. While a sheet is open the pane itself rises to the sheet's layer. Nothing else relies
    on the pane's layer (the toasts sit at 10000; the sheets append nothing to <body>). */
 .notif-pane--card:has(.overlay) {
-  z-index: 1100;
+  z-index: var(--z-sheet);
 }
 
 .notif-page {
@@ -108,12 +108,12 @@
     align-items: center;
     background: var(--app-surface);
     border: 1px solid var(--app-border);
-    border-radius: 999px;
+    border-radius: var(--radius-pill);
     color: var(--app-text);
     cursor: pointer;
     display: flex;
     font: inherit;
-    font-size: 0.85rem;
+    font-size: var(--fs-sm);
     font-weight: 700;
     gap: 6px;
     min-height: 36px;
@@ -151,7 +151,7 @@
     align-items: center;
     color: var(--app-text-muted);
     display: flex;
-    font-size: 0.75rem;
+    font-size: var(--fs-label);
     font-weight: 700;
     gap: 8px;
     letter-spacing: 0.08em;
@@ -237,7 +237,7 @@
 
 .tracking-sum {
   color: var(--app-text-muted);
-  font-size: 0.75rem;
+  font-size: var(--fs-label);
   font-weight: 600;
 }
 
@@ -263,7 +263,7 @@
 
   small {
     color: var(--app-text-muted);
-    font-size: 0.75rem;
+    font-size: var(--fs-label);
   }
 }
 
@@ -326,7 +326,7 @@
 
   p {
     color: var(--app-text-muted);
-    font-size: 0.85rem;
+    font-size: var(--fs-sm);
     margin: 0;
   }
 }

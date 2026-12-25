@@ -5,7 +5,7 @@
 /* Fixed height (150px on a phone, 220px from the page's 760px breakpoint up). p-chart is out of flow, as in
    .networth-chart, so a flex or grid parent can shrink the box and Chart.js (maintainAspectRatio: false) fills it. */
 .cumulative-chart {
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   height: 150px;
   position: relative;
 

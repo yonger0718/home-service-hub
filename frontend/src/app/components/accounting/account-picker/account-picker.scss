@@ -59,7 +59,7 @@
   box-shadow: var(--app-raised-shadow);
   overflow-y: auto;
   padding: 6px;
-  z-index: 1200;
+  z-index: var(--z-picker);
 }
 
 .acct-search {

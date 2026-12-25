@@ -17,7 +17,7 @@
   padding: 0 4px 0 10px;
   border-radius: var(--radius-pill);
   background: var(--app-surface-soft);
-  font-size: 0.75rem;
+  font-size: var(--fs-label);
   font-weight: 700;
 }
 
@@ -42,7 +42,7 @@
   background: transparent;
   color: var(--app-primary);
   font: inherit;
-  font-size: 0.75rem;
+  font-size: var(--fs-label);
   font-weight: 700;
   cursor: pointer;
 }

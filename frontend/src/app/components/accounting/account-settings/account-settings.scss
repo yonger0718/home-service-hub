@@ -54,7 +54,7 @@
   h3 { color: var(--app-text-muted); font-size: var(--fs-sm); font-weight: 800; margin: 0; padding: 4px 0; text-align: start; }
 }
 .sec-head { align-items: center; display: flex; gap: 10px; justify-content: space-between; }
-.card-hint { color: var(--app-text-muted); font-size: 0.85rem; margin: 4px 0 0; }
+.card-hint { color: var(--app-text-muted); font-size: var(--fs-sm); margin: 4px 0 0; }
 
 /* 放棄未儲存的內容？ (as the entry form's strip). */
 .discard-strip {
@@ -98,16 +98,16 @@
   .ico { --ico-size: 64px; align-items: center; background: var(--app-surface-soft); border-radius: 50%; display: flex; font-size: 1.8rem; height: var(--ico-size); justify-content: center; width: var(--ico-size); }
   b { font-size: 1.2rem; font-variant-numeric: tabular-nums; }
   b.unavailable { color: var(--app-text-muted); font-weight: 700; }
-  small { color: var(--app-text-muted); font-size: 0.75rem; }
+  small { color: var(--app-text-muted); font-size: var(--fs-label); }
   .kind-hint { font-weight: 700; margin-top: -4px; }
 }
 
 .custom-note {
   align-items: center;
   background: var(--app-primary-soft);
-  border-radius: 0.75rem;
+  border-radius: var(--radius-md);
   display: flex;
-  font-size: 0.85rem;
+  font-size: var(--fs-sm);
   gap: 8px;
   justify-content: space-between;
   padding: 8px 12px;
@@ -138,13 +138,13 @@
 .cycle-preview, .due-preview { color: var(--app-text-muted); display: block; }
 .sharing-list { display: flex; flex-direction: column; gap: 2px; }
 .sharing-option { display: flex; align-items: center; gap: 10px; min-height: 40px; }
-.sharing-current { color: var(--app-text-muted); font-size: 0.75rem; }
+.sharing-current { color: var(--app-text-muted); font-size: var(--fs-label); }
 
 /* 回饋規則 (spec §6.1): the rows are app-account-rules (rules-section.scss); the header, message and 新增規則 stay here. */
-.rules-new small { color: var(--app-text-muted); font-size: 0.85rem; }
+.rules-new small { color: var(--app-text-muted); font-size: var(--fs-sm); }
 .rules-block { border-bottom: 1px solid var(--app-border); display: flex; flex-direction: column; gap: 6px; padding-bottom: 8px; }
 .rules-head { border-bottom: 0; }
-.rules-all { color: var(--app-primary); font-size: 0.85rem; font-weight: 700; text-decoration: none; }
+.rules-all { color: var(--app-primary); font-size: var(--fs-sm); font-weight: 700; text-decoration: none; }
 .rule-add {
   align-self: flex-start;
   background: none;
@@ -162,7 +162,7 @@
 .delete-account { background: none; border: 0; color: var(--c-red, var(--app-danger)); cursor: pointer; font: inherit; padding: 0; }
 .delete-account:disabled { cursor: default; opacity: 0.5; }
 .field-error, .form-message { color: var(--app-danger); font-size: 0.8rem; }
-.currency-note { color: var(--app-text-muted); font-size: 0.75rem; }
+.currency-note { color: var(--app-text-muted); font-size: var(--fs-label); }
 .neg { color: var(--tone-neg, var(--c-red)); }
 
 /* Phone (< 760 px, C1 Task 8): grouped rows in cards; stepper / amount rows open the page's bottom sheet.
@@ -204,7 +204,7 @@ button.set-row:disabled :is(.row-label, .row-v, .chev) { opacity: 0.5; }
 .row-stack { align-items: flex-start; flex-direction: column; gap: 4px; }
 .row-k { display: flex; flex: 1 1 auto; flex-direction: column; min-width: 0; }
 .row-label { font-weight: 600; }
-.row-hint { color: var(--app-text-muted); font-size: 0.75rem; font-weight: 500; }
+.row-hint { color: var(--app-text-muted); font-size: var(--fs-label); font-weight: 500; }
 .row-v { color: var(--app-text-muted); font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
 .set-row[aria-invalid='true'] .row-v { color: var(--app-danger); }
 .chev { color: var(--app-text-muted); flex: 0 0 auto; }

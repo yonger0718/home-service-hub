@@ -4,7 +4,7 @@
 
 .dhead {
   align-items: center;
-  border-radius: var(--radius-lg, 1rem);
+  border-radius: var(--radius-lg);
   color: var(--app-text);
   display: flex;
   flex-direction: column;
@@ -78,7 +78,7 @@
 
 .dgrid {
   border: 1px solid var(--app-border);
-  border-radius: var(--radius-md, 0.75rem);
+  border-radius: var(--radius-md);
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   margin: 8px 0;
@@ -96,12 +96,12 @@
   div:nth-child(3n) { border-right: 0; }
   div:nth-last-child(-n + 3) { border-bottom: 0; }
   small { color: var(--app-text-muted); font-size: 0.72rem; font-weight: 700; }
-  b { font-size: 0.85rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  b { font-size: var(--fs-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 }
 
 .posted { color: var(--app-text-muted); font-size: 0.8rem; margin: 0; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; padding: 4px 0; }
-.chip { background: var(--app-primary-soft); border-radius: 999px; color: var(--app-primary); font-size: 0.75rem; font-weight: 700; padding: 3px 9px; }
+.chip { background: var(--app-primary-soft); border-radius: var(--radius-pill); color: var(--app-primary); font-size: var(--fs-label); font-weight: 700; padding: 3px 9px; }
 .chip.tag { background: var(--app-surface-soft); color: var(--app-text-muted); }
 
 .open-state { font-weight: 800; margin: 8px 0 0; }
@@ -156,28 +156,28 @@
 .inline-form,
 .delete-confirm {
   background: var(--app-surface-soft);
-  border-radius: var(--radius-md, 0.75rem);
+  border-radius: var(--radius-md);
   display: flex;
   flex-direction: column;
   gap: 8px;
   margin-top: 12px;
   padding: 12px;
 
-  h4 { font-size: 0.95rem; margin: 0; }
+  h4 { font-size: var(--fs-body); margin: 0; }
   label { display: flex; flex-direction: column; font-size: 0.8rem; gap: 2px; }
   input, select { font: inherit; max-width: 100%; min-width: 0; }
   ul { margin: 0; padding-left: 1.2rem; }
   p { margin: 0; }
 }
 
-.form-error { color: var(--app-danger); font-size: 0.85rem; }
+.form-error { color: var(--app-danger); font-size: var(--fs-sm); }
 .muted { color: var(--app-text-muted); font-size: 0.8rem; }
 
 .btnrow {
   display: flex;
   gap: 8px;
 
-  button { background: var(--app-surface); border: 0; border-radius: 0.75rem; cursor: pointer; flex: 1; font: inherit; font-weight: 700; padding: 10px; }
+  button { background: var(--app-surface); border: 0; border-radius: var(--radius-md); cursor: pointer; flex: 1; font: inherit; font-weight: 700; padding: 10px; }
   .pri { background: var(--app-primary); color: #fff; }
   .danger { background: var(--c-red, var(--app-danger)); color: #fff; }
 }
@@ -231,7 +231,7 @@
     color: var(--app-primary);
     cursor: pointer;
     font: inherit;
-    font-size: var(--fs-label, 0.75rem);
+    font-size: var(--fs-label);
     font-weight: 700;
     padding: 2px 10px;
 
@@ -304,7 +304,7 @@
   align-self: flex-start;
   color: var(--app-primary);
   display: inline-flex;
-  font-size: 0.85rem;
+  font-size: var(--fs-sm);
   font-weight: 700;
   gap: 6px;
   margin: 0 0 6px;
@@ -356,7 +356,7 @@
     &:focus-visible { outline: 2px solid var(--app-primary); outline-offset: 1px; }
   }
 
-  .drawer-hint { color: var(--app-text-muted); flex: 1; font-size: 12px; padding-left: 4px; }
+  .drawer-hint { color: var(--app-text-muted); flex: 1; font-size: var(--fs-label); padding-left: 4px; }
 }
 
 .drawer-body {
@@ -399,7 +399,7 @@
 .dtable {
   background: var(--app-border);
   border: 1px solid var(--app-border);
-  border-radius: 12px;
+  border-radius: var(--radius-md);
   display: grid;
   gap: 1px;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -408,7 +408,7 @@
 
   div { background: var(--app-surface); display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 8px 12px; }
   div:last-child:nth-child(odd) { grid-column: span 2; }
-  dt { color: var(--app-text-muted); font-size: 12px; font-weight: 400; }
+  dt { color: var(--app-text-muted); font-size: var(--fs-label); font-weight: 400; }
   dd { font-size: 14px; font-weight: 700; margin: 0; overflow-wrap: anywhere; }
 }
 
@@ -447,7 +447,7 @@
     padding: 0 6px;
 
     &:disabled { cursor: default; opacity: 0.4; }
-    .ico { font-size: 0.95rem; }
+    .ico { font-size: var(--fs-body); }
   }
 
   .actions .action-edit { background: var(--app-primary-soft); color: var(--app-primary); }
