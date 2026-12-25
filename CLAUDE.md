@@ -33,6 +33,13 @@ How to work with that:
   which values were real.
 - If you find such a value in the repository, do not quote it anywhere. Tell the owner the file and the kind of
   value, outside the repository.
+- Write an invented identifier (account number, card number, wire reference, any long number) so that it starts
+  with `0000`. The push check lets that form through and stops the shapes of real ones.
+- Enable the push check once per clone: `sh tools/push-check/install.sh` (it covers every worktree). Before you
+  open a pull request or an issue, or post a comment, run the text through
+  `python3 tools/push-check/push_check.py --text <file>`. Details: `tools/push-check/README.md`.
+- The check looks at shapes only. A push that passes can still carry a real amount, date or name; the rules above
+  stay yours to keep.
 
 ## Branches
 
