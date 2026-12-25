@@ -239,6 +239,109 @@ class PushHook(unittest.TestCase):
         self.assertEqual(hook.read_text(encoding="utf-8"), "#!/bin/sh\nexit 0\n")
 
 
+class DiffParsing(unittest.TestCase):
+    """The diff walker: lines are told apart by hunk counts, quoted paths are read, nothing is skipped silently."""
+
+    def lines(self, diff):
+        return [item for item in push_check.parse_diff(diff)]
+
+    def test_added_line_that_looks_like_a_file_header(self):
+        diff = "\n".join([
+            "diff --git a/notes.md b/notes.md", "--- a/notes.md", "+++ b/notes.md", "@@ -3,2 +3,3 @@",
+            "--- an old line that looks like a header", "-plain old line",
+            "+++ a new line that starts with two plus signs", "+second new line", "+third new line", ""])
+        self.assertEqual(self.lines(diff), [
+            ("line", "notes.md", 3, "++ a new line that starts with two plus signs"),
+            ("line", "notes.md", 4, "second new line"), ("line", "notes.md", 5, "third new line")])
+
+    def test_two_files_and_default_counts(self):
+        diff = "\n".join([
+            "diff --git a/one.txt b/one.txt", "--- a/one.txt", "+++ b/one.txt", "@@ -1 +1 @@", "-old", "+new",
+            "\\ No newline at end of file",
+            "diff --git a/two.txt b/two.txt", "new file mode 100644", "--- /dev/null", "+++ b/two.txt", "@@ -0,0 +1,2 @@",
+            "+first", "+second", ""])
+        self.assertEqual(self.lines(diff), [("line", "one.txt", 1, "new"), ("line", "two.txt", 1, "first"), ("line", "two.txt", 2, "second")])
+
+    def test_deleted_file_adds_nothing(self):
+        diff = "\n".join(["diff --git a/gone.txt b/gone.txt", "deleted file mode 100644", "--- a/gone.txt", "+++ /dev/null",
+                          "@@ -1,2 +0,0 @@", "-one", "-two", ""])
+        self.assertEqual(self.lines(diff), [])
+
+    def test_quoted_and_spaced_paths(self):
+        self.assertEqual(push_check.header_path("+++ b/with space.txt\t"), "with space.txt")
+        self.assertEqual(push_check.header_path('+++ "b/tab\\there \\"q\\".txt"'), 'tab\there "q".txt')
+        self.assertEqual(push_check.header_path('+++ "b/\\345\\270\\263.txt"'), "\u5e33.txt")
+        self.assertEqual(push_check.header_path("+++ b/\u5e33\u6236.txt"), "\u5e33\u6236.txt")
+        self.assertIsNone(push_check.header_path("+++ /dev/null"))
+        self.assertEqual(push_check.header_path('+++ "b/with \\"quote\\" and space.txt"\t'), 'with "quote" and space.txt')
+
+    def test_unreadable_header_is_reported_and_blocks(self):
+        for header in ("+++ somewhere/else.txt", '+++ "b/broken\\q.txt"', '+++ "b/unfinished', "+++ b/"):
+            self.assertEqual(push_check.header_path(header), push_check.UNREADABLE, header)
+        diff = "\n".join(["diff --git a/x b/x", "--- a/x", "+++ somewhere/else.txt", "@@ -0,0 +1 @@", "+acct# " + EIGHT, ""])
+        report = []
+        push_check.check_diff("abcd1234", diff, report)
+        self.assertEqual([(level, rule) for level, rule, _, _ in report], [("block", "unreadable-diff"), ("block", "account-number")])
+        err = io.StringIO()
+        with redirect_stderr(err):
+            self.assertEqual(push_check.print_report(report, "1 commit(s)"), 1)
+        self.assertIn("could not be read", err.getvalue())
+
+    def test_added_line_without_a_file_and_a_broken_hunk_block(self):
+        diff = "\n".join(["@@ -0,0 +1 @@", "+orphan", ""])
+        self.assertEqual(self.lines(diff), [("unreadable", "+orphan")])
+        diff = "\n".join(["diff --git a/x b/x", "--- a/x", "+++ b/x", "@@ broken @@", ""])
+        self.assertEqual(self.lines(diff), [("unreadable", "@@ broken @@")])
+        diff = "\n".join(["diff --git a/x b/x", "--- a/x", "+++ b/x", "@@ -1 +1,2 @@", "-old", "+new", "stray", ""])
+        self.assertEqual(self.lines(diff), [("line", "x", 1, "new"), ("unreadable", "stray")])
+
+
+class PushHookPaths(PushHook):
+    """Real pushes with file names git quotes and with content that imitates diff headers."""
+
+    def test_non_ascii_file_name(self):
+        name = "\u5c0d\u5e33\u55ae.txt"
+        self.commit(name, "RefNum " + WIRE + "\n", "second")
+        done = self.push()
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn(name + ":1", done.stderr)
+        self.assertNotIn("unreadable-diff", done.stderr)
+
+    def test_file_names_with_space_quote_and_tab(self):
+        for index, name in enumerate(("with space.txt", 'with "quote".txt', "with\ttab.txt")):
+            self.commit(name, "acct# " + EIGHT + "\n", "commit %d" % index)
+        done = self.push()
+        self.assertNotEqual(done.returncode, 0)
+        self.assertEqual(done.stderr.count("account-number"), 3, done.stderr)
+        for name in ("with space.txt:1", 'with "quote".txt:1', "with\ttab.txt:1"):
+            self.assertIn(name, done.stderr)
+        self.assertNotIn("unreadable-diff", done.stderr)
+
+    def test_quotepath_setting_of_the_user_does_not_matter(self):
+        run(self.work, "git", "config", "core.quotepath", "true", env=self.env)
+        run(self.work, "git", "config", "diff.noprefix", "true", env=self.env)
+        self.commit("\u5e33\u6236.md", "card " + VISA + "\n", "second")
+        done = self.push()
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("\u5e33\u6236.md:1", done.stderr)
+
+    def test_content_that_imitates_headers_does_not_hide_later_lines(self):
+        self.commit("list.md", "-- an old item\nkeep\n", "second")
+        self.assertEqual(self.push().returncode, 0)
+        run(self.work, "git", "fetch", "-q", "origin", env=self.env)
+        self.commit("list.md", "++ a new item\nkeep\nacct# " + EIGHT + "\n", "third")
+        done = self.push()
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("list.md:3", done.stderr)
+        self.assertNotIn("unreadable-diff", done.stderr)
+
+    def test_clean_push_with_odd_names_passes(self):
+        self.commit("\u5c0d\u5e33 \"\u55ae\".txt", "++ nothing special\n--- neither\n", "second")
+        done = self.push()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertNotIn("BLOCK", done.stderr)
+
+
 class TextMode(unittest.TestCase):
     def test_text_file(self):
         with tempfile.TemporaryDirectory() as folder:

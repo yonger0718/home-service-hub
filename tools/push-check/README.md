@@ -20,6 +20,11 @@ Files already in the repository are not scanned.
 | `card-number` | a card number of a known network (by first digits and length) whose check digit is right, plain or in groups |
 | `account-number` | eight or more digits right after a word for an account, a card or a routing number, in English or Chinese |
 
+A fourth rule, `unreadable-diff`, blocks when the check cannot read part of the diff (a file header or a hunk it does
+not understand). Nothing is skipped silently: what cannot be checked does not go out unchecked. File names that git
+writes in quotes (a tab, a quote, a backslash in the name) and names outside ASCII are read, and lines are told apart
+by the hunk's line counts, so an added line that itself starts with `++ ` is still a line and not a file header.
+
 ## What only warns
 
 Long digit runs (twelve or more), IBAN-like text, e-mail addresses outside the example domains (a `Co-authored-by`

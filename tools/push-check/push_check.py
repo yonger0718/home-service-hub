@@ -8,6 +8,8 @@ Three shapes block (high confidence):
   card-number      a card number of a known network whose check digit is right
   account-number   eight or more digits written right after a word for an account, a card or a routing number
 
+A diff the check cannot read also blocks (unreadable-diff): nothing is skipped silently.
+
 Everything else only warns: long digit runs, IBAN-like text, e-mail addresses (not on a co-author line), private
 host names, and a letter with nine digits that passes the check of a national id number.
 
@@ -167,19 +169,108 @@ def git(*args):
     return done.stdout.decode("utf-8", "replace")
 
 
-def added_lines(commit):
-    """Yield (path, line number, text) for every line a commit adds (against its first parent)."""
-    diff = git("show", "--format=", "--unified=0", "--no-color", "--no-ext-diff", "-m", "--first-parent", commit)
-    path, number = None, 0
+HUNK = re.compile(r"@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+UNREADABLE = "(unreadable path)"
+ESCAPES = {"a": 7, "b": 8, "t": 9, "n": 10, "v": 11, "f": 12, "r": 13, '"': 34, "\\": 92}
+
+
+def unquote(text):
+    """Undo the quoting git puts around a path with a tab, a quote, a backslash or a control character in it.
+    Returns None when the text is not a well-formed quoted path."""
+    if len(text) < 2 or not (text.startswith('"') and text.endswith('"')):
+        return None
+    body, out, index = text[1:-1], bytearray(), 0
+    while index < len(body):
+        char = body[index]
+        if char == '"':
+            return None
+        if char != "\\":
+            out += char.encode("utf-8")
+            index += 1
+            continue
+        escape = body[index + 1:index + 2]
+        if escape in ESCAPES:
+            out.append(ESCAPES[escape])
+            index += 2
+        elif re.match(r"[0-3][0-7]{2}", body[index + 1:index + 4]):
+            out.append(int(body[index + 1:index + 4], 8))
+            index += 4
+        else:
+            return None
+    return out.decode("utf-8", "replace")
+
+
+def header_path(line):
+    """The path of a `+++ ` file header: a string, None for a deleted file, or UNREADABLE."""
+    rest = line[4:]
+    if rest.endswith("\t"):  # git ends a name that holds a space with a tab, quoted or not; a tab inside a name is always escaped
+        rest = rest[:-1]
+    if rest == "/dev/null":
+        return None
+    if rest.startswith('"'):
+        path = unquote(rest)
+        return path[2:] if path is not None and path.startswith("b/") and len(path) > 2 else UNREADABLE
+    return rest[2:] if rest.startswith("b/") and len(rest) > 2 else UNREADABLE
+
+
+def parse_diff(diff):
+    """Walk a unified diff made with no context lines. Yield ("line", path, line number, text) for every added
+    line and ("unreadable", text) for anything that cannot be attributed to a file.
+
+    Lines are told apart by the hunk header's counts, never by how they look: an added line whose own text starts
+    with "++ " reads "+++ ..." in the diff and must not be taken for a file header."""
+    path, number, old_left, new_left = None, 0, 0, 0
     for raw in diff.split("\n"):
-        if raw.startswith("+++ "):
-            path = raw[6:] if raw.startswith("+++ b/") else None
+        if old_left or new_left:
+            mark = raw[:1]
+            if mark == "+" and new_left:
+                new_left -= 1
+                if path is None:
+                    yield "unreadable", raw
+                else:
+                    yield "line", path, number, raw[1:]
+                number += 1
+            elif mark == "-" and old_left:
+                old_left -= 1
+            elif mark == "\\":  # "\ No newline at end of file"
+                continue
+            else:
+                yield "unreadable", raw
+                old_left = new_left = 0
+            continue
+        if raw.startswith("\\"):
+            continue
+        if raw.startswith("diff --git "):
+            path = None
+        elif raw.startswith("+++ "):
+            path = header_path(raw)
+            if path == UNREADABLE:
+                yield "unreadable", raw
         elif raw.startswith("@@"):
-            hunk = re.match(r"@@ -\S+ \+(\d+)", raw)
-            number = int(hunk.group(1)) if hunk else 0
-        elif raw.startswith("+") and path is not None:
-            yield path, number, raw[1:]
-            number += 1
+            hunk = HUNK.match(raw)
+            if hunk is None:
+                yield "unreadable", raw
+                continue
+            old_left = int(hunk.group(1)) if hunk.group(1) is not None else 1
+            number = int(hunk.group(2))
+            new_left = int(hunk.group(3)) if hunk.group(3) is not None else 1
+
+
+def diff_of(commit):
+    """What a commit adds against its first parent, in a form that does not depend on the user's git settings."""
+    return git(
+        "-c", "core.quotepath=false", "show", "--format=", "--unified=0", "--no-color", "--no-ext-diff", "--no-textconv",
+        "--src-prefix=a/", "--dst-prefix=b/", "-m", "--first-parent", commit,
+    )
+
+
+def check_diff(where, diff, report):
+    for item in parse_diff(diff):
+        if item[0] == "unreadable":
+            report.append(("block", "unreadable-diff", where, mask(item[1])[:80]))
+        else:
+            _, path, number, text = item
+            check_lines("%s %s" % (where, path), [(number, text)], report)
 
 
 def check_commits(commits, report):
@@ -187,8 +278,7 @@ def check_commits(commits, report):
         short = commit[:8]
         message = git("log", "-1", "--format=%B", commit)
         check_lines("%s message" % short, enumerate(message.split("\n"), 1), report)
-        for path, number, text in added_lines(commit):
-            check_lines("%s %s" % (short, path), [(number, text)], report)
+        check_diff(short, diff_of(commit), report)
 
 
 def commits_being_pushed(remote, ref_lines):
@@ -220,6 +310,11 @@ def print_report(report, what):
     out = sys.stderr
     for level, rule, where, shape in blocks + warns:
         out.write("%s  %-18s %s  shape %s\n" % ("BLOCK" if level == "block" else "warn ", rule, where, shape))
+    if any(item[1] == "unreadable-diff" for item in blocks):
+        out.write(
+            "push check: part of the diff could not be read (unreadable-diff), so those lines were not checked.\n"
+            "The push is stopped rather than let through unchecked. Report the shape shown above.\n"
+        )
     if blocks:
         out.write(
             "push check: %d blocking shape(s) in %s. Replace them with invented values (an invented identifier\n"
