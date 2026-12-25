@@ -97,21 +97,25 @@ In the expanded sidebar each group heading SHALL be a button with `aria-expanded
 
 ### Requirement: Navigation badges
 
-A `NavItem` MAY carry a badge (count or dot, plus an accessible label) fed only by existing endpoints (sources listed in `design.md` D4); a failing source SHALL hide its badge. Counts SHALL show in the sidebar, the rail and the in-page sub-nav. The phone tab bar SHALL show only a dot on a non-active group tab that has any badge. No badge SHALL render while badges are off in Settings.
+A `NavItem` MAY carry a dot (plus an accessible label) when its page has a counted notification task; counts SHALL appear only on the 通知 entry points (`frontend-notification-center`). A dot SHALL be `--c-red-ink` for overdue or failed work and `--app-primary` otherwise. The phone tab bar SHALL show a dot on a non-active group tab that has any dot. A failing source SHALL hide its dot. No dot or count SHALL render while badges are off in Settings.
 
 #### Scenario: Count in the sidebar, dot on the phone tab
-- **GIVEN** two dividends are pending
+- **GIVEN** two dividends are past their payment date and unconfirmed
 - **WHEN** the app renders at 1440px
-- **THEN** the 股利 item SHALL show `2` with the accessible label `2 筆待收股利`
-- **AND** at 390px on the 財務 tab the 投資 tab SHALL show a dot and the 投資 sub-nav chip 股利 SHALL show `2`
+- **THEN** the 股利 item SHALL show a dot labelled `2 筆待確認收款` and 通知 SHALL include the batch in its count
+- **AND** at 390px on the 財務 tab the 投資 tab SHALL show a dot
 
 #### Scenario: Failed badge source
-- **WHEN** the reminder count request fails
-- **THEN** 記帳記錄 SHALL render without a badge and no error SHALL be shown
+- **WHEN** the reminder sources fail to load
+- **THEN** 記帳記錄 and 帳戶 SHALL render without a dot and no error SHALL be shown in the navigation
 
 #### Scenario: Import failure dot
 - **WHEN** `GET /api/portfolio/imports/recalc/status` reports the latest import chain as failed
-- **THEN** the 匯入 item SHALL show a dot labelled 最近一次匯入失敗
+- **THEN** the 匯入 item SHALL show a red dot labelled 最近一次匯入失敗
+
+#### Scenario: Pending 國泰 dates dot
+- **GIVEN** two 國泰 statement dates need the owner and there is no import failure and no bad 國泰 run
+- **THEN** the 匯入 item SHALL show an `--app-primary` dot labelled 2 天的國泰對帳單待處理
 
 #### Scenario: Badges off
 - **GIVEN** badges are turned off in Settings
@@ -133,85 +137,17 @@ Every group except 系統 SHALL be hideable from Settings; a hidden group SHALL 
 - **WHEN** the tab bar renders
 - **THEN** it SHALL show 物資, 投資, "+", 財務, 設定 and no header gear
 
-### Requirement: App-wide 記一筆 floating button
-
-On viewports ≥ 760px every route except `/accounting/reports` and the saved-report pages under it (query strings included) SHALL show one 56px `--app-primary` floating button at the bottom-right, tooltip `記一筆` with key `N`, that opens the entry form; it SHALL hide while the form is open and, while a pane is open, sit at the right offset the pane layout provides. While the page's scrolling ancestor (the document or `.hub-main` on ordinary pages, the accounting list pane in panes mode) scrolls down the button SHALL slide out (translate and fade, 160 ms; instant under `prefers-reduced-motion`) and end in `visibility: hidden`, leaving the tab order; it SHALL return on any upward scroll, when the scroll reaches the end, or after 1.2 s without scrolling, and SHALL NOT hide while it has focus. `N` SHALL open the form from any route outside text fields, also while the button is hidden or absent. Page headers SHALL NOT contain a 記一筆 button; the sidebar's 記一筆 control is a separate requirement.
-
-#### Scenario: No floating button on the report pages
-- **WHEN** the owner opens `/accounting/reports` or `/accounting/reports/custom/<id>?from=2026-10-01` at 1440px
-- **THEN** no floating button SHALL render, while the sidebar 記一筆 control and the `N` key (outside a text field) SHALL still open the entry form
-
-#### Scenario: Floating button on a portfolio page
-- **WHEN** the owner is on `/portfolio/dividends` at 1440px and presses the floating button
-- **THEN** the router SHALL open the entry form
-
-#### Scenario: Button moves beside the pane
-- **GIVEN** an entry detail is open in the right pane at 1440px
-- **WHEN** the page renders
-- **THEN** the floating button SHALL sit at the bottom-right of the list column and SHALL NOT overlap the pane
-
-#### Scenario: Scrolling a long list
-- **WHEN** the owner scrolls down on `/portfolio/transactions`
-- **THEN** the floating button SHALL be hidden (`visibility: hidden`) and no row action button SHALL be covered
-
-#### Scenario: Scrolling back up
-- **WHEN** the owner scrolls up by any amount
-- **THEN** the floating button SHALL be visible again
-
-#### Scenario: Focused button stays
-- **GIVEN** the floating button has keyboard focus
-- **WHEN** the page scrolls down
-- **THEN** the button SHALL stay visible
-
-#### Scenario: N from anywhere
-- **WHEN** the owner presses `N` on `/portfolio` with no text field focused, the button hidden or not
-- **THEN** the entry form SHALL open
-
-#### Scenario: Page create actions stay secondary
-- **WHEN** `/portfolio/transactions` renders
-- **THEN** its 新增交易 button SHALL use the soft-primary style and no 記一筆 button SHALL appear in the page header
-
-### Requirement: Sidebar 記一筆 control
-
-From 760px the sidebar SHALL show a 記一筆 link at the top of its navigation, above the first group, on every page, inert with the sidebar while the 760–1023px sheet is open, and SHALL NOT render below 760px. Expanded it SHALL be a full-width filled `--app-primary` button with a + icon and the text 記一筆; as a rail, a filled + icon button named `記一筆（快捷鍵 N）` with a one-line tooltip. It SHALL behave like the floating button, except that on the new-entry form a plain click does nothing.
-
-#### Scenario: Expanded sidebar
-- **WHEN** the owner opens `/portfolio` at 1440px
-- **THEN** the first element of the sidebar navigation SHALL be a link with the text 記一筆 whose href is `/accounting/entry`
-
-#### Scenario: Rail sidebar
-- **WHEN** the sidebar is a rail
-- **THEN** the control SHALL show only a + icon, be named `記一筆（快捷鍵 N）` and show the tooltip on hover or focus
-
-#### Scenario: Report pages keep it
-- **WHEN** the owner opens `/accounting/reports` at 1440px
-- **THEN** no floating button SHALL render and the sidebar 記一筆 link SHALL be present
-
-#### Scenario: Same behaviour as the floating button
-- **GIVEN** the owner is on the calendar at `?month=2026-10&day=2026-10-21` with an unsaved entry form
-- **WHEN** the owner clicks the sidebar control and confirms 放棄
-- **THEN** the entry form SHALL open with that month and day, and a ctrl- or meta-click SHALL be left to the browser
-
-#### Scenario: New-entry form
-- **GIVEN** the owner is on `/accounting/entry` with unsaved input
-- **WHEN** the owner clicks the sidebar control
-- **THEN** no discard prompt SHALL appear and no navigation SHALL happen; on an entry's edit form the click SHALL still ask first
-
-#### Scenario: Phone
-- **WHEN** the viewport is narrower than 760px
-- **THEN** the sidebar control SHALL NOT render
-
 ### Requirement: Pane state belongs to two-pane layouts
 
-Only layouts that open and close a right pane SHALL write the shell's pane state. A layout that writes it SHALL also provide the floating button's right offset; the shell SHALL NOT assume a column ratio.
+Only layouts that open and close a right pane SHALL write the shell's pane state. The shell SHALL NOT assume a column ratio.
 
 #### Scenario: Cash account page
 - **WHEN** the owner opens `/portfolio/accounts/1` at 1440 px
-- **THEN** the sidebar SHALL keep its stored width and the floating button SHALL sit at the page's bottom-right
+- **THEN** the sidebar SHALL keep its stored width
 
 #### Scenario: Accounting pane
 - **WHEN** an entry is open in the accounting pane at 1440 px
-- **THEN** the floating button SHALL sit at the bottom-right of the list column, at the offset the accounting layout provides
+- **THEN** the accounting layout SHALL have written the pane state, and no floating button SHALL render
 
 ### Requirement: Phone page headers keep one row
 
@@ -234,3 +170,49 @@ Below 760 px a page header SHALL hold the title, at most one primary action and 
 - **WHEN** the ⋯ button on a phone page header is opened
 - **THEN** the button SHALL be labelled 更多動作 and open a menu (`role="menu"`) of the moved actions, the first item SHALL take focus, arrow keys SHALL move between items, and Escape SHALL close the menu and return focus to the button
 - **AND** from 760 px the actions SHALL stay inline and no ⋯ button SHALL render
+
+### Requirement: 記一筆 shortcut without a floating button
+
+No floating 記一筆 button SHALL render at any width: from 760 px the sidebar's 記一筆 control is the entry point, below 760 px the tab bar's "+". `N` SHALL open the entry form from any route outside text fields. Page headers SHALL NOT contain a 記一筆 button. Pages SHALL NOT reserve bottom space for a floating button.
+
+#### Scenario: No floating button
+- **WHEN** `/portfolio` renders at 800 px or 1024 px
+- **THEN** no floating button SHALL render and the sidebar 記一筆 link SHALL be present
+
+#### Scenario: N from anywhere
+- **WHEN** the owner presses `N` on `/portfolio` or `/accounting/reports` with no text field focused
+- **THEN** the entry form SHALL open
+
+#### Scenario: Page create actions stay secondary
+- **WHEN** `/portfolio/transactions` renders
+- **THEN** its 新增交易 button SHALL use the soft-primary style and no 記一筆 button SHALL appear in the page header
+
+### Requirement: Sidebar 記一筆 entry point
+
+From 760px the sidebar SHALL show a 記一筆 link at the top of its navigation, above the first group, on every page, inert with the sidebar while the 760–1023px sheet is open, and SHALL NOT render below 760px. Expanded it SHALL be a full-width filled `--app-primary` button with a + icon and the text 記一筆; as a rail, a filled + icon button named `記一筆（快捷鍵 N）` with a one-line tooltip. A click SHALL open the entry form, asking first when a form is dirty; on the new-entry form a plain click does nothing.
+
+#### Scenario: Expanded sidebar
+- **WHEN** the owner opens `/portfolio` at 1440px
+- **THEN** the first element of the sidebar navigation SHALL be a link with the text 記一筆 whose href is `/accounting/entry`
+
+#### Scenario: Rail sidebar
+- **WHEN** the sidebar is a rail
+- **THEN** the control SHALL show only a + icon, be named `記一筆（快捷鍵 N）` and show the tooltip on hover or focus
+
+#### Scenario: Report pages keep it
+- **WHEN** the owner opens `/accounting/reports` at 1440px
+- **THEN** the sidebar 記一筆 link SHALL be present
+
+#### Scenario: Dirty form, calendar day and modified clicks
+- **GIVEN** the owner is on the calendar at `?month=2026-10&day=2026-10-21` with an unsaved entry form
+- **WHEN** the owner clicks the sidebar control and confirms 放棄
+- **THEN** the entry form SHALL open with that month and day, and a ctrl- or meta-click SHALL be left to the browser
+
+#### Scenario: New-entry form
+- **GIVEN** the owner is on `/accounting/entry` with unsaved input
+- **WHEN** the owner clicks the sidebar control
+- **THEN** no discard prompt SHALL appear and no navigation SHALL happen; on an entry's edit form the click SHALL still ask first
+
+#### Scenario: Phone
+- **WHEN** the viewport is narrower than 760px
+- **THEN** the sidebar control SHALL NOT render

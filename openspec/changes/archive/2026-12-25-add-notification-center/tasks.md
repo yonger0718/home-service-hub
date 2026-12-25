@@ -75,4 +75,4 @@ PR F is split (2026-11-27): F1 = 6.1 (API); F2 = 6.2 task source + 6.3 flow (D10
 
 ## 7. Verify
 
-- [ ] 7.1 Screens at 1440 / 1100 / 390 in light and dark against `design_handoff_v3/`; before / after on each PR
+- [x] 7.1 Screens at 1440 / 1100 / 390 in light and dark against `design_handoff_v3/`; before / after on each PR (closed 2026-12-25: the rendered check with stubbed, invented data also covered 1024 and 768, every state rendered, and the owner accepted the screens before the release; the known differences from the handoff stay as built)

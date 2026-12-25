@@ -176,7 +176,7 @@ Toggle state SHALL persist per account in `localStorage` under key `accounts.mer
 
 ### Requirement: Master-detail layout on wide screens
 
-At ≥ 1024px `/portfolio/accounts` and `/portfolio/accounts/:id` SHALL render as one page: a left column (at most 360px) with the 現金帳戶總額 · TWD card and one card per account, and a right column with the selected account's detail (header, balance chart, cash transactions). The selected card SHALL carry a `--app-primary` ring and `aria-pressed="true"`. `/portfolio/accounts` SHALL select the first active account. Below 1024px the existing two-page flow SHALL remain. Both URLs SHALL be one route (a URL matcher), so a selection change, including the first auto-selection (one `replaceUrl` navigation), SHALL not remount the page. The page SHALL NOT write the shell's pane state: its detail is always visible, so the sidebar keeps its stored width and the 記一筆 floating button stays at the page's bottom-right (polish-layout-v2 D4). An unknown `:id` SHALL select no card and show an empty detail: the placeholder header (讀取中 / 現金帳戶), the empty states and the two load-error toasts. The 現金帳戶總額 figure SHALL be the server `total_target_balance` minus the `target_balance` of every overdraft account (`native_balance < 0`), and the footnote SHALL count those accounts. The list SHALL keep the API default `include_inactive=false`, so 已停用 cards appear only when inactive accounts are requested. The list and the detail SHALL refresh each other after a cash-ledger change (a recorded cash flow, a created or deleted cash transaction, an account edit).
+At ≥ 1024px `/portfolio/accounts` and `/portfolio/accounts/:id` SHALL render as one page: a left column (at most 360px) with the 現金帳戶總額 · TWD card and one card per account, and a right column with the selected account's detail (header, balance chart, cash transactions). The selected card SHALL carry a `--app-primary` ring and `aria-pressed="true"`. `/portfolio/accounts` SHALL select the first active account. Below 1024px the existing two-page flow SHALL remain. Both URLs SHALL be one route (a URL matcher), so a selection change, including the first auto-selection (one `replaceUrl` navigation), SHALL not remount the page. The page SHALL NOT write the shell's pane state: its detail is always visible, so the sidebar keeps its stored width (polish-layout-v2 D4). An unknown `:id` SHALL select no card and show an empty detail: the placeholder header (讀取中 / 現金帳戶), the empty states and the two load-error toasts. The 現金帳戶總額 figure SHALL be the server `total_target_balance` minus the `target_balance` of every overdraft account (`native_balance < 0`), and the footnote SHALL count those accounts. The list SHALL keep the API default `include_inactive=false`, so 已停用 cards appear only when inactive accounts are requested. The list and the detail SHALL refresh each other after a cash-ledger change (a recorded cash flow, a created or deleted cash transaction, an account edit).
 
 #### Scenario: Wide list selects the first account
 - **WHEN** the owner opens `/portfolio/accounts` at 1440px
@@ -194,7 +194,7 @@ At ≥ 1024px `/portfolio/accounts` and `/portfolio/accounts/:id` SHALL render a
 #### Scenario: Sidebar keeps its width
 - **GIVEN** the sidebar is expanded and auto-collapse is on
 - **WHEN** the owner opens `/portfolio/accounts/1` at 1440 px
-- **THEN** the sidebar SHALL stay expanded and the floating button SHALL sit at the default bottom-right offset
+- **THEN** the sidebar SHALL stay expanded
 
 ### Requirement: Running balance in cash transactions
 
