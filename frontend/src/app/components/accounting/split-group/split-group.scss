@@ -11,7 +11,7 @@
 
   small {
     color: var(--app-text-muted);
-    font-size: 0.72rem;
+    font-size: var(--fs-micro);
     font-weight: 700;
     margin-right: 4px;
   }
@@ -19,7 +19,7 @@
 
 .group-count {
   color: var(--app-text-muted);
-  font-size: 0.8rem;
+  font-size: var(--fs-xs);
   margin: 2px 0 4px;
 }
 
@@ -33,7 +33,7 @@
   border-bottom: 1px solid var(--app-border);
   color: inherit;
   display: flex;
-  font-size: 0.88rem;
+  font-size: var(--fs-md);
   gap: 0.6rem;
   padding: 0.5rem 0;
   text-decoration: none;

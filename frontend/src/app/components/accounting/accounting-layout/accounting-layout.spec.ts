@@ -1216,7 +1216,7 @@ describe('AccountingLayoutComponent', () => {
     });
   });
 
-  it('sets a scoped .72rem minimum for captions inherited by calendar and keypad', async () => {
+  it('leaves --fs-micro to the root token: the layout sets no caption size of its own', async () => {
     const harness = await start('phone', '/accounting');
     harness.detectChanges();
     const host = harness.routeNativeElement!;
@@ -1227,7 +1227,10 @@ describe('AccountingLayoutComponent', () => {
     // Sass emits @charset for this stylesheet's Chinese comments. jsdom ignores the first rule after it;
     // browsers ignore this encoding directive in style elements. Normalize only this installed test style.
     installedStyle.textContent = installedStyle.textContent!.replace(/^@charset [^;]+;\s*/, '');
-    expect(getComputedStyle(host).getPropertyValue('--fs-micro').trim()).toBe('0.72rem');
+    // The host's own tokens are there (the stylesheet is applied); --fs-micro is not one of them. styles.scss sets it
+    // once on :root (0.72rem since polish-frontend-foundations PR C), so captions are one size on every page.
+    expect(getComputedStyle(host).getPropertyValue('--tone-neg').trim()).toBe('var(--c-red)');
+    expect(getComputedStyle(host).getPropertyValue('--fs-micro').trim()).toBe('');
   });
 
   it('renders no toast of its own', async () => {

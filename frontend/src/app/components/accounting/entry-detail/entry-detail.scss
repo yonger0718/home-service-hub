@@ -24,7 +24,7 @@
     width: 56px;
   }
 
-  .cat { font-size: 0.8rem; opacity: 0.85; }
+  .cat { font-size: var(--fs-xs); opacity: 0.85; }
 }
 
 /* ✕: in the coloured head, and alone above the load error (a dead page stays closable). */
@@ -70,7 +70,7 @@
   color: var(--app-text-muted);
   display: flex;
   flex-wrap: wrap;
-  font-size: 0.78rem;
+  font-size: var(--fs-xs);
   font-variant-numeric: tabular-nums;
   gap: 0 8px;
   margin: 2px 0 8px;
@@ -95,11 +95,11 @@
 
   div:nth-child(3n) { border-right: 0; }
   div:nth-last-child(-n + 3) { border-bottom: 0; }
-  small { color: var(--app-text-muted); font-size: 0.72rem; font-weight: 700; }
+  small { color: var(--app-text-muted); font-size: var(--fs-micro); font-weight: 700; }
   b { font-size: var(--fs-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 }
 
-.posted { color: var(--app-text-muted); font-size: 0.8rem; margin: 0; }
+.posted { color: var(--app-text-muted); font-size: var(--fs-xs); margin: 0; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; padding: 4px 0; }
 .chip { background: var(--app-primary-soft); border-radius: var(--radius-pill); color: var(--app-primary); font-size: var(--fs-label); font-weight: 700; padding: 3px 9px; }
 .chip.tag { background: var(--app-surface-soft); color: var(--app-text-muted); }
@@ -113,7 +113,7 @@
   color: var(--app-primary);
   cursor: pointer;
   font: inherit;
-  font-size: 0.8rem;
+  font-size: var(--fs-xs);
   font-weight: 700;
   margin-left: 8px;
   padding: 2px 4px;
@@ -121,7 +121,7 @@
 }
 .debt-events {
   color: var(--app-text-muted);
-  font-size: 0.78rem;
+  font-size: var(--fs-xs);
   font-variant-numeric: tabular-nums;
   font-weight: 600;
   list-style: none;
@@ -130,16 +130,16 @@
   padding: 0;
 }
 .debt-event.waiting { color: var(--app-text); }
-.breakdown { color: var(--app-text-muted); font-size: 0.78rem; font-variant-numeric: tabular-nums; font-weight: 600; margin: 2px 0 0; overflow-wrap: anywhere; }
+.breakdown { color: var(--app-text-muted); font-size: var(--fs-xs); font-variant-numeric: tabular-nums; font-weight: 600; margin: 2px 0 0; overflow-wrap: anywhere; }
 
-.dsec { color: var(--app-text-muted); font-size: 0.78rem; font-weight: 800; margin: 12px 0 4px; }
+.dsec { color: var(--app-text-muted); font-size: var(--fs-xs); font-weight: 800; margin: 12px 0 4px; }
 
 .dline {
   align-items: center;
   border-bottom: 1px solid var(--app-border);
   color: inherit;
   display: flex;
-  font-size: 0.88rem;
+  font-size: var(--fs-md);
   gap: 8px;
   justify-content: space-between;
   margin: 0;
@@ -164,14 +164,14 @@
   padding: 12px;
 
   h4 { font-size: var(--fs-body); margin: 0; }
-  label { display: flex; flex-direction: column; font-size: 0.8rem; gap: 2px; }
+  label { display: flex; flex-direction: column; font-size: var(--fs-xs); gap: 2px; }
   input, select { font: inherit; max-width: 100%; min-width: 0; }
   ul { margin: 0; padding-left: 1.2rem; }
   p { margin: 0; }
 }
 
 .form-error { color: var(--app-danger); font-size: var(--fs-sm); }
-.muted { color: var(--app-text-muted); font-size: 0.8rem; }
+.muted { color: var(--app-text-muted); font-size: var(--fs-xs); }
 
 .btnrow {
   display: flex;
@@ -202,7 +202,7 @@
     display: flex;
     flex-direction: column;
     font: inherit;
-    font-size: 0.72rem;
+    font-size: var(--fs-micro);
     font-weight: 700;
     gap: 2px;
     padding: 4px 0;
@@ -267,7 +267,7 @@
   color: var(--app-primary);
   cursor: pointer;
   font: inherit;
-  font-size: 0.8rem;
+  font-size: var(--fs-xs);
   padding: 0;
   text-align: left;
 }
@@ -275,7 +275,7 @@
 .schedule-delete-note,
 .scope-locked {
   color: var(--app-text-muted);
-  font-size: 0.8rem;
+  font-size: var(--fs-xs);
 }
 
 .scope-choice .btnrow {
@@ -344,7 +344,7 @@
     align-items: center;
     background: var(--app-surface-soft);
     border: 0;
-    border-radius: 10px;
+    border-radius: var(--radius-ctl);
     color: var(--app-text);
     cursor: pointer;
     display: flex;
@@ -392,7 +392,7 @@
 
   .dname { display: flex; flex: 1; flex-direction: column; gap: 2px; min-width: 0; }
   .detail-name { font-size: 17px; font-weight: 800; overflow-wrap: anywhere; }
-  .dkind { color: var(--app-text-muted); font-size: 13px; }
+  .dkind { color: var(--app-text-muted); font-size: var(--fs-xs); }
   .amt { font-size: 22px; font-variant-numeric: tabular-nums; font-weight: 800; white-space: nowrap; }
 }
 
@@ -409,7 +409,7 @@
   div { background: var(--app-surface); display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 8px 12px; }
   div:last-child:nth-child(odd) { grid-column: span 2; }
   dt { color: var(--app-text-muted); font-size: var(--fs-label); font-weight: 400; }
-  dd { font-size: 14px; font-weight: 700; margin: 0; overflow-wrap: anywhere; }
+  dd { font-size: var(--fs-md); font-weight: 700; margin: 0; overflow-wrap: anywhere; }
 }
 
 .drawer-foot {
@@ -433,13 +433,13 @@
     align-items: center;
     background: var(--app-surface-soft);
     border: 0;
-    border-radius: 11px;
+    border-radius: var(--radius-ctl);
     color: var(--app-text);
     cursor: pointer;
     display: flex;
     flex-direction: row;
     font: inherit;
-    font-size: 13px;
+    font-size: var(--fs-xs);
     font-weight: 700;
     gap: 6px;
     justify-content: center;

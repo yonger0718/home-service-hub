@@ -41,7 +41,7 @@
 .acct-trigger-balance {
   color: var(--app-text-muted);
   flex: none;
-  font-size: 0.8rem;
+  font-size: var(--fs-xs);
   font-variant-numeric: tabular-nums;
 }
 
@@ -84,7 +84,7 @@
 .acct-recent-label,
 .acct-group-name {
   color: var(--app-text-muted);
-  font-size: 0.72rem;
+  font-size: var(--fs-micro);
   font-weight: 800;
   letter-spacing: 0.04em;
 }
@@ -101,7 +101,7 @@
   color: var(--app-text);
   cursor: pointer;
   font: inherit;
-  font-size: 0.8rem;
+  font-size: var(--fs-xs);
   padding: 3px 9px;
 }
 
@@ -135,12 +135,12 @@
   border: 1px solid var(--app-border);
   border-radius: var(--radius-pill);
   color: var(--app-text-muted);
-  font-size: 0.72rem;
+  font-size: var(--fs-micro);
   padding: 0 6px;
 }
 
 .acct-balance {
-  font-size: 0.8rem;
+  font-size: var(--fs-xs);
   font-variant-numeric: tabular-nums;
   text-align: right;
 

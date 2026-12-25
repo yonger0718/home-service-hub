@@ -1,7 +1,7 @@
 // Card look from the approved mockup (inbox-volume-v3 / inbox-layout-v2 option A) on the app tokens; phone width first.
 :host {
   display: block;
-  font-size: 14px;
+  font-size: var(--fs-md);
   color: var(--app-text);
 }
 
@@ -33,7 +33,7 @@
 
 .q {
   margin: 2px 0 8px;
-  font-size: 13px;
+  font-size: var(--fs-xs);
   line-height: 1.5;
   color: var(--app-text-muted);
 }
@@ -59,7 +59,7 @@
     border-radius: var(--radius-pill);
     background: var(--app-surface-soft);
     color: var(--app-text);
-    font-size: 13px;
+    font-size: var(--fs-xs);
     cursor: pointer;
 
     &.primary {
@@ -94,14 +94,14 @@
 .refused,
 .rule-error {
   margin: 8px 0 0;
-  font-size: 13px;
+  font-size: var(--fs-xs);
   color: var(--tone-neg-ink, var(--c-red-ink));
 }
 
 .more {
   display: inline-block;
   margin: 4px 0 8px;
-  font-size: 13px;
+  font-size: var(--fs-xs);
   color: var(--app-primary);
   text-decoration: none;
 }
@@ -112,7 +112,7 @@
   border: 1px dashed var(--app-border);
   border-radius: 10px;
   color: var(--app-text-muted);
-  font-size: 13px;
+  font-size: var(--fs-xs);
 
   summary {
     cursor: pointer;
@@ -135,7 +135,7 @@
     border-radius: var(--radius-pill);
     background: var(--app-primary);
     color: #fff;
-    font-size: 13px;
+    font-size: var(--fs-xs);
     cursor: pointer;
 
     &:disabled {

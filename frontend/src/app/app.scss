@@ -106,7 +106,7 @@ $sub-nav-height: 48px;
 
   .segmented-control {
     background: var(--app-accent-soft);
-    border-radius: 10px;
+    border-radius: var(--radius-ctl);
     display: flex;
     padding: 2px;
     width: 100%;

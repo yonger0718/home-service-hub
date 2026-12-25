@@ -22,7 +22,7 @@
 .broker-label,
 .balance-label {
   color: var(--app-text-muted);
-  font-size: 0.82rem;
+  font-size: var(--fs-xs);
   font-weight: 700;
 }
 
@@ -181,7 +181,7 @@
 
 .cash-row {
   border-top: 1px solid var(--app-border);
-  font-size: 0.875rem;
+  font-size: var(--fs-md);
   overflow-wrap: anywhere;
 }
 
@@ -304,7 +304,7 @@
   gap: 0.6rem;
 
   .amt {
-    font-size: 0.875rem;
+    font-size: var(--fs-md);
     margin-left: auto;
   }
 }
@@ -351,7 +351,7 @@
 
     span {
       color: var(--app-text-muted);
-      font-size: 0.82rem;
+      font-size: var(--fs-xs);
       font-weight: 700;
     }
   }

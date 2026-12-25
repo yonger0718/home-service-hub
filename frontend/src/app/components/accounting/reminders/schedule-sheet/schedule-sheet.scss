@@ -3,7 +3,7 @@
   border: 1px solid var(--app-border);
   border-radius: var(--radius-pill);
   color: var(--app-primary);
-  font-size: 0.72rem;
+  font-size: var(--fs-micro);
   margin-left: 8px;
   padding: 0 10px;
 }
@@ -53,7 +53,7 @@
 
 .rule-summary {
   color: var(--app-text-muted);
-  font-size: 0.8rem;
+  font-size: var(--fs-xs);
   margin: 0 0 6px;
   text-align: center;
 }
@@ -61,7 +61,7 @@
 .badge {
   border-radius: var(--radius-pill);
   display: inline-block;
-  font-size: 0.72rem;
+  font-size: var(--fs-micro);
   font-weight: 800;
   margin: 0 4px 6px 0;
   padding: 1px 8px;
@@ -109,7 +109,7 @@
 .delete-confirm,
 .form-error {
   color: var(--app-danger);
-  font-size: 0.8rem;
+  font-size: var(--fs-xs);
   margin: 6px 0;
 }
 
@@ -123,7 +123,7 @@
 /* 掛上貸款 (spec §4.4): the summary line in the header area, and the inline form — fields stacked, mobile-first. */
 .loan-summary {
   color: var(--app-text);
-  font-size: 0.8rem;
+  font-size: var(--fs-xs);
   font-variant-numeric: tabular-nums;
   font-weight: 700;
   margin: 0 0 6px;

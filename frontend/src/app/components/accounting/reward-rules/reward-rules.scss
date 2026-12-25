@@ -26,7 +26,7 @@
   }
 
   h1 {
-    font-size: 1.75rem;
+    font-size: var(--fs-display);
     font-weight: 800;
     letter-spacing: -0.03em;
     margin: 0;
@@ -52,7 +52,7 @@
   color: var(--app-text-muted);
   cursor: pointer;
   font: inherit;
-  font-size: 0.8125rem;
+  font-size: var(--fs-xs);
   font-weight: 700;
   min-height: 32px;
   padding: 0;
@@ -62,7 +62,7 @@
 
 .rr-headline {
   color: var(--app-text-muted);
-  font-size: 0.8125rem;
+  font-size: var(--fs-xs);
   font-variant-numeric: tabular-nums;
   margin: 0;
 }
@@ -87,7 +87,7 @@
   color: var(--app-text);
   cursor: pointer;
   font: inherit;
-  font-size: 0.8125rem;
+  font-size: var(--fs-xs);
   font-variant-numeric: tabular-nums;
   font-weight: 700;
   min-height: 36px;
@@ -104,7 +104,7 @@
   align-items: center;
   color: var(--app-text-muted);
   display: inline-flex;
-  font-size: 0.8125rem;
+  font-size: var(--fs-xs);
   gap: 6px;
 
   input { accent-color: var(--app-primary); height: 16px; width: 16px; }
@@ -248,7 +248,7 @@
   align-items: center;
   color: var(--app-primary);
   display: flex;
-  font-size: 0.8125rem;
+  font-size: var(--fs-xs);
   font-weight: 700;
   min-height: 34px;
   text-decoration: none;
@@ -266,7 +266,7 @@
 
 .rr-bare-label {
   color: var(--app-text-muted);
-  font-size: 0.8125rem;
+  font-size: var(--fs-xs);
   margin-right: 4px;
 }
 
@@ -277,7 +277,7 @@
   border-radius: var(--radius-pill);
   color: var(--app-text);
   display: flex;
-  font-size: 0.8125rem;
+  font-size: var(--fs-xs);
   font-weight: 700;
   gap: 6px;
   min-height: 34px;

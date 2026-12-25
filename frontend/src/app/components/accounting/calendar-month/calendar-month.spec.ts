@@ -195,7 +195,7 @@ describe('CalendarMonthComponent', () => {
   });
   it('takes its caption size from the --fs-micro token, with no fallback of its own', () => {
     const { el, cell } = render();
-    // The token is always set (styles.scss on :root; the accounting layout sets 0.72rem for its pages), so a fallback
+    // The token is always set (styles.scss on :root, one value on every page), so a fallback
     // never applied. jsdom exposes the custom-property expression; real-browser checks verify its computed value.
     expect(getComputedStyle(el.querySelector('.weekdays span')!).fontSize).toBe('var(--fs-micro)');
     expect(getComputedStyle(cell('2026-10-02').querySelector('.net')!).fontSize).toBe('var(--fs-micro)');

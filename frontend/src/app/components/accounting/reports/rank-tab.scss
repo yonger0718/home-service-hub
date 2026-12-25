@@ -45,7 +45,7 @@
   align-items: center;
   background: transparent;
   border: 0;
-  border-radius: 10px;
+  border-radius: var(--radius-ctl);
   color: var(--app-text);
   cursor: pointer;
   display: grid;
@@ -105,7 +105,7 @@
 }
 
 .rk-name {
-  font-size: 0.9rem;
+  font-size: var(--fs-md);
   font-weight: 700;
   min-width: 0;
   overflow: hidden;

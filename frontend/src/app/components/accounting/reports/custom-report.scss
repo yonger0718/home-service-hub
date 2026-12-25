@@ -68,7 +68,7 @@
 
 .cr-nav-back {
   color: var(--app-text-muted);
-  font-size: 0.9rem;
+  font-size: var(--fs-md);
   font-weight: 700;
   min-height: 36px;
   line-height: 36px;
@@ -89,7 +89,7 @@
   border-radius: var(--radius-pill);
   color: var(--app-text);
   display: inline-flex;
-  font-size: 0.9rem;
+  font-size: var(--fs-md);
   gap: 6px;
   min-height: 36px;
   padding: 0 14px;
@@ -167,7 +167,7 @@
     color: var(--app-text);
     cursor: pointer;
     font: inherit;
-    font-size: 0.9rem;
+    font-size: var(--fs-md);
     font-weight: 700;
     min-height: 40px;
     padding: 0 14px;
@@ -248,7 +248,7 @@
   input {
     background: var(--app-bg);
     border: 1px solid var(--app-border);
-    border-radius: 10px;
+    border-radius: var(--radius-ctl);
     color: var(--app-text);
     flex: 1 1 0;
     font: inherit;
@@ -281,7 +281,7 @@
     border: 0;
     color: var(--app-text);
     font: inherit;
-    font-size: 0.9rem;
+    font-size: var(--fs-md);
     font-weight: 700;
     min-height: 42px;
     min-width: 0;
@@ -307,7 +307,7 @@
 .cr-chip {
   align-items: center;
   background: var(--app-primary-soft);
-  border-radius: 10px;
+  border-radius: var(--radius-ctl);
   color: var(--app-text);
   display: inline-flex;
   font-size: var(--fs-sm);
@@ -339,7 +339,7 @@
   input {
     background: var(--app-bg);
     border: 1px solid var(--app-border);
-    border-radius: 10px;
+    border-radius: var(--radius-ctl);
     color: var(--app-text);
     font: inherit;
     font-size: var(--fs-sm);
@@ -355,7 +355,7 @@
 .cr-cancel {
   background: transparent;
   border: 1px dashed var(--app-border);
-  border-radius: 10px;
+  border-radius: var(--radius-ctl);
   color: var(--app-primary);
   cursor: pointer;
   font: inherit;
@@ -378,7 +378,7 @@
   button {
     background: transparent;
     border: 0;
-    border-radius: 9px;
+    border-radius: var(--radius-ctl);
     color: var(--app-text-muted);
     cursor: pointer;
     font: inherit;
@@ -416,7 +416,7 @@
     flex-direction: column;
     gap: 1px;
 
-    > span { font-size: 0.9rem; font-weight: 600; }
+    > span { font-size: var(--fs-md); font-weight: 600; }
     small { color: var(--app-text-muted); font-size: var(--fs-label); }
   }
 }
@@ -430,7 +430,7 @@
   text-align: center;
 
   b { font-size: var(--fs-h2); font-weight: 800; }
-  > span { color: var(--app-text-muted); font-size: 0.9rem; line-height: 1.6; max-width: 420px; }
+  > span { color: var(--app-text-muted); font-size: var(--fs-md); line-height: 1.6; max-width: 420px; }
 }
 
 .cr-templates {
@@ -447,7 +447,7 @@
     color: var(--app-text);
     cursor: pointer;
     font: inherit;
-    font-size: 0.9rem;
+    font-size: var(--fs-md);
     font-weight: 600;
     min-height: 40px;
     padding: 0 14px;
@@ -614,7 +614,7 @@
 
 .cr-table {
   border-collapse: collapse;
-  font-size: 0.9rem;
+  font-size: var(--fs-md);
   font-variant-numeric: tabular-nums;
   width: 100%;
 

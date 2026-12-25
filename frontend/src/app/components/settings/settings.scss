@@ -108,7 +108,7 @@
 
 .d {
   color: var(--app-text-muted);
-  font-size: 0.8rem;
+  font-size: var(--fs-xs);
 }
 
 .group-row {
@@ -120,7 +120,7 @@
 .set-fixed {
   color: var(--app-text-muted);
   flex: none;
-  font-size: 0.8rem;
+  font-size: var(--fs-xs);
 }
 
 .link-row {
@@ -152,7 +152,7 @@
 
 .set-sublabel {
   color: var(--app-text-muted);
-  font-size: 0.8rem;
+  font-size: var(--fs-xs);
   font-weight: var(--fw-bold);
 }
 
@@ -166,7 +166,7 @@
   align-items: center;
   border-radius: var(--radius-pill);
   display: inline-flex;
-  font-size: 0.82rem;
+  font-size: var(--fs-xs);
   font-variant-numeric: tabular-nums;
   font-weight: var(--fw-bold);
   gap: 6px;
@@ -189,7 +189,7 @@
 
 .caption {
   color: var(--app-text-muted);
-  font-size: 0.78rem;
+  font-size: var(--fs-xs);
   margin: 0.25rem 0 0;
   padding-left: 0.375rem;
 }
@@ -266,7 +266,7 @@
 
 .shortcut-label {
   color: var(--app-text);
-  font-size: 0.875rem;
+  font-size: var(--fs-md);
 }
 
 .shortcut-keys {
@@ -285,7 +285,7 @@ kbd {
   color: var(--app-text);
   display: inline-flex;
   font: inherit;
-  font-size: 0.8rem;
+  font-size: var(--fs-xs);
   font-weight: var(--fw-bold);
   height: 28px;
   justify-content: center;
@@ -314,6 +314,6 @@ kbd {
 .job-last {
   color: var(--app-text-muted);
   flex: none;
-  font-size: 0.8rem;
+  font-size: var(--fs-xs);
   font-variant-numeric: tabular-nums;
 }

@@ -162,7 +162,7 @@
 .panel-apply {
   min-height: 36px;
   padding: 0 16px;
-  border-radius: 10px;
+  border-radius: var(--radius-ctl);
   font: inherit;
   font-weight: 700;
   cursor: pointer;

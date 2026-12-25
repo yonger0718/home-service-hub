@@ -3,7 +3,7 @@
 @mixin btn-base {
   align-items: center;
   border: 1px solid transparent;
-  border-radius: 10px;
+  border-radius: var(--radius-ctl);
   cursor: pointer;
   display: inline-flex;
   font-family: inherit;

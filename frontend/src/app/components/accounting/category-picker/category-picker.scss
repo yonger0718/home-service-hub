@@ -19,7 +19,7 @@
   display: flex;
   flex-direction: column;
   font: inherit;
-  font-size: 0.72rem;
+  font-size: var(--fs-micro);
   font-weight: 700;
   gap: 4px;
   min-width: 0;
@@ -110,7 +110,7 @@
 
   .hint {
     color: var(--app-text-muted);
-    font-size: 0.72rem;
+    font-size: var(--fs-micro);
   }
 }
 
@@ -206,7 +206,7 @@
 
   .name {
     display: block;
-    font-size: 0.72rem;
+    font-size: var(--fs-micro);
     font-weight: 700;
     line-height: 1.2;
     max-width: 5.5em;
@@ -219,7 +219,7 @@
   .amt {
     color: var(--app-text-muted);
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-    font-size: 0.72rem;
+    font-size: var(--fs-micro);
     font-variant-numeric: tabular-nums;
     font-weight: 700;
     line-height: 1.2;

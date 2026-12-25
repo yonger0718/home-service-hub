@@ -87,7 +87,7 @@
 
 .pl-budget-line {
   display: flex;
-  font-size: 0.9rem;
+  font-size: var(--fs-md);
   gap: 8px;
   justify-content: space-between;
 }
@@ -132,7 +132,7 @@
   align-self: flex-start;
   background: var(--app-primary-soft);
   border: 0;
-  border-radius: 10px;
+  border-radius: var(--radius-ctl);
   color: var(--app-primary);
   cursor: pointer;
   font: inherit;
@@ -178,7 +178,7 @@
 }
 
 .pl-edit-name {
-  font-size: 0.9rem;
+  font-size: var(--fs-md);
   font-weight: 600;
   min-width: 0;
   overflow: hidden;
@@ -192,10 +192,10 @@
 .pl-new-scope {
   background: var(--app-surface);
   border: 1px solid var(--app-border);
-  border-radius: 10px;
+  border-radius: var(--radius-ctl);
   color: var(--app-text);
   font: inherit;
-  font-size: 0.9rem;
+  font-size: var(--fs-md);
   font-variant-numeric: tabular-nums;
   min-height: 36px;
   min-width: 0;

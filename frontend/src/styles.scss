@@ -101,6 +101,7 @@
   /* ---- Radii (observed in app) ------------------------------------------- */
   --radius-pill: 999px;
   --radius-sm: 8px;     /* segmented pills, small tags */
+  --radius-ctl: 10px;   /* controls: buttons, inputs, chips, segmented tracks */
   --radius-md: 12px;    /* cards, app logo, mini selects */
   --radius-lg: 16px;    /* list items, search field */
   --radius-xl: 20px;    /* bento tiles */
@@ -146,9 +147,11 @@
   --fs-h3:      1.15rem;  /* 18px — header title / list main-text */
   --fs-card-title: 1rem;  /* 16px — uppercase card titles */
   --fs-body:    0.95rem;  /* ~15px — default body */
+  --fs-md:      0.875rem; /* 14px — compact body: row text, form controls, table cells */
   --fs-sm:      0.85rem;  /* 13.6px — secondary */
+  --fs-xs:      0.8125rem; /* 13px — dense secondary: row meta, hints, small buttons */
   --fs-label:   0.75rem;  /* 12px — UPPERCASE tracked labels */
-  --fs-micro:   0.7rem;   /* 11px — tags, captions */
+  --fs-micro:   0.72rem;  /* 11.5px — tags, captions; one value on every page */
 
   --fw-regular: 500;  /* body baseline leans medium */
   --fw-semibold: 600;
@@ -486,7 +489,7 @@ html:has(.overlay, .filter-overlay) body {
     height: auto !important;
     max-height: 92dvh !important;
     margin: 0 !important;
-    border-radius: 24px 24px 0 0 !important;
+    border-radius: var(--radius-sheet) var(--radius-sheet) 0 0 !important;
     position: fixed !important;
     bottom: 0 !important;
     top: auto !important;
@@ -501,7 +504,7 @@ html:has(.overlay, .filter-overlay) body {
     
     .p-dialog-header {
       padding: 1.25rem 1rem 0.75rem 1rem !important; /* 統一左右邊距 */
-      border-radius: 24px 24px 0 0 !important;
+      border-radius: var(--radius-sheet) var(--radius-sheet) 0 0 !important;
     }
 
     .p-dialog-content {
@@ -613,7 +616,7 @@ html:has(.overlay, .filter-overlay) body {
     text-align: left;
     color: var(--app-text-muted);
     margin-right: 1rem;
-    font-size: 0.9rem;
+    font-size: var(--fs-md);
   }
 
   .p-datatable-stacked .p-datatable-tbody > tr > td {
@@ -733,7 +736,7 @@ html:has(.overlay, .filter-overlay) body {
       min-width: 0;
       flex: 1;
       .main-text { font-weight: 700; font-size: 1.1rem; color: var(--app-text); margin-bottom: 0.2rem; }
-      .sub-text { font-size: 0.8rem; font-weight: 600; color: var(--app-text-muted); }
+      .sub-text { font-size: var(--fs-xs); font-weight: 600; color: var(--app-text-muted); }
     }
 
     .item-right {
@@ -826,7 +829,7 @@ html:has(.overlay, .filter-overlay) body {
 .hub-filter-field {
   display: flex; flex-direction: column; gap: 4px; min-width: 0;
   > .field-label { color: var(--app-text-muted); font-size: var(--fs-label); font-weight: 700; }
-  > select, > input { min-height: 36px; width: 100%; border: 1px solid var(--app-border); border-radius: 10px;
+  > select, > input { min-height: 36px; width: 100%; border: 1px solid var(--app-border); border-radius: var(--radius-ctl);
     background: var(--app-surface-soft); color: inherit; font: inherit; padding: 0 10px; }
   > select:focus-visible, > input:focus-visible { outline: none; border-color: var(--app-primary); box-shadow: 0 0 0 3px var(--app-focus-ring); }
   /* PrimeNG hosts and their inner input must shrink to the field, or a date range overflows the panel (c3). */

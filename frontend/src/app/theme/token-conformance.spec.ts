@@ -6,13 +6,16 @@ import { describe, expect, it } from 'vitest';
 import { PANES_QUERY, PHONE_QUERY } from '../services/layout-mode.service';
 
 /**
- * Token conformance (polish-frontend-foundations, design D2 / D5 / D6).
+ * Token conformance (polish-frontend-foundations, design D2 – D6).
  *
  * Type sizes and radii come from the `--fs-*` / `--radius-*` tokens, the phone / wide boundary from one definition,
- * overlay layers from the `--z-*` tokens. What does not conform yet is listed, and the lists only shrink: a new
+ * overlay layers from the `--z-*` tokens. What does not conform is listed, and the lists only shrink: a new
  * off-token value fails, and so does a listed one that is gone (lower its count or drop the entry).
  *
  * `token-conformance.allowlist.json` holds the type-size and radius list: per file, per value, how many declarations.
+ * A value that equals a token, or that belongs to a cluster snapped to one, is listed as `{ count, reason }`: the
+ * reason says why the token's purpose does not apply there (an icon glyph, a numeric display, a circle). Any other
+ * value (a one-off size outside the ramp) is listed as a plain count.
  * The width and layer lists are short and sit below, each entry with its reason.
  */
 
@@ -25,45 +28,106 @@ const KINDS: readonly Kind[] = ['font-size', 'border-radius'];
 /** file → value → number of declarations. */
 type Census = Record<string, Record<string, number>>;
 
-const ALLOWLIST = JSON.parse(read('src/app/theme/token-conformance.allowlist.json')) as Record<Kind, Census>;
+/** A listed value: how many declarations, and for a value that equals or sits beside a token, why it stays. */
+type Entry = number | { count: number; reason: string };
+type Allowlist = Record<string, Record<string, Entry>>;
+
+const ALLOWLIST = JSON.parse(read('src/app/theme/token-conformance.allowlist.json')) as Record<Kind, Allowlist>;
+
+const countOf = (entry: Entry): number => (typeof entry === 'number' ? entry : entry.count);
+
+/** The list as file → value → count, for comparing with what the sources hold. */
+const censusOf = (list: Allowlist): Census =>
+  Object.fromEntries(
+    Object.entries(list).map(([file, values]) => [file, Object.fromEntries(Object.entries(values).map(([value, entry]) => [value, countOf(entry)]))]),
+  );
 
 /**
- * Literals that equal a token at the browser's default 16 px root size (design D2). A declaration with one of these
- * values uses the token, so none of them may sit on the allowlist.
+ * Literals that equal a token at the browser's default 16 px root size (design D2, and D3 / D4 for the tokens PR C
+ * added). A declaration with one of these values uses the token where the token's purpose is its purpose; where
+ * the number is only a coincidence it stays a literal, listed with a reason (owner's ruling, 2026-12-25).
  */
 const EXACT: Record<Kind, Record<string, string>> = {
   'font-size': {
+    '1.75rem': '--fs-display',
+    '28px': '--fs-display',
+    '2rem': '--fs-value',
+    '32px': '--fs-value',
+    '1.25rem': '--fs-h2',
+    '20px': '--fs-h2',
+    '1.15rem': '--fs-h3',
+    '1rem': '--fs-card-title',
+    '16px': '--fs-card-title',
+    '0.95rem': '--fs-body',
+    '0.875rem': '--fs-md',
+    '14px': '--fs-md',
+    '0.85rem': '--fs-sm',
+    '0.8125rem': '--fs-xs',
+    '13px': '--fs-xs',
     '0.75rem': '--fs-label',
     '12px': '--fs-label',
-    '0.85rem': '--fs-sm',
-    '0.7rem': '--fs-micro',
-    '0.95rem': '--fs-body',
-    '1.25rem': '--fs-h2',
-    '1.15rem': '--fs-h3',
+    '0.72rem': '--fs-micro',
   },
   'border-radius': {
     '8px': '--radius-sm',
     '0.5rem': '--radius-sm',
+    '10px': '--radius-ctl',
     '12px': '--radius-md',
     '0.75rem': '--radius-md',
     '16px': '--radius-lg',
     '20px': '--radius-xl',
+    '24px': '--radius-sheet',
     '999px': '--radius-pill',
   },
 };
 
-/** Type, radius and layer tokens that a stylesheet other than `styles.scss` sets again for its own subtree. */
-const TOKEN_OVERRIDES = ['src/app/components/accounting/accounting-layout/accounting-layout.scss: --fs-micro'];
-
-/** An exact literal that stays, because in that place the token has another value. */
-const EXACT_EXCEPTIONS: readonly { kind: Kind; file: string; value: string; reason: string }[] = [
-  {
-    kind: 'font-size',
-    file: 'src/app/components/accounting/account-settings/look-section/look-section.scss',
-    value: '0.7rem',
-    reason: 'the accounting layout sets --fs-micro to 0.72rem for its pages, so the token is not 0.7rem here',
+/**
+ * Literals beside a token that PR C snapped to it (design D3 / D4): the 12.5–13 px and 14–14.4 px type clusters,
+ * the old 0.7rem micro size, and the radii one or two px off a token. They moved by up to MAX_SNAP_PX. One that is
+ * still listed is not text or not a control (an icon glyph, a circle) and says so.
+ */
+const SNAPPED: Record<Kind, Record<string, string>> = {
+  'font-size': {
+    '0.78rem': '--fs-xs',
+    '0.8rem': '--fs-xs',
+    '0.82rem': '--fs-xs',
+    '0.88rem': '--fs-md',
+    '0.9rem': '--fs-md',
+    '0.7rem': '--fs-micro',
   },
-];
+  'border-radius': {
+    '9px': '--radius-ctl',
+    '11px': '--radius-ctl',
+    '14px': '--radius-lg',
+    '18px': '--radius-lg',
+  },
+};
+/** The furthest a snapped literal sits from its token, in px at a 16 px root: 0.78rem → 13 px, 14 / 18 px → 16 px. */
+const MAX_SNAP_PX: Record<Kind, number> = { 'font-size': 0.52, 'border-radius': 2 };
+
+/** A reason shorter than this says nothing ("icon", "n/a"). */
+const MIN_REASON = 12;
+
+/**
+ * Listed values that need a reason and have none. A value needs one when any of its lengths equals a token or was
+ * snapped to one: such a declaration normally uses the token.
+ */
+function unreasoned(kind: Kind, list: Allowlist): string[] {
+  const out: string[] = [];
+  for (const [file, values] of Object.entries(list)) {
+    for (const [value, entry] of Object.entries(values)) {
+      const token = value
+        .split(/[\s/]+/)
+        .map((word) => EXACT[kind][word] ?? SNAPPED[kind][word])
+        .find(Boolean);
+      const reason = typeof entry === 'number' ? '' : (entry.reason ?? '').trim();
+      if (token && reason.length < MIN_REASON) out.push(`${file}: ${kind} ${value} is listed without a reason; use ${token} or say why not`);
+      // A reason is written on purpose; an empty one on any entry is a slip.
+      else if (typeof entry !== 'number' && reason.length < MIN_REASON) out.push(`${file}: ${kind} ${value} has an empty reason`);
+    }
+  }
+  return out.sort();
+}
 
 interface Listed {
   file: string;
@@ -315,39 +379,76 @@ describe('token conformance (polish-frontend-foundations)', () => {
     for (const kind of KINDS) {
       it(`every ${kind} is a token, or is on the list exactly as often as the list says`, SCAN, () => {
         const found = sources.flatMap(({ file, text }) => offToken(kind, file, text));
-        expect(differences(found, ALLOWLIST[kind], kind)).toEqual([]);
+        expect(differences(found, censusOf(ALLOWLIST[kind]), kind)).toEqual([]);
       });
     }
 
-    it('the exact literals of design D2 equal their tokens at a 16 px root', () => {
+    it('the exact literals equal their tokens at a 16 px root, and every type and radius token has one', () => {
       for (const kind of KINDS) {
         for (const [literal, token] of Object.entries(EXACT[kind])) {
           expect(TOKENS.has(token), token).toBe(true);
           expect(px(literal), `${literal} → ${token}`).toBe(px(TOKENS.get(token)!));
         }
+        // A token added to styles.scss without its literal here would let an equal literal be listed with no reason.
+        const prefix = kind === 'font-size' ? '--fs-' : '--radius-';
+        const named = new Set(Object.values(EXACT[kind]));
+        expect([...TOKENS.keys()].filter((token) => token.startsWith(prefix) && !named.has(token))).toEqual([]);
       }
     });
 
-    it('no listed value equals a token: an exact match uses the token', () => {
-      const exceptions = new Set(EXACT_EXCEPTIONS.map((e) => `${e.kind}\n${e.file}\n${e.value}`));
-      const offenders: string[] = [];
-      const used = new Set<string>();
+    it('the snapped literals sit beside their tokens, none on one', () => {
       for (const kind of KINDS) {
-        for (const [file, values] of Object.entries(ALLOWLIST[kind])) {
-          for (const value of Object.keys(values)) {
-            if (!value.split(/[\s/]+/).some((word) => word in EXACT[kind])) continue;
-            const key = `${kind}\n${file}\n${value}`;
-            if (exceptions.has(key)) used.add(key);
-            else offenders.push(`${file}: ${kind} ${value}`);
-          }
+        for (const [literal, token] of Object.entries(SNAPPED[kind])) {
+          expect(TOKENS.has(token), token).toBe(true);
+          expect(literal in EXACT[kind], literal).toBe(false);
+          const shift = Math.abs(px(literal) - px(TOKENS.get(token)!));
+          expect(shift, `${literal} → ${token}`).toBeGreaterThan(0);
+          expect(shift, `${literal} → ${token}`).toBeLessThanOrEqual(MAX_SNAP_PX[kind] + 1e-9);
         }
       }
-      expect(offenders).toEqual([]);
-      // An exception that no longer matches a listed value has to go too.
-      expect([...exceptions].filter((key) => !used.has(key))).toEqual([]);
     });
 
-    it('the type, radius and layer tokens are set in styles.scss, once each, and again only where listed', SCAN, () => {
+    it('--fs-micro is one value, 0.72rem, on every page', () => {
+      expect(TOKENS.get('--fs-micro')).toBe('0.72rem');
+    });
+
+    it('tells a listed value that needs a reason from one that does not', () => {
+      const file = 'src/sample.scss';
+      const why = 'icon glyph size, not text';
+      // One-off sizes outside the ramp are plain counts.
+      expect(unreasoned('font-size', { [file]: { '1.4rem': 2, '11px': 1 } })).toEqual([]);
+      expect(unreasoned('border-radius', { [file]: { '50%': 3, '6px': 1, '7px': 1 } })).toEqual([]);
+      // Equal to a token: a reason, or the token.
+      expect(unreasoned('font-size', { [file]: { '1rem': 1 } })).toEqual([`${file}: font-size 1rem is listed without a reason; use --fs-card-title or say why not`]);
+      expect(unreasoned('font-size', { [file]: { '1rem': { count: 1, reason: why } } })).toEqual([]);
+      expect(unreasoned('font-size', { [file]: { '13px': 1, '14px': 1, '0.72rem': 1 } }).length).toBe(3);
+      expect(unreasoned('border-radius', { [file]: { '10px': 1 } })).toEqual([`${file}: border-radius 10px is listed without a reason; use --radius-ctl or say why not`]);
+      // Any length of a shorthand counts.
+      expect(unreasoned('border-radius', { [file]: { '24px 24px 0 0': 2 } }).length).toBe(1);
+      expect(unreasoned('border-radius', { [file]: { '24px 24px 0 0': { count: 2, reason: why } } })).toEqual([]);
+      // Snapped to a token: the same.
+      expect(unreasoned('font-size', { [file]: { '0.8rem': 1, '0.9rem': 1, '0.7rem': 1 } }).length).toBe(3);
+      expect(unreasoned('border-radius', { [file]: { '9px': 1, '14px': 1 } }).length).toBe(2);
+      expect(unreasoned('font-size', { [file]: { '0.9rem': { count: 1, reason: why } } })).toEqual([]);
+      // A reason that says nothing is none.
+      expect(unreasoned('font-size', { [file]: { '1rem': { count: 1, reason: '' } } }).length).toBe(1);
+      expect(unreasoned('font-size', { [file]: { '1rem': { count: 1, reason: '  icon  ' } } }).length).toBe(1);
+      expect(unreasoned('font-size', { [file]: { '1.4rem': { count: 1, reason: '' } } })).toEqual([`${file}: font-size 1.4rem has an empty reason`]);
+    });
+
+    it('every listed value that equals a token, or was snapped to one, says why it stays a literal', () => {
+      for (const kind of KINDS) expect(unreasoned(kind, ALLOWLIST[kind])).toEqual([]);
+    });
+
+    it('a listed entry counts at least one declaration', () => {
+      for (const kind of KINDS) {
+        for (const [file, values] of Object.entries(ALLOWLIST[kind])) {
+          for (const [value, entry] of Object.entries(values)) expect(countOf(entry), `${file}: ${value}`).toBeGreaterThan(0);
+        }
+      }
+    });
+
+    it('the type, radius and layer tokens are set in styles.scss, once each, and nowhere else', SCAN, () => {
       const set = sources.flatMap(({ file, text }) =>
         [...withoutComments(text, file).matchAll(/(?<![\w-])(--(?:fs|radius|z)-[a-z0-9-]+)\s*:/g)].map((m) => `${file}: ${m[1]}`),
       );
@@ -355,8 +456,8 @@ describe('token conformance (polish-frontend-foundations)', () => {
       expect(inStyles.length).toBeGreaterThan(0);
       expect(new Set(inStyles).size).toBe(inStyles.length);
       for (const s of inStyles) expect(TOKENS.has(s.slice('src/styles.scss: '.length)), s).toBe(true);
-      // A subtree that sets a token again changes what `var()` gives there; EXACT_EXCEPTIONS depends on this list.
-      expect(set.filter((s) => !s.startsWith('src/styles.scss: ')).sort()).toEqual([...TOKEN_OVERRIDES].sort());
+      // A subtree that sets a token again changes what `var()` gives there, so a token would not be one value.
+      expect(set.filter((s) => !s.startsWith('src/styles.scss: '))).toEqual([]);
     });
   });
 

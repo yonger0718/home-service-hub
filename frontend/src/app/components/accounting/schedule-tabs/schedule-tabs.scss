@@ -106,7 +106,7 @@
 .field-error {
   color: var(--app-danger);
   flex-basis: 100%;
-  font-size: 0.72rem;
+  font-size: var(--fs-micro);
 }
 
 .schedule-footer {

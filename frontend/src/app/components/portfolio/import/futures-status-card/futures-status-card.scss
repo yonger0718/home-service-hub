@@ -21,7 +21,7 @@
 }
 
 b {
-  font-size: 0.875rem;
+  font-size: var(--fs-md);
   font-weight: 700;
 }
 
@@ -51,7 +51,7 @@ p {
 
 .futures-equity-label {
   color: var(--app-text-muted);
-  font-size: 0.8125rem;
+  font-size: var(--fs-xs);
 }
 
 .futures-equity-value {
@@ -82,7 +82,7 @@ p {
 }
 
 .futures-run-line {
-  font-size: 0.875rem;
+  font-size: var(--fs-md);
 }
 
 app-banner + .futures-run-details,
@@ -102,7 +102,7 @@ app-banner + .futures-last-ok {
 }
 
 .futures-items-title {
-  font-size: 0.8125rem;
+  font-size: var(--fs-xs);
   font-weight: 700;
   margin: 0.75rem 0 0;
 }

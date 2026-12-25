@@ -9,7 +9,7 @@
   align-items: flex-start;
   gap: 12px;
   padding: 12px 14px;
-  border-radius: 14px;
+  border-radius: var(--radius-lg);
   color: var(--app-text);
 }
 
@@ -51,13 +51,13 @@
 }
 
 .banner-title {
-  font-size: 14px;
+  font-size: var(--fs-md);
   font-weight: 800;
   color: var(--banner-ink);
 }
 
 .banner-detail {
-  font-size: 13px;
+  font-size: var(--fs-xs);
   line-height: 1.5;
   color: var(--app-text);
 }
@@ -66,12 +66,12 @@
   flex: none;
   min-height: 34px;
   padding: 0 12px;
-  border-radius: 10px;
+  border-radius: var(--radius-ctl);
   border: 1px solid var(--app-border);
   background: var(--app-surface);
   color: var(--app-text);
   font: inherit;
-  font-size: 13px;
+  font-size: var(--fs-xs);
   font-weight: 700;
   cursor: pointer;
 
@@ -100,7 +100,7 @@
   align-items: center;
   justify-content: center;
   border: 0;
-  border-radius: 10px;
+  border-radius: var(--radius-ctl);
   background: transparent;
   color: var(--app-text-muted);
   cursor: pointer;

@@ -4,6 +4,8 @@ Counts below are `grep` results on `frontend/src` at `28a4262`. They locate the 
 
 Re-run on `5a70fa47` (2026-12-25) for PR B; the counts are in the "As built (PR B)" notes under D2, D5 and D6.
 
+Re-run on `14dc3894` (2026-12-25) for PR C, after the owner's rulings of the same day; the rulings and the counts are under D2, D3, D4 and D5.
+
 ## Decisions
 
 ### D1. Global reduced-motion rule shortens, it does not remove
@@ -62,7 +64,15 @@ As built (PR B), counted on `5a70fa47`:
 - Left as literals although they equal a token, because the table above does not name them: type `1rem` ×19 and `16px` ×12 (`--fs-card-title`, excluded above), `20px` ×3 (`--fs-h2`), `1.75rem` and `28px` (`--fs-display`), `2rem` and `32px` (`--fs-value`), each once; radius `24px 24px 0 0` ×2 (`--radius-sheet`). They are on the allowlist.
 - `token-conformance.spec.ts` counts what is left per file and per value in `token-conformance.allowlist.json`: 476 type-size declarations in 80 files, 164 radius declarations in 62 files. A count may only go down.
 
-### D3. OWNER RULING NEEDED — type sizes that match no token
+Ruling (owner, 2026-12-25) on literals that equal a token: use the token only where the purpose is the token's purpose. A literal whose number is only a coincidence (an icon glyph size, a numeric display, a one-off) stays a literal, stays on the allowlist, and carries a written reason. The ruling covers the exact matches PR B left and every equal value that appears once D3 and D4 add tokens.
+
+As built (PR C), counted on `14dc3894`:
+
+- The 38 type literals PR B left (`1rem` ×19, `16px` ×12, `20px` ×3, `1.75rem`, `28px`, `2rem`, `32px`): 4 use the token now. The page title of the shell header (`28px`) and of the reward-rules page (`1.75rem`) are `--fs-display`; the portfolio dashboard's `.card-title` (`1rem`) and `.pending-title` (`16px`) are `--fs-card-title`. The other 34 stay: 13 are icon or glyph sizes, 7 are numeric displays, and 14 are text of another kind (a record's name, button text, a sheet / form / flow / phone page title, a section heading, a stepper label). No `20px` is a section title and no `2rem` / `32px` is a KPI number, so `--fs-h2` and `--fs-value` gained no use.
+- Both `24px 24px 0 0` radii are the PrimeNG dialog docked as a bottom sheet on a phone; they are `var(--radius-sheet) var(--radius-sheet) 0 0`.
+- The allowlist format carries the reason. A value that equals a token, or that belongs to a cluster snapped to one (D3 / D4), is listed as `{ "count": n, "reason": "…" }`; a one-off value outside the ramp stays a plain count. The spec fails on a listed value of the first kind without a reason, and on a type or radius token in `styles.scss` that the spec's table of exact literals does not name.
+
+### D3. Type sizes that match no token (ruled 2026-12-25)
 
 About 150 declarations cluster at 12.5–13 px (`0.78rem`, `0.8rem`, `0.8125rem`, `0.82rem`, `13px`), between `--fs-label` (12 px) and `--fs-sm` (13.6 px). About 60 more sit at 14–14.4 px (`0.875rem`, `0.88rem`, `0.9rem`, `14px`), between `--fs-sm` and `--fs-body` (15.2 px). `0.72rem` (61 uses) is 0.3 px above `--fs-micro`.
 
@@ -70,9 +80,54 @@ Note from PR B: under the accounting layout `--fs-micro` is already `0.72rem` (s
 
 Recommendation: the ramp is missing two steps the pages already use. Add `--fs-xs: 0.8125rem` (13 px) and `--fs-md: 0.875rem` (14 px); snap the two clusters to them; snap `0.72rem` to `--fs-micro`. Largest shift is 0.4 px. The alternative, snapping everything to the existing 9 steps, moves ~150 declarations by up to 0.8 px and needs every dense list re-checked.
 
-### D4. OWNER RULING NEEDED — radii that match no token
+Rulings (owner, 2026-12-25):
+
+1. Add the two steps, 13 px and 14 px: `--fs-xs: 0.8125rem` and `--fs-md: 0.875rem`. The 12.5–13 px cluster (`0.78rem`, `0.8rem`, `0.8125rem`, `0.82rem`, `13px`) snaps to `--fs-xs`, the 14–14.4 px cluster (`0.875rem`, `0.88rem`, `0.9rem`, `14px`) to `--fs-md`.
+2. `--fs-micro` is `0.72rem` on every page. The `:root` token takes that value, the accounting layout's override goes, the `0.72rem` literals use the token, and so does the one `0.7rem` exception (`look-section.scss`).
+
+As built (PR C), counted on `14dc3894`. Shifts are at a 16 px root; a plus sign is larger text.
+
+| Literal | Token | New size | Shift | Declarations |
+|---|---|---|---|---|
+| `0.78rem` (12.48 px) | `--fs-xs` | 13 px | +0.52 px | 18 |
+| `0.8rem` (12.8 px) | `--fs-xs` | 13 px | +0.2 px | 66 |
+| `0.8125rem`, `13px` | `--fs-xs` | 13 px | none | 22, 37 |
+| `0.82rem` (13.12 px) | `--fs-xs` | 13 px | −0.12 px | 12 |
+| `0.875rem`, `14px` | `--fs-md` | 14 px | none | 20, 21 |
+| `0.88rem` (14.08 px) | `--fs-md` | 14 px | −0.08 px | 9 |
+| `0.9rem` (14.4 px) | `--fs-md` | 14 px | −0.4 px | 23 |
+| `0.72rem` | `--fs-micro` | 11.52 px | none | 59 |
+| `0.7rem` (11.2 px) | `--fs-micro` | 11.52 px | +0.32 px | 1 |
+
+- 288 declarations in 70 files (155 to `--fs-xs`, 73 to `--fs-md`, 60 to `--fs-micro`); 129 of them change size. With the 4 equal literals of D2 the PR touches 292 type declarations.
+- The largest shift is 0.52 px, not the 0.4 px the recommendation named: `0.78rem` is 12.48 px, half a pixel under the new step. It is 18 declarations: retry and clear-filter buttons, form hints and foot notes, mostly on the accounting pages.
+- 58 `13px` / `14px` declarations now read a `rem` token. They are equal at the 16 px default root and differ only for a reader who changed the browser's default font size, as in PR B.
+- `--fs-micro`: the token moves from `0.7rem` to `0.72rem` and nothing sets it again. Micro text on the accounting pages keeps its size. Outside them it grows by 0.32 px: 15 declarations (the tab-bar and sidebar captions, notification tags, portfolio badges and notes, a settings preview) and four shared primitives wherever they render outside the accounting layout (`tag`, `reward-state-tag`, `cap-bar`, the picker hint).
+- Not snapped, by the ruling of D2: 5 cluster-valued declarations and 2 `0.72rem` ones size an icon glyph, not text (the icon inside `app-btn`, the timeline's search and filter buttons, two chevrons and a warning icon; a caret and a lock). They keep their literals, each with its reason.
+- Left alone because no ruling names them: `0.84rem` ×4, `0.86rem` ×3, `0.74rem` ×3, `0.76rem`, `0.68rem` ×2, `0.6875rem` ×5 and `11px` ×10 (under `--fs-micro`), `0.9375rem` ×6 and `15px` ×9 (beside `--fs-body`), `1.125rem` ×5 and `18px` ×3 (beside `--fs-h3`), and the display sizes above 16 px. They stay literals on the allowlist: 143 declarations.
+
+### D4. Radii that match no token (ruled 2026-12-25)
 
 `10px` (35 uses) is a de-facto control radius. Recommendation: add `--radius-ctl: 10px`; fold `9px` and `11px` into it; fold `14px` and `18px` into `--radius-lg`; leave `2px`–`6px` (bars, tags, focus rings) and `50%` on the allowlist.
+
+Ruling (owner, 2026-12-25): as drafted.
+
+As built (PR C), counted on `14dc3894`:
+
+| Literal | Token | New radius | Shift | Declarations |
+|---|---|---|---|---|
+| `10px` | `--radius-ctl` | 10 px | none | 30 |
+| `9px` | `--radius-ctl` | 10 px | +1 px | 3 |
+| `11px` | `--radius-ctl` | 10 px | −1 px | 4 |
+| `14px` | `--radius-lg` | 16 px | +2 px | 12 |
+| `18px`, `0 0 18px 18px` | `--radius-lg` | 16 px | −2 px | 7, 1 |
+
+- 57 declarations in 30 files (37 to `--radius-ctl`, 20 to `--radius-lg`); 27 change. With the two sheet radii of D2 the PR touches 59 radius declarations.
+- +2 px (`14px`): the e-invoice card on the entry detail and in the notification flow, the unlinked e-invoice row, the logo drop zone of the account settings, the phone month stepper of the reports page, the reconciliation flow's comparison table, answer buttons, check mark and end buttons, the realized-P&L detail panel, the toast, the banner.
+- −2 px (`18px`): the report cards on a phone, the notification cards (pane card, list card, tracking block, empty state), the unmatched e-invoice group, the reconciliation flow card and its two-pane footer.
+- ±1 px: the e-invoice menu button, the custom report's chart toggle and the phone report tabs (`9px`); the calendar's search box and filter button, a compact calendar day cell, the entry drawer's foot buttons (`11px`).
+- Not folded, by the ruling of D2: a `--radius-ctl` use is a control. Six `10px`, two `9px` and one `11px` radius are not: cards and surfaces (the inbox card and its fold, the reprice card, the e-invoice item list), icon tiles (split folder, cash row, file chip), and two shapes whose radius is half their height (the 18 px count badge, the 22 px compact day number). At 10 px the day number would stop being a circle. They keep their literals, each with its reason.
+- `19px` (the 64 px look tile), `7px` (the segmented toggle's buttons: its 10 px track less the 3 px padding) and `0.4rem` stay literals with `2px`–`6px` and `50%`: 96 declarations.
 
 ### D5. One phone boundary
 
@@ -80,6 +135,8 @@ Recommendation: the ramp is missing two steps the pages already use. Add `--fs-x
 
 - `max-width: 760px` (5 sites in 5 files) and `759px` (3 sites in 2 files) become the `phone` mixin. At exactly 760 px this flips the `760px` rules from phone to wide, which is what the layout guard already does.
 - `767.98px` / `768px` / `576px` / `991.98px` / `960px` in `styles.scss`, `app.scss` and `account-detail.scss` look like Bootstrap-era boundaries. Review each: fold into `phone` where the rule is a phone rule, otherwise keep and allowlist with a one-line reason.
+
+Ruling (owner, 2026-12-25): the Bootstrap-era boundaries are kept. None is folded into `phone` and none is removed in this change; the seven sites stay on the width allowlist with their reasons (PR C changes nothing here).
 - Content-driven boundaries (`390px`, `480px`, `640px`, `1023.98px`) stay.
 
 As built (PR B):
@@ -133,4 +190,6 @@ Latin faces stay first so digits and Latin text do not change. No web font is lo
 
 - D1 can freeze a loading indicator; covered by the exception and a spec.
 - D5 changes behaviour at exactly 760 px wide for 5 files, and between 759 and 759.98 px wide for 2 files (3 sites).
-- D3 / D4 change pixels; they are held for rulings and a rendered check at 1440, 1024, 768 and 390 in both themes.
+- D3 / D4 change pixels: type by up to 0.52 px, radii by 1 or 2 px (tables under D3 and D4). They were held for the rulings of 2026-12-25 and still need the rendered check at 1440, 1024, 768 and 390 in both themes.
+- D3 moves text inside boxes of a fixed height by a fraction of a pixel (36–52 px buttons and rows, the 28 px `kbd` and step number). Rows without a fixed height change height with their text: a `0.9rem` line at `line-height: 1.5` is 0.6 px shorter, a `0.78rem` one 0.78 px taller, which adds up over a long list or table (the report tables, the accounting timeline's notes).
+- D4 gives a 14 px inner surface and its 18 px card the same 16 px radius (the reconciliation flow's comparison table inside the flow card).

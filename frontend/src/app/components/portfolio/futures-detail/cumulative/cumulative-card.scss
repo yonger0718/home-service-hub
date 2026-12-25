@@ -93,7 +93,7 @@
 
 .fc-gap {
   color: var(--app-text-muted);
-  font-size: 0.8rem;
+  font-size: var(--fs-xs);
   margin: var(--space-2) 0 0;
 }
 
@@ -106,7 +106,7 @@
 .fc-range-shell {
   background: var(--app-surface-soft);
   border: 1px solid var(--app-border);
-  border-radius: 10px;
+  border-radius: var(--radius-ctl);
   box-sizing: border-box;
   height: 52px;
   margin-top: var(--space-3);

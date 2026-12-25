@@ -34,7 +34,7 @@
 .drop {
   align-items: center;
   border: 1px dashed var(--app-border);
-  border-radius: 14px;
+  border-radius: var(--radius-lg);
   display: flex;
   flex-wrap: wrap;
   gap: 10px;
@@ -83,7 +83,7 @@
   min-height: 44px;
   padding: 6px 2px;
 
-  small { color: var(--app-text-muted); font-size: 0.7rem; }
+  small { color: var(--app-text-muted); font-size: var(--fs-micro); }
   &[aria-checked='true'] { outline: 2px solid var(--app-primary); }
 }
 
