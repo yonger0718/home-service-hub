@@ -1,10 +1,13 @@
 """The private inbox: verified bytes published atomically by sha256, optionally mirrored to MinIO (ruling 4)."""
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import filecmp
 import hashlib
 import json
 import os
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
@@ -32,8 +35,21 @@ def private_dir(path: Path) -> Path:
     return path
 
 
+@contextlib.contextmanager
+def job_lock(state_dir: Path, name: str, busy: type[Exception]) -> Iterator[None]:
+    """Hold the file lock `state_dir/name` (0600) for the block; raises `busy` at once when another run holds it."""
+    private_dir(state_dir)
+    fd = os.open(state_dir / name, os.O_WRONLY | os.O_CREAT, 0o600)
+    with os.fdopen(fd, "w") as fh:
+        try:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise busy(name) from None
+        yield
+
+
 class VerifyError(RuntimeError):
-    pass
+    """The downloaded bytes differ from the listing's md5 or size."""
 
 
 class CollisionError(RuntimeError):

@@ -1,6 +1,7 @@
 """Google Drive acquisition through rclone: a complete listing, then downloads by file id (§5.1)."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import signal
@@ -10,7 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from worker.config import WorkerConfig
-from worker.inbox import MAX_PDF_BYTES, private_dir
+from worker.inbox import MAX_PDF_BYTES, VerifyError, private_dir
 from worker.runner import Runner
 
 
@@ -47,7 +48,10 @@ class Drive:
     def __init__(self, cfg: WorkerConfig, runner: Runner):
         self.cfg, self.runner = cfg, runner
 
-    def _list_root(self, root: str, drive_path: str, *, extensions: tuple[str, ...] = (".pdf",)) -> list[Listed]:
+    def _list_root(self, root: str, drive_path: str, *, extensions: tuple[str, ...] = (".pdf",),
+                   allow_no_md5: bool = False) -> list[Listed]:
+        """`extensions=("",)` lists every file. A document in Drive's own format has no bytes and so no md5: it makes the
+        listing fail, or with `allow_no_md5` is listed with md5 ""."""
         args = ["rclone", "lsjson", "--hash", "--recursive", "--files-only", f"{self.cfg.rclone_remote}{drive_path}"]
         result = self.runner.run(args, timeout=300)
         if result.returncode != 0:
@@ -61,10 +65,10 @@ class Drive:
                 if not str(row.get("Path", "")).lower().endswith(extensions):
                     continue
                 md5 = (row.get("Hashes") or {}).get("md5")
-                if not md5 or "ID" not in row:
+                if not (md5 or allow_no_md5) or "ID" not in row:
                     raise ListingError("listing row without md5 or ID")
                 out.append(Listed(row["ID"], row["Path"], row.get("Name", ""), int(row.get("Size", 0)),
-                                  md5.lower(), row.get("ModTime", ""), root))
+                                  (md5 or "").lower(), row.get("ModTime", ""), root))
         except (UnicodeDecodeError, json.JSONDecodeError, AttributeError, TypeError, ValueError) as exc:
             raise ListingError("rclone lsjson output is malformed") from exc
         return out
@@ -102,6 +106,17 @@ class Drive:
         if rc != 0 or not dest.exists():
             raise DownloadError(f"rclone copyid exit {rc}")
         os.chmod(dest, 0o600)
+
+    def fetch(self, item: Listed, staged: Path, *, max_bytes: int) -> bytes:
+        """The file's bytes, checked against the listing's md5 and size; `staged` never keeps them."""
+        try:
+            self.download(item, staged, max_bytes=max_bytes)
+            data = staged.read_bytes()
+            if hashlib.md5(data).hexdigest() != item.md5.lower() or len(data) != item.size:
+                raise VerifyError("md5 or size")
+            return data
+        finally:
+            staged.unlink(missing_ok=True)
 
 
 def _kill_group(proc) -> None:

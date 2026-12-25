@@ -1,5 +1,5 @@
 """python -m worker <command>: run | poll | backfill | gate | export-masked | verify | flex | cathay | sinopac-futures |
-einvoice."""
+einvoice | firstrade-batches."""
 from __future__ import annotations
 
 import argparse
@@ -14,7 +14,7 @@ from pathlib import Path
 
 import httpx
 
-from worker import cathay, config, einvoice, flex, pipeline, sinopac_futures
+from worker import cathay, config, einvoice, firstrade_batches, flex, pipeline, sinopac_futures
 from worker.api import ApiClient
 from worker.runner import SubprocessRunner
 
@@ -194,6 +194,34 @@ def _einvoice(cfg: config.WorkerConfig, args: argparse.Namespace) -> int:
     return 1 if summary["codes"] or summary["failures"] else 0
 
 
+def _firstrade_batches(cfg: config.WorkerConfig, args: argparse.Namespace) -> int:
+    from worker.drive import Drive
+
+    if cfg.firstrade_folder is None:
+        print("FIRSTRADE_DRIVE_FOLDER is not set", file=sys.stderr)
+        return 2
+    headers = _portfolio_headers(cfg)
+    if headers is None:
+        print("portfolio token file is missing, unreadable or empty", file=sys.stderr)
+        return 2
+    try:
+        with httpx.Client(base_url=cfg.portfolio_api_url, timeout=firstrade_batches.TIMEOUT_S,
+                          headers=headers) as portfolio_http:
+            summary = firstrade_batches.run(cfg, portfolio_http=portfolio_http, drive=Drive(cfg, SubprocessRunner()),
+                                            unlatch=args.unlatch)
+    except firstrade_batches.AlreadyRunning:
+        print("already running")
+        return 3
+    except firstrade_batches.FirstradeDisabled as exc:
+        print(f"firstrade-batches disabled: {exc}", file=sys.stderr)
+        return 1
+    except Exception as exc:  # the CLI is the output boundary: a class name, never text or a traceback
+        print(f"firstrade-batches failed: {type(exc).__name__}", file=sys.stderr)
+        return 1
+    print(json.dumps(summary, ensure_ascii=False))
+    return 1 if summary["codes"] else 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="worker")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -235,6 +263,8 @@ def main(argv: list[str] | None = None) -> int:
     p_sf.add_argument("--unlatch", action="store_true")
     p_sf.add_argument("--validate-history", action="store_true")
     sub.add_parser("einvoice")
+    p_fb = sub.add_parser("firstrade-batches")
+    p_fb.add_argument("--unlatch", action="store_true")
     args = ap.parse_args(argv)
     os.umask(0o077)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -255,6 +285,8 @@ def main(argv: list[str] | None = None) -> int:
         return _sinopac_futures(cfg, args)
     if args.cmd == "einvoice":
         return _einvoice(cfg, args)
+    if args.cmd == "firstrade-batches":
+        return _firstrade_batches(cfg, args)
     runner = SubprocessRunner()
     if args.cmd == "gate":
         from worker.parser import Gate, Parser

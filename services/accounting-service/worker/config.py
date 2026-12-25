@@ -71,6 +71,8 @@ class WorkerConfig:
     sinopac_futures_validate_timeout_s: int = 600  # `--validate-history` only: one batch replays the whole archive
     einvoice_folder: str = "電子發票/財政部"  # Drive folder under drive_root
     einvoice_timeout_s: int = 60
+    firstrade_folder: str | None = None  # Drive folder under drive_root; unset = the firstrade-batches job does not run
+    firstrade_mail_days_file: str | None = None  # Drive file under drive_root; unset = no mail days
 
     @property
     def mail_root(self) -> str:
@@ -162,4 +164,6 @@ def load(env: Mapping[str, str] = os.environ) -> WorkerConfig:
         sinopac_futures_validate_timeout_s=int(_str(env, "STATEMENT_SINOPAC_FUTURES_VALIDATE_TIMEOUT_S", "600")),
         einvoice_folder=_str(env, "STATEMENT_EINVOICE_FOLDER", "電子發票/財政部").strip("/"),
         einvoice_timeout_s=int(_str(env, "STATEMENT_EINVOICE_TIMEOUT_S", "60")),
+        firstrade_folder=_str(env, "FIRSTRADE_DRIVE_FOLDER", "").strip("/") or None,
+        firstrade_mail_days_file=_str(env, "FIRSTRADE_MAIL_DAYS_FILE", "").strip("/") or None,
     )
