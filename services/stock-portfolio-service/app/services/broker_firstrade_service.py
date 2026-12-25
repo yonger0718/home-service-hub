@@ -15,9 +15,12 @@ from .cash_flow_service import cash_flow_fingerprint
 from sqlalchemy.orm import Session
 
 from .import_service import (
+    PARSE_ERROR,
+    UNSUPPORTED_ROW,
     ParseError,
     ParseResult,
     ParsedRow,
+    UnsupportedRow,
     _as_stored,
     _broker_transaction_fingerprint,
     _row_content_key,
@@ -71,7 +74,7 @@ def _cash_flow_type(action: str, note: str | None, amount: Decimal) -> tuple[str
 
     Outflows are stored negative because ``list_balances`` sums amounts as-is
     (same convention as ``routers.cash_flows._normalize_outflow_sign``).
-    Raises ``ValueError`` for a row we do not know how to book.
+    Raises ``UnsupportedRow`` for a row we do not know how to book.
     """
     if action == "存款":
         return models.BrokerCashFlowType.DEPOSIT.value, abs(amount)
@@ -88,7 +91,7 @@ def _cash_flow_type(action: str, note: str | None, amount: Decimal) -> tuple[str
     if action == "其他" and upper_note.startswith(_WIRE_REBATE_PREFIX):
         # Firstrade refunds the incoming-wire fee; book it as money in.
         return models.BrokerCashFlowType.DEPOSIT.value, abs(amount)
-    raise ValueError(f"unsupported Firstrade row: {action} {note or ''}".strip())
+    raise UnsupportedRow(f"unsupported Firstrade row: {action} {note or ''}".strip())
 
 
 def parse(raw_bytes: bytes) -> ParseResult:
@@ -100,6 +103,7 @@ def parse(raw_bytes: bytes) -> ParseResult:
     stripped_names: dict[str, str] = {}
     occurrences: Counter[tuple] = Counter()
     for row_index, raw in enumerate(reader, start=1):
+        date_only = None
         try:
             action = (raw.get("交易類別") or "").strip()
             date_value = _trade_date((raw.get("日期") or "").strip())
@@ -189,7 +193,8 @@ def parse(raw_bytes: bytes) -> ParseResult:
                 )
             )
         except (ValueError, InvalidOperation) as exc:
-            errors.append(ParseError(row_index=row_index, message=str(exc)))
+            code = UNSUPPORTED_ROW if isinstance(exc, UnsupportedRow) else PARSE_ERROR
+            errors.append(ParseError(row_index=row_index, message=str(exc), code=code, day=date_only))
     # One name per symbol: a plain description elsewhere in the file beats a
     # stripped ticket line (newest first, the export's order), so holdings do
     # not flip between spellings.

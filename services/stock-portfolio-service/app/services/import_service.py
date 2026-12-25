@@ -113,12 +113,27 @@ class ParsedRow:
     # differ from the owning statement). Rows that
     # fail to parse never become a ParsedRow — they live in ``errors``.
     status: RowStatus | None = None
+    # Dry run only, on a ``new`` row: no usable exchange rate is stored yet; the import fetches it.
+    fx_pending: bool = False
+
+
+# Why a row is reported in ``errors`` instead of written.
+RESHAPED_FILL = "reshaped_fill"
+UNSUPPORTED_ROW = "unsupported_row"
+FX_MISSING = "fx_missing"
+PARSE_ERROR = "parse_error"
+
+
+class UnsupportedRow(ValueError):
+    """A row the parser reads but does not know how to book."""
 
 
 @dataclass
 class ParseError:
     row_index: int
     message: str
+    code: str | None = None
+    day: date_type | None = None  # the row's day, when the parser could read it
 
 
 @dataclass
@@ -586,6 +601,7 @@ def _missing_fx_error(row: ParsedRow, date_: date_type, currency: str) -> ParseE
     return ParseError(
         row_index=row.row_index,
         message=f"missing FX rate for {date_.isoformat()} {currency}",
+        code=FX_MISSING,
     )
 
 
@@ -897,8 +913,8 @@ def _broker_fx_rate(db: Session, broker: str, currency: str, date_: date_type) -
     return _exact_fx_rate(db, currency, date_)
 
 
-def _yfinance_period_covering(earliest: date_type) -> str:
-    days = (date_type.today() - earliest).days
+def _yfinance_period_covering(earliest: date_type, today: date_type | None = None) -> str:
+    days = ((today or date_type.today()) - earliest).days
     for limit, period in ((180, "6mo"), (365, "1y"), (730, "2y"), (1825, "5y"), (3650, "10y")):
         if days < limit:
             return period
@@ -911,7 +927,7 @@ def _fetch_fx_history(db: Session, period: str):
     return quote_fx_rate_service.backfill_range(db, period=period)
 
 
-def _backfill_missing_fx(db: Session, parsed: ParseResult) -> None:
+def _backfill_missing_fx(db: Session, parsed: ParseResult, *, today: date_type | None = None) -> None:
     """Fetch FX history once when a prior-FX broker row has no usable rate.
 
     ``/fx/refresh`` writes today's rate only, so a first upload of an older
@@ -935,7 +951,7 @@ def _backfill_missing_fx(db: Session, parsed: ParseResult) -> None:
             missing.append(day)
     if not missing:
         return
-    period = _yfinance_period_covering(min(missing))
+    period = _yfinance_period_covering(min(missing), today)
     result = _fetch_fx_history(db, period)
     log.info(
         "import.fx_backfill",
@@ -946,9 +962,52 @@ def _backfill_missing_fx(db: Session, parsed: ParseResult) -> None:
     )
 
 
+def broker_transaction(row: ParsedRow, fx_rate: Decimal | None) -> models.Transaction:
+    """The ledger row a parsed broker trade becomes."""
+    payload = row.payload
+    return models.Transaction(
+        symbol=payload["symbol"],
+        market=payload["market"],
+        name=payload.get("name"),
+        type=models.TransactionType(payload["type"]),
+        position_side=models.PositionSide(
+            payload.get("position_side", models.PositionSide.LONG.value)
+        ),
+        quantity=file_import_quantity(payload["quantity"]),
+        price=payload["price"],
+        currency=normalize_currency(str(payload.get("currency", "TWD"))),
+        fx_rate_to_twd=fx_rate,
+        trade_date=payload["trade_date"],
+        fee=payload["fee"],
+        tax=payload["tax"],
+        broker=payload["broker"],
+        import_fingerprint=row.fingerprint,
+    )
+
+
+def broker_cash_flow(row: ParsedRow, fx_rate: Decimal | None) -> CashFlowRow:
+    """The cash flow a parsed broker cash row becomes."""
+    payload = row.payload
+    return CashFlowRow(
+        broker=payload["broker"],
+        date=payload["date"],
+        type=payload["cash_flow_type"],
+        amount=payload["amount"],
+        currency=str(payload["currency"]).upper(),
+        fx_rate_to_twd=fx_rate,
+        note=payload.get("note"),
+        import_fingerprint=row.fingerprint,
+    )
+
+
 def _commit_broker_rows(
     db: Session, parsed: ParseResult, *, dry_run: bool
 ) -> ImportResult:
+    """Write a broker file's rows one by one, or with ``dry_run`` only give each row its status.
+
+    A dry run writes nothing and asks no rate source. A row whose rate the import would fetch first
+    (``_PRIOR_FX_BROKERS``) is ``new`` and marked ``fx_pending`` instead of being reported as an error.
+    """
     existing_transactions: set[str] = {
         fingerprint
         for (fingerprint,) in db.query(models.Transaction.import_fingerprint)
@@ -962,8 +1021,10 @@ def _commit_broker_rows(
     )
     reshape_conflicts = _reshaped_fills(parsed, fingerprint_owned, existing_transactions, stored_trades)
     apply_stored_names(db, parsed)
-    _backfill_missing_fx(db, parsed)
+    if not dry_run:
+        _backfill_missing_fx(db, parsed)
     seen_transactions: set[str] = set()
+    seen_flows: set[str] = set()  # dry run only: a commit finds the file's earlier rows in the table
     created_ids: list[int] = []
     errors = list(parsed.errors)
     skipped = 0
@@ -982,31 +1043,31 @@ def _commit_broker_rows(
                 row.status = "duplicate"
                 continue
             fx_rate = _broker_fx_rate(db, payload["broker"], currency, flow_date)
-            if currency != "TWD" and fx_rate is None:
+            fx_pending = currency != "TWD" and fx_rate is None
+            if fx_pending and not (dry_run and payload["broker"] in _PRIOR_FX_BROKERS):
                 errors.append(_missing_fx_error(row, flow_date, currency))
                 row.status = "error"
                 continue
-            flow_row = CashFlowRow(
-                broker=payload["broker"],
-                date=flow_date,
-                type=payload["cash_flow_type"],
-                amount=payload["amount"],
-                currency=currency,
-                fx_rate_to_twd=fx_rate,
-                note=payload.get("note"),
-                import_fingerprint=row.fingerprint,
-            )
-            result = write_cash_flows(db, [flow_row], dry_run=dry_run)
+            if row.fingerprint in seen_flows:
+                skipped += 1
+                row.status = "duplicate"
+                continue
+            if dry_run:
+                seen_flows.add(row.fingerprint)
+            result = write_cash_flows(db, [broker_cash_flow(row, fx_rate)], dry_run=dry_run)
             skipped += result.skipped_duplicates
             created += result.created
             row.status = "duplicate" if result.skipped_duplicates else "new"
+            row.fx_pending = fx_pending and row.status == "new"
             continue
 
         if id(row) in reshape_conflicts:
             # Flagged as a group above. The fingerprint counts as seen, as in that walk: a later row carrying the
             # same one is the in-batch duplicate it would otherwise be.
             seen_transactions.add(row.fingerprint)
-            errors.append(ParseError(row_index=row.row_index, message=reshape_conflicts[id(row)]))
+            errors.append(
+                ParseError(row_index=row.row_index, message=reshape_conflicts[id(row)], code=RESHAPED_FILL)
+            )
             row.status = "error"
             continue
         if content_matched and _consume(stored_trades, _row_content_key(payload)):
@@ -1021,31 +1082,16 @@ def _commit_broker_rows(
         trade_date = _row_date(payload["trade_date"])
         currency = normalize_currency(str(payload.get("currency", "TWD")))  # GBp (pence) keeps its token
         fx_rate = _broker_fx_rate(db, payload["broker"], currency, trade_date)
-        if currency != "TWD" and fx_rate is None:
+        fx_pending = currency != "TWD" and fx_rate is None
+        if fx_pending and not (dry_run and payload["broker"] in _PRIOR_FX_BROKERS):
             errors.append(_missing_fx_error(row, trade_date, currency))
             row.status = "error"
             continue
         if dry_run:
             row.status = "new"
+            row.fx_pending = fx_pending
             continue
-        tx = models.Transaction(
-            symbol=payload["symbol"],
-            market=payload["market"],
-            name=payload.get("name"),
-            type=models.TransactionType(payload["type"]),
-            position_side=models.PositionSide(
-                payload.get("position_side", models.PositionSide.LONG.value)
-            ),
-            quantity=file_import_quantity(payload["quantity"]),
-            price=payload["price"],
-            currency=currency,
-            fx_rate_to_twd=fx_rate,
-            trade_date=payload["trade_date"],
-            fee=payload["fee"],
-            tax=payload["tax"],
-            broker=payload["broker"],
-            import_fingerprint=row.fingerprint,
-        )
+        tx = broker_transaction(row, fx_rate)
         db.add(tx)
         try:
             db.flush()
