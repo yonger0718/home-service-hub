@@ -168,7 +168,10 @@
   font-weight: 600;
   padding: 2rem;
   text-align: center;
-  transition: all 0.2s var(--ease-ios);
+  transition:
+    background-color 0.2s var(--ease-ios),
+    border-color 0.2s var(--ease-ios),
+    color 0.2s var(--ease-ios);
 
   &:hover {
     background: var(--app-accent-soft);

@@ -124,9 +124,12 @@
   /* ========================================================================
      TYPE — system font stack (SF Pro on Apple, falls back to system-ui).
      The app uses the native stack; we keep it for authenticity.
+     Traditional Chinese faces sit after the Latin ones: digits and Latin text
+     keep the system face, Han text gets a Traditional Chinese face by name.
      ====================================================================== */
-  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica,
-    Arial, sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol";
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang TC",
+    "Noto Sans TC", "Microsoft JhengHei", Helvetica, Arial, sans-serif,
+    "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol";
   --font-numeric: var(--font-sans); /* tabular-nums applied where needed */
 
   /* Base type ramp */
@@ -675,7 +678,10 @@ html:has(.overlay, .filter-overlay) body {
 
 .clickable-row {
   cursor: pointer;
-  transition: all 0.2s cubic-bezier(0.2, 0.8, 0.2, 1);
+  transition:
+    background-color 0.2s cubic-bezier(0.2, 0.8, 0.2, 1),
+    opacity 0.2s cubic-bezier(0.2, 0.8, 0.2, 1),
+    transform 0.2s cubic-bezier(0.2, 0.8, 0.2, 1);
   user-select: none;
 
   &:active {
@@ -701,7 +707,14 @@ html:has(.overlay, .filter-overlay) body {
     display: flex;
     justify-content: space-between;
     align-items: center;
-    transition: all 0.3s cubic-bezier(0.2, 0.8, 0.2, 1);
+    /* background-color and opacity: the same element is .clickable-row when it can be pressed, and this rule's
+       transition is the one that applies then. */
+    transition:
+      background-color 0.3s cubic-bezier(0.2, 0.8, 0.2, 1),
+      border-color 0.3s cubic-bezier(0.2, 0.8, 0.2, 1),
+      box-shadow 0.3s cubic-bezier(0.2, 0.8, 0.2, 1),
+      opacity 0.3s cubic-bezier(0.2, 0.8, 0.2, 1),
+      transform 0.3s cubic-bezier(0.2, 0.8, 0.2, 1);
 
     &:hover {
       border-color: var(--app-accent-soft-strong);
@@ -861,7 +874,10 @@ html:has(.overlay, .filter-overlay) body {
     font-weight: 700;
     color: var(--app-text-muted);
     cursor: pointer;
-    transition: all 0.2s;
+    transition:
+      background-color 0.2s,
+      box-shadow 0.2s,
+      color 0.2s;
     
     &.active { 
       background: var(--app-surface); 
@@ -991,4 +1007,36 @@ a.hub-link-btn {
   @include btn-shape.btn-base;
   @include btn-shape.btn-secondary;
   text-decoration: none;
+}
+
+/* ==========================================================================
+   Reduced motion floor
+   ========================================================================== */
+/* When the OS asks for less motion, every transition and animation ends at once, so a stylesheet without a rule of its
+   own is covered. 0.01ms, not `none`: transitionend / animationend still fire for code that waits on them.
+
+   Loading indicators must still read as loading:
+   - PrimeNG's progress spinner is left out and keeps turning. It has no still frame meant to be seen: stopped, it is a
+     red partial ring.
+   - Skeletons hold still. app-skeleton's own rule (skeleton.scss) drops the shimmer and keeps the placeholder blocks;
+     this rule does the same to p-skeleton, whose sweep rests outside the block.
+   - The busy spinner of app-btn and [appBusy] is a `pi-spin` icon. primeicons already stops it under this setting and
+     this rule would do the same: the whole glyph stays in the middle of the disabled, aria-busy button. */
+@media (prefers-reduced-motion: reduce) {
+  *:not(.p-progressspinner-spin):not(.p-progressspinner-circle),
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  /* Route transitions (withViewTransitions) animate pseudo-elements of the root that `*` does not match. Kept as a
+     separate rule: a browser without view transitions drops a whole selector list that names one. */
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
+    animation-duration: 0.01ms !important;
+  }
 }

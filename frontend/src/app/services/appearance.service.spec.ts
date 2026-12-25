@@ -1,7 +1,7 @@
 import { TestBed } from '@angular/core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { AppearanceService } from './appearance.service';
+import { AppearanceService, THEME_COLOR_DARK, THEME_COLOR_LIGHT } from './appearance.service';
 
 describe('AppearanceService', () => {
   let osListeners: Array<(e: { matches: boolean }) => void>;
@@ -30,6 +30,17 @@ describe('AppearanceService', () => {
 
   const rootDark = () => document.documentElement.classList.contains('app-dark-mode');
 
+  const themeColorMeta = () => document.head.querySelector('meta[name="theme-color"]');
+  const themeColor = () => themeColorMeta()?.getAttribute('content');
+
+  /** The meta as index.html ships it: present, light until a script says otherwise. */
+  function addThemeColorMeta() {
+    const meta = document.createElement('meta');
+    meta.setAttribute('name', 'theme-color');
+    meta.setAttribute('content', THEME_COLOR_LIGHT);
+    document.head.appendChild(meta);
+  }
+
   const originalMatchMedia = Object.getOwnPropertyDescriptor(window, 'matchMedia');
 
   afterEach(() => {
@@ -40,6 +51,7 @@ describe('AppearanceService', () => {
     localStorage.clear();
     document.documentElement.classList.remove('app-dark-mode');
     document.documentElement.removeAttribute('data-gainloss');
+    themeColorMeta()?.remove();
   });
 
   beforeEach(() => {
@@ -47,6 +59,8 @@ describe('AppearanceService', () => {
     localStorage.clear();
     document.documentElement.classList.remove('app-dark-mode');
     document.documentElement.removeAttribute('data-gainloss');
+    themeColorMeta()?.remove();
+    addThemeColorMeta();
     setMatchMedia(false);
   });
 
@@ -256,5 +270,71 @@ describe('AppearanceService', () => {
     expect(localStorage.getItem('hh-theme')).toBe('dark');
     service.setDark(false);
     expect(service.theme$.value).toBe('light');
+  });
+
+  describe('theme-color meta', () => {
+    it('takes the stored theme at start', () => {
+      localStorage.setItem('hh-theme', 'dark');
+      TestBed.inject(AppearanceService);
+      expect(themeColor()).toBe(THEME_COLOR_DARK);
+    });
+
+    it('takes the OS preference at start when the theme is system', () => {
+      setMatchMedia(true);
+      TestBed.inject(AppearanceService);
+      expect(themeColor()).toBe(THEME_COLOR_DARK);
+    });
+
+    it('follows setTheme in both directions', () => {
+      const service = TestBed.inject(AppearanceService);
+      expect(themeColor()).toBe(THEME_COLOR_LIGHT);
+      service.setTheme('dark');
+      expect(themeColor()).toBe(THEME_COLOR_DARK);
+      service.setTheme('light');
+      expect(themeColor()).toBe(THEME_COLOR_LIGHT);
+    });
+
+    it('follows an OS change while the theme is system', () => {
+      const service = TestBed.inject(AppearanceService);
+      service.setTheme('system');
+      fireOs(true);
+      expect(themeColor()).toBe(THEME_COLOR_DARK);
+      fireOs(false);
+      expect(themeColor()).toBe(THEME_COLOR_LIGHT);
+    });
+
+    it('ignores an OS change while the theme is explicit', () => {
+      const service = TestBed.inject(AppearanceService);
+      service.setTheme('system');
+      service.setTheme('light');
+      fireOs(true);
+      expect(themeColor()).toBe(THEME_COLOR_LIGHT);
+    });
+
+    it('is set before dark$ emits', () => {
+      const service = TestBed.inject(AppearanceService);
+      const seen: Array<[boolean, string | null | undefined]> = [];
+      service.dark$.subscribe(value => seen.push([value, themeColor()]));
+      service.setTheme('dark');
+      expect(seen).toEqual([
+        [false, THEME_COLOR_LIGHT],
+        [true, THEME_COLOR_DARK],
+      ]);
+    });
+
+    it('keeps the dark value when only the gain/loss convention changes', () => {
+      const service = TestBed.inject(AppearanceService);
+      service.setTheme('dark');
+      service.setGainLoss('western');
+      expect(themeColor()).toBe(THEME_COLOR_DARK);
+    });
+
+    it('a document without the meta is left alone', () => {
+      themeColorMeta()?.remove();
+      const service = TestBed.inject(AppearanceService);
+      service.setTheme('dark');
+      expect(themeColorMeta()).toBeNull();
+      expect(rootDark()).toBe(true);
+    });
   });
 });
