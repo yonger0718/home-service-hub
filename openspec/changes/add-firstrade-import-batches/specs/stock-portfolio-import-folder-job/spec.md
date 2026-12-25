@@ -22,12 +22,22 @@
 
 ### Requirement: One run at a time, and a latch after repeated failures
 
-The job SHALL hold a file lock for the whole run and exit without work when another run holds it. After three failed runs in a row it SHALL write a latch file and do nothing on later runs until the latch file is removed.
+The job SHALL hold a file lock for the whole run and exit without work when another run holds it. When the intake of the folder's files failed on three days in a row, with no run in between whose intake worked, it SHALL write a latch file and do nothing on later runs until the latch file is removed. Several failed runs on one day SHALL count once. A problem with the mail days alone SHALL fail the run and SHALL NOT count.
 
 #### Scenario: Latched
-- **GIVEN** three runs in a row failed
-- **WHEN** the job runs a fourth time
+- **GIVEN** the intake failed on three days in a row
+- **WHEN** the job runs again
 - **THEN** it SHALL post nothing and exit with a non-zero status
+
+#### Scenario: An outage of a few hours
+- **GIVEN** twelve runs failed on one day
+- **WHEN** the job runs on the next day
+- **THEN** it SHALL NOT be latched
+
+#### Scenario: Only the mail days are wrong
+- **GIVEN** the mail days file is not in the agreed form on five days in a row
+- **WHEN** a new file lies in the folder
+- **THEN** the job SHALL post it
 
 ### Requirement: Folder runs are reported with counts only
 
@@ -75,7 +85,7 @@ At the end of a run the job SHALL send `POST /api/portfolio/imports/batches/fold
 
 ### Requirement: The summary carries the last folder run
 
-The summary SHALL carry `last_folder_run`: its end time, result and counts, or null when no run is stored.
+The summary SHALL carry `last_folder_run`: its end time, result and counts, or null when no run is stored. It SHALL also carry `coverage_gaps`, the number of waiting batches with a coverage gap warning.
 
 #### Scenario: After a run
 - **WHEN** a run was reported

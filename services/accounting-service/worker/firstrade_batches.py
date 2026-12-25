@@ -36,11 +36,11 @@ log = logging.getLogger("worker")
 LATCH = "firstrade-batches-disabled.json"
 LOCK = ".firstrade-batches.lock"
 STATE = "firstrade-batches-state.json"
-FAILURES = "firstrade-batches-failures.json"  # failed runs in a row; apart from the state, so a corrupt state counts too
+FAILURES = "firstrade-batches-failures.json"  # days with a failed intake; apart from the state, so a corrupt state counts too
 STAGE_PREFIX = "firstrade-batches-"
 ENDPOINT = "/api/portfolio/imports/batches"
 TIMEOUT_S = 60
-FAILED_RUNS_TO_LATCH = 3
+FAILED_DAYS_TO_LATCH = 3
 MAX_FILE_BYTES = 5 * 1024 * 1024  # what the service takes
 MAX_MAIL_DAYS_BYTES = 64 * 1024
 MAX_MAIL_DAYS = 400
@@ -52,7 +52,7 @@ COUNTS = ("files_seen", "files_posted", "files_known", "files_skipped", "files_f
 
 
 class FirstradeDisabled(RuntimeError):
-    """Failed runs in a row latched the job; removing the latch file or a clean `--unlatch` run enables it again."""
+    """Failed days in a row latched the job; removing the latch file or a clean `--unlatch` run enables it again."""
 
 
 class AlreadyRunning(RuntimeError):
@@ -111,13 +111,15 @@ class _Job:
         self.cfg, self.http, self.drive = cfg, http, drive
         self.state: dict[str, dict] = {}
         self.codes: list[str] = []
+        self.intake_failed = False  # the folder's files could not all be dealt with; this is what the latch counts
         self.counts = dict.fromkeys(COUNTS, 0)
         self._staged = 0
 
-    def fail(self, code: str) -> None:
+    def fail(self, code: str, *, intake: bool = True) -> None:
         log.info("firstrade-batches: %s", code)
         if code not in self.codes:
             self.codes.append(code)
+        self.intake_failed = self.intake_failed or intake
 
     def summary(self) -> dict:
         return {"result": "failed" if self.codes else "ok", **self.counts, "codes": self.codes}
@@ -219,13 +221,17 @@ class _Job:
     def run(self) -> None:
         self.sweep_staging()
         self.load_state()
-        for step, listing_code in ((self.files, "drive_listing"), (self.mail_days, "mail_days_listing")):
+        # A problem with the mail days fails the run and is reported, but it is not a failed intake: it must never
+        # latch the job and so stop the files from being taken in.
+        for step, listing_code, intake in (
+            (self.files, "drive_listing", True), (self.mail_days, "mail_days_listing", False),
+        ):
             try:
                 step()
             except FirstradeError as exc:
-                self.fail(exc.code)
+                self.fail(exc.code, intake=intake)
             except ListingError:
-                self.fail(listing_code)
+                self.fail(listing_code, intake=intake)
 
     def report(self) -> None:
         body = {"result": "failed" if self.codes else "ok", "error_kind": self.codes[0] if self.codes else None,
@@ -236,26 +242,31 @@ class _Job:
             log.info("firstrade-batches: run report not posted (%s)", type(exc).__name__)
 
 
-def _failed_runs(cfg: WorkerConfig) -> int:
+def _failed_days(cfg: WorkerConfig) -> set[str]:
     try:
-        count = json.loads((cfg.state_dir / FAILURES).read_text(encoding="utf-8"))["failed_runs"]
+        days = json.loads((cfg.state_dir / FAILURES).read_text(encoding="utf-8"))["failed_days"]
+        return {date.fromisoformat(day).isoformat() for day in days}
     except (OSError, ValueError, KeyError, TypeError):
-        return 0
-    return count if type(count) is int and count > 0 else 0
+        return set()
 
 
-def _count_result(cfg: WorkerConfig, codes: list[str]) -> None:
-    """Count failed runs in a row; the third writes the latch and starts the count again for after it is removed."""
-    failed = _failed_runs(cfg) + 1 if codes else 0
-    if failed >= FAILED_RUNS_TO_LATCH:
+def _count_result(cfg: WorkerConfig, job: _Job, today: date) -> None:
+    """Count the days on which the intake failed, with no run in between whose intake worked. The third such day
+    writes the latch and starts the count again for after it is removed.
+
+    Days, not runs: the job runs many times a day, and an outage of an hour or two must not switch it off.
+    """
+    days = _failed_days(cfg) | {today.isoformat()} if job.intake_failed else set()
+    if len(days) >= FAILED_DAYS_TO_LATCH:
         parser.write_private_json(cfg.state_dir, cfg.state_dir / LATCH,
-                                  {"reason": codes[0], "at": datetime.now(timezone.utc).isoformat()})
-        failed = 0
-    parser.write_private_json(cfg.state_dir, cfg.state_dir / FAILURES, {"failed_runs": failed})
+                                  {"reason": job.codes[0], "at": datetime.now(timezone.utc).isoformat()})
+        days = set()
+    parser.write_private_json(cfg.state_dir, cfg.state_dir / FAILURES, {"failed_days": sorted(days)})
 
 
-def run(cfg: WorkerConfig, *, portfolio_http: httpx.Client, drive: Drive, unlatch: bool = False) -> dict:
-    """One run under the job's lock; failures become codes, never exceptions."""
+def run(cfg: WorkerConfig, *, portfolio_http: httpx.Client, drive: Drive, unlatch: bool = False,
+        today: date | None = None) -> dict:
+    """One run under the job's lock; failures become codes, never exceptions. `today` (UTC) is what the latch counts."""
     latch = cfg.state_dir / LATCH
     with inbox.job_lock(cfg.state_dir, LOCK, AlreadyRunning):
         if latch.exists() and not unlatch:
@@ -268,7 +279,7 @@ def run(cfg: WorkerConfig, *, portfolio_http: httpx.Client, drive: Drive, unlatc
         except Exception as exc:  # noqa: BLE001 — the run report still goes out; the class name is the only detail
             log.info("firstrade-batches: internal error (%s)", type(exc).__name__)
             job.fail("internal_error")
-        _count_result(cfg, job.codes)
+        _count_result(cfg, job, today or datetime.now(timezone.utc).date())
         if unlatch and not job.codes:
             latch.unlink(missing_ok=True)
         job.report()

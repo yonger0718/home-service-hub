@@ -78,7 +78,7 @@ A daily job clears `file_bytes` of batches confirmed, rejected or undone more th
 - The server recognises the file. `422 not_firstrade` (or an unreadable file) is counted as "skipped, not a Firstrade export"; the job does not look at the name.
 - A file is handled once: the state file keeps its Drive id and SHA-256. A file whose bytes changed under the same id is handled again.
 - The job never deletes or moves a file in the folder. It removes its own temporary copy.
-- One run at a time (file lock). Three failed runs in a row latch the job off until the latch file is removed, as the other statement jobs do.
+- One run at a time (file lock). A failed intake on three days in a row latches the job off until the latch file is removed. Days are counted, not runs: the job runs many times a day and an outage of a few hours must not switch it off. A problem with the mail days alone never latches.
 - At the end the job reports the run to the service: `POST /imports/batches/folder-runs` with counts only (files seen, posted, already known, skipped, failed) and the result. The service keeps the runs so that the notifier and the import page can show the last one.
 
 ## D10. Trade mail days and the reminder (PR 2)

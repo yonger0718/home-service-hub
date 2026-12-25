@@ -4,6 +4,7 @@ import fcntl
 import hashlib
 import json
 import logging
+from datetime import date, timedelta
 from pathlib import Path
 
 import httpx
@@ -266,52 +267,80 @@ def test_a_second_run_at_the_same_time_does_nothing(w):
     assert w.portfolio.requests == [] and w.runner.calls == []
 
 
-def test_three_failed_runs_in_a_row_latch_the_job_until_the_latch_is_removed(w):
+DAY = date(2026, 3, 2)
+
+
+def days(n):
+    return DAY + timedelta(days=n)
+
+
+def test_failed_runs_on_three_days_in_a_row_latch_the_job_until_the_latch_is_removed(w):
     w.files["id-1"] = ("a.csv", b"invented one")
     w.list_rc = 1
     for n in range(3):
         assert not w.latch.exists()
-        w.go()
+        w.go(today=days(n))
     latch = json.loads(w.latch.read_text())
     assert latch["reason"] == "drive_listing" and set(latch) == {"reason", "at"}
     assert w.latch.stat().st_mode & 0o777 == 0o600
     w.list_rc = 0
     before = (len(w.portfolio.requests), len(w.runner.calls))
     with pytest.raises(firstrade_batches.FirstradeDisabled):
-        w.go()
+        w.go(today=days(3))
     assert (len(w.portfolio.requests), len(w.runner.calls)) == before
 
     w.latch.unlink()
     w.list_rc = 1
-    w.go()
+    w.go(today=days(3))
     assert not w.latch.exists()  # the count starts again
     w.list_rc = 0
-    assert w.go()["files_posted"] == 1
+    assert w.go(today=days(3))["files_posted"] == 1
+
+
+def test_many_failed_runs_on_one_day_do_not_latch(w):
+    """The job runs many times a day: an outage of a few hours is one failed day."""
+    w.list_rc = 1
+    for _ in range(12):
+        w.go(today=DAY)
+    w.go(today=days(1))
+    assert not w.latch.exists()
+    w.go(today=days(2))
+    assert w.latch.exists()
 
 
 def test_a_good_run_starts_the_count_again(w):
-    for list_rc in (1, 1, 0, 1, 1):
+    for n, list_rc in enumerate((1, 1, 0, 1, 1)):
         w.list_rc = list_rc
-        w.go()
+        w.go(today=days(n))
     assert not w.latch.exists()
 
 
 def test_a_corrupt_state_latches_too(w):
     firstrade_batches.inbox.private_dir(w.cfg.state_dir)
     (w.cfg.state_dir / firstrade_batches.STATE).write_text("[")
-    for _ in range(3):
-        w.go()
+    for n in range(3):
+        w.go(today=days(n))
     assert w.latch.exists()
+
+
+def test_a_mail_days_problem_alone_never_latches(with_mail):
+    """The run fails and says why, but the files keep being taken in."""
+    with_mail.mail = b"not the format"
+    for n in range(5):
+        assert with_mail.go(today=days(n))["codes"] == ["mail_days_file"]
+    assert not with_mail.latch.exists()
+    with_mail.files["id-1"] = ("a.csv", b"invented one")
+    assert with_mail.go(today=days(5))["files_posted"] == 1
 
 
 def test_unlatch_clears_the_latch_only_after_a_clean_run(w):
     w.list_rc = 1
-    for _ in range(3):
-        w.go()
-    w.go(unlatch=True)
+    for n in range(3):
+        w.go(today=days(n))
+    w.go(unlatch=True, today=days(3))
     assert w.latch.exists()
     w.list_rc = 0
-    w.go(unlatch=True)
+    w.go(unlatch=True, today=days(3))
     assert not w.latch.exists()
 
 
