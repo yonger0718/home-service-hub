@@ -34,7 +34,7 @@ confirmation
 
 Coverage is the first and last day among the rows that are not held. `confirmation` is the SHA-256 of the file hash, the hold day and, for every row in file order, its row number, outcome, kind, fingerprint and error code. It does not depend on an exchange rate or a display name. Nothing is stored: the same file against the same ledger on the same hold day gives the same value.
 
-The gap warning: the file has no duplicate row and its first day that is not held lies after the broker's latest day in the ledger (trade or cash row). The export probably does not reach back to what was imported before.
+The gap warning: the file's first day that is not held lies after the broker's latest day in the ledger (trade or cash row). No row of the file overlaps the ledger then, so nothing shows that the export reaches back to what was imported before. An export that starts on the very next market day is warned too: only an overlap proves there is no gap.
 
 ## D4. A real import
 
@@ -54,6 +54,13 @@ For a Firstrade dry run the page shows the six counts, coverage, the held rows w
 ## D6. The assistant
 
 The assistant uses the same route. Its instructions (outside this repository) are changed at deploy: dry run, show the counts, coverage, held rows, gap and flagged rows to the owner, import only after the owner's explicit yes with the value of that dry run, and on a refusal start again with a dry run. The value proves that a dry run with this result happened; it cannot prove the owner's yes. That stays a rule of the instructions.
+
+## Known limits
+
+- Transfers between the cash and margin side of the account are dropped by the parser as before and are in no count.
+- A row the database refuses (for example a quantity of zero) is `new` in the dry run and stops the whole file at every import, with `write_failed` naming its row. The file has to be corrected or the row entered by hand.
+- The hold day needs the market calendar, which covers 2022 to 2030. Outside it a Firstrade file is answered `400`.
+- Two more refusals exist: `409 ledger_busy` (the ledger lock was not free within five seconds) and `500 database_error`. Neither writes a ledger row.
 
 ## Not in this change
 

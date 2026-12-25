@@ -20,7 +20,7 @@ Every entry of `errors` in the answer for a Firstrade file SHALL carry a `code`:
 
 ### Requirement: Every row of a Firstrade file has one outcome
 
-The answer for a Firstrade file SHALL carry `import_check` with `counts` for the outcomes `new`, `duplicate`, `held`, `flagged`, `unsupported` and `error`, whose sum is the number of data rows of the file, and with `coverage_start` and `coverage_end`, the first and last day among the rows that are not held. Rows in `rows` SHALL carry their outcome as `status`.
+The answer for a Firstrade file SHALL carry `import_check` with `counts` for the outcomes `new`, `duplicate`, `held`, `flagged`, `unsupported` and `error`, whose sum is the number of rows the importer reads (transfers between the cash and margin side of the account, which net to zero, are left out as before), and with `coverage_start` and `coverage_end`, the first and last day among the rows that are not held. Rows in `rows` SHALL carry their outcome as `status`.
 
 #### Scenario: Mixed file
 - **GIVEN** a file with 3 rows the ledger lacks, 2 it has, 1 reshaped fill and 1 row of an unknown category, none of them recent
@@ -43,7 +43,7 @@ A row dated on or after the market day before the latest market day not after to
 
 ### Requirement: A gap to what was imported before is warned
 
-When a Firstrade file has no duplicate row and its first day that is not held lies after the broker's latest day in the ledger, `import_check.warnings` SHALL hold an entry with code `coverage_gap`, `previous_end` and `first_day`.
+When the first day of a Firstrade file that is not held lies after the broker's latest day in the ledger (so no row of the file overlaps what the ledger has), `import_check.warnings` SHALL hold an entry with code `coverage_gap`, `previous_end` and `first_day`.
 
 #### Scenario: Export that starts too late
 - **GIVEN** the ledger's latest Firstrade day is 2026-03-06 and a file's first row is dated 2026-03-16
