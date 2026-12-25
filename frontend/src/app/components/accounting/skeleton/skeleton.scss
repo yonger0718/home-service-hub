@@ -46,6 +46,7 @@
   to { background-position: -200% 0; }
 }
 
+/* Reduced motion: the shimmer stops and the placeholder blocks stay, which still reads as loading. */
 @media (prefers-reduced-motion: reduce) {
   .skel-ico,
   .skel-line {

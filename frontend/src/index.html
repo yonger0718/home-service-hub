@@ -1,8 +1,8 @@
 <!doctype html>
-<html lang="en">
+<html lang="zh-Hant">
 <head>
   <meta charset="utf-8">
-  <title>InventoryUi</title>
+  <title>HomeHub</title>
   <base href="/hub/">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <link rel="icon" type="image/svg+xml" href="favicon.svg">
@@ -11,6 +11,9 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="HomeHub">
+  <!-- The page background of the resolved theme (the app-bg token in styles.scss); the script below and
+       AppearanceService keep it in step. -->
+  <meta name="theme-color" content="#f1f3f6">
   <script>
     (function () {
       var root = document.documentElement;
@@ -53,6 +56,11 @@
 
       root.classList.toggle('app-dark-mode', dark);
       root.setAttribute('data-gainloss', gainLoss);
+
+      var themeColor = document.querySelector('meta[name="theme-color"]');
+      if (themeColor) {
+        themeColor.setAttribute('content', dark ? '#0f1218' : '#f1f3f6');
+      }
     })();
   </script>
 </head>

@@ -6,7 +6,7 @@ import { TestBed } from '@angular/core/testing';
 import { firstValueFrom } from 'rxjs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { AppearanceService } from './appearance.service';
+import { AppearanceService, THEME_COLOR_DARK, THEME_COLOR_LIGHT } from './appearance.service';
 
 type Keys = Record<string, string>;
 
@@ -44,11 +44,19 @@ function setOs(matches: boolean): void {
 }
 
 const rootDark = () => document.documentElement.classList.contains('app-dark-mode');
+const themeColorMeta = () => document.head.querySelector('meta[name="theme-color"]');
+const themeColor = () => themeColorMeta()?.getAttribute('content');
+/** The `<meta name="theme-color">` tag exactly as index.html declares it, put in the test document. */
+function addThemeColorMeta(): void {
+  const tag = /<meta name="theme-color"[^>]*>/.exec(html)![0];
+  document.head.insertAdjacentHTML('beforeend', tag);
+}
 const reset = () => {
   TestBed.resetTestingModule();
   localStorage.clear();
   document.documentElement.classList.remove('app-dark-mode');
   document.documentElement.removeAttribute('data-gainloss');
+  themeColorMeta()?.remove();
 };
 
 describe('pre-paint script in index.html', () => {
@@ -58,10 +66,7 @@ describe('pre-paint script in index.html', () => {
     vi.restoreAllMocks();
     if (originalMatchMedia) Object.defineProperty(window, 'matchMedia', originalMatchMedia);
     else delete (window as { matchMedia?: unknown }).matchMedia;
-    TestBed.resetTestingModule();
-    localStorage.clear();
-    document.documentElement.classList.remove('app-dark-mode');
-    document.documentElement.removeAttribute('data-gainloss');
+    reset();
   });
 
   beforeEach(reset);
@@ -77,15 +82,20 @@ describe('pre-paint script in index.html', () => {
           if (theme !== null) keys['hh-theme'] = theme;
           if (dark !== null) keys['hh-dark'] = dark;
 
+          addThemeColorMeta();
           runScript({ ...keys }, osDark);
           const scriptDark = rootDark();
+          const scriptThemeColor = themeColor();
 
           reset();
+          addThemeColorMeta();
           setOs(osDark);
           for (const [k, v] of Object.entries(keys)) localStorage.setItem(k, v);
           const service = TestBed.inject(AppearanceService);
 
           expect(scriptDark).toBe(await firstValueFrom(service.dark$));
+          expect(scriptThemeColor).toBe(scriptDark ? THEME_COLOR_DARK : THEME_COLOR_LIGHT);
+          expect(themeColor()).toBe(scriptThemeColor);
         });
       }
     }
@@ -97,6 +107,18 @@ describe('pre-paint script in index.html', () => {
       expect(rootDark()).toBe(osDark);
     });
   }
+
+  it('index.html declares the theme-color meta before the script that sets it', () => {
+    const meta = html.indexOf('<meta name="theme-color"');
+    expect(meta).toBeGreaterThan(-1);
+    expect(meta).toBeLessThan(html.indexOf('<script>'));
+  });
+
+  it('runs in a document without the theme-color meta', () => {
+    runScript({ 'hh-theme': 'dark' }, false);
+    expect(rootDark()).toBe(true);
+    expect(themeColorMeta()).toBeNull();
+  });
 
   it('sets data-gainloss from hh-gainloss', () => {
     runScript({}, false);

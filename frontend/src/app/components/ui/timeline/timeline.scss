@@ -43,7 +43,10 @@
   justify-content: space-between;
   min-width: 0;
   padding: 0.85rem 1rem;
-  transition: all var(--dur-fast) var(--ease-ios);
+  transition:
+    border-color var(--dur-fast) var(--ease-ios),
+    box-shadow var(--dur-fast) var(--ease-ios),
+    transform var(--dur-fast) var(--ease-ios);
 
   &:hover {
     border-color: var(--app-accent-soft-strong);
