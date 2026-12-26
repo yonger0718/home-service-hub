@@ -116,6 +116,14 @@ def parse(raw_bytes: bytes) -> ParseResult:
                 # the ordinal below, the fingerprint and content keys keep matching (0.47445 -> 0.4745).
                 quantity = _as_stored(abs(_decimal(raw.get("數量") or "0")))
                 price = _as_stored(_decimal(raw.get("價格") or "0"))
+                # What the ledger's own checks refuse is an error here, so that a dry run says so. The message
+                # names the reason and nothing of the row.
+                if not symbol:
+                    raise ValueError("the row has no symbol")
+                if quantity <= 0:
+                    raise ValueError("the quantity is not greater than 0")
+                if price < 0:
+                    raise ValueError("the price is negative")
                 type_ = "BUY" if action == "買進" else "SELL"
                 fee = _sell_fee(quantity, price, amount) if type_ == "SELL" else Decimal("0")
                 if _is_clean(note):

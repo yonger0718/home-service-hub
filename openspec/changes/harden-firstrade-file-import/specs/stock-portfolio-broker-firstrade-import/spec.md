@@ -27,6 +27,16 @@ The answer for a Firstrade file SHALL carry `import_check` with `counts` for the
 - **WHEN** it is posted with `dry_run=true`
 - **THEN** `counts` SHALL be new 3, duplicate 2, held 0, flagged 1, unsupported 1, error 0
 
+### Requirement: A trade the ledger cannot hold is an error
+
+A trade row of a Firstrade file that the ledger's own checks refuse (a quantity that is zero as stored, a negative price, a blank symbol) SHALL have the outcome `error`, not `new`. Its entry in `errors` SHALL carry the code `parse_error` and a reason that names nothing of the row. Like every `error` row it SHALL NOT be written and SHALL NOT stop the new rows.
+
+#### Scenario: Zero quantity
+- **GIVEN** a file with 3 rows the ledger lacks and 1 trade row whose quantity is zero, none of them recent
+- **WHEN** it is posted with `dry_run=true`
+- **THEN** `counts` SHALL be new 3 and error 1, and `errors` SHALL name that row with code `parse_error`
+- **AND** an import with the value of that dry run SHALL write the 3 rows
+
 ### Requirement: Rows of the two most recent market days are held
 
 A row dated on or after the market day before the latest market day not after today (New York calendar) SHALL have the outcome `held`, SHALL NOT be written by a real import, and SHALL NOT appear in `errors`. `import_check.held_from` SHALL name that day.
