@@ -3845,7 +3845,7 @@ describe('AccountSettingsComponent', () => {
           expect((scroll.mock.contexts[1] as Element).id).toBe('s-card');
         });
 
-        it.each(['wheel', 'touchstart', 'pointerdown', 'keydown', 'click'])('%s from the owner ends it', async type => {
+        it.each(['wheel', 'touchstart', 'pointerdown', 'mousedown', 'keydown', 'click'])('%s from the owner ends it', async type => {
           const { scroll, observer } = await land();
           vi.advanceTimersByTime(1000);
           observer.grow();
@@ -3889,6 +3889,33 @@ describe('AccountSettingsComponent', () => {
           );
           vi.advanceTimersByTime(LANDING_WINDOW_MS);
           expect(scroll).not.toHaveBeenCalled();
+        });
+
+        it('never starts on another account opened before the first one rendered', async () => {
+          await setup('11');
+          FakeResizeObserver.instances = [];
+          vi.stubGlobal('ResizeObserver', FakeResizeObserver);
+          vi.useRealTimers();
+          vi.useFakeTimers();
+          (route as { snapshot?: unknown }).snapshot = { fragment: 's-card' };
+          const scroll = scrollSpy();
+          const fixture = TestBed.createComponent(AccountSettingsComponent);
+          fixture.detectChanges();
+          http.expectOne('/api/accounting/accounts/11').flush(CARD);
+          http.expectOne(r => r.url === '/api/accounting/accounts').flush(LIST);
+          http.expectOne('/api/accounting/account-groups').flush(GROUPS);
+          http.expectOne('/api/accounting/projects').flush(PROJECTS);
+          // No render yet: the landing of 11 is still queued when 12 is opened without a fragment.
+          expect(FakeResizeObserver.instances.length).toBe(0);
+          (route as { snapshot?: unknown }).snapshot = { fragment: null };
+          navigateTo('12');
+          http.expectOne('/api/accounting/accounts/12').flush({ ...CARD, id: 12 });
+          fixture.detectChanges();
+          TestBed.tick();
+          expect(FakeResizeObserver.instances.length).toBe(0);
+          vi.advanceTimersByTime(LANDING_WINDOW_MS);
+          expect(scroll).not.toHaveBeenCalled();
+          expect(fixture.componentInstance.activeSection()).not.toBe('card');
         });
 
         it('another account in the same pane ends it', async () => {

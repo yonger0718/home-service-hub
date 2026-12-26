@@ -721,7 +721,9 @@ export class AccountSettingsComponent implements OnInit, DirtyAware {
     const section = this.pendingSection;
     if (section !== null) {
       this.pendingSection = null;
-      afterNextRender(() => this.landOn(section), { injector: this.injector });
+      // The pane is reused: another account may be opened before this render. Its page must not get this landing.
+      const loadId = loaded.loadId;
+      afterNextRender(() => loadId === this.loadId && this.landOn(section), { injector: this.injector });
     }
   }
 
@@ -812,7 +814,8 @@ export class AccountSettingsComponent implements OnInit, DirtyAware {
    * A link's `#s-…`: jumps to the section once the page has kept its size for LANDING_SETTLE_MS, and again when it
    * changes size later in the window. The account list behind 額度共用 may arrive after the detail; until it is
    * rendered the page can be too short for the section to reach the top, and the scroll would stop at the page's end.
-   * Any input from the owner ends it, so it never moves a page they are using.
+   * Input from the owner that reaches the window (wheel, touch, press, key, click) ends it, so it does not move a page
+   * they are using. A drag of a native scrollbar that sends no event is not seen; the window is short for that reason.
    */
   private landOn(id: SectionId): void {
     this.stopLanding?.();
@@ -850,7 +853,7 @@ export class AccountSettingsComponent implements OnInit, DirtyAware {
       stop();
     }, LANDING_WINDOW_MS);
     // On window: the focus may be outside the pane, and a press on the pane's scrollbar never reaches the page.
-    const input = ['wheel', 'touchstart', 'pointerdown', 'keydown', 'click'] as const;
+    const input = ['wheel', 'touchstart', 'pointerdown', 'mousedown', 'keydown', 'click'] as const;
     for (const type of input) {
       window.addEventListener(type, stop, { capture: true, passive: true });
     }
