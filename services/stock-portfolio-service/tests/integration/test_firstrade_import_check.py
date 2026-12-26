@@ -295,11 +295,38 @@ def test_missing_rates_are_fetched_and_a_rate_that_cannot_be_found_refuses(clien
     assert db_session.query(Transaction).one().fx_rate_to_twd == Decimal("31")
 
 
-def test_a_failure_in_the_middle_leaves_the_ledger_as_it_was(client, db_session, rates, caplog):
+def test_a_trade_the_ledger_cannot_hold_is_an_error_and_does_not_stop_the_rest(client, db_session, rates):
+    lines = buy(), deposit(), buy(symbol="YYYT", quantity="0"), buy("2026/3/4")
+
+    dry = _dry(client, *lines)
+    assert dry["import_check"]["counts"] == _counts(new=3, error=1)
+    assert [(e["row_index"], e["code"]) for e in dry["errors"]] == [(3, "parse_error")]
+    assert "YYYT" not in dry["errors"][0]["message"]
+    assert [r["row_index"] for r in dry["rows"]] == [1, 2, 4]
+
+    body = import_file(client, csv(*lines)).json()
+    assert (body["created"], body["dry_run"]) == (3, False)
+    assert _ledger(db_session) == (2, 1)
+
+    recent = _dry(client, buy(), buy("2026/3/10", symbol="YYYT", quantity="0"))
+    assert recent["import_check"]["counts"] == _counts(duplicate=1, held=1)
+    assert recent["errors"] == []
+
+
+def test_a_failure_in_the_middle_leaves_the_ledger_as_it_was(client, db_session, rates, caplog, monkeypatch):
     _add_trade(db_session, date(2026, 2, 2), symbol="XXXT")
-    lines = buy(), deposit(), buy(symbol="YYYT", quantity="0"), buy("2026/3/4"), buy("2026/3/5")  # quantity > 0
+    lines = buy(), deposit(), buy(symbol="YYYT"), buy("2026/3/4"), buy("2026/3/5")
     value = _value(client, *lines)
     before = _tables(db_session)
+    build = import_service.broker_transaction
+
+    def unwritable(row, rate):  # the parser lets no such row through: here the database's own check refuses
+        trade = build(row, rate)
+        if trade.symbol == "YYYT":
+            trade.quantity = Decimal("0")
+        return trade
+
+    monkeypatch.setattr(import_service, "broker_transaction", unwritable)
 
     message = _refused(post(client, csv(*lines), dry_run=False, confirmation=value), "write_failed")
 

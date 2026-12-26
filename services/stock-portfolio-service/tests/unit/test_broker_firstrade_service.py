@@ -8,6 +8,7 @@ from app.models import portfolio as models
 from app.models.fx_rate import FXRate
 from app.services import broker_firstrade_service, import_service
 from app.services.quotes import fx_rate_service as quote_fx_rate_service
+from tests.firstrade_files import buy, csv, deposit, sell
 
 
 FIXTURE = Path(__file__).parent / "fixtures/firstrade_sample.csv"
@@ -833,3 +834,32 @@ def test_a_fingerprint_repeated_after_a_flagged_row_is_an_in_batch_duplicate(db_
         assert [row.status for row in parsed.rows] == ["error", "duplicate"]
         assert (result.created, len(result.errors)) == (0, 1)
     assert _stored_quantities(db_session) == [Decimal("1.0000"), Decimal("1.0000")]
+
+
+@pytest.mark.parametrize(
+    ("line", "message"),
+    [
+        (buy(symbol="XXXT", quantity="0"), "the quantity is not greater than 0"),
+        (buy(symbol="XXXT", quantity="0.00004"), "the quantity is not greater than 0"),  # stored as 0.0000
+        (sell("2026/3/2", symbol="XXXT", quantity="0"), "the quantity is not greater than 0"),
+        (buy(symbol="XXXT", price="-11.00"), "the price is negative"),
+        (buy(symbol=" "), "the row has no symbol"),
+    ],
+    ids=["zero quantity", "quantity stored as zero", "zero quantity sell", "negative price", "blank symbol"],
+)
+def test_a_trade_the_ledger_cannot_hold_is_an_error_and_not_a_row(line, message) -> None:
+    parsed = broker_firstrade_service.parse(csv(buy(), line, buy()))
+
+    assert [(row.row_index, row.payload["fingerprint_note"]) for row in parsed.rows] == [(1, None), (3, "#2")]
+    assert [(e.row_index, e.code, e.message, e.day) for e in parsed.errors] == [
+        (2, import_service.PARSE_ERROR, message, date(2026, 3, 2)),
+    ]
+
+
+def test_what_the_ledger_accepts_stays_a_row() -> None:
+    """Only what the database refuses is turned away: a price of zero and a cash amount of zero are stored."""
+    parsed = broker_firstrade_service.parse(csv(buy(price="0.00"), deposit(amount="0.00")))
+
+    assert [row.payload["_kind"] for row in parsed.rows] == ["transaction", "cash_flow"]
+    assert parsed.errors == []
+

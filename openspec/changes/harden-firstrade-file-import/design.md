@@ -58,7 +58,7 @@ The assistant uses the same route. Its instructions (outside this repository) ar
 ## Known limits
 
 - Transfers between the cash and margin side of the account are dropped by the parser as before and are in no count.
-- A row the database refuses (for example a quantity of zero) is `new` in the dry run and stops the whole file at every import, with `write_failed` naming its row. The file has to be corrected or the row entered by hand.
+- A trade the ledger's own checks refuse is turned away by the parser and counted as `error`, with a reason that names nothing of the row: a quantity that is zero as stored (four decimals), a negative price, a blank symbol. Like every `error` row it is not written and does not stop the new rows. A price of zero and a cash amount of zero are accepted by the ledger and stay `new`. Any other row the database refuses is still `new` in the dry run and stops the whole file with `write_failed` naming its row.
 - The hold day needs the market calendar, which covers 2022 to 2030. Outside it a Firstrade file is answered `400`.
 - Two more refusals exist: `409 ledger_busy` (the ledger lock was not free within five seconds) and `500 database_error`. Neither writes a ledger row.
 

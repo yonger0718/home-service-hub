@@ -4,6 +4,7 @@
 - [x] 1.2 Dry run answer carries `import_check`; held rows are not reported as errors
 - [x] 1.3 Real import: value required and compared under the ledger lock; one transaction; refusals
 - [x] 1.4 Tests, including two imports at once and a failure in the middle of a file
+- [x] 1.5 A trade the ledger's checks refuse (zero quantity, negative price, blank symbol) is an `error` in the check, not `new`
 
 ## 2. Frontend
 
