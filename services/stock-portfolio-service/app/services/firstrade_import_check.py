@@ -28,7 +28,7 @@ from sqlalchemy.orm import Session
 from ..models.portfolio import Broker, BrokerCashFlow, Transaction
 from . import broker_firstrade_service, import_service, portfolio_snapshot_service
 from .broker_sync.locks import LedgerBusy, lock_ledger_for_write
-from .broker_sync.us_market_calendar import is_market_day, next_market_day, previous_market_day
+from .broker_sync.us_market_calendar import CalendarNotCovered, is_market_day, next_market_day, previous_market_day
 from .cash_flow_service import cash_flow_model
 from .portfolio_service import _recompute_day_trade_flags, _trade_calendar_date
 
@@ -187,7 +187,10 @@ def run(db: Session, raw: bytes, *, dry_run: bool, confirmation: str) -> Checked
     if dry_run:
         now = _now()
         checked = check(db, raw, held_from=held_from_day(now))
-        checked.block["valid_until"] = valid_until(now).isoformat()
+        try:
+            checked.block["valid_until"] = valid_until(now).isoformat()
+        except CalendarNotCovered:  # the last day the calendar covers: the hold day is known, the day after is not
+            checked.block["valid_until"] = None
         return checked
     if not confirmation:
         raise ImportRefused(

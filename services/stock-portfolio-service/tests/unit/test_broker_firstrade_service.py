@@ -915,8 +915,20 @@ def test_a_fund_name_with_the_word_tax_is_no_withholding() -> None:
         dividend_note(tax=None) + " NRA WITHHOLDING 3.00",
         dividend_note(tax="10.00000"),  # as much as the dividend
         dividend_note(tax="12.00000"),  # more than the dividend
+        dividend_note(tax="1,2"),  # not read as 12
+        dividend_note(tax="0.0.5"),  # not read as 0.0
+        dividend_note(tax="3.00000."),
+        dividend_note(tax="0.00001"),  # above zero, nothing as stored
+        dividend_note(tax=None) + " TAX DEDUCTED $3.00",
+        dividend_note(tax=None) + " FOREIGN TAX PAID $3.00",
+        dividend_note() + " NON-RES TAX WITHHELD $1.00000",
+        dividend_note() + " FOREIGN TAX PAID $1.00",
     ],
-    ids=["no amount", "dollar sign only", "words", "another wording", "all of it", "more than it"],
+    ids=[
+        "no amount", "dollar sign only", "words", "another wording", "all of it", "more than it", "comma in the wrong place",
+        "two points", "trailing point", "below what is stored", "deducted", "foreign tax", "stated twice",
+        "a second tax beside it",
+    ],
 )
 def test_withheld_tax_that_cannot_be_used_flags_the_line_and_books_nothing_of_it(note) -> None:
     parsed = broker_firstrade_service.parse(csv(deposit(), dividend(note=note), deposit("2026/3/4")))
@@ -936,10 +948,15 @@ def test_withheld_tax_that_cannot_be_used_flags_the_line_and_books_nothing_of_it
         '"2026/3/3","存款","0","TAX RECLAIM CREDIT","","現金","0.00","4.50"',
         '"2026/3/3","利息收入","0","TAX ADJUSTMENT ON INTEREST","","現金","0.00","0.05"',
         '"2026/3/3","存款","0","NRA WITHHOLDING REFUND","","現金","0.00","4.50"',
+        '"2026/3/3","存款","0","NON-RES TAX WITHHELD CORRECTION","","現金","0.00","4.50"',
+        '"2026/3/3","利息收入","0","TAX REBATE","","現金","0.00","0.05"',
+        '"2026/3/3","提款","0","TAXES PAID","","現金","0.00","-4.50"',
+        dividend(note=dividend_note() + " CORRECTED"),
     ],
     ids=[
         "refund as a dividend", "reversal", "adjustment as other", "reclaim as a deposit", "adjustment as interest",
-        "refund without the word tax",
+        "refund without the word tax", "correction as a deposit", "rebate as interest", "tax as a withdrawal",
+        "corrected dividend",
     ],
 )
 def test_tax_given_back_is_not_booked_by_guessing(line) -> None:
@@ -971,4 +988,32 @@ def test_other_cash_rows_are_fingerprinted_as_before() -> None:
         broker="FIRSTRADE", date_=date(2026, 3, 3), type_="deposit", amount=Decimal("70.00"), currency="USD",
         note="INVENTED DEPOSIT",
     )
+
+
+def test_two_dividends_of_different_amounts_that_state_the_same_tax_keep_both_tax_rows() -> None:
+    note = dividend_note(tax="1.00000")
+    parsed = broker_firstrade_service.parse(csv(dividend(amount="10.00", note=note), dividend(amount="11.00", note=note)))
+
+    assert [(r.payload["cash_flow_type"], r.payload["amount"]) for r in parsed.rows] == [
+        ("dividend_cash", Decimal("10.00")), ("fee", Decimal("-1.0000")),
+        ("dividend_cash", Decimal("11.00")), ("fee", Decimal("-1.0000")),
+    ]
+    assert len({row.fingerprint for row in parsed.rows}) == 4
+    first_tax, second_tax = parsed.rows[1], parsed.rows[3]
+    assert first_tax.fingerprint == cash_flow_fingerprint(
+        broker="FIRSTRADE", date_=date(2026, 3, 3), type_="fee", amount=Decimal("-1"), currency="USD",
+        note="TAX WITHHELD ON: " + note,
+    )
+    assert second_tax.fingerprint == cash_flow_fingerprint(
+        broker="FIRSTRADE", date_=date(2026, 3, 3), type_="fee", amount=Decimal("-1"), currency="USD",
+        note="TAX WITHHELD ON: " + note + " #2",
+    )
+
+
+def test_a_thousands_separator_is_read_and_a_fund_named_for_tax_still_has_its_tax_row() -> None:
+    note = "Zeta TAX EXEMPT Test Fund CASH DIV ON 900 SHS NON-RES TAX WITHHELD $1,234.50000"
+    parsed = broker_firstrade_service.parse(csv(dividend(amount="5,000.00", note=note)))
+
+    assert parsed.errors == []
+    assert [row.payload["amount"] for row in parsed.rows] == [Decimal("5000.00"), Decimal("-1234.5000")]
 

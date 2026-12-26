@@ -70,21 +70,43 @@ Importing a Firstrade file, or any file whose days overlap it, any number of tim
 - **WHEN** it is imported twice
 - **THEN** the ledger SHALL hold two dividend rows and two tax rows
 
+#### Scenario: Different dividends, the same tax
+- **GIVEN** a file with two dividend lines of one day of 10.00 and 11.00 whose descriptions are alike and state 1.00 withheld
+- **WHEN** it is imported twice
+- **THEN** the ledger SHALL hold two dividend rows and two tax rows
+
+#### Scenario: A fee of another kind
+- **GIVEN** the ledger holds a Firstrade fee of −3.00 on a day, whose note does not speak of tax
+- **WHEN** a file with a dividend of that day stating 3.00 withheld is imported
+- **THEN** the tax row SHALL be written
+
 ### Requirement: Withheld tax that cannot be used flags the line
 
-When a dividend's description speaks of withheld tax and gives no amount, or an amount that is not below the dividend, the line SHALL have the outcome `flagged` with code `tax_unreadable`, and neither the dividend nor a tax row SHALL be written.
+When a dividend's description speaks of withholding, of a deduction, or of tax beside a dollar amount, and does not state exactly one `NON-RES TAX WITHHELD $x` whose x is a plain number that is zero, or is above zero as stored and below the dividend, the line SHALL have the outcome `flagged` with code `tax_unreadable`, and neither the dividend nor a tax row SHALL be written. An amount SHALL NOT be read from part of what follows the dollar sign.
 
 #### Scenario: No amount
 - **WHEN** a dividend's description ends with `NON-RES TAX WITHHELD` and no amount
 - **THEN** `counts.flagged` SHALL count the line once and the ledger SHALL hold nothing of it after an import
 
+#### Scenario: An amount that is no plain number
+- **WHEN** a dividend's description states `NON-RES TAX WITHHELD $1,2`
+- **THEN** the line SHALL be `flagged` with code `tax_unreadable`, not read as 12
+
+#### Scenario: Another wording
+- **WHEN** a dividend's description states `TAX DEDUCTED $3.00`
+- **THEN** the line SHALL be `flagged` with code `tax_unreadable`
+
 ### Requirement: Tax given back is not booked
 
-A cash row whose description speaks of tax or withholding together with a refund, a reversal, a reclaim or an adjustment SHALL have the outcome `unsupported` with code `tax_refund`, whatever its category, and SHALL NOT be written.
+A cash row that is not a dividend and whose description speaks of tax or withholding, and a dividend row whose description speaks of tax or withholding together with a refund, a reversal, a reclaim, an adjustment, a correction, a rebate or a return, SHALL have the outcome `unsupported` with code `tax_refund` and SHALL NOT be written.
 
 #### Scenario: Refund
 - **WHEN** a file holds a cash row described as a refund of non-resident tax
 - **THEN** its error entry SHALL carry code `tax_refund` and the ledger SHALL hold nothing of it after an import
+
+#### Scenario: Correction in the deposit category
+- **WHEN** a file holds a deposit row described as `NON-RES TAX WITHHELD CORRECTION`
+- **THEN** it SHALL be `unsupported` with code `tax_refund`, not booked as a deposit
 
 ### Requirement: The check says how many rows are withheld tax
 
@@ -97,7 +119,7 @@ A cash row whose description speaks of tax or withholding together with a refund
 
 ### Requirement: A dry run says until when its value holds
 
-The `import_check` of a dry run SHALL carry `valid_until`: the start, in New York, of the next market day, as a UTC time. The answer of a real import SHALL NOT carry it.
+The `import_check` of a dry run SHALL carry `valid_until`: the start, in New York, of the next market day, as a UTC time, or null when that day is outside the market calendar. The answer of a real import SHALL NOT carry it.
 
 #### Scenario: Friday
 - **WHEN** a dry run is made on a Friday that is a market day
@@ -105,7 +127,7 @@ The `import_check` of a dry run SHALL carry `valid_until`: the start, in New Yor
 
 ### Requirement: Written tax sets the cash of the stored snapshots again
 
-A real import that writes tax rows SHALL, in the same transaction, set `total_cash_twd` of every stored snapshot row dated on or after the earliest written tax row to the cash of that day as the ledger then has it. It SHALL NOT add or remove a snapshot row and SHALL NOT change another column. `import_check.snapshot_cash_from` SHALL name that day, and be null when no tax row was written. An import that writes no tax row SHALL leave the snapshots as the import did before this requirement.
+A real import that writes tax rows SHALL, in the same transaction, set `total_cash_twd` of every stored snapshot row dated on or after the earliest written tax row to the cash of that day as the ledger then has it. It SHALL NOT add or remove a snapshot row and SHALL NOT change another column. `import_check.snapshot_cash_from` SHALL name that day, and be null when no tax row was written.
 
 #### Scenario: Old dividend
 - **GIVEN** snapshot rows of four days and a file that brings the tax of a dividend of the second day
@@ -115,6 +137,15 @@ A real import that writes tax rows SHALL, in the same transaction, set `total_ca
 #### Scenario: Refused import
 - **WHEN** an import with tax rows is refused or fails
 - **THEN** no snapshot row SHALL have changed
+
+#### Scenario: No tax row
+- **WHEN** an import writes no tax row
+- **THEN** no snapshot row SHALL be changed by this requirement
+
+#### Scenario: A day without a rate
+- **GIVEN** a snapshot row of a day for which a currency of the cash has no stored rate
+- **WHEN** an import writes a tax row of that day
+- **THEN** that snapshot row SHALL keep its cash
 
 ### Requirement: Rows of the two most recent market days are held
 

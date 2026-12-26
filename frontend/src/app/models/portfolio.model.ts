@@ -123,8 +123,8 @@ export interface FirstradeImportCheck {
    * writes; `new_amount`: their total, positive. Absent on older APIs.
    */
   withholding?: { rows: number; new: number; new_amount: string; currency: string };
-  /** Dry run only: the moment (ISO-8601, UTC) from which `confirmation` is refused. Absent on older APIs. */
-  valid_until?: string;
+  /** Dry run only: the moment (ISO-8601, UTC) from which `confirmation` is refused; null when it is not known. Absent on older APIs. */
+  valid_until?: string | null;
 }
 
 export interface ImportResult {

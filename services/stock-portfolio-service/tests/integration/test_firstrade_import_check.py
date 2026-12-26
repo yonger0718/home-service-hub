@@ -589,12 +589,15 @@ def test_a_recent_dividend_is_held_together_with_its_tax(client, db_session, rat
     assert check["withholding"] == {"rows": 1, "new": 0, "new_amount": "0.00", "currency": "USD"}
 
 
-def _add_snapshots(db, *days):
+def _add_snapshots(db, *days, rate=True):
     db.add(BrokerAccount(
         broker=BrokerEnum.FIRSTRADE, nickname="Invented", currency="USD", opening_balance=Decimal("0"),
         opening_date=date(2026, 1, 1),
     ))
-    db.add(FxRate(date=date(2026, 1, 1), base_currency="USD", quote_currency="TWD", rate=Decimal("30"), source="test"))
+    if rate:
+        db.add(FxRate(
+            date=date(2026, 1, 1), base_currency="USD", quote_currency="TWD", rate=Decimal("30"), source="test",
+        ))
     for n, day in enumerate(days, start=1):
         db.add(PortfolioSnapshot(
             date=day, total_market_value=Decimal(1000 * n), total_cost=Decimal(900 * n),
@@ -656,4 +659,62 @@ def test_a_refused_import_leaves_the_snapshots_as_they_were(client, db_session, 
     with pytest.raises(RuntimeError):
         post(client, csv(*lines), dry_run=False, confirmation=value)
     assert _tables(db_session) == before
+
+
+def test_a_snapshot_day_without_a_rate_keeps_the_cash_it_has(client, db_session, rates):
+    _add_snapshots(db_session, date(2026, 3, 3), date(2026, 3, 4), rate=False)
+    before = _snapshots(db_session)
+
+    body = import_file(client, csv(dividend())).json()
+
+    assert (body["created"], body["import_check"]["snapshot_cash_from"]) == (2, "2026-03-03")
+    assert _snapshots(db_session) == before
+
+
+def test_two_dividends_that_state_the_same_tax_are_each_withheld_once(client, db_session, rates):
+    note = dividend_note(tax="1.00000")
+    lines = dividend(amount="10.00", note=note), dividend(amount="11.00", note=note)
+    assert _dry(client, *lines)["import_check"]["counts"] == _counts(new=4)
+
+    for _ in range(2):
+        import_file(client, csv(*lines))
+
+    assert (_dividends(db_session), _fees(db_session)) == (2, [("2026-03-03", Decimal("-1.0000"))] * 2)
+    assert _dry(client, *lines)["import_check"]["counts"] == _counts(duplicate=4)
+
+
+def _add_fee(db, note, amount="-3.00"):
+    db.add(BrokerCashFlow(
+        broker="FIRSTRADE", date=date(2026, 3, 3), type="fee", amount=Decimal(amount), currency="USD",
+        fx_rate_to_twd=Decimal("30"), note=note, import_fingerprint=f"invented-{note}",
+    ))
+    db.commit()
+
+
+def test_a_fee_of_another_kind_does_not_stand_in_for_the_tax(client, db_session, rates):
+    _add_fee(db_session, "INVENTED WIRE FEE")
+
+    assert _dry(client, dividend())["import_check"]["counts"] == _counts(new=2)
+    import_file(client, csv(dividend()))
+    assert _fees(db_session) == [("2026-03-03", Decimal("-3.0000"))] * 2
+
+
+@pytest.mark.parametrize("note", ["withholding tax ZZZT", "預扣稅 ZZZT"], ids=["english", "chinese"])
+def test_a_tax_row_entered_by_hand_is_not_written_again(client, db_session, rates, note):
+    _add_fee(db_session, note)
+
+    check = _dry(client, dividend())["import_check"]
+    assert check["counts"] == _counts(new=1, duplicate=1)
+    assert check["withholding"] == {"rows": 1, "new": 0, "new_amount": "0.00", "currency": "USD"}
+    import_file(client, csv(dividend()))
+    assert _fees(db_session) == [("2026-03-03", Decimal("-3.0000"))]
+
+
+def test_on_the_last_day_of_the_calendar_a_dry_run_has_no_deadline_and_still_answers(client, db_session, rates, clock):
+    clock(datetime(2030, 12, 31, 15, 0, tzinfo=timezone.utc))
+
+    check = _dry(client, buy())["import_check"]
+
+    assert check["valid_until"] is None
+    assert check["counts"] == _counts(new=1)
 

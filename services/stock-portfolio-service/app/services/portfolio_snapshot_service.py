@@ -175,7 +175,9 @@ def refresh_cash_of_existing_rows(db: Session, start_date: dt_date) -> int:
     for row in rows:
         cash_total_twd, skipped = cash_account_service.get_total_balance_in(db, "TWD", asof=row.date)
         if skipped:
-            logger.warning("snapshot total_cash_twd skipped currencies: %s", skipped)
+            # A total without a currency is no total: the row keeps the cash it has.
+            logger.warning("snapshot total_cash_twd left as stored for %s: no rate for %s", row.date, skipped)
+            continue
         row.total_cash_twd = cash_total_twd
     return len(rows)
 

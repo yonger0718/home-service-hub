@@ -45,12 +45,12 @@ _WIRE_REBATE_PREFIX = "REBATE FOR WIRE"
 _CENT = Decimal("0.01")  # transactions.fee is Numeric(12, 2)
 # A dividend's 金額 is the amount before tax. What was withheld is in the description only
 # ("... NON-RES TAX WITHHELD $1.23000"); the file has no row for it.
-_TAX_WITHHELD = re.compile(r"NON-RES TAX WITHHELD\s*\$\s*([0-9][0-9,]*(?:\.[0-9]+)?)", re.IGNORECASE)
-_TAX_WITHHOLDING_WORDS = re.compile(r"WITHH[EO]LD|NON-RES TAX|\bNRA\b", re.IGNORECASE)
-_TAX_WORD = re.compile(r"\bTAX\b", re.IGNORECASE)
-_GIVEN_BACK_WORDS = re.compile(
-    r"\b(?:REFUND|REFUNDED|REVERSAL|REVERSED|REVERSE|RECLAIM|RECLAIMED|ADJ|ADJUSTMENT|ADJUSTED)\b", re.IGNORECASE
-)
+_TAX_WITHHELD = re.compile(r"NON-RES TAX WITHHELD\s*\$\s*(\S+)", re.IGNORECASE)
+_TAX_AMOUNT = re.compile(r"(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?")  # the whole token, or it is not read at all
+_TAX_WORD = re.compile(r"\bTAX(?:ES)?\b", re.IGNORECASE)
+_WITHHOLDING_WORDS = re.compile(r"WITHH[EO]LD|NON-RES|\bNRA\b", re.IGNORECASE)
+_DEDUCTION_WORDS = re.compile(r"DEDUCT", re.IGNORECASE)
+_GIVEN_BACK_WORDS = re.compile(r"\b(?:REFUND|REVERS|RECLAIM|ADJ|CORRECT|REBATE|RETURN)\w*", re.IGNORECASE)
 WITHHELD_NOTE_PREFIX = "TAX WITHHELD ON: "
 _ERROR_CODES = ((UnsupportedRow, UNSUPPORTED_ROW), (TaxRefundRow, TAX_REFUND), (TaxUnreadable, TAX_UNREADABLE))
 
@@ -83,21 +83,39 @@ def _sell_fee(quantity: Decimal, price: Decimal, proceeds: Decimal) -> Decimal:
     return fee if fee >= _CENT else Decimal("0")
 
 
+def _speaks_of_tax(text: str) -> bool:
+    return bool(_TAX_WORD.search(text) or _WITHHOLDING_WORDS.search(text))
+
+
+def _states_some_tax(text: str) -> bool:
+    """Wording that may state a tax taken from a payment. The word TAX alone does not: a fund's name can hold it."""
+    return bool(
+        _WITHHOLDING_WORDS.search(text)
+        or _DEDUCTION_WORDS.search(text)
+        or (_TAX_WORD.search(text) and "$" in text)
+    )
+
+
 def _withheld_tax(note: str | None, amount: Decimal) -> Decimal | None:
     """The tax withheld from a dividend, as its description states it; ``None`` when it states none.
 
-    Raises ``TaxUnreadable`` when the description speaks of withholding and gives no amount that fits the dividend.
+    Raises ``TaxUnreadable`` for anything else: wording about tax without the one statement this reads, a statement
+    whose amount is not a plain number, more than one statement, or an amount that does not fit the dividend. The
+    amount is never guessed.
     """
     text = note or ""
-    stated = _TAX_WITHHELD.search(text)
-    if stated is None:
-        if _TAX_WITHHOLDING_WORDS.search(text):
-            raise TaxUnreadable("the description mentions withheld tax but its amount cannot be read")
+    stated = _TAX_WITHHELD.findall(text)
+    if not stated:
+        if _states_some_tax(text):
+            raise TaxUnreadable("the description mentions tax but its amount cannot be read")
         return None
-    tax = _as_stored(Decimal(stated.group(1).replace(",", "")))
-    if tax == 0:
+    if len(stated) > 1 or not _TAX_AMOUNT.fullmatch(stated[0]) or _states_some_tax(_TAX_WITHHELD.sub(" ", text)):
+        raise TaxUnreadable("the description mentions tax but its amount cannot be read")
+    exact = Decimal(stated[0].replace(",", ""))
+    if exact == 0:
         return None
-    if amount <= 0 or tax >= amount:
+    tax = _as_stored(exact)
+    if tax == 0 or amount <= 0 or tax >= amount:
         raise TaxUnreadable("the withheld tax in the description does not fit the dividend")
     return tax
 
@@ -111,8 +129,10 @@ def _cash_flow_type(action: str, note: str | None, amount: Decimal) -> tuple[str
     withheld tax back or corrects it.
     """
     text = note or ""
-    if (_TAX_WORD.search(text) or _TAX_WITHHOLDING_WORDS.search(text)) and _GIVEN_BACK_WORDS.search(text):
-        raise TaxRefundRow("a tax refund or correction is not booked automatically; enter it by hand")
+    # Tax in a row that is no dividend, or tax given back or corrected in a dividend row: never booked as the
+    # deposit, interest or dividend its category would make of it.
+    if _speaks_of_tax(text) and (action != "股息" or _GIVEN_BACK_WORDS.search(text)):
+        raise TaxRefundRow("a tax refund, correction or other tax row is not booked automatically; enter it by hand")
     if action == "存款":
         return models.BrokerCashFlowType.DEPOSIT.value, abs(amount)
     if action == "提款":
@@ -129,6 +149,16 @@ def _cash_flow_type(action: str, note: str | None, amount: Decimal) -> tuple[str
         # Firstrade refunds the incoming-wire fee; book it as money in.
         return models.BrokerCashFlowType.DEPOSIT.value, abs(amount)
     raise UnsupportedRow(f"unsupported Firstrade row: {action} {note or ''}".strip())
+
+
+def _place(likes: Counter, counted: bool, day, amount: Decimal, note: str | None) -> str:
+    """What the fingerprint of a dividend or tax row carries from the second row of one day alike in amount and
+    description. A day is in a file whole or not at all, so the place is the same in every file."""
+    if not counted:
+        return ""
+    likes[(day, amount, note)] += 1
+    place = likes[(day, amount, note)]
+    return f" #{place}" if place > 1 else ""
 
 
 def _cash_row(
@@ -165,7 +195,7 @@ def parse(raw_bytes: bytes) -> ParseResult:
     clean_names: dict[str, str] = {}
     stripped_names: dict[str, str] = {}
     occurrences: Counter[tuple] = Counter()
-    dividends: Counter[tuple] = Counter()
+    likes: Counter[tuple] = Counter()
     for row_index, raw in enumerate(reader, start=1):
         date_only = None
         try:
@@ -244,21 +274,24 @@ def parse(raw_bytes: bytes) -> ParseResult:
             is_dividend = cash_flow_type == models.BrokerCashFlowType.DIVIDEND_CASH.value
             tax = _withheld_tax(note, amount) if is_dividend else None
             # Two dividends of one day with the same amount and description are two payments. From the second on
-            # the fingerprint carries its place among them, as for identical fills; the first keeps the
-            # fingerprint it always had. Other cash rows are fingerprinted as before.
-            suffix = ""
-            if is_dividend:
-                dividends[(date_only, amount, note)] += 1
-                ordinal = dividends[(date_only, amount, note)]
-                suffix = f" #{ordinal}" if ordinal > 1 else ""
-            rows.append(_cash_row(row_index, date_only, cash_flow_type, amount, note, suffix))
+            # the fingerprint carries its place among them (``_place``), as for identical fills; the first keeps
+            # the fingerprint it always had. Other cash rows are fingerprinted as before.
+            rows.append(
+                _cash_row(
+                    row_index, date_only, cash_flow_type, amount, note,
+                    _place(likes, is_dividend, date_only, amount, note),
+                )
+            )
             if tax is not None:
                 # The withheld tax: money out on the dividend's day, tied to it by the description it repeats.
-                # Its fingerprint is its own, so a file whose dividend the ledger already has still brings it.
+                # Its fingerprint is its own, so a file whose dividend the ledger already has still brings it. Its
+                # place is counted among the tax rows alike, not taken from the dividend: two dividends of
+                # different amounts can state the same tax under the same description.
+                tax_note = f"{WITHHELD_NOTE_PREFIX}{note}"
                 rows.append(
                     _cash_row(
-                        row_index, date_only, models.BrokerCashFlowType.FEE.value, -tax,
-                        f"{WITHHELD_NOTE_PREFIX}{note}", suffix, withholding=True,
+                        row_index, date_only, models.BrokerCashFlowType.FEE.value, -tax, tax_note,
+                        _place(likes, True, date_only, -tax, tax_note), withholding=True,
                     )
                 )
         except (ValueError, InvalidOperation) as exc:
