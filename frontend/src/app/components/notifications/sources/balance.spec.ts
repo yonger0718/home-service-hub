@@ -247,26 +247,38 @@ describe('balanceTasks', () => {
     });
   });
 
-  // Owner ruling 2026-12-25: in a combined-card family with no shared-limit group the API's available_credit is each
-  // card's own limit plus its own balance (the card's too low, the master's too high), so neither may alert.
+  // #554: a combined-card family that is not wholly in one shared-limit group has no available_credit in the API; null is
+  // the rule here, and membership is never judged a second time.
   describe('combined-card families', () => {
     const master = (overrides: Partial<LedgerAccount> = {}) => card({ id: 50, name: '測試主卡', combined_child_ids: [51], ...overrides });
     const child = (overrides: Partial<LedgerAccount> = {}) => card({ id: 51, name: '測試子卡', combined_account_id: 50, ...overrides });
+    const NONE = { available_credit: null };
 
-    it('a master without a sharing group raises no task', () => {
-      expect(run(master())).toEqual([]);
+    it('no member in a sharing group: no task for master or card', () => {
+      expect(run(master(NONE), child(NONE))).toEqual([]);
     });
 
-    it('a master whose only combined card is archived (not in the list) raises no task either', () => {
-      expect(run(master({ combined_child_ids: [77] }))).toEqual([]);
+    it('only some members in a group: no task for any member, the grouped ones included', () => {
+      expect(
+        run(
+          master({ ...NONE, combined_child_ids: [51, 52], credit_sharing_id: GROUP }),
+          child({ ...NONE, credit_sharing_id: GROUP }),
+          child({ ...NONE, id: 52 }),
+        ),
+      ).toEqual([]);
     });
 
-    it('a combined card without a sharing group raises no task', () => {
-      expect(run(child())).toEqual([]);
+    it('a family across two groups: no task for any member; another card of one of the groups still alerts', () => {
+      const tasks = run(
+        master({ ...NONE, credit_sharing_id: GROUP }),
+        child({ ...NONE, credit_sharing_id: OTHER_GROUP }),
+        card({ id: 70, credit_sharing_id: OTHER_GROUP }),
+      );
+      expect(ids(tasks)).toEqual(['balance:70']);
     });
 
-    it('master and card together, no sharing group: no task for either', () => {
-      expect(run(master(), child())).toEqual([]);
+    it('a master whose only combined card is archived (not in the list): the null figure decides', () => {
+      expect(run(master({ ...NONE, combined_child_ids: [77], credit_sharing_id: GROUP }))).toEqual([]);
     });
 
     it('master and card in one sharing group: one task for the group, by the group rule', () => {
@@ -282,7 +294,7 @@ describe('balanceTasks', () => {
     });
 
     it('a plain card, in no family and no group, still alerts on its own', () => {
-      expect(ids(run(card({ id: 60, combined_account_id: null, combined_child_ids: [] }), master(), child()))).toEqual(['balance:60']);
+      expect(ids(run(card({ id: 60, combined_account_id: null, combined_child_ids: [] }), master(NONE), child(NONE)))).toEqual(['balance:60']);
     });
 
     it('a card that names itself as its master is not a family', () => {

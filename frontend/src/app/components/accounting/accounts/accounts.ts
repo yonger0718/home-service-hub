@@ -19,6 +19,7 @@ import { BillState, BillingService, estimateMark } from '../billing/billing.serv
 import { dueDate, statementPeriod } from '../cycle';
 import { daysBetween, shortDate, todayIso } from '../dates';
 import { balanceNegative, balanceText, valuationHint } from '../account-balance';
+import { CREDIT_ALERT_BLOCK_HINT, inCombinedFamily } from '../balance-alert';
 import { formatMoney } from '../format';
 import { PageHeaderComponent } from '../../shell/page-header/page-header';
 import { BtnComponent } from '../../ui/btn/btn';
@@ -506,12 +507,15 @@ export class AccountingAccountsComponent {
     this.archivedOpen.set(!this.archivedOpen());
   }
 
-  /** Second line: a foreign currency (with its main-currency value) or available credit, rules, exclusion. */
+  /** Second line: a foreign currency (with its main-currency value) or available credit (— when unknown), rules, exclusion. */
   meta(account: LedgerAccount): string {
     const parts: string[] = [];
     if (account.is_credit) {
-      if (account.available_credit !== null && account.available_credit !== undefined) {
-        parts.push(`可用額度 ${formatMoney(account.available_credit, account.currency)}`);
+      const available = account.available_credit ?? null;
+      parts.push(`可用額度 ${available === null ? '—' : formatMoney(available, account.currency)}`);
+      // A card with a limit has no figure only because its combined family is not in one shared limit (#554).
+      if (available === null && account.credit_limit !== null && inCombinedFamily(account)) {
+        parts.push(CREDIT_ALERT_BLOCK_HINT.no_sharing);
       }
     } else if (account.currency !== this.mainCurrency()) {
       // No cached rate to the main currency: the server sends null, shown as — (and left out of every sum).

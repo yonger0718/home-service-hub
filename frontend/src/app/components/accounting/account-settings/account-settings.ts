@@ -34,7 +34,7 @@ import { DueRule, cycleText, dueDate, statementPeriod } from '../cycle';
 import { DirtyAware, DirtyFormRegistry } from '../dirty-form.service';
 import { shortDate, todayIso } from '../dates';
 import { balanceNegative, balanceText, valuationHint } from '../account-balance';
-import { CREDIT_ALERT_BLOCK_HINT, CreditAlertBlock, creditAlertBlock, inCombinedFamily } from '../balance-alert';
+import { CREDIT_ALERT_BLOCK_HINT, CreditAlertBlock, creditAlertBlock, otherFamilyMembers } from '../balance-alert';
 import { decimalText, formatMoney } from '../format';
 import { fieldErrors, writeErrorMessage } from '../http-errors';
 import { guardedRetry } from '../../../services/toast-retry';
@@ -421,8 +421,8 @@ export class AccountSettingsComponent implements OnInit, DirtyAware {
   });
   /**
    * Why the 可用額度 alert row is disabled, read from the form as it would be saved (the limit typed, the 主帳戶
-   * picked, the 額度共用 boxes ticked) plus the cards the loaded account is master of; null when the row can be set,
-   * and always null on a non-credit account. A stored threshold stays as it is while the row is disabled.
+   * picked, the 額度共用 boxes ticked): the API's rule for a null `available_credit`, applied to what a save would
+   * store. Null when the row can be set, and always null on a non-credit account. A stored threshold stays as it is while the row is disabled.
    */
   readonly alertBlock = computed<CreditAlertBlock | null>(() => {
     const form = this.form();
@@ -431,12 +431,15 @@ export class AccountSettingsComponent implements OnInit, DirtyAware {
     }
     return creditAlertBlock({
       hasLimit: form.credit_limit.trim() !== '',
-      inFamily: inCombinedFamily({
-        id: this.loadedId(),
-        combined_account_id: form.combined_account_id,
-        combined_child_ids: this.detail()?.combined_child_ids,
-      }),
-      shared: this.sharing().length > 0,
+      family: otherFamilyMembers(
+        {
+          id: this.loadedId(),
+          combined_account_id: form.combined_account_id,
+          combined_child_ids: this.detail()?.combined_child_ids,
+        },
+        this.accounts(),
+      ),
+      sharing: this.sharing(),
     });
   });
   /** 「先設定信用額度」 / 「先設定共用額度」 for the disabled row; empty otherwise. */

@@ -140,7 +140,7 @@ describe('AccountSettingsComponent', () => {
     expect(el(fixture).querySelector('.bigicon .kind-hint')).toBeNull();
   });
 
-  function render(detail: AccountDetail | null, usage: RewardUsage[] = []): ComponentFixture<AccountSettingsComponent> {
+  function render(detail: AccountDetail | null, usage: RewardUsage[] = [], accounts: LedgerAccount[] = LIST): ComponentFixture<AccountSettingsComponent> {
     const fixture = TestBed.createComponent(AccountSettingsComponent);
     fixture.detectChanges();
     if (detail) {
@@ -152,7 +152,7 @@ describe('AccountSettingsComponent', () => {
     const list = http.expectOne(r => r.url === '/api/accounting/accounts');
     // Archived accounts too, so an archived shared-limit member can be shown and removed.
     expect(list.request.params.get('include_archived')).toBe('true');
-    list.flush(LIST);
+    list.flush(accounts);
     http.expectOne('/api/accounting/account-groups').flush(GROUPS);
     http.expectOne('/api/accounting/projects').flush(PROJECTS);
     fixture.detectChanges();
@@ -3603,8 +3603,8 @@ describe('AccountSettingsComponent', () => {
       });
     });
 
-    // Owner ruling 2026-12-25: a combined-card family with no shared limit cannot alert (the API's available credit
-    // is wrong for both the master and its cards), so the row is disabled until 額度共用 is set.
+    // #554: a combined-card family that is not wholly in one shared limit has no available credit (the API's rule,
+    // mirrored on the unsaved form), so the row is disabled until 額度共用 holds the whole family.
     describe('combined cards', () => {
       it('a combined card without a shared limit: disabled with 先設定共用額度; a stored threshold stays and is not sent', async () => {
         await setup('11');
@@ -3698,15 +3698,17 @@ describe('AccountSettingsComponent', () => {
         expect(field(fixture).disabled).toBe(true);
       });
 
-      it('the row follows the form: ticking 額度共用 or clearing 主帳戶 enables it, undoing that disables it again', async () => {
+      it('the row follows the form: ticking 額度共用 for the 主帳戶 or clearing 主帳戶 enables it, undoing that disables it again', async () => {
         await setup('11');
         const fixture = render({ ...withAlert(DETAIL, null), reward_rules: [] } as AccountDetail);
         expect(field(fixture).disabled).toBe(true);
 
-        click(fixture, 'input[data-account-id="12"]');
+        click(fixture, 'input[data-account-id="12"]'); // shares with a card outside the family: 主帳戶 10 is still out
+        expect(field(fixture).disabled).toBe(true);
+        click(fixture, 'input[data-account-id="10"]');
         expect(field(fixture).disabled).toBe(false);
         expect(el(fixture).querySelector('.alert-hint')).toBeNull();
-        click(fixture, 'input[data-account-id="12"]');
+        click(fixture, 'input[data-account-id="10"]');
         expect(field(fixture).disabled).toBe(true);
 
         fixture.componentInstance.setIdField('combined_account_id', '');
@@ -3715,6 +3717,74 @@ describe('AccountSettingsComponent', () => {
         fixture.componentInstance.setIdField('combined_account_id', '10');
         fixture.detectChanges();
         expect(texts(fixture, '#s-card .alert-hint')).toEqual(['先設定共用額度']);
+      });
+    });
+
+    describe('a family only partly in the shared limit (#554)', () => {
+      const linked = (links: Record<number, Record<string, unknown>>) =>
+        LIST.map(item => ({ ...item, ...links[item.id] }) as LedgerAccount);
+      const blocked = (fixture: ComponentFixture<AccountSettingsComponent>) => {
+        expect(field(fixture).disabled).toBe(true);
+        expect(texts(fixture, '#s-card .alert-hint')).toEqual(['先設定共用額度']);
+      };
+      const enabled = (fixture: ComponentFixture<AccountSettingsComponent>) => {
+        expect(field(fixture).disabled).toBe(false);
+        expect(el(fixture).querySelector('.alert-hint')).toBeNull();
+      };
+
+      it('a master with only some of its cards in the group: blocked until the last one is ticked', async () => {
+        await setup('11');
+        const fixture = render(
+          withAlert(CARD, null, { combined_child_ids: [12, 13], credit_sharing_id: GROUP, credit_sharing_members: [12] }), [],
+          linked({ 12: { combined_account_id: 11, credit_sharing_id: GROUP }, 13: { combined_account_id: 11 } }),
+        );
+        blocked(fixture);
+        click(fixture, 'input[data-account-id="13"]');
+        enabled(fixture);
+      });
+
+      it('a family across two groups: the card shares with an outsider, its 主帳戶 is in another group', async () => {
+        await setup('11');
+        const fixture = render(
+          withAlert(CARD, null, { combined_account_id: 10, credit_sharing_id: GROUP, credit_sharing_members: [12] }), [],
+          linked({ 10: { credit_sharing_id: '5b1f0c1e-0000-4000-8000-000000000002' }, 12: { credit_sharing_id: GROUP } }),
+        );
+        blocked(fixture);
+      });
+
+      it('a sister card outside the group blocks the row of a card that shares with its 主帳戶, archived or not', async () => {
+        await setup('11');
+        const detail = withAlert(CARD, null, { combined_account_id: 10, credit_sharing_id: GROUP, credit_sharing_members: [10] });
+        for (const sister of [13, 30]) {
+          const fixture = render(detail, [], linked({ [sister]: { combined_account_id: 10 } }));
+          blocked(fixture);
+          fixture.destroy();
+        }
+      });
+
+      it('a nested chain is one family: a card combined into this combined card counts', async () => {
+        await setup('11');
+        const fixture = render(
+          withAlert(CARD, null, { combined_account_id: 10, credit_sharing_id: GROUP, credit_sharing_members: [10] }), [],
+          linked({ 12: { combined_account_id: 11 }, 13: { combined_account_id: 12 } }),
+        );
+        blocked(fixture);
+        click(fixture, 'input[data-account-id="12"]');
+        blocked(fixture);
+        click(fixture, 'input[data-account-id="13"]');
+        enabled(fixture);
+      });
+
+      it('picking another 主帳戶 brings in that family', async () => {
+        await setup('11');
+        const fixture = render(
+          withAlert(CARD, null, { credit_sharing_id: GROUP, credit_sharing_members: [10] }), [],
+          linked({ 12: { combined_account_id: 10 } }),
+        );
+        enabled(fixture);
+        fixture.componentInstance.setIdField('combined_account_id', '10');
+        fixture.detectChanges();
+        blocked(fixture);
       });
     });
 

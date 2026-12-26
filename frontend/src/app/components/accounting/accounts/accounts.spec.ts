@@ -207,10 +207,30 @@ describe('AccountingAccountsComponent', () => {
 
     expect(master.querySelector('.meta')?.textContent?.trim()).toBe('可用額度 $251,678');
     expect(master.querySelector('.due .pill')?.textContent?.trim()).toBe('結帳 10/15 · 繳款 11/04');
-    expect(only.querySelector('.meta')?.textContent?.trim()).toBe('一般 3.2% · 餐飲/國外 5.2%');
+    expect(only.querySelector('.meta')?.textContent?.trim()).toBe('可用額度 — · 一般 3.2% · 餐飲/國外 5.2%');
     // The currency appears only when it is not the main currency.
     expect(all.find(r => r.textContent?.includes('Pi 拍錢包'))!.querySelector('.meta')?.textContent?.trim()).toBe('不納入總餘額');
     expect(rows(el)[0].querySelector('.meta')?.textContent?.trim()).toBe('');
+  });
+
+  it('a card without an available credit shows 可用額度 —, with 先設定共用額度 only when its family is the reason', () => {
+    const limit = { ...CARD, credit_limit: '100000', available_credit: null };
+    const el = render([
+      account({ ...limit, id: 40, name: '家族主卡', combined_child_ids: [41, 42] }),
+      account({ ...limit, id: 41, name: '家族子卡', combined_account_id: 40, balance: '-3000', rule_summaries: ['一般 1%'] }),
+      account({ ...CARD, id: 42, name: '無額度子卡', combined_account_id: 40 }),
+      account({ ...CARD, id: 43, name: '無額度單卡' }),
+      account({ ...limit, id: 44, name: '共用主卡', combined_child_ids: [45], available_credit: '88000' }),
+      account({ id: 46, name: '一般帳戶' }),
+    ], null).nativeElement as HTMLElement;
+    const meta = (id: number) =>
+      el.querySelector(`a.acc-row[href="/accounting/accounts/${id}"] .meta`)?.textContent?.trim();
+    expect(meta(40)).toBe('可用額度 — · 先設定共用額度');
+    expect(meta(41)).toBe('可用額度 — · 先設定共用額度 · 一般 1%');
+    expect(meta(42)).toBe('可用額度 —');
+    expect(meta(43)).toBe('可用額度 —');
+    expect(meta(44)).toBe('可用額度 $88,000');
+    expect(meta(46)).toBe('');
   });
 
   describe('card due pills', () => {

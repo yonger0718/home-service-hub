@@ -81,6 +81,9 @@ Reads
   - Every account read carries `balance_alert_below` (decimal string or `null`): the 提醒值 in the account's own
     currency. The API only stores it; the SPA's notification centre raises a task while a non-credit account's
     `balance`, or a credit account's `available_credit`, is below it. `null` means no alert, the default.
+  - `available_credit` is `null` on an account without a credit limit, and on every member of a combined family (主帳戶
+    plus the cards combined into it, archived ones and nested chains included) unless the whole family is in one
+    shared-limit group (`credit_sharing_id`). Readers show it as unknown and do not work out a figure themselves.
 - `GET /reward-rules?account_id=(repeatable)&state=active|disabled|expired|upcoming|all&include_archived_accounts=false` (overview: every account in scope with its rules, each carrying `state` and `stats`, plus `counts`; a blank `starts_on` / `ends_on` is open-ended)
 - `GET /accounts/{id}/entries?limit=50&offset=0&kind=&date_from=&date_to=&q=`
 - `GET /entries?limit&offset&kind&date_from&date_to&q&account_id=(repeatable)&hide_rewards&counterparty_id&open&tag=(repeatable, any of)&category_id=(repeatable, sub-categories included)&project_id&merchant=(case-insensitive literal substring of the row's or its group's merchant)&amount_min&amount_max=(signed, inclusive, in the entry's ACCOUNT currency — no conversion; 422 when min > max)` (2026-10-21: the attribute filters AND with the older ones), `GET /entries/summary?month=YYYY-MM`,

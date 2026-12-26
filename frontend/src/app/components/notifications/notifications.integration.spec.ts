@@ -1167,13 +1167,13 @@ describe('NotificationsComponent with the real services (入帳 interleavings)',
       expect(center.summary().total).toBe(1);
     });
 
-    it('two cards on one limit give exactly one row; a combined family without a shared limit gives none', async () => {
+    it('two cards on one limit give exactly one row; a combined family the API gives no figure for gives none', async () => {
       const group = '5b1f0c1e-0000-4000-8000-000000000001';
       await open([
         { ...LOW_CARD, credit_sharing_id: group, available_credit: '10000.0000' },
         { ...LOW_CARD, id: 22, name: '測試副卡', credit_sharing_id: group, available_credit: '10000.0000', balance_alert_below: null },
-        { ...LOW_CARD, id: 50, name: '測試主卡', combined_child_ids: [51] },
-        { ...LOW_CARD, id: 51, name: '測試子卡', combined_account_id: 50 },
+        { ...LOW_CARD, id: 50, name: '測試主卡', combined_child_ids: [51, 52], available_credit: null, credit_sharing_id: group },
+        { ...LOW_CARD, id: 51, name: '測試子卡', combined_account_id: 50, available_credit: null },
       ]);
       expect(Array.from(root.querySelectorAll('app-notif-row')).map(r => r.getAttribute('data-task-id'))).toEqual(['balance:21']);
       expect(text(row(21)!.querySelector('.notif-when'))).toBe('剩 $10,000');

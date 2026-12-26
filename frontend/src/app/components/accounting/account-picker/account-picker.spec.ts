@@ -82,6 +82,19 @@ describe('AccountPickerComponent', () => {
     expect(text(trigger)).toContain('選擇帳戶');
   });
 
+  it('a card without an available credit reads 可用額度 — on the trigger and in the list, never its own balance', () => {
+    const unknown = { ...CARD, available_credit: null };
+    const debt = { ...BANK, balance: '-500' };
+    const { fixture, el } = render({ accounts: [unknown, debt], value: 2 });
+    expect(text(el.querySelector('.acct-trigger-balance'))).toBe('· 可用額度 —');
+    const panel = openPanel(fixture);
+    const balance = (id: number) => panel.querySelector(`.acct-option[data-account-id="${id}"] .acct-balance`)!;
+    expect(text(balance(2))).toBe('可用額度 —');
+    expect(balance(2).classList).not.toContain('neg');
+    expect(text(balance(3))).toBe('−$500'); // a non-credit account keeps its balance, in red
+    expect(balance(3).classList).toContain('neg');
+  });
+
   it('renders the logo in the trigger, the recent chip and the option row', () => {
     const logoAccount = makeAccount({ id: 7, name: '標誌銀行', icon: '🏦', logo: ACCOUNT_LOGOS[0].slug, group_name: '銀行' });
     localStorage.setItem(RECENT_ACCOUNTS_KEY, JSON.stringify([7]));

@@ -1,5 +1,4 @@
 import { LedgerAccount } from '../../../models/accounting.model';
-import { creditAlertBlock, inCombinedFamily } from '../../accounting/balance-alert';
 import { moneyUnits } from '../../accounting/amount-text';
 import { decimalText, formatMoney } from '../../accounting/format';
 import { NotifTask } from '../notif-task';
@@ -38,23 +37,16 @@ function amountOf(text: string | null | undefined): bigint | null {
  * The account with its figure and threshold when it should alert, else null. The figure is the balance of a
  * non-credit account and, for a credit account, the `available_credit` the API returned: it is never worked out here
  * from `credit_limit` and `balance` (the API pools a shared limit; design D5). Strictly below the threshold alerts.
- * Never: an archived or valuation-backed account, a missing figure (a card without a limit has no
- * `available_credit`), and a combined-card family member outside a shared-limit group (`creditAlertBlock`).
+ * Never: an archived or valuation-backed account, a missing figure: the API's `available_credit` is
+ * null on a card without a limit and on a combined-card family that is not wholly in one shared-limit group (#554).
  */
 function low(account: LedgerAccount): LowAccount | null {
   if (account.is_archived || account.balance_kind === 'valuation') {
     return null;
   }
-  const blocked =
-    account.is_credit &&
-    creditAlertBlock({
-      hasLimit: account.available_credit !== null,
-      inFamily: inCombinedFamily(account),
-      shared: account.credit_sharing_id !== null,
-    }) !== null;
   const threshold = amountOf(account.balance_alert_below);
   const figure = amountOf(account.is_credit ? account.available_credit : account.balance);
-  if (blocked || threshold === null || figure === null || !(figure < threshold)) {
+  if (threshold === null || figure === null || !(figure < threshold)) {
     return null;
   }
   return { account, figure, threshold };
