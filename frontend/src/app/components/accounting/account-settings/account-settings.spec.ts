@@ -17,7 +17,7 @@ import { focusables } from '../accounting-ui';
 import { DirtyFormRegistry } from '../dirty-form.service';
 import { RewardRuleSheetComponent } from '../reward-rule-sheet/reward-rule-sheet';
 import { pullGrab } from '../sheet-pull.testing';
-import { AccountSettingsComponent, accountToInput, decimalText, safeBack } from './account-settings';
+import { AccountSettingsComponent, LANDING_SETTLE_MS, LANDING_WINDOW_MS, accountToInput, decimalText, safeBack } from './account-settings';
 
 function account(fields: Record<string, unknown>): LedgerAccount {
   return {
@@ -3791,6 +3791,102 @@ describe('AccountSettingsComponent', () => {
         TestBed.tick();
         expect(scroll).not.toHaveBeenCalled();
         expect(fixture.componentInstance.activeSection()).toBe('basic');
+      });
+
+      describe('waiting for the page to settle (#559)', () => {
+        /** jsdom has no ResizeObserver; `grow()` reports a size change as the browser would. */
+        class FakeResizeObserver {
+          static instances: FakeResizeObserver[] = [];
+          readonly observe = vi.fn();
+          readonly disconnect = vi.fn();
+          constructor(private readonly callback: () => void) {
+            FakeResizeObserver.instances.push(this);
+          }
+          grow(): void {
+            if (this.disconnect.mock.calls.length === 0) {
+              this.callback();
+            }
+          }
+        }
+
+        async function land() {
+          await setup('11');
+          FakeResizeObserver.instances = [];
+          vi.stubGlobal('ResizeObserver', FakeResizeObserver);
+          vi.useRealTimers(); // setup() fakes Date only
+          vi.useFakeTimers();
+          (route as { snapshot?: unknown }).snapshot = { fragment: 's-card' };
+          const scroll = scrollSpy();
+          const fixture = render(CARD);
+          TestBed.tick();
+          expect(FakeResizeObserver.instances.length).toBe(1);
+          return { fixture, scroll, observer: FakeResizeObserver.instances[0] };
+        }
+
+        it('scrolls once the page has kept its size, not while it still changes', async () => {
+          const { fixture, scroll, observer } = await land();
+          expect((observer.observe.mock.calls[0][0] as Element).className).toBe('account-settings');
+          vi.advanceTimersByTime(LANDING_SETTLE_MS - 1);
+          observer.grow();
+          vi.advanceTimersByTime(LANDING_SETTLE_MS - 1);
+          expect(scroll).not.toHaveBeenCalled();
+          vi.advanceTimersByTime(1);
+          expect(scroll.mock.contexts.map(target => (target as Element).id)).toEqual(['s-card']);
+          expect(fixture.componentInstance.activeSection()).toBe('card');
+        });
+
+        it('scrolls again when the page grows after the first scroll', async () => {
+          const { scroll, observer } = await land();
+          vi.advanceTimersByTime(1000);
+          expect(scroll).toHaveBeenCalledTimes(1);
+          observer.grow();
+          vi.advanceTimersByTime(LANDING_SETTLE_MS);
+          expect(scroll).toHaveBeenCalledTimes(2);
+          expect((scroll.mock.contexts[1] as Element).id).toBe('s-card');
+        });
+
+        it.each(['wheel', 'touchstart', 'pointerdown', 'keydown', 'click'])('%s from the owner ends it', async type => {
+          const { scroll, observer } = await land();
+          vi.advanceTimersByTime(1000);
+          observer.grow();
+          document.body.dispatchEvent(new Event(type, { bubbles: true }));
+          expect(observer.disconnect).toHaveBeenCalledTimes(1);
+          vi.advanceTimersByTime(LANDING_WINDOW_MS);
+          expect(scroll).toHaveBeenCalledTimes(1);
+          expect(vi.getTimerCount()).toBe(0);
+        });
+
+        it('stops following the page when the window ends', async () => {
+          const { scroll, observer } = await land();
+          vi.advanceTimersByTime(LANDING_WINDOW_MS - 1);
+          expect(observer.disconnect).not.toHaveBeenCalled();
+          vi.advanceTimersByTime(1);
+          expect(observer.disconnect).toHaveBeenCalledTimes(1);
+          expect(scroll).toHaveBeenCalledTimes(1);
+          expect(vi.getTimerCount()).toBe(0);
+        });
+
+        it('leaves nothing behind when the page is destroyed', async () => {
+          const { fixture, scroll, observer } = await land();
+          const removed = vi.spyOn(window, 'removeEventListener');
+          fixture.destroy();
+          expect(observer.disconnect).toHaveBeenCalledTimes(1);
+          expect(removed.mock.calls.map(call => call[0])).toEqual(
+            expect.arrayContaining(['wheel', 'touchstart', 'pointerdown', 'keydown', 'click']),
+          );
+          vi.advanceTimersByTime(LANDING_WINDOW_MS);
+          expect(scroll).not.toHaveBeenCalled();
+        });
+
+        it('another account in the same pane ends it', async () => {
+          const { scroll, observer } = await land();
+          (route as { snapshot?: unknown }).snapshot = { fragment: null };
+          navigateTo('12');
+          http.expectOne('/api/accounting/accounts/12').flush({ ...CARD, id: 12 });
+          expect(observer.disconnect).toHaveBeenCalledTimes(1);
+          vi.advanceTimersByTime(LANDING_WINDOW_MS);
+          expect(scroll).not.toHaveBeenCalled();
+        });
       });
     });
   });
