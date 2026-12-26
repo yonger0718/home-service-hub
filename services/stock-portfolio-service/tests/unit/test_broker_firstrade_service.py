@@ -8,7 +8,8 @@ from app.models import portfolio as models
 from app.models.fx_rate import FXRate
 from app.services import broker_firstrade_service, import_service
 from app.services.quotes import fx_rate_service as quote_fx_rate_service
-from tests.firstrade_files import buy, csv, deposit, sell
+from app.services.cash_flow_service import cash_flow_fingerprint
+from tests.firstrade_files import buy, csv, deposit, dividend, dividend_note, sell
 
 
 FIXTURE = Path(__file__).parent / "fixtures/firstrade_sample.csv"
@@ -133,7 +134,8 @@ def test_parse_maps_withdrawal_dividend_and_wire_rebate() -> None:
     )
 
     assert parsed.errors == []
-    withdrawal, dividend, rebate = _cash_rows(parsed)
+    withdrawal, dividend, tax, rebate = _cash_rows(parsed)
+    assert (tax["cash_flow_type"], tax["amount"], tax["withholding"]) == ("fee", Decimal("-2.3100"), True)
     assert (withdrawal["cash_flow_type"], withdrawal["amount"]) == ("withdrawal", Decimal("-1750.00"))
     assert (dividend["cash_flow_type"], dividend["amount"]) == ("dividend_cash", Decimal("7.69"))
     assert (rebate["cash_flow_type"], rebate["amount"]) == ("deposit", Decimal("25.00"))
@@ -862,4 +864,111 @@ def test_what_the_ledger_accepts_stays_a_row() -> None:
 
     assert [row.payload["_kind"] for row in parsed.rows] == ["transaction", "cash_flow"]
     assert parsed.errors == []
+
+
+def _legacy_dividend_fingerprint(amount="10.00", note=None, day=date(2026, 3, 3)) -> str:
+    """The fingerprint a dividend row had before its tax became a row."""
+    return cash_flow_fingerprint(
+        broker="FIRSTRADE", date_=day, type_="dividend_cash", amount=Decimal(amount), currency="USD",
+        note=dividend_note() if note is None else note,
+    )
+
+
+def test_a_dividend_with_withheld_tax_is_two_rows_of_one_line() -> None:
+    parsed = broker_firstrade_service.parse(csv(dividend()))
+
+    assert parsed.errors == []
+    paid, tax = parsed.rows
+    assert (paid.row_index, tax.row_index) == (1, 1)
+    assert (paid.payload["cash_flow_type"], paid.payload["amount"]) == ("dividend_cash", Decimal("10.00"))
+    assert "withholding" not in paid.payload
+    assert paid.fingerprint == _legacy_dividend_fingerprint()  # a dividend the ledger has stays a duplicate
+    assert (tax.payload["cash_flow_type"], tax.payload["amount"]) == ("fee", Decimal("-3.0000"))
+    assert tax.payload["withholding"] is True
+    assert tax.payload["date"] == paid.payload["date"]
+    assert tax.payload["note"] == "TAX WITHHELD ON: " + dividend_note()
+    assert tax.fingerprint != paid.fingerprint
+
+
+@pytest.mark.parametrize("tax", [None, "0.00000", "0"], ids=["nothing stated", "zero", "zero without decimals"])
+def test_a_dividend_without_withheld_tax_is_one_row(tax) -> None:
+    parsed = broker_firstrade_service.parse(csv(dividend(tax=tax)))
+
+    assert [row.payload["cash_flow_type"] for row in parsed.rows] == ["dividend_cash"]
+    assert parsed.errors == []
+
+
+def test_a_fund_name_with_the_word_tax_is_no_withholding() -> None:
+    note = "Zeta TAX EXEMPT Test Fund CASH DIV ON 5 SHS REC 02/27/26 PAY 03/03/26"
+    parsed = broker_firstrade_service.parse(csv(dividend(note=note)))
+
+    assert [row.payload["cash_flow_type"] for row in parsed.rows] == ["dividend_cash"]
+    assert parsed.errors == []
+
+
+@pytest.mark.parametrize(
+    "note",
+    [
+        dividend_note(tax=None) + " NON-RES TAX WITHHELD",
+        dividend_note(tax=None) + " NON-RES TAX WITHHELD $",
+        dividend_note(tax=None) + " NON-RES TAX WITHHELD SEE STATEMENT",
+        dividend_note(tax=None) + " NRA WITHHOLDING 3.00",
+        dividend_note(tax="10.00000"),  # as much as the dividend
+        dividend_note(tax="12.00000"),  # more than the dividend
+    ],
+    ids=["no amount", "dollar sign only", "words", "another wording", "all of it", "more than it"],
+)
+def test_withheld_tax_that_cannot_be_used_flags_the_line_and_books_nothing_of_it(note) -> None:
+    parsed = broker_firstrade_service.parse(csv(deposit(), dividend(note=note), deposit("2026/3/4")))
+
+    assert [row.row_index for row in parsed.rows] == [1, 3]
+    (error,) = parsed.errors
+    assert (error.row_index, error.code, error.day) == (2, import_service.TAX_UNREADABLE, date(2026, 3, 3))
+    assert "Zeta" not in error.message and "10" not in error.message
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        dividend(amount="4.50", note="Zeta Test Corp NON-RES TAX REFUND FOR 2025"),
+        dividend(amount="-4.50", note="Zeta Test Corp REVERSAL OF NON-RES TAX WITHHELD $4.50000"),
+        '"2026/3/3","其他","0","ADJ NON-RES TAX WITHHELD ZZZT","","現金","0.00","4.50"',
+        '"2026/3/3","存款","0","TAX RECLAIM CREDIT","","現金","0.00","4.50"',
+        '"2026/3/3","利息收入","0","TAX ADJUSTMENT ON INTEREST","","現金","0.00","0.05"',
+        '"2026/3/3","存款","0","NRA WITHHOLDING REFUND","","現金","0.00","4.50"',
+    ],
+    ids=[
+        "refund as a dividend", "reversal", "adjustment as other", "reclaim as a deposit", "adjustment as interest",
+        "refund without the word tax",
+    ],
+)
+def test_tax_given_back_is_not_booked_by_guessing(line) -> None:
+    parsed = broker_firstrade_service.parse(csv(deposit(), line))
+
+    assert [row.row_index for row in parsed.rows] == [1]
+    (error,) = parsed.errors
+    assert (error.row_index, error.code) == (2, import_service.TAX_REFUND)
+    assert "Zeta" not in error.message and "4.50" not in error.message
+
+
+def test_two_dividends_of_one_day_alike_in_everything_are_two_payments() -> None:
+    parsed = broker_firstrade_service.parse(csv(dividend(), dividend(), dividend("2026/3/4")))
+
+    assert [(r.row_index, r.payload["cash_flow_type"]) for r in parsed.rows] == [
+        (1, "dividend_cash"), (1, "fee"), (2, "dividend_cash"), (2, "fee"), (3, "dividend_cash"), (3, "fee"),
+    ]
+    assert len({row.fingerprint for row in parsed.rows}) == 6
+    assert parsed.rows[0].fingerprint == _legacy_dividend_fingerprint()
+    # The place among its likes is counted per day: the same file read again gives the same fingerprints.
+    again = broker_firstrade_service.parse(csv(dividend(), dividend(), dividend("2026/3/4")))
+    assert [row.fingerprint for row in again.rows] == [row.fingerprint for row in parsed.rows]
+
+
+def test_other_cash_rows_are_fingerprinted_as_before() -> None:
+    parsed = broker_firstrade_service.parse(csv(deposit()))
+
+    assert parsed.rows[0].fingerprint == cash_flow_fingerprint(
+        broker="FIRSTRADE", date_=date(2026, 3, 3), type_="deposit", amount=Decimal("70.00"), currency="USD",
+        note="INVENTED DEPOSIT",
+    )
 

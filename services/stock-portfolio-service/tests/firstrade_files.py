@@ -20,6 +20,16 @@ def deposit(day="2026/3/3", amount="70.00", note="INVENTED DEPOSIT"):
     return f'"{day}","存款","0","{note}","","現金","0.00","{amount}"'
 
 
+def dividend_note(tax="3.00000", name="Zeta Test Corp"):
+    note = f"{name} CASH DIV ON 5 SHS REC 02/27/26 PAY 03/03/26 NON-QUALIFIED DIVIDEND"
+    return note if tax is None else f"{note} NON-RES TAX WITHHELD ${tax}"
+
+
+def dividend(day="2026/3/3", amount="10.00", tax="3.00000", symbol="ZZZT", note=None):
+    """A dividend before tax; the withheld tax is in the description only, as in the broker's export."""
+    return f'"{day}","股息","0","{dividend_note(tax) if note is None else note}","{symbol}","現金","0.00","{amount}"'
+
+
 def csv(*lines) -> bytes:
     return (HEADER + "\n".join(lines) + "\n").encode()
 

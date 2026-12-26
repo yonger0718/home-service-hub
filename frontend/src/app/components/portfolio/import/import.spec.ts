@@ -1835,6 +1835,30 @@ describe('Portfolio import controls', () => {
       expect(norm(query(nothing, '.check-coverage')?.textContent)).toContain('沒有');
     });
 
+    it('says how many of the rows are tax rows and until when the preview can be imported', () => {
+      const fixture = previewed({
+        ...answer({ withholding: { rows: 2, new: 1, new_amount: '9.00', currency: 'USD' }, valid_until: '2026-03-12T04:00:00+00:00' }),
+        cash_flows: [
+          { row_index: 4, fingerprint: 'd', status: 'new', payload: { date: '2026-03-04', cash_flow_type: 'dividend_cash', amount: '30.00', currency: 'USD' } },
+          { row_index: 4, fingerprint: 'e', status: 'new', payload: { date: '2026-03-04', cash_flow_type: 'fee', withholding: 'True', amount: '-9.00', currency: 'USD', note: 'TAX WITHHELD ON: ZZZT' } },
+        ],
+      });
+      expect(norm(query(fixture, '.check-lines .check-withholding')?.textContent))
+        .toBe('其中扣稅 2 筆（本次新增 1 筆，合計 US$9.00）：有預扣稅的股息會分成股息與扣稅兩筆，所以筆數會比檔案列數多');
+      expect(norm(query(fixture, '.check-lines .check-deadline')?.textContent)).toBe('最晚到台北 3/12 12:00 前匯入有效；期間帳本有變動也會失效');
+      const kinds = Array.from(el(fixture).querySelectorAll('.preview-table')).at(-1)!.querySelectorAll('tbody tr td:nth-child(2)');
+      expect(Array.from(kinds).map(td => norm(td.textContent))).toEqual(['dividend_cash', '預扣稅']);
+    });
+
+    it('an answer without tax rows or a deadline shows neither line', () => {
+      const older = previewed();
+      expect(query(older, '.check-withholding')).toBeNull();
+      expect(query(older, '.check-deadline')).toBeNull();
+      TestBed.resetTestingModule();
+      const noTax = previewed(answer({ withholding: { rows: 0, new: 0, new_amount: '0.00', currency: 'USD' } }));
+      expect(query(noTax, '.check-withholding')).toBeNull();
+    });
+
     it('warns about a gap with both days', () => {
       const fixture = previewed(answer({ warnings: [{ code: 'coverage_gap', previous_end: '2026-03-06', first_day: '2026-03-16' }] }));
       const gap = norm(query(fixture, 'app-banner.check-gap')?.textContent);

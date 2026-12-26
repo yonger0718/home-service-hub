@@ -146,6 +146,34 @@ export function outcomeCounts(check: FirstradeImportCheck): { outcome: Firstrade
   return OUTCOMES.map(o => ({ ...o, count: check.counts[o.outcome] })).filter(o => o.count > 0 || o.outcome === 'new');
 }
 
+const TAIPEI_PARTS = new Intl.DateTimeFormat('en-GB', {
+  timeZone: 'Asia/Taipei',
+  month: 'numeric',
+  day: 'numeric',
+  hour: '2-digit',
+  minute: '2-digit',
+  hourCycle: 'h23',
+});
+
+/** `M/D HH:MM` in Asia/Taipei, whatever the machine time zone; null when the value does not parse. */
+export function taipeiDeadline(iso: string): string | null {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return null;
+  const parts: Record<string, string> = {};
+  for (const part of TAIPEI_PARTS.formatToParts(date)) parts[part.type] = part.value;
+  return `${Number(parts['month'])}/${Number(parts['day'])} ${parts['hour'].padStart(2, '0')}:${parts['minute'].padStart(2, '0')}`;
+}
+
+const WITHHOLDING_WHY = '有預扣稅的股息會分成股息與扣稅兩筆，所以筆數會比檔案列數多';
+
+/** Why the counts add up to more than the file has lines; null without tax rows. */
+function withholdingLine(check: FirstradeImportCheck): string | null {
+  const w = check.withholding;
+  if (!w || !(w.rows > 0)) return null;
+  const added = w.new > 0 ? `本次新增 ${w.new} 筆，合計 US$${w.new_amount}` : '本次沒有新增';
+  return `其中扣稅 ${w.rows} 筆（${added}）：${WITHHOLDING_WHY}`;
+}
+
 export interface CheckView {
   counts: ReturnType<typeof outcomeCounts>;
   coverage: string;
@@ -153,6 +181,10 @@ export interface CheckView {
   held: string | null;
   /** Both days of a gap to what was imported before; null when there is none. */
   gap: string | null;
+  /** The tax rows among the counts; null when the file has none. */
+  withholding: string | null;
+  /** Until when the preview can be imported (#567); null on a finished import and on older APIs. */
+  deadline: string | null;
 }
 
 /** What the 預覽 card shows of a Firstrade file; null for every other file. */
@@ -161,6 +193,7 @@ export function checkView(r: AnyResult | null): CheckView | null {
   if (!check) return null;
   const { coverage_start: start, coverage_end: end } = check;
   const gap = check.warnings.find(w => w.code === 'coverage_gap');
+  const until = r?.dry_run && check.valid_until ? taipeiDeadline(check.valid_until) : null;
   return {
     counts: outcomeCounts(check),
     coverage: !start || !end ? '沒有（所有資料都先扣住）' : start === end ? slashDate(start) : `${slashDate(start)} – ${slashDate(end)}`,
@@ -168,6 +201,8 @@ export function checkView(r: AnyResult | null): CheckView | null {
       ? `扣住 ${check.counts.held} 筆（${slashDate(check.held_from)} 起）：最近兩個交易日的資料先扣住，等下次檔案再匯入`
       : null,
     gap: gap ? `之前匯入到 ${slashDate(gap.previous_end)}，這個檔案從 ${slashDate(gap.first_day)} 開始，中間可能缺資料` : null,
+    withholding: withholdingLine(check),
+    deadline: until ? `最晚到台北 ${until} 前匯入有效；期間帳本有變動也會失效` : null,
   };
 }
 
@@ -512,12 +547,13 @@ export interface CashFlowRowView {
   dimmed: boolean;
 }
 
-/** One 現金流 row (日期 / 類型 / 金額 / 幣別). */
+/** One 現金流 row (日期 / 類型 / 金額 / 幣別); the tax row of a dividend (`withholding`: `'True'` on the wire) reads 預扣稅, not `fee`. */
 export function cashFlowRow(row: Record<string, unknown>, r: BrokerCsvImportResult): CashFlowRowView {
+  const withholding = cell(row, ['withholding']);
   return {
     rowIndex: Number(row['row_index'] ?? 0),
     date: cell(row, ['date', 'trade_date']) ?? '-',
-    kind: cell(row, ['cash_flow_type', 'type']) ?? '-',
+    kind: withholding === 'True' || withholding === 'true' ? '預扣稅' : cell(row, ['cash_flow_type', 'type']) ?? '-',
     amount: cell(row, ['amount']) ?? '-',
     currency: cell(row, ['currency']) ?? '-',
     dimmed: DIMMED.has(rowResult(row as unknown as ImportRow, r)),

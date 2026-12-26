@@ -125,10 +125,20 @@ RESHAPED_FILL = "reshaped_fill"
 UNSUPPORTED_ROW = "unsupported_row"
 FX_MISSING = "fx_missing"
 PARSE_ERROR = "parse_error"
+TAX_UNREADABLE = "tax_unreadable"
+TAX_REFUND = "tax_refund"
 
 
 class UnsupportedRow(ValueError):
     """A row the parser reads but does not know how to book."""
+
+
+class TaxRefundRow(ValueError):
+    """A row that gives withheld tax back or corrects it. It is not booked by guessing."""
+
+
+class TaxUnreadable(ValueError):
+    """A dividend whose note speaks of withheld tax, without an amount that can be used."""
 
 
 @dataclass

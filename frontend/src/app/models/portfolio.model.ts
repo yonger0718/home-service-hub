@@ -117,6 +117,14 @@ export interface FirstradeImportCheck {
   warnings: { code: string; previous_end: string; first_day: string }[];
   /** The import of this file sends it back: it names the file and this result. */
   confirmation: string;
+  /**
+   * Tax rows: a dividend with withheld tax is one line of the file and two rows (the dividend and the tax), so `counts`
+   * add up to more than the file has lines. `rows`: tax rows of the file in any outcome; `new`: the ones this import
+   * writes; `new_amount`: their total, positive. Absent on older APIs.
+   */
+  withholding?: { rows: number; new: number; new_amount: string; currency: string };
+  /** Dry run only: the moment (ISO-8601, UTC) from which `confirmation` is refused. Absent on older APIs. */
+  valid_until?: string;
 }
 
 export interface ImportResult {

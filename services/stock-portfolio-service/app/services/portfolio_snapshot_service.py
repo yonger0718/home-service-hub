@@ -159,6 +159,27 @@ def refresh_snapshot_cash_range(
     db.commit()
 
 
+def refresh_cash_of_existing_rows(db: Session, start_date: dt_date) -> int:
+    """Set ``total_cash_twd`` of every snapshot row dated ``start_date`` or later to the cash of that day as the
+    ledger now has it; returns how many rows were looked at.
+
+    Narrower than ``refresh_snapshot_cash_range``: no row is added or removed and no other column is read or
+    written, so the total a reader derives changes by the cash alone. The caller commits.
+    """
+    rows = (
+        db.query(PortfolioSnapshot)
+        .filter(PortfolioSnapshot.date >= start_date)
+        .order_by(PortfolioSnapshot.date)
+        .all()
+    )
+    for row in rows:
+        cash_total_twd, skipped = cash_account_service.get_total_balance_in(db, "TWD", asof=row.date)
+        if skipped:
+            logger.warning("snapshot total_cash_twd skipped currencies: %s", skipped)
+        row.total_cash_twd = cash_total_twd
+    return len(rows)
+
+
 def refresh_snapshot_futures_range(
     db: Session,
     start_date: dt_date,

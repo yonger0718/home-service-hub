@@ -11,8 +11,8 @@ Each row of the file gets one outcome:
 | `new` | not in the ledger | yes |
 | `duplicate` | already in the ledger, or earlier in the same file | no |
 | `held` | dated on or after the hold day (D2), whatever else is true of it | no |
-| `flagged` | the ledger may hold the same fill in another split (`reshaped_fill`) | no |
-| `unsupported` | a category the importer does not book (`unsupported_row`) | no |
+| `flagged` | the ledger may hold the same fill in another split (`reshaped_fill`), or a dividend's withheld tax cannot be used (`tax_unreadable`) | no |
+| `unsupported` | a category the importer does not book (`unsupported_row`), or tax given back (`tax_refund`) | no |
 | `error` | unreadable, or no exchange rate (`parse_error`, `fx_missing`) | no |
 
 Rows in `rows` carry `status` with these six values. Rows the parser could not read are only in `errors`, with their code and, when known, their day; they count as `unsupported` or `error`, or as `held` when their day is held. Flagged, unsupported and error rows do not stop the new rows of the same file: they are part of the result the owner confirms.
@@ -55,10 +55,26 @@ For a Firstrade dry run the page shows the count of new rows and of every other 
 
 The assistant uses the same route. Its instructions (outside this repository) are changed at deploy: dry run, show the counts, coverage, held rows, gap and flagged rows to the owner, import only after the owner's explicit yes with the value of that dry run, and on a refusal start again with a dry run. The value proves that a dry run with this result happened; it cannot prove the owner's yes. That stays a rule of the instructions.
 
+## D7. Withheld tax
+
+A dividend row carries the amount before tax; what was withheld is in its description only (`... NON-RES TAX WITHHELD $x`) and the file has no row for it. Until this section the dividend was booked as it stands and the tax was lost, so the broker's cash was overstated by the tax of every dividend.
+
+- **Two rows of one line.** The dividend stays as it was: amount, note and fingerprint. The same line gives a second cash row: type `fee` (as the Interactive Brokers import books withholding), amount −x, same day, currency and rate. No column is added: the tax row's note is `TAX WITHHELD ON: ` and the dividend's description, which ties the two.
+- **Old data is repaired by importing old files again.** The dividend is a duplicate; the tax row has its own fingerprint, is not in the ledger and is written. Importing any file again writes nothing more: the tax row is matched by day, type and amount like every cash row.
+- **Two like dividends of one day** are two payments. From the second on, a dividend's fingerprint (and its tax row's) carries its place among its likes of that day, as identical fills do; the first keeps the fingerprint it always had. A day is in a file whole or not at all, so the place is the same in every file.
+- **Not guessed.** Wording about withholding without an amount, or an amount that is not below the dividend: the line is `flagged` (`tax_unreadable`) and nothing of it is written. A row that gives tax back or corrects it (refund, reversal, reclaim, adjustment), in any category: `unsupported` (`tax_refund`), to be entered by hand.
+- **The counts.** A tax row is a row: it has its own outcome and is in the counts and in the confirmation value. `import_check.withholding` says how many of the rows are tax rows and what an import adds, so that a sum above the number of file lines can be read.
+- **Snapshots.** Tax of a past day lowers the cash of every day since. A real import that writes tax rows sets `total_cash_twd` of the stored snapshot rows from the earliest written tax day, in the transaction of the import, to the ledger's cash of each day. No row is added or removed and no other column is touched; total assets are derived from the cash on read. Setting the cash again also takes in whatever else the ledger's cash of those days has gained since the row was stored (a cash row imported later for an earlier day).
+- **Other figures.** Return (XIRR) and the estimated profit with dividends read the `dividends` table, not the broker's cash rows, and realized profit reads trades: none of them changes. Matching the estimated dividends with the broker's rows is not in this change.
+
+`import_check.valid_until` (dry run only) is the start, in New York, of the next market day: from then the held days are others and the value is refused. The ledger changing ends it earlier. The import page shows it in Taipei time.
+
 ## Known limits
 
+- A real import that writes the tax of an old dividend holds the ledger lock while it sets the cash of every snapshot row since that day (about seven seconds for two years of rows on the production host). Other writers of the ledger wait that long.
+
 - Transfers between the cash and margin side of the account are dropped by the parser as before and are in no count.
-- A trade the ledger's own checks refuse is turned away by the parser and counted as `error`, with a reason that names nothing of the row: a quantity that is zero as stored (four decimals), a negative price, a blank symbol. Like every `error` row it is not written and does not stop the new rows. A price of zero and a cash amount of zero are accepted by the ledger and stay `new`. Any other row the database refuses is still `new` in the dry run and stops the whole file with `write_failed` naming its row.
+- A trade the ledger's own checks refuse is turned away by the parser and, outside the hold days, counted as `error`, with a reason that names nothing of the row: a quantity that is zero as stored (four decimals), a price that is negative as stored (four decimals), a blank symbol. Like every `error` row it is not written and does not stop the new rows. A price of zero and a cash amount of zero are accepted by the parser as by the ledger, and such a row gets the outcome it would get otherwise. Any other row the database refuses is still `new` in the dry run and stops the whole file with `write_failed` naming its row.
 - The hold day needs the market calendar, which covers 2022 to 2030. Outside it a Firstrade file is answered `400`.
 - Two more refusals exist: `409 ledger_busy` (the ledger lock was not free within five seconds) and `500 database_error`. Neither writes a ledger row.
 

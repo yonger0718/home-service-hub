@@ -16,10 +16,14 @@ from sqlalchemy.orm import Session
 
 from .import_service import (
     PARSE_ERROR,
+    TAX_REFUND,
+    TAX_UNREADABLE,
     UNSUPPORTED_ROW,
     ParseError,
     ParseResult,
     ParsedRow,
+    TaxRefundRow,
+    TaxUnreadable,
     UnsupportedRow,
     _as_stored,
     _broker_transaction_fingerprint,
@@ -39,6 +43,16 @@ _NAME_NOISE = re.compile(
 _INTERNAL_TRANSFERS = {"XFER CASH TO MARGIN", "XFER MARGIN TO CASH"}
 _WIRE_REBATE_PREFIX = "REBATE FOR WIRE"
 _CENT = Decimal("0.01")  # transactions.fee is Numeric(12, 2)
+# A dividend's 金額 is the amount before tax. What was withheld is in the description only
+# ("... NON-RES TAX WITHHELD $1.23000"); the file has no row for it.
+_TAX_WITHHELD = re.compile(r"NON-RES TAX WITHHELD\s*\$\s*([0-9][0-9,]*(?:\.[0-9]+)?)", re.IGNORECASE)
+_TAX_WITHHOLDING_WORDS = re.compile(r"WITHH[EO]LD|NON-RES TAX|\bNRA\b", re.IGNORECASE)
+_TAX_WORD = re.compile(r"\bTAX\b", re.IGNORECASE)
+_GIVEN_BACK_WORDS = re.compile(
+    r"\b(?:REFUND|REFUNDED|REVERSAL|REVERSED|REVERSE|RECLAIM|RECLAIMED|ADJ|ADJUSTMENT|ADJUSTED)\b", re.IGNORECASE
+)
+WITHHELD_NOTE_PREFIX = "TAX WITHHELD ON: "
+_ERROR_CODES = ((UnsupportedRow, UNSUPPORTED_ROW), (TaxRefundRow, TAX_REFUND), (TaxUnreadable, TAX_UNREADABLE))
 
 
 def _decimal(value: str) -> Decimal:
@@ -69,13 +83,36 @@ def _sell_fee(quantity: Decimal, price: Decimal, proceeds: Decimal) -> Decimal:
     return fee if fee >= _CENT else Decimal("0")
 
 
+def _withheld_tax(note: str | None, amount: Decimal) -> Decimal | None:
+    """The tax withheld from a dividend, as its description states it; ``None`` when it states none.
+
+    Raises ``TaxUnreadable`` when the description speaks of withholding and gives no amount that fits the dividend.
+    """
+    text = note or ""
+    stated = _TAX_WITHHELD.search(text)
+    if stated is None:
+        if _TAX_WITHHOLDING_WORDS.search(text):
+            raise TaxUnreadable("the description mentions withheld tax but its amount cannot be read")
+        return None
+    tax = _as_stored(Decimal(stated.group(1).replace(",", "")))
+    if tax == 0:
+        return None
+    if amount <= 0 or tax >= amount:
+        raise TaxUnreadable("the withheld tax in the description does not fit the dividend")
+    return tax
+
+
 def _cash_flow_type(action: str, note: str | None, amount: Decimal) -> tuple[str, Decimal] | None:
     """(type, signed amount) for a cash row, ``None`` for an internal transfer.
 
     Outflows are stored negative because ``list_balances`` sums amounts as-is
     (same convention as ``routers.cash_flows._normalize_outflow_sign``).
-    Raises ``UnsupportedRow`` for a row we do not know how to book.
+    Raises ``UnsupportedRow`` for a row we do not know how to book, ``TaxRefundRow`` for one that gives
+    withheld tax back or corrects it.
     """
+    text = note or ""
+    if (_TAX_WORD.search(text) or _TAX_WITHHOLDING_WORDS.search(text)) and _GIVEN_BACK_WORDS.search(text):
+        raise TaxRefundRow("a tax refund or correction is not booked automatically; enter it by hand")
     if action == "存款":
         return models.BrokerCashFlowType.DEPOSIT.value, abs(amount)
     if action == "提款":
@@ -83,7 +120,7 @@ def _cash_flow_type(action: str, note: str | None, amount: Decimal) -> tuple[str
     if action == "利息收入":
         return models.BrokerCashFlowType.INTEREST.value, amount
     if action == "股息":
-        # Amount is already net of the non-resident withholding.
+        # The amount before tax. The withheld tax is a row of its own, see ``_withheld_tax``.
         return models.BrokerCashFlowType.DIVIDEND_CASH.value, amount
     upper_note = (note or "").upper()
     if action == "其他" and upper_note in _INTERNAL_TRANSFERS:
@@ -94,6 +131,32 @@ def _cash_flow_type(action: str, note: str | None, amount: Decimal) -> tuple[str
     raise UnsupportedRow(f"unsupported Firstrade row: {action} {note or ''}".strip())
 
 
+def _cash_row(
+    row_index: int, day, cash_flow_type: str, amount: Decimal, note: str | None, fingerprint_suffix: str = "",
+    *, withholding: bool = False,
+) -> ParsedRow:
+    payload = {
+        "_kind": "cash_flow",
+        "broker": models.Broker.FIRSTRADE.value,
+        "date": day,
+        "cash_flow_type": cash_flow_type,
+        "amount": amount,
+        "currency": "USD",
+        "note": note,
+    }
+    if withholding:
+        payload["withholding"] = True
+    fingerprint = cash_flow_fingerprint(
+        broker=models.Broker.FIRSTRADE.value,
+        date_=day,
+        type_=cash_flow_type,
+        amount=amount,
+        currency="USD",
+        note=f"{note or ''}{fingerprint_suffix}" or None,
+    )
+    return ParsedRow(row_index=row_index, fingerprint=fingerprint, payload=payload)
+
+
 def parse(raw_bytes: bytes) -> ParseResult:
     stream = io.StringIO(raw_bytes.decode("utf-8-sig"))
     reader = csv.DictReader(stream)
@@ -102,6 +165,7 @@ def parse(raw_bytes: bytes) -> ParseResult:
     clean_names: dict[str, str] = {}
     stripped_names: dict[str, str] = {}
     occurrences: Counter[tuple] = Counter()
+    dividends: Counter[tuple] = Counter()
     for row_index, raw in enumerate(reader, start=1):
         date_only = None
         try:
@@ -177,31 +241,28 @@ def parse(raw_bytes: bytes) -> ParseResult:
                 log.debug("broker.firstrade.skip", row_index=row_index)
                 continue
             cash_flow_type, amount = mapped
-            fingerprint = cash_flow_fingerprint(
-                broker=models.Broker.FIRSTRADE.value,
-                date_=date_only,
-                type_=cash_flow_type,
-                amount=amount,
-                currency="USD",
-                note=note,
-            )
-            rows.append(
-                ParsedRow(
-                    row_index=row_index,
-                    fingerprint=fingerprint,
-                    payload={
-                        "_kind": "cash_flow",
-                        "broker": models.Broker.FIRSTRADE.value,
-                        "date": date_only,
-                        "cash_flow_type": cash_flow_type,
-                        "amount": amount,
-                        "currency": "USD",
-                        "note": note,
-                    },
+            is_dividend = cash_flow_type == models.BrokerCashFlowType.DIVIDEND_CASH.value
+            tax = _withheld_tax(note, amount) if is_dividend else None
+            # Two dividends of one day with the same amount and description are two payments. From the second on
+            # the fingerprint carries its place among them, as for identical fills; the first keeps the
+            # fingerprint it always had. Other cash rows are fingerprinted as before.
+            suffix = ""
+            if is_dividend:
+                dividends[(date_only, amount, note)] += 1
+                ordinal = dividends[(date_only, amount, note)]
+                suffix = f" #{ordinal}" if ordinal > 1 else ""
+            rows.append(_cash_row(row_index, date_only, cash_flow_type, amount, note, suffix))
+            if tax is not None:
+                # The withheld tax: money out on the dividend's day, tied to it by the description it repeats.
+                # Its fingerprint is its own, so a file whose dividend the ledger already has still brings it.
+                rows.append(
+                    _cash_row(
+                        row_index, date_only, models.BrokerCashFlowType.FEE.value, -tax,
+                        f"{WITHHELD_NOTE_PREFIX}{note}", suffix, withholding=True,
+                    )
                 )
-            )
         except (ValueError, InvalidOperation) as exc:
-            code = UNSUPPORTED_ROW if isinstance(exc, UnsupportedRow) else PARSE_ERROR
+            code = next((code for kind, code in _ERROR_CODES if isinstance(exc, kind)), PARSE_ERROR)
             errors.append(ParseError(row_index=row_index, message=str(exc), code=code, day=date_only))
     # One name per symbol: a plain description elsewhere in the file beats a
     # stripped ticket line (newest first, the export's order), so holdings do
