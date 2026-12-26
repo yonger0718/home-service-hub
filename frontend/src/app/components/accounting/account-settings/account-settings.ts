@@ -821,9 +821,14 @@ export class AccountSettingsComponent implements OnInit, DirtyAware {
       this.jumpTo(id);
       return;
     }
-    const jump = () => this.jumpTo(id);
+    let pending = true; // a scroll is owed: the first one, or one for a size change not yet settled
+    const jump = () => {
+      pending = false;
+      this.jumpTo(id);
+    };
     let settle = setTimeout(jump, LANDING_SETTLE_MS);
     const observer = new ResizeObserver(() => {
+      pending = true;
       clearTimeout(settle);
       settle = setTimeout(jump, LANDING_SETTLE_MS);
     });
@@ -837,7 +842,13 @@ export class AccountSettingsComponent implements OnInit, DirtyAware {
         window.removeEventListener(type, stop, { capture: true });
       }
     };
-    const deadline = setTimeout(stop, LANDING_WINDOW_MS);
+    // The window ends: a page that never held still gets the scroll it is owed, so a link always lands once.
+    const deadline = setTimeout(() => {
+      if (pending) {
+        jump();
+      }
+      stop();
+    }, LANDING_WINDOW_MS);
     // On window: the focus may be outside the pane, and a press on the pane's scrollbar never reaches the page.
     const input = ['wheel', 'touchstart', 'pointerdown', 'keydown', 'click'] as const;
     for (const type of input) {

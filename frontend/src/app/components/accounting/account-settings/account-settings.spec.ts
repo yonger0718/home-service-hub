@@ -3856,6 +3856,19 @@ describe('AccountSettingsComponent', () => {
           expect(vi.getTimerCount()).toBe(0);
         });
 
+        it('scrolls once at the end of the window when the page never kept its size', async () => {
+          const { scroll, observer } = await land();
+          for (let elapsed = 0; elapsed < LANDING_WINDOW_MS - LANDING_SETTLE_MS; elapsed += LANDING_SETTLE_MS - 1) {
+            vi.advanceTimersByTime(LANDING_SETTLE_MS - 1);
+            observer.grow();
+          }
+          expect(scroll).not.toHaveBeenCalled();
+          vi.advanceTimersByTime(LANDING_WINDOW_MS);
+          expect(scroll).toHaveBeenCalledTimes(1);
+          expect(observer.disconnect).toHaveBeenCalledTimes(1);
+          expect(vi.getTimerCount()).toBe(0);
+        });
+
         it('stops following the page when the window ends', async () => {
           const { scroll, observer } = await land();
           vi.advanceTimersByTime(LANDING_WINDOW_MS - 1);
