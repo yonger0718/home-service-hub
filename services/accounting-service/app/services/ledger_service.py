@@ -214,6 +214,26 @@ def _account_rows(
             for member in members:
                 family_balances[member.id] = total
 
+    def _family_root(acc: Account) -> int:
+        """Id at the end of the 主帳戶 chain; on a cycle (writes refuse one) its lowest id, so the walk ends."""
+        path: list[int] = []
+        while (master := _master_of(acc)) is not None:
+            if acc.id in path:
+                return min(path[path.index(acc.id):])
+            path.append(acc.id)
+            acc = master
+        return acc.id
+
+    # Payments are booked on the master and purchases on each card, so only one shared limit holding the whole family
+    # gives a usable figure (#554). Nested chains and archived members count, unlike in family_balance.
+    family_sharing: dict[int, list] = defaultdict(list)
+    for account in by_id.values():
+        family_sharing[_family_root(account)].append(account.credit_sharing_id)
+    split_families = {
+        root for root, sharing in family_sharing.items()
+        if len(sharing) > 1 and (None in sharing or len(set(sharing)) > 1)
+    }
+
     main = main_currency(db)
     rates = latest_rates(db, {account.currency for account, _, _, _, _ in rows}, main)
     visible = [
@@ -225,7 +245,7 @@ def _account_rows(
     result = []
     for account, group_name, balance, count, logo_hash in visible:
         available = None
-        if account.is_credit and account.credit_limit is not None:
+        if account.is_credit and account.credit_limit is not None and _family_root(account) not in split_families:
             used = shared_balances[account.credit_sharing_id] if account.credit_sharing_id else balances[account.id]
             available = account.credit_limit + used
         item = {field: getattr(account, field) for field in ACCOUNT_FIELDS}

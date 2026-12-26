@@ -155,6 +155,7 @@ class AccountOut(BaseModel):
     due_rule: Literal["fixed_day", "days_after_closing"] | None
     due_value: int | None
     credit_limit: Decimal | None
+    # Null without a credit limit, and for every member of a combined family that is not wholly in one shared limit.
     available_credit: Decimal | None
     # 提醒值: the balance (non-credit) or `available_credit` (credit) below which the SPA raises a task; null = off.
     balance_alert_below: Decimal | None

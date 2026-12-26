@@ -131,6 +131,119 @@ def test_available_credit_uses_the_shared_limit_set(client, db_session):
     assert by_name["國泰 CUBE"]["available_credit"] == "49300.0000"
 
 
+def _card_row(db, name, balance, *, limit="100000", sharing=None, master=None, archived=False) -> Account:
+    """An invented credit card whose opening balance is its whole balance."""
+    card = _account(db, name, opening=balance, archived=archived)
+    card.is_credit, card.credit_sharing_id = True, sharing
+    card.credit_limit = None if limit is None else Decimal(limit)
+    card.combined_account_id = master.id if master is not None else None
+    db.flush()
+    return card
+
+
+def _available(client) -> dict[str, str | None]:
+    """available_credit by name, archived accounts included; list and detail must agree."""
+    rows = client.get("/accounts", params={"include_archived": True}).json()
+    for row in rows:
+        assert client.get(f"/accounts/{row['id']}").json()["available_credit"] == row["available_credit"]
+    return {row["name"]: row["available_credit"] for row in rows}
+
+
+def test_available_credit_is_null_for_a_family_without_a_sharing_group(client, db_session):
+    master = _card_row(db_session, "Master", "4000")
+    _card_row(db_session, "Child A", "-3000", master=master)
+    _card_row(db_session, "Child B", "-1500", master=master)
+    _card_row(db_session, "Solo", "-700", limit="50000")
+    db_session.commit()
+
+    assert _available(client) == {"Master": None, "Child A": None, "Child B": None, "Solo": "49300.0000"}
+
+
+def test_available_credit_is_null_for_every_member_of_a_partly_grouped_family(client, db_session):
+    shared = uuid.uuid4()
+    master = _card_row(db_session, "Master", "4000", sharing=shared)
+    _card_row(db_session, "Grouped Child", "-3000", master=master, sharing=shared)
+    _card_row(db_session, "Ungrouped Child", "-1500", master=master)
+    # In the group but in no family: judged on its own family (none), so its pooled figure stays.
+    _card_row(db_session, "Unrelated", "-200", sharing=shared)
+    db_session.commit()
+
+    assert _available(client) == {
+        "Master": None, "Grouped Child": None, "Ungrouped Child": None, "Unrelated": "100800.0000",
+    }
+
+
+def test_available_credit_is_null_for_a_family_across_two_groups(client, db_session):
+    first, second = uuid.uuid4(), uuid.uuid4()
+    master = _card_row(db_session, "Master", "4000", sharing=first)
+    _card_row(db_session, "Child A", "-3000", master=master, sharing=first)
+    _card_row(db_session, "Child B", "-1500", master=master, sharing=second)
+    db_session.commit()
+
+    assert _available(client) == {"Master": None, "Child A": None, "Child B": None}
+
+
+def test_available_credit_counts_an_archived_child_outside_the_group(client, db_session):
+    shared = uuid.uuid4()
+    master = _card_row(db_session, "Master", "4000", sharing=shared)
+    _card_row(db_session, "Child", "-3000", master=master, sharing=shared)
+    archived = _card_row(db_session, "Archived Child", "-900", master=master, archived=True)
+    db_session.commit()
+
+    assert _available(client) == {"Master": None, "Child": None, "Archived Child": None}
+    # The default list leaves the archived card out; the rule still sees it.
+    assert {a["name"]: a["available_credit"] for a in client.get("/accounts").json()} == {"Master": None, "Child": None}
+
+    archived.credit_sharing_id = shared
+    db_session.commit()
+    assert set(_available(client).values()) == {"100100.0000"}
+
+
+def test_available_credit_of_a_family_in_one_group_is_pooled_with_an_unrelated_member(client, db_session):
+    shared = uuid.uuid4()
+    master = _card_row(db_session, "Master", "4000", sharing=shared)
+    _card_row(db_session, "Child", "-9000", master=master, sharing=shared)
+    db_session.commit()
+    assert _available(client) == {"Master": "95000.0000", "Child": "95000.0000"}
+
+    _card_row(db_session, "Unrelated", "-2000", limit="80000", sharing=shared)
+    db_session.commit()
+    assert _available(client) == {"Master": "93000.0000", "Child": "93000.0000", "Unrelated": "73000.0000"}
+
+
+def test_available_credit_treats_a_nested_chain_as_one_family(client, db_session):
+    shared = uuid.uuid4()
+    top = _card_row(db_session, "Top", "1000", sharing=shared)
+    middle = _card_row(db_session, "Middle", "-400", master=top, sharing=shared)
+    leaf = _card_row(db_session, "Leaf", "-250", master=middle)
+    db_session.commit()
+    assert _available(client) == {"Top": None, "Middle": None, "Leaf": None}
+
+    leaf.credit_sharing_id = shared
+    db_session.commit()
+    assert set(_available(client).values()) == {"100350.0000"}
+
+
+def test_available_credit_survives_a_cycle_of_combined_cards(client, db_session):
+    first = _card_row(db_session, "First", "-100")
+    second = _card_row(db_session, "Second", "-200", master=first)
+    first.combined_account_id = second.id  # writes refuse this; the read must still answer
+    _card_row(db_session, "Tail", "-300", master=first)
+    db_session.commit()
+
+    assert _available(client) == {"First": None, "Second": None, "Tail": None}
+
+
+def test_available_credit_without_a_limit_stays_null_in_a_grouped_family(client, db_session):
+    shared = uuid.uuid4()
+    master = _card_row(db_session, "Master", "4000", sharing=shared)
+    _card_row(db_session, "No Limit Child", "-1000", limit=None, master=master, sharing=shared)
+    _card_row(db_session, "No Limit Solo", "-10", limit=None)
+    db_session.commit()
+
+    assert _available(client) == {"Master": "103000.0000", "No Limit Child": None, "No Limit Solo": None}
+
+
 def test_family_balance_sums_master_and_children_as_of_date(client, db_session):
     master = _account(db_session, "Bank X Card", opening="0")
     master.is_credit = True

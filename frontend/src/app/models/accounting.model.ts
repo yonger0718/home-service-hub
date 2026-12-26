@@ -269,7 +269,8 @@ export interface LedgerAccount {
   moze_id: string | null;
   /**
    * Credit accounts with a limit: the limit plus the balance, pooled by the API across a shared-limit group
-   * (`credit_sharing_id`); null otherwise. Shown and compared as it is, never recomputed here.
+   * (`credit_sharing_id`); null otherwise, and for every member of a combined-card family (archived cards included)
+   * that is not wholly in one such group. Shown and compared as it is, never recomputed here.
    */
   available_credit: string | null;
   /**

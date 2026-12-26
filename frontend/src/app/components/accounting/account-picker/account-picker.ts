@@ -19,7 +19,7 @@ import {
 import { AccountGroup, LedgerAccount } from '../../../models/accounting.model';
 import { LayoutModeService } from '../../../services/layout-mode.service';
 import { isHandledKey, trapFocus } from '../accounting-ui';
-import { balanceNegative, balanceText as accountBalanceText, valuationHint } from '../account-balance';
+import { balanceNegative as accountBalanceNegative, balanceText as accountBalanceText, valuationHint } from '../account-balance';
 import { formatMoney } from '../format';
 import { SheetPullDirective } from '../sheet-pull.directive';
 import { pickerGroups, visibleAccounts } from './picker-groups';
@@ -109,14 +109,19 @@ export class AccountPickerComponent {
     return account ? `${this.label()}：${account.name}` : `${this.label()}：選擇帳戶`;
   });
 
-  readonly balanceNegative = balanceNegative;
   readonly valuationHint = valuationHint;
 
   balanceText(account: LedgerAccount): string {
-    if (account.is_credit && account.available_credit !== null) {
-      return `可用 ${formatMoney(account.available_credit, account.currency)}`;
+    if (!account.is_credit) {
+      return accountBalanceText(account);
     }
-    return accountBalanceText(account);
+    // Never the card's own balance: next to 可用 figures it would read as one.
+    return account.available_credit === null ? '可用額度 —' : `可用 ${formatMoney(account.available_credit, account.currency)}`;
+  }
+
+  /** Red for a negative balance, but never on the — of an unknown available credit. */
+  balanceNegative(account: LedgerAccount): boolean {
+    return !(account.is_credit && account.available_credit === null) && accountBalanceNegative(account);
   }
 
   toggle(): void {
