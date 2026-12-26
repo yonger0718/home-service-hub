@@ -684,6 +684,7 @@ def test_two_dividends_that_state_the_same_tax_are_each_withheld_once(client, db
 
 
 def _add_fee(db, note, amount="-3.00"):
+    """A stored fee that this import's fingerprints do not know."""
     db.add(BrokerCashFlow(
         broker="FIRSTRADE", date=date(2026, 3, 3), type="fee", amount=Decimal(amount), currency="USD",
         fx_rate_to_twd=Decimal("30"), note=note, import_fingerprint=f"invented-{note}",
@@ -691,23 +692,49 @@ def _add_fee(db, note, amount="-3.00"):
     db.commit()
 
 
-def test_a_fee_of_another_kind_does_not_stand_in_for_the_tax(client, db_session, rates):
-    _add_fee(db_session, "INVENTED WIRE FEE")
+@pytest.mark.parametrize(
+    "note", ["INVENTED WIRE FEE", "withholding tax ZZZT", "預扣稅 ZZZT", None],
+    ids=["another kind", "by hand in english", "by hand in chinese", "no note"],
+)
+def test_a_fee_of_that_day_and_amount_that_no_import_wrote_as_the_tax_flags_the_tax_row(client, db_session, rates, note):
+    _add_fee(db_session, note)
+
+    body = import_file(client, csv(dividend(), deposit())).json()
+
+    check = body["import_check"]
+    assert check["counts"] == _counts(new=2, flagged=1)  # the dividend and the deposit are written, the tax is asked about
+    assert check["withholding"] == {"rows": 1, "new": 0, "new_amount": "0.00", "currency": "USD"}
+    assert [(e["row_index"], e["code"]) for e in body["errors"]] == [(1, "tax_conflict")]
+    assert (_dividends(db_session), _fees(db_session)) == (1, [("2026-03-03", Decimal("-3.0000"))])
+    assert _dry(client, dividend(), deposit())["import_check"]["counts"] == _counts(duplicate=2, flagged=1)
+
+
+def test_a_fee_of_another_amount_or_day_is_no_conflict(client, db_session, rates):
+    _add_fee(db_session, "INVENTED WIRE FEE", amount="-2.00")
 
     assert _dry(client, dividend())["import_check"]["counts"] == _counts(new=2)
-    import_file(client, csv(dividend()))
-    assert _fees(db_session) == [("2026-03-03", Decimal("-3.0000"))] * 2
 
 
-@pytest.mark.parametrize("note", ["withholding tax ZZZT", "預扣稅 ZZZT"], ids=["english", "chinese"])
-def test_a_tax_row_entered_by_hand_is_not_written_again(client, db_session, rates, note):
-    _add_fee(db_session, note)
+def test_a_tax_row_an_import_wrote_under_another_fingerprint_is_the_same_tax(client, db_session, rates):
+    _add_fee(db_session, "TAX WITHHELD ON: " + dividend_note())
 
     check = _dry(client, dividend())["import_check"]
     assert check["counts"] == _counts(new=1, duplicate=1)
-    assert check["withholding"] == {"rows": 1, "new": 0, "new_amount": "0.00", "currency": "USD"}
     import_file(client, csv(dividend()))
     assert _fees(db_session) == [("2026-03-03", Decimal("-3.0000"))]
+
+
+@pytest.mark.parametrize("order", [(0, 1, 2), (2, 0, 1)], ids=["as written", "odd one first"])
+def test_a_description_that_ends_like_a_place_loses_no_tax_row(client, db_session, rates, order):
+    note = dividend_note(tax="1.00000")
+    lines = [dividend(amount="10.00", note=note), dividend(amount="11.00", note=note), dividend(amount="12.00", note=note + " #2")]
+    import_file(client, csv(*(lines[i] for i in order)))
+
+    assert (_dividends(db_session), _fees(db_session)) == (3, [("2026-03-03", Decimal("-1.0000"))] * 3)
+    for again in ((0, 1, 2), (2, 0, 1), (1, 2, 0)):
+        assert _dry(client, *(lines[i] for i in again))["import_check"]["counts"] == _counts(duplicate=6)
+        import_file(client, csv(*(lines[i] for i in again)))
+    assert (_dividends(db_session), _fees(db_session)) == (3, [("2026-03-03", Decimal("-1.0000"))] * 3)
 
 
 def test_on_the_last_day_of_the_calendar_a_dry_run_has_no_deadline_and_still_answers(client, db_session, rates, clock):

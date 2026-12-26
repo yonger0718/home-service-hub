@@ -41,6 +41,7 @@ NEW, DUPLICATE, HELD, FLAGGED, UNSUPPORTED, ERROR = OUTCOMES = (
 _OUTCOME_BY_CODE = {
     import_service.RESHAPED_FILL: FLAGGED,
     import_service.TAX_UNREADABLE: FLAGGED,
+    import_service.TAX_CONFLICT: FLAGGED,
     import_service.UNSUPPORTED_ROW: UNSUPPORTED,
     import_service.TAX_REFUND: UNSUPPORTED,
     import_service.PARSE_ERROR: ERROR,

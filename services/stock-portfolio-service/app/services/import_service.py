@@ -21,7 +21,6 @@ from __future__ import annotations
 
 import csv
 import io
-import re
 from dataclasses import dataclass, field
 from collections import Counter, defaultdict
 from datetime import date as date_type, datetime, timedelta, timezone
@@ -128,6 +127,9 @@ FX_MISSING = "fx_missing"
 PARSE_ERROR = "parse_error"
 TAX_UNREADABLE = "tax_unreadable"
 TAX_REFUND = "tax_refund"
+TAX_CONFLICT = "tax_conflict"
+# The note of the cash row that books the tax withheld from a dividend, before the dividend's description.
+WITHHELD_NOTE_PREFIX = "TAX WITHHELD ON: "
 
 
 class UnsupportedRow(ValueError):
@@ -712,19 +714,16 @@ def _trade_content_key(broker, symbol, type_, quantity, price, trade_date) -> tu
     )
 
 
-_TAX_NOTE = re.compile(r"TAX|WITHH|稅|税", re.IGNORECASE)
-
-
 def _cash_flow_content_key(broker, date_, type_, amount, currency, withholding: bool = False) -> tuple:
-    """What two cash rows share when they are the same payment. Withheld tax is matched among tax rows only: a fee
-    of another kind that happens to have the day and the amount does not stand in for it."""
+    """What two cash rows share when they are the same payment. Withheld tax is matched among the tax rows an
+    import wrote only; see ``_is_stored_withholding``."""
     key = (broker, date_, type_, _as_stored(amount), currency.upper())
     return (*key, "withholding") if withholding else key
 
 
 def _is_stored_withholding(type_, note) -> bool:
-    """A stored fee whose note speaks of tax: written by an import as a tax row, or entered by hand as one."""
-    return type_ == models.BrokerCashFlowType.FEE.value and bool(_TAX_NOTE.search(note or ""))
+    """A stored fee that an import wrote as the tax of a dividend. Its note says so; no other wording is trusted."""
+    return type_ == models.BrokerCashFlowType.FEE.value and (note or "").startswith(WITHHELD_NOTE_PREFIX)
 
 
 def _stored_content_counts(db: Session) -> tuple[Counter, Counter]:
@@ -1068,6 +1067,19 @@ def _commit_broker_rows(
             if content_matched and _consume(stored_flows, _row_content_key(payload)):
                 skipped += 1
                 row.status = "duplicate"
+                continue
+            if content_matched and payload.get("withholding") and stored_flows[_row_content_key({**payload, "withholding": False})] > 0:
+                # A fee of that day and amount that no import wrote as this tax: it may be the tax entered by hand,
+                # or a fee of another kind. Neither is assumed.
+                errors.append(
+                    ParseError(
+                        row_index=row.row_index,
+                        message="the ledger has a fee of the same day and amount that no import wrote as this tax; "
+                        "the tax row is not written",
+                        code=TAX_CONFLICT,
+                    )
+                )
+                row.status = "error"
                 continue
             fx_rate = _broker_fx_rate(db, payload["broker"], currency, flow_date)
             fx_pending = currency != "TWD" and fx_rate is None

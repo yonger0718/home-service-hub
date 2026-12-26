@@ -19,6 +19,7 @@ from .import_service import (
     TAX_REFUND,
     TAX_UNREADABLE,
     UNSUPPORTED_ROW,
+    WITHHELD_NOTE_PREFIX,
     ParseError,
     ParseResult,
     ParsedRow,
@@ -47,11 +48,12 @@ _CENT = Decimal("0.01")  # transactions.fee is Numeric(12, 2)
 # ("... NON-RES TAX WITHHELD $1.23000"); the file has no row for it.
 _TAX_WITHHELD = re.compile(r"NON-RES TAX WITHHELD\s*\$\s*(\S+)", re.IGNORECASE)
 _TAX_AMOUNT = re.compile(r"(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?")  # the whole token, or it is not read at all
-_TAX_WORD = re.compile(r"\bTAX(?:ES)?\b", re.IGNORECASE)
-_WITHHOLDING_WORDS = re.compile(r"WITHH[EO]LD|NON-RES|\bNRA\b", re.IGNORECASE)
-_DEDUCTION_WORDS = re.compile(r"DEDUCT", re.IGNORECASE)
-_GIVEN_BACK_WORDS = re.compile(r"\b(?:REFUND|REVERS|RECLAIM|ADJ|CORRECT|REBATE|RETURN)\w*", re.IGNORECASE)
-WITHHELD_NOTE_PREFIX = "TAX WITHHELD ON: "
+# The words by which a description is taken to speak of tax. The lists are the whole rule: wording outside them is
+# not recognised, and a row with it is booked by its category.
+_TAX_WORDS = re.compile(r"\bTAX(?:ES)?\b|WITHH[EO]LD|W/H|NON-RES|\bNRA\b|\bIRS\b|\b1042|FATCA", re.IGNORECASE)
+_TAKEN_WORDS = re.compile(r"WITHH[EO]LD|W/H|NON-RES|\bNRA\b|DEDUCT", re.IGNORECASE)
+_GIVEN_BACK_WORDS = re.compile(r"\b(?:REFUND|REVERS|RECLAIM|ADJ|CORRECT|REBATE|RETURN|REIMBURS)\w*", re.IGNORECASE)
+_DIVIDEND_WORD = re.compile(r"\bDIV(?:IDENDS?)?\b", re.IGNORECASE)
 _ERROR_CODES = ((UnsupportedRow, UNSUPPORTED_ROW), (TaxRefundRow, TAX_REFUND), (TaxUnreadable, TAX_UNREADABLE))
 
 
@@ -83,34 +85,23 @@ def _sell_fee(quantity: Decimal, price: Decimal, proceeds: Decimal) -> Decimal:
     return fee if fee >= _CENT else Decimal("0")
 
 
-def _speaks_of_tax(text: str) -> bool:
-    return bool(_TAX_WORD.search(text) or _WITHHOLDING_WORDS.search(text))
-
-
-def _states_some_tax(text: str) -> bool:
-    """Wording that may state a tax taken from a payment. The word TAX alone does not: a fund's name can hold it."""
-    return bool(
-        _WITHHOLDING_WORDS.search(text)
-        or _DEDUCTION_WORDS.search(text)
-        or (_TAX_WORD.search(text) and "$" in text)
-    )
-
-
 def _withheld_tax(note: str | None, amount: Decimal) -> Decimal | None:
     """The tax withheld from a dividend, as its description states it; ``None`` when it states none.
 
-    Raises ``TaxUnreadable`` for anything else: wording about tax without the one statement this reads, a statement
-    whose amount is not a plain number, more than one statement, or an amount that does not fit the dividend. The
-    amount is never guessed.
+    One statement is read: ``NON-RES TAX WITHHELD $x``, once, x being one whole plain number. Raises
+    ``TaxUnreadable`` when the description holds anything else that may state an amount taken: a word of
+    ``_TAKEN_WORDS`` or a dollar sign outside that statement, an x that is not wholly a number, is nothing as
+    stored, or does not fit the dividend. The amount is never guessed.
     """
     text = note or ""
     stated = _TAX_WITHHELD.findall(text)
+    rest = _TAX_WITHHELD.sub(" ", text)
+    if _TAKEN_WORDS.search(rest) or "$" in rest or len(stated) > 1:
+        raise TaxUnreadable("the description mentions an amount or a tax that cannot be read")
     if not stated:
-        if _states_some_tax(text):
-            raise TaxUnreadable("the description mentions tax but its amount cannot be read")
         return None
-    if len(stated) > 1 or not _TAX_AMOUNT.fullmatch(stated[0]) or _states_some_tax(_TAX_WITHHELD.sub(" ", text)):
-        raise TaxUnreadable("the description mentions tax but its amount cannot be read")
+    if not _TAX_AMOUNT.fullmatch(stated[0]):
+        raise TaxUnreadable("the description mentions an amount or a tax that cannot be read")
     exact = Decimal(stated[0].replace(",", ""))
     if exact == 0:
         return None
@@ -118,6 +109,14 @@ def _withheld_tax(note: str | None, amount: Decimal) -> Decimal | None:
     if tax == 0 or amount <= 0 or tax >= amount:
         raise TaxUnreadable("the withheld tax in the description does not fit the dividend")
     return tax
+
+
+def _is_tax_row(action: str, text: str) -> bool:
+    """A cash row about tax that is not a dividend with its tax: tax in another category, tax given back or
+    corrected, or a row in the dividend category that speaks of tax and not of a dividend."""
+    if not _TAX_WORDS.search(text):
+        return False
+    return action != "股息" or bool(_GIVEN_BACK_WORDS.search(text)) or not _DIVIDEND_WORD.search(text)
 
 
 def _cash_flow_type(action: str, note: str | None, amount: Decimal) -> tuple[str, Decimal] | None:
@@ -129,9 +128,8 @@ def _cash_flow_type(action: str, note: str | None, amount: Decimal) -> tuple[str
     withheld tax back or corrects it.
     """
     text = note or ""
-    # Tax in a row that is no dividend, or tax given back or corrected in a dividend row: never booked as the
-    # deposit, interest or dividend its category would make of it.
-    if _speaks_of_tax(text) and (action != "股息" or _GIVEN_BACK_WORDS.search(text)):
+    # Never booked as the deposit, interest or dividend its category would make of it.
+    if _is_tax_row(action, text):
         raise TaxRefundRow("a tax refund, correction or other tax row is not booked automatically; enter it by hand")
     if action == "存款":
         return models.BrokerCashFlowType.DEPOSIT.value, abs(amount)
@@ -151,14 +149,22 @@ def _cash_flow_type(action: str, note: str | None, amount: Decimal) -> tuple[str
     raise UnsupportedRow(f"unsupported Firstrade row: {action} {note or ''}".strip())
 
 
-def _place(likes: Counter, counted: bool, day, amount: Decimal, note: str | None) -> str:
+def _place(likes: Counter, taken: set, day, type_: str, amount: Decimal, note: str | None) -> str:
     """What the fingerprint of a dividend or tax row carries from the second row of one day alike in amount and
-    description. A day is in a file whole or not at all, so the place is the same in every file."""
-    if not counted:
-        return ""
-    likes[(day, amount, note)] += 1
-    place = likes[(day, amount, note)]
-    return f" #{place}" if place > 1 else ""
+    description. A day is in a file whole or not at all, so the place is the same in every file.
+
+    No two rows of a file get the same fingerprint: a description that itself ends like a place moves on to the
+    next free one.
+    """
+    likes[(day, type_, amount, note)] += 1
+    place = likes[(day, type_, amount, note)]
+    while True:
+        suffix = f" #{place}" if place > 1 else ""
+        key = (day, type_, amount, f"{note or ''}{suffix}")
+        if key not in taken:
+            taken.add(key)
+            return suffix
+        place += 1
 
 
 def _cash_row(
@@ -196,6 +202,7 @@ def parse(raw_bytes: bytes) -> ParseResult:
     stripped_names: dict[str, str] = {}
     occurrences: Counter[tuple] = Counter()
     likes: Counter[tuple] = Counter()
+    taken: set[tuple] = set()
     for row_index, raw in enumerate(reader, start=1):
         date_only = None
         try:
@@ -279,7 +286,7 @@ def parse(raw_bytes: bytes) -> ParseResult:
             rows.append(
                 _cash_row(
                     row_index, date_only, cash_flow_type, amount, note,
-                    _place(likes, is_dividend, date_only, amount, note),
+                    _place(likes, taken, date_only, cash_flow_type, amount, note) if is_dividend else "",
                 )
             )
             if tax is not None:
@@ -291,7 +298,8 @@ def parse(raw_bytes: bytes) -> ParseResult:
                 rows.append(
                     _cash_row(
                         row_index, date_only, models.BrokerCashFlowType.FEE.value, -tax, tax_note,
-                        _place(likes, True, date_only, -tax, tax_note), withholding=True,
+                        _place(likes, taken, date_only, models.BrokerCashFlowType.FEE.value, -tax, tax_note),
+                        withholding=True,
                     )
                 )
         except (ValueError, InvalidOperation) as exc:

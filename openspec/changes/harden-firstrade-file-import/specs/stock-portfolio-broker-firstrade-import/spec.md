@@ -12,7 +12,7 @@
 
 ### Requirement: Row errors carry a code
 
-Every entry of `errors` in the answer for a Firstrade file SHALL carry a `code`: `reshaped_fill`, `tax_unreadable`, `unsupported_row`, `tax_refund`, `fx_missing` or `parse_error`. The message text SHALL stay.
+Every entry of `errors` in the answer for a Firstrade file SHALL carry a `code`: `reshaped_fill`, `tax_unreadable`, `tax_conflict`, `unsupported_row`, `tax_refund`, `fx_missing` or `parse_error`. The message text SHALL stay.
 
 #### Scenario: Unsupported category
 - **WHEN** a file holds a row of a category the importer does not handle
@@ -75,14 +75,23 @@ Importing a Firstrade file, or any file whose days overlap it, any number of tim
 - **WHEN** it is imported twice
 - **THEN** the ledger SHALL hold two dividend rows and two tax rows
 
-#### Scenario: A fee of another kind
-- **GIVEN** the ledger holds a Firstrade fee of −3.00 on a day, whose note does not speak of tax
-- **WHEN** a file with a dividend of that day stating 3.00 withheld is imported
-- **THEN** the tax row SHALL be written
+#### Scenario: A description that ends like a place
+- **GIVEN** a file with three dividend lines of one day stating 1.00 withheld, two with the same description and one whose description is that text followed by ` #2`
+- **WHEN** it is imported, and imported again with the lines in another order
+- **THEN** the ledger SHALL hold three dividend rows and three tax rows
+
+### Requirement: A stored fee no import wrote as the tax is asked about
+
+When the ledger holds a Firstrade fee of the day and amount of a tax row, whose note does not begin with `TAX WITHHELD ON: `, and the tax row is not in the ledger by its fingerprint, the tax row SHALL have the outcome `flagged` with code `tax_conflict` and SHALL NOT be written. Its dividend SHALL keep its own outcome. A stored fee whose note begins with `TAX WITHHELD ON: ` SHALL count as that tax.
+
+#### Scenario: A fee entered by hand
+- **GIVEN** the ledger holds a Firstrade fee of −3.00 on a day, entered by hand
+- **WHEN** a file with a dividend of that day stating 3.00 withheld, which the ledger lacks, is imported
+- **THEN** the dividend SHALL be written, the tax row SHALL be `flagged` with code `tax_conflict`, and the ledger SHALL hold one fee of that day
 
 ### Requirement: Withheld tax that cannot be used flags the line
 
-When a dividend's description speaks of withholding, of a deduction, or of tax beside a dollar amount, and does not state exactly one `NON-RES TAX WITHHELD $x` whose x is a plain number that is zero, or is above zero as stored and below the dividend, the line SHALL have the outcome `flagged` with code `tax_unreadable`, and neither the dividend nor a tax row SHALL be written. An amount SHALL NOT be read from part of what follows the dollar sign.
+A dividend line SHALL have the outcome `flagged` with code `tax_unreadable`, and neither the dividend nor a tax row SHALL be written, when its description holds a dollar sign or one of `WITHHELD`, `WITHHOLD`, `W/H`, `NON-RES`, `NRA`, `DEDUCT` outside the one statement `NON-RES TAX WITHHELD $x`, or when x, the whole of what follows the dollar sign up to the next blank, is not a plain number, is above zero and nothing as stored, or is not below the dividend.
 
 #### Scenario: No amount
 - **WHEN** a dividend's description ends with `NON-RES TAX WITHHELD` and no amount
@@ -93,20 +102,24 @@ When a dividend's description speaks of withholding, of a deduction, or of tax b
 - **THEN** the line SHALL be `flagged` with code `tax_unreadable`, not read as 12
 
 #### Scenario: Another wording
-- **WHEN** a dividend's description states `TAX DEDUCTED $3.00`
+- **WHEN** a dividend's description states `TAX DEDUCTED $3.00` or `FED W/H $3.00`
 - **THEN** the line SHALL be `flagged` with code `tax_unreadable`
 
 ### Requirement: Tax given back is not booked
 
-A cash row that is not a dividend and whose description speaks of tax or withholding, and a dividend row whose description speaks of tax or withholding together with a refund, a reversal, a reclaim, an adjustment, a correction, a rebate or a return, SHALL have the outcome `unsupported` with code `tax_refund` and SHALL NOT be written.
+A cash row whose description holds one of `TAX`, `TAXES`, `WITHHELD`, `WITHHOLD`, `W/H`, `NON-RES`, `NRA`, `IRS`, `1042`, `FATCA` SHALL have the outcome `unsupported` with code `tax_refund` and SHALL NOT be written when it is not in the dividend category, when it holds a word beginning with `REFUND`, `REVERS`, `RECLAIM`, `ADJ`, `CORRECT`, `REBATE`, `RETURN` or `REIMBURS`, or when it does not hold `DIV`, `DIVIDEND` or `DIVIDENDS`.
 
 #### Scenario: Refund
 - **WHEN** a file holds a cash row described as a refund of non-resident tax
 - **THEN** its error entry SHALL carry code `tax_refund` and the ledger SHALL hold nothing of it after an import
 
 #### Scenario: Correction in the deposit category
-- **WHEN** a file holds a deposit row described as `NON-RES TAX WITHHELD CORRECTION`
+- **WHEN** a file holds a deposit row described as `NON-RES TAX WITHHELD CORRECTION` or `FED W/H REFUND`
 - **THEN** it SHALL be `unsupported` with code `tax_refund`, not booked as a deposit
+
+#### Scenario: A fund named for tax
+- **WHEN** a dividend's description holds `TAX EXEMPT` in the fund's name, `CASH DIV`, and no statement of withheld tax
+- **THEN** the line SHALL give the dividend row only
 
 ### Requirement: The check says how many rows are withheld tax
 

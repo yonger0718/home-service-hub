@@ -923,11 +923,13 @@ def test_a_fund_name_with_the_word_tax_is_no_withholding() -> None:
         dividend_note(tax=None) + " FOREIGN TAX PAID $3.00",
         dividend_note() + " NON-RES TAX WITHHELD $1.00000",
         dividend_note() + " FOREIGN TAX PAID $1.00",
+        dividend_note(tax=None) + " FED W/H $3.00",
+        dividend_note(tax=None) + " $0.50 PER SHARE",
     ],
     ids=[
         "no amount", "dollar sign only", "words", "another wording", "all of it", "more than it", "comma in the wrong place",
         "two points", "trailing point", "below what is stored", "deducted", "foreign tax", "stated twice",
-        "a second tax beside it",
+        "a second tax beside it", "abbreviated", "another dollar amount",
     ],
 )
 def test_withheld_tax_that_cannot_be_used_flags_the_line_and_books_nothing_of_it(note) -> None:
@@ -952,11 +954,15 @@ def test_withheld_tax_that_cannot_be_used_flags_the_line_and_books_nothing_of_it
         '"2026/3/3","利息收入","0","TAX REBATE","","現金","0.00","0.05"',
         '"2026/3/3","提款","0","TAXES PAID","","現金","0.00","-4.50"',
         dividend(note=dividend_note() + " CORRECTED"),
+        '"2026/3/3","存款","0","FED W/H REFUND","","現金","0.00","4.50"',
+        dividend(amount="4.50", note="TAX REIMBURSEMENT"),
+        dividend(amount="4.50", note="Zeta Test Corp TAX PAYMENT"),
+        '"2026/3/3","其他","0","IRS FORM 1042-S FEE","","現金","0.00","-4.50"',
     ],
     ids=[
         "refund as a dividend", "reversal", "adjustment as other", "reclaim as a deposit", "adjustment as interest",
         "refund without the word tax", "correction as a deposit", "rebate as interest", "tax as a withdrawal",
-        "corrected dividend",
+        "corrected dividend", "abbreviated refund", "reimbursement", "tax without a dividend", "tax form",
     ],
 )
 def test_tax_given_back_is_not_booked_by_guessing(line) -> None:
@@ -1016,4 +1022,27 @@ def test_a_thousands_separator_is_read_and_a_fund_named_for_tax_still_has_its_ta
 
     assert parsed.errors == []
     assert [row.payload["amount"] for row in parsed.rows] == [Decimal("5000.00"), Decimal("-1234.5000")]
+
+
+@pytest.mark.parametrize("order", [(0, 1, 2), (2, 0, 1), (1, 2, 0)], ids=["as written", "odd one first", "odd one in the middle"])
+def test_a_description_that_ends_like_a_place_cannot_take_another_rows_fingerprint(order) -> None:
+    note = dividend_note(tax="1.00000")
+    lines = [dividend(amount="10.00", note=note), dividend(amount="11.00", note=note), dividend(amount="12.00", note=note + " #2")]
+    parsed = broker_firstrade_service.parse(csv(*(lines[i] for i in order)))
+
+    assert parsed.errors == []
+    assert len(parsed.rows) == 6
+    assert len({row.fingerprint for row in parsed.rows}) == 6
+
+
+def test_a_wire_deposit_and_a_plain_refund_are_no_tax_rows() -> None:
+    parsed = broker_firstrade_service.parse(
+        csv(
+            '"2026/3/3","存款","0","FED WIRE DEPOSIT","","現金","0.00","70.00"',
+            '"2026/3/4","存款","0","ACH RETURN REFUND","","現金","0.00","5.00"',
+        )
+    )
+
+    assert parsed.errors == []
+    assert [row.payload["cash_flow_type"] for row in parsed.rows] == ["deposit", "deposit"]
 
