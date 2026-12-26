@@ -125,10 +125,23 @@ RESHAPED_FILL = "reshaped_fill"
 UNSUPPORTED_ROW = "unsupported_row"
 FX_MISSING = "fx_missing"
 PARSE_ERROR = "parse_error"
+TAX_UNREADABLE = "tax_unreadable"
+TAX_REFUND = "tax_refund"
+TAX_CONFLICT = "tax_conflict"
+# The note of the cash row that books the tax withheld from a dividend, before the dividend's description.
+WITHHELD_NOTE_PREFIX = "TAX WITHHELD ON: "
 
 
 class UnsupportedRow(ValueError):
     """A row the parser reads but does not know how to book."""
+
+
+class TaxRefundRow(ValueError):
+    """A row that gives withheld tax back or corrects it. It is not booked by guessing."""
+
+
+class TaxUnreadable(ValueError):
+    """A dividend whose note speaks of withheld tax, without an amount that can be used."""
 
 
 @dataclass
@@ -701,8 +714,16 @@ def _trade_content_key(broker, symbol, type_, quantity, price, trade_date) -> tu
     )
 
 
-def _cash_flow_content_key(broker, date_, type_, amount, currency) -> tuple:
-    return (broker, date_, type_, _as_stored(amount), currency.upper())
+def _cash_flow_content_key(broker, date_, type_, amount, currency, withholding: bool = False) -> tuple:
+    """What two cash rows share when they are the same payment. Withheld tax is matched among the tax rows an
+    import wrote only; see ``_is_stored_withholding``."""
+    key = (broker, date_, type_, _as_stored(amount), currency.upper())
+    return (*key, "withholding") if withholding else key
+
+
+def _is_stored_withholding(type_, note) -> bool:
+    """A stored fee that an import wrote as the tax of a dividend. Its note says so; no other wording is trusted."""
+    return type_ == models.BrokerCashFlowType.FEE.value and (note or "").startswith(WITHHELD_NOTE_PREFIX)
 
 
 def _stored_content_counts(db: Session) -> tuple[Counter, Counter]:
@@ -722,13 +743,14 @@ def _stored_content_counts(db: Session) -> tuple[Counter, Counter]:
         .filter(models.Transaction.adjustment_kind.is_(None))  # an adjustment is no trade
     )
     flows = Counter(
-        _cash_flow_content_key(*values)
-        for values in db.query(
+        _cash_flow_content_key(broker, date_, type_, amount, currency, _is_stored_withholding(type_, note))
+        for broker, date_, type_, amount, currency, note in db.query(
             models.BrokerCashFlow.broker,
             models.BrokerCashFlow.date,
             models.BrokerCashFlow.type,
             models.BrokerCashFlow.amount,
             models.BrokerCashFlow.currency,
+            models.BrokerCashFlow.note,
         ).filter(models.BrokerCashFlow.broker.in_(_CONTENT_MATCHED_BROKERS))
     )
     return trades, flows
@@ -744,7 +766,8 @@ def _consume(counts: Counter, key: tuple) -> bool:
 def _row_content_key(payload: dict) -> tuple:
     if payload.get("_kind") == "cash_flow":
         return _cash_flow_content_key(
-            payload["broker"], payload["date"], payload["cash_flow_type"], payload["amount"], str(payload["currency"])
+            payload["broker"], payload["date"], payload["cash_flow_type"], payload["amount"], str(payload["currency"]),
+            bool(payload.get("withholding")),
         )
     return _trade_content_key(
         payload["broker"],
@@ -1044,6 +1067,19 @@ def _commit_broker_rows(
             if content_matched and _consume(stored_flows, _row_content_key(payload)):
                 skipped += 1
                 row.status = "duplicate"
+                continue
+            if content_matched and payload.get("withholding") and stored_flows[_row_content_key({**payload, "withholding": False})] > 0:
+                # A fee of that day and amount that no import wrote as this tax: it may be the tax entered by hand,
+                # or a fee of another kind. Neither is assumed.
+                errors.append(
+                    ParseError(
+                        row_index=row.row_index,
+                        message="the ledger has a fee of the same day and amount that no import wrote as this tax; "
+                        "the tax row is not written",
+                        code=TAX_CONFLICT,
+                    )
+                )
+                row.status = "error"
                 continue
             fx_rate = _broker_fx_rate(db, payload["broker"], currency, flow_date)
             fx_pending = currency != "TWD" and fx_rate is None

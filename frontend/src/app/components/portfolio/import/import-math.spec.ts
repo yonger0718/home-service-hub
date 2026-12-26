@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { BrokerCsvImportResult, DeferredDividendEvent, ImportResult, ImportRow } from '../../../models/portfolio.model';
+import { afterEach, describe, expect, it } from 'vitest';
+import { BrokerCsvImportResult, DeferredDividendEvent, FirstradeImportCheck, ImportResult, ImportRow } from '../../../models/portfolio.model';
 import {
   ImportAttempt,
   RECALC_STATE_LABEL,
@@ -11,6 +11,7 @@ import {
   brokerCountSummary,
   cashFlowRow,
   cell,
+  checkView,
   classifyCommit,
   confirmCount,
   detectedFormat,
@@ -30,6 +31,7 @@ import {
   retryableSteps,
   rowResult,
   stepFor,
+  taipeiDeadline,
   typeFromQuery,
 } from './import-math';
 
@@ -549,6 +551,84 @@ describe('cashFlowRow', () => {
     expect(cashFlowRow({ row_index: 3, payload: { date: '2026-06-05', cash_flow_type: 'deposit', amount: '2500.00', currency: 'USD' } }, b))
       .toEqual({ rowIndex: 3, date: '2026-06-05', kind: 'deposit', amount: '2500.00', currency: 'USD', dimmed: false });
     expect(cashFlowRow({ row_index: 4, status: 'duplicate', type: 'fee' }, b)).toMatchObject({ kind: 'fee', amount: '-', dimmed: true });
+  });
+
+  it('the tax row of a dividend reads 預扣稅; any other fee row keeps its type', () => {
+    const b = brokerResult();
+    const tax = { date: '2026-03-04', cash_flow_type: 'fee', amount: '-9.00', currency: 'USD', note: 'TAX WITHHELD ON: ZZZT' };
+    expect(cashFlowRow({ row_index: 5, payload: { ...tax, withholding: 'True' } }, b)).toMatchObject({ kind: '預扣稅', amount: '-9.00' });
+    expect(cashFlowRow({ row_index: 5, payload: { ...tax, withholding: true } }, b).kind).toBe('預扣稅');
+    expect(cashFlowRow({ row_index: 6, payload: { ...tax, withholding: 'False' } }, b).kind).toBe('fee');
+    expect(cashFlowRow({ row_index: 7, payload: tax }, b).kind).toBe('fee');
+  });
+});
+
+describe('taipeiDeadline', () => {
+  const env = (globalThis as unknown as { process: { env: Record<string, string | undefined> } }).process.env;
+  const machineZone = env['TZ'];
+
+  afterEach(() => {
+    if (machineZone === undefined) delete env['TZ'];
+    else env['TZ'] = machineZone;
+  });
+
+  it('is the Taipei month/day without leading zeros and a 24-hour HH:MM with them', () => {
+    expect(taipeiDeadline('2026-03-12T04:00:00+00:00')).toBe('3/12 12:00');
+    expect(taipeiDeadline('2026-12-28T05:00:00+00:00')).toBe('12/28 13:00');
+    expect(taipeiDeadline('2026-07-04T23:05:00Z')).toBe('7/5 07:05');
+    expect(taipeiDeadline('2026-01-31T16:00:00+00:00')).toBe('2/1 00:00');
+  });
+
+  it('does not depend on the machine time zone', () => {
+    const iso = '2026-03-12T04:00:00+00:00';
+    const localHours = new Set<number>();
+    for (const zone of ['UTC', 'America/New_York', 'Pacific/Kiritimati', 'Asia/Taipei']) {
+      env['TZ'] = zone;
+      localHours.add(new Date(iso).getHours());
+      expect(taipeiDeadline(iso)).toBe('3/12 12:00');
+    }
+    // The zone switch took effect: local time read 04, 00 (the day before), 18 and 12.
+    expect([...localHours].sort((a, b) => a - b)).toEqual([0, 4, 12, 18]);
+  });
+
+  it('is null for a value that does not parse', () => {
+    expect(taipeiDeadline('soon')).toBeNull();
+  });
+});
+
+describe('checkView — 扣稅 and the deadline', () => {
+  const check = (over: Partial<FirstradeImportCheck> = {}): FirstradeImportCheck => ({
+    file_sha256: 'f', held_from: '2026-03-10', coverage_start: '2026-03-02', coverage_end: '2026-03-06',
+    counts: { new: 5, duplicate: 0, held: 0, flagged: 0, unsupported: 0, error: 0 }, warnings: [], confirmation: 'value-1', ...over,
+  });
+  const why = '有預扣稅的股息會分成股息與扣稅兩筆，所以筆數會比檔案列數多';
+
+  it('says how many tax rows the file has, how many are new and their total', () => {
+    const withholding = { rows: 3, new: 2, new_amount: '9.00', currency: 'USD' };
+    expect(checkView(brokerResult({ import_check: check({ withholding }) }))?.withholding)
+      .toBe(`其中扣稅 3 筆（本次新增 2 筆，合計 US$9.00）：${why}`);
+  });
+
+  it('says so when none of the tax rows is new', () => {
+    const withholding = { rows: 3, new: 0, new_amount: '0.00', currency: 'USD' };
+    expect(checkView(brokerResult({ import_check: check({ withholding }) }))?.withholding).toBe(`其中扣稅 3 筆（本次沒有新增）：${why}`);
+  });
+
+  it('has no tax line without tax rows or on an older answer', () => {
+    const withholding = { rows: 0, new: 0, new_amount: '0.00', currency: 'USD' };
+    expect(checkView(brokerResult({ import_check: check({ withholding }) }))?.withholding).toBeNull();
+    expect(checkView(brokerResult({ import_check: check() }))?.withholding).toBeNull();
+  });
+
+  it('gives the deadline of a dry run in Taipei time', () => {
+    expect(checkView(brokerResult({ import_check: check({ valid_until: '2026-03-12T04:00:00+00:00' }) }))?.deadline)
+      .toBe('最晚到台北 3/12 12:00 前匯入有效；期間帳本有變動也會失效');
+  });
+
+  it('has no deadline on an older answer, a finished import or an unreadable time', () => {
+    expect(checkView(brokerResult({ import_check: check() }))?.deadline).toBeNull();
+    expect(checkView(brokerResult({ dry_run: false, import_check: check({ valid_until: '2026-03-12T04:00:00+00:00' }) }))?.deadline).toBeNull();
+    expect(checkView(brokerResult({ import_check: check({ valid_until: 'soon' }) }))?.deadline).toBeNull();
   });
 });
 

@@ -81,6 +81,12 @@
               @if (c.held; as held) {
                 <div class="check-held">{{ held }}</div>
               }
+              @if (c.withholding; as withholding) {
+                <div class="check-withholding">{{ withholding }}</div>
+              }
+              @if (c.deadline; as deadline) {
+                <div class="check-deadline">{{ deadline }}</div>
+              }
             </div>
           } @else {
             <div class="count-tags">

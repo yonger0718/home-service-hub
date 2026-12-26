@@ -20,6 +20,22 @@ After the preview of a Firstrade file the import page SHALL show the count of ne
 - **GIVEN** a preview with a `coverage_gap` warning from 2026-03-06 to 2026-03-16
 - **THEN** the page SHALL show a warning naming both days
 
+### Requirement: The import page explains tax rows and the deadline
+
+When `import_check.withholding.rows` is above zero the preview SHALL show one line with the number of tax rows, how many this import adds with their total, and that a dividend with withheld tax is two rows. A tax row in the cash table SHALL read 預扣稅. When a dry run answer carries `valid_until` the preview SHALL show until when, in Taipei time, the import is valid, and that a change of the ledger ends it earlier.
+
+#### Scenario: Tax rows
+- **GIVEN** a preview whose `withholding` is rows 2, new 2, new_amount `9.00`
+- **THEN** the page SHALL show 其中扣稅 2 筆 with 本次新增 2 筆 and US$9.00
+
+#### Scenario: Deadline
+- **GIVEN** a preview whose `valid_until` is `2026-03-12T04:00:00+00:00`
+- **THEN** the page SHALL show 最晚到台北 3/12 12:00 前匯入有效, whatever the time zone of the browser
+
+#### Scenario: Older answer
+- **GIVEN** a preview without `withholding` and without `valid_until`
+- **THEN** the page SHALL show neither line
+
 ### Requirement: The import of a Firstrade file sends the value of its preview
 
 The import action SHALL send the `confirmation` of the preview of the file that is selected. Selecting another file SHALL drop the value. Without a value for the selected file the import action SHALL NOT be available for a Firstrade file.

@@ -16,7 +16,8 @@ from collections import Counter
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
+from datetime import date, datetime, time, timezone
+from decimal import Decimal
 from hashlib import sha256
 from zoneinfo import ZoneInfo
 
@@ -25,9 +26,9 @@ from sqlalchemy.exc import DataError, IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from ..models.portfolio import Broker, BrokerCashFlow, Transaction
-from . import broker_firstrade_service, import_service
+from . import broker_firstrade_service, import_service, portfolio_snapshot_service
 from .broker_sync.locks import LedgerBusy, lock_ledger_for_write
-from .broker_sync.us_market_calendar import is_market_day, previous_market_day
+from .broker_sync.us_market_calendar import CalendarNotCovered, is_market_day, next_market_day, previous_market_day
 from .cash_flow_service import cash_flow_model
 from .portfolio_service import _recompute_day_trade_flags, _trade_calendar_date
 
@@ -39,7 +40,10 @@ NEW, DUPLICATE, HELD, FLAGGED, UNSUPPORTED, ERROR = OUTCOMES = (
 )
 _OUTCOME_BY_CODE = {
     import_service.RESHAPED_FILL: FLAGGED,
+    import_service.TAX_UNREADABLE: FLAGGED,
+    import_service.TAX_CONFLICT: FLAGGED,
     import_service.UNSUPPORTED_ROW: UNSUPPORTED,
+    import_service.TAX_REFUND: UNSUPPORTED,
     import_service.PARSE_ERROR: ERROR,
 }
 _NEW_YORK = ZoneInfo("America/New_York")
@@ -74,6 +78,30 @@ def held_from_day(now: datetime) -> date:
     today = now.astimezone(_NEW_YORK).date()
     latest = today if is_market_day(today) else previous_market_day(today)
     return previous_market_day(latest)
+
+
+def valid_until(now: datetime) -> datetime:
+    """Until when the value of a dry run made at ``now`` can be used, the ledger staying as it is: the start, in
+    New York, of the next market day. From then on the held days are others."""
+    following = next_market_day(now.astimezone(_NEW_YORK).date())
+    return datetime.combine(following, time.min, tzinfo=_NEW_YORK).astimezone(timezone.utc)
+
+
+def _is_withholding(row: import_service.ParsedRow) -> bool:
+    return bool(row.payload.get("withholding"))
+
+
+def _withholding(rows: list[import_service.ParsedRow]) -> dict:
+    """The tax rows among the rows of a file. A dividend with withheld tax is one line of the file and two rows
+    here, so the counts add up to more than the file has lines; this says by how many, and what an import writes."""
+    tax_rows = [row for row in rows if _is_withholding(row)]
+    new = [row for row in tax_rows if row.status == NEW]
+    return {
+        "rows": len(tax_rows),
+        "new": len(new),
+        "new_amount": f"{sum((-row.payload['amount'] for row in new), Decimal('0')):.2f}",
+        "currency": "USD",
+    }
 
 
 def _row_day(row: import_service.ParsedRow) -> date:
@@ -147,6 +175,7 @@ def check(db: Session, raw: bytes, *, held_from: date) -> Checked:
             "coverage_start": first_day.isoformat() if first_day else None,
             "coverage_end": last_day.isoformat() if last_day else None,
             "counts": {outcome: counts[outcome] for outcome in OUTCOMES},
+            "withholding": _withholding(parsed.rows),
             "warnings": warnings,
             "confirmation": _confirmation(file_sha256, held_from, named),
         },
@@ -157,7 +186,13 @@ def run(db: Session, raw: bytes, *, dry_run: bool, confirmation: str) -> Checked
     """A dry run reports the check. A real import writes every new row in one transaction, or raises
     ``ImportRefused`` and writes none."""
     if dry_run:
-        return check(db, raw, held_from=held_from_day(_now()))
+        now = _now()
+        checked = check(db, raw, held_from=held_from_day(now))
+        try:
+            checked.block["valid_until"] = valid_until(now).isoformat()
+        except CalendarNotCovered:  # the last day the calendar covers: the hold day is known, the day after is not
+            checked.block["valid_until"] = None
+        return checked
     if not confirmation:
         raise ImportRefused(
             "confirmation_required",
@@ -185,9 +220,16 @@ def run(db: Session, raw: bytes, *, dry_run: bool, confirmation: str) -> Checked
         if any(row.fx_pending for row in new_rows):
             raise ImportRefused("fx_missing", "an exchange rate could not be found; no ledger entries were written")
         created_ids = _write(db, new_rows)
+        # Withheld tax written for a past day lowers the cash of every day since. Only the cash of the snapshots
+        # is set again, in this transaction: with the rows, or not at all.
+        tax_days = [_row_day(row) for row in new_rows if _is_withholding(row)]
+        cash_from = min(tax_days, default=None)
+        if cash_from is not None:
+            portfolio_snapshot_service.refresh_cash_of_existing_rows(db, cash_from)
         db.commit()
     result = checked.result
     result.dry_run, result.created, result.created_ids = False, len(new_rows), created_ids
+    checked.block["snapshot_cash_from"] = cash_from.isoformat() if cash_from else None
     logger.info("firstrade_import.written new=%s held=%s", len(new_rows), checked.block["counts"][HELD])
     return checked
 

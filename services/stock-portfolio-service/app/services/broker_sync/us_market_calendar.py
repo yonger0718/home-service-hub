@@ -91,3 +91,11 @@ def previous_market_day(day: date) -> date:
     while not is_market_day(current):
         current -= timedelta(days=1)
     return current
+
+
+def next_market_day(day: date) -> date:
+    """The first market day after ``day``. Both days must be in the years the calendar covers."""
+    current = day + timedelta(days=1)
+    while not is_market_day(current):
+        current += timedelta(days=1)
+    return current

@@ -15,4 +15,13 @@
 ## 3. Close
 
 - [x] 3.1 PostgreSQL copy check of the real import (two at once, failure in the middle)
-- [ ] 3.2 The assistant's instructions (at deploy, with the owner)
+- [x] 3.2 The assistant's instructions (at deploy, with the owner)
+
+## 4. Withheld tax
+
+- [x] 4.1 Parser: tax row of a dividend, place among like dividends, `tax_unreadable`, `tax_refund`
+- [x] 4.2 Check: `withholding`, `valid_until`; real import sets the snapshot cash from the earliest tax day
+- [x] 4.3 Import page: tax line, 預扣稅, deadline
+- [x] 4.4 Tests: overlapping files, two like dividends, refused import
+- [x] 4.5 Rehearsal on a copy of the production database
+- [ ] 4.6 The assistant's instructions (at deploy, with the owner)
