@@ -264,6 +264,11 @@ export const FIELD_SECTION: Readonly<Record<string, SectionId>> = {
   note: 'more', is_archived: 'more',
 };
 
+/** A link's section scroll (`landOn`): the page must keep its size this long before it scrolls. */
+export const LANDING_SETTLE_MS = 100;
+/** How long after the account is shown a link's section scroll still follows the page's size. */
+export const LANDING_WINDOW_MS = 5000;
+
 /** Phone rows whose control (a stepper, an amount field or the 外觀 look block) opens in the page's bottom sheet. */
 export type SheetRow =
   | 'opening_balance' | 'closing_day' | 'due_value' | 'credit_limit' | 'balance_alert_below' | 'fx_fee_pct' | 'look';
@@ -571,6 +576,7 @@ export class AccountSettingsComponent implements OnInit, DirtyAware {
   ngOnInit(): void {
     this.dirty.register(this);
     this.destroyRef.onDestroy(() => this.dirty.unregister(this));
+    this.destroyRef.onDestroy(() => this.stopLanding?.());
     const navigations = this.route.paramMap.pipe(
       map(params => {
         const idParam = params.get('id');
@@ -579,6 +585,7 @@ export class AccountSettingsComponent implements OnInit, DirtyAware {
       tap(id => {
         this.today.set(todayIso());
         this.accountId.set(id);
+        this.stopLanding?.();
         const fragment = this.route.snapshot?.fragment ?? null;
         this.pendingSection = SECTIONS.find(section => `s-${section.id}` === fragment)?.id ?? null;
         // A save of the previous account may still be in flight; its answer is dropped (see save()).
@@ -717,7 +724,9 @@ export class AccountSettingsComponent implements OnInit, DirtyAware {
     const section = this.pendingSection;
     if (section !== null) {
       this.pendingSection = null;
-      afterNextRender(() => this.jumpTo(section), { injector: this.injector });
+      // The pane is reused: another account may be opened before this render. Its page must not get this landing.
+      const loadId = loaded.loadId;
+      afterNextRender(() => loadId === this.loadId && this.landOn(section), { injector: this.injector });
     }
   }
 
@@ -799,6 +808,59 @@ export class AccountSettingsComponent implements OnInit, DirtyAware {
     this.jumpTarget = id;
     this.activeSection.set(id);
     this.host.nativeElement.querySelector<HTMLElement>(`#s-${id}`)?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+  }
+
+  /** Ends the link landing in progress (`landOn`), if any. */
+  private stopLanding: (() => void) | null = null;
+
+  /**
+   * A link's `#s-…`: jumps to the section once the page has kept its size for LANDING_SETTLE_MS, and again when it
+   * changes size later in the window. The account list behind 額度共用 may arrive after the detail; until it is
+   * rendered the page can be too short for the section to reach the top, and the scroll would stop at the page's end.
+   * Input from the owner that reaches the window (wheel, touch, press, key, click) ends it, so it does not move a page
+   * they are using. A drag of a native scrollbar that sends no event is not seen; the window is short for that reason.
+   */
+  private landOn(id: SectionId): void {
+    this.stopLanding?.();
+    const page = this.host.nativeElement.querySelector('.account-settings');
+    if (!page || typeof ResizeObserver === 'undefined') {
+      this.jumpTo(id);
+      return;
+    }
+    let pending = true; // a scroll is owed: the first one, or one for a size change not yet settled
+    const jump = () => {
+      pending = false;
+      this.jumpTo(id);
+    };
+    let settle = setTimeout(jump, LANDING_SETTLE_MS);
+    const observer = new ResizeObserver(() => {
+      pending = true;
+      clearTimeout(settle);
+      settle = setTimeout(jump, LANDING_SETTLE_MS);
+    });
+    observer.observe(page);
+    const stop = () => {
+      this.stopLanding = null;
+      clearTimeout(settle);
+      clearTimeout(deadline);
+      observer.disconnect();
+      for (const type of input) {
+        window.removeEventListener(type, stop, { capture: true });
+      }
+    };
+    // The window ends: a page that never held still gets the scroll it is owed, so a link always lands once.
+    const deadline = setTimeout(() => {
+      if (pending) {
+        jump();
+      }
+      stop();
+    }, LANDING_WINDOW_MS);
+    // On window: the focus may be outside the pane, and a press on the pane's scrollbar never reaches the page.
+    const input = ['wheel', 'touchstart', 'pointerdown', 'mousedown', 'keydown', 'click'] as const;
+    for (const type of input) {
+      window.addEventListener(type, stop, { capture: true, passive: true });
+    }
+    this.stopLanding = stop;
   }
 
   /**
