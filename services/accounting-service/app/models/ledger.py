@@ -143,6 +143,9 @@ class Account(Base, TimestampMixin):
     # 1 點 = 1 元: rewards paid into this account count as money (polish-reward-and-account-settings D1a, PR A2).
     cash_equivalent = Column(Boolean, nullable=False, server_default=text("false"))
     settings_locally_edited = Column(Boolean, nullable=False, server_default=text("false"))
+    # 釘選 (add-pinned-accounts-categories D1): shown first in the account pickers. Only `PUT /accounts/{id}/pin` sets
+    # it; that write does not touch `settings_locally_edited`, and the MOZE backup import never reads or writes it.
+    is_pinned = Column(Boolean, nullable=False, server_default=text("false"))
     moze_id = Column(String(64), nullable=True, unique=True)
     statement_password_rule = Column(String(64), nullable=True)
     statement_live_from = Column(Date, nullable=True)
@@ -189,6 +192,9 @@ class Category(Base):
     color = Column(String(9), nullable=True)
     sort_order = Column(Integer, nullable=False, server_default=text("0"))
     is_hidden = Column(Boolean, nullable=False, server_default=text("false"))
+    # 釘選: shown first in the category picker of its own kind. Only `PUT /categories/{id}/pin` sets it; neither the
+    # category save nor a MOZE import does.
+    is_pinned = Column(Boolean, nullable=False, server_default=text("false"))
     default_account_id = Column(Integer, ForeignKey("account.id"), nullable=True)
     default_project_id = Column(Integer, ForeignKey("project.id"), nullable=True)
     moze_id = Column(String(64), nullable=True, unique=True)

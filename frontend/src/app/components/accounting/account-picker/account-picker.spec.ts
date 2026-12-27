@@ -451,4 +451,116 @@ describe('AccountPickerComponent', () => {
     expect(picker.activeId()).toBe(101);
   });
 
+
+  // 釘選 (add-pinned-accounts-categories): invented accounts only.
+  describe('釘選', () => {
+    const P_BANK = makeAccount({ id: 51, name: '測試銀行甲', icon: '🏦', balance: '1200', group_name: '測試群組甲' });
+    const P_CARD = makeAccount({ id: 52, name: '測試卡乙', icon: '💳', balance: '-300', group_name: '測試群組乙', is_pinned: true });
+    const P_YEN = makeAccount({ id: 53, name: '測試外幣丙', currency: 'JPY', balance: '5000', group_name: '測試群組甲', is_pinned: true });
+    const P_CASH = makeAccount({ id: 54, name: '測試現金丁', balance: '80', group_name: '測試群組甲' });
+    const P_ALL = [P_BANK, P_CARD, P_YEN, P_CASH];
+    const rows = (panel: HTMLElement) =>
+      Array.from(panel.querySelectorAll('.acct-option')).map(row => row.getAttribute('data-account-id'));
+
+    it('shows no 釘選 section without a pin', () => {
+      const { fixture } = render({ accounts: P_ALL.map(account => ({ ...account, is_pinned: false })) });
+      const panel = openPanel(fixture);
+      expect(Array.from(panel.querySelectorAll('.acct-group-name')).map(text)).toEqual(['測試群組甲', '測試群組乙']);
+      expect(panel.querySelector('[data-group="pinned"]')).toBeNull();
+      expect(rows(panel)).toEqual(['51', '53', '54', '52']);
+    });
+
+    it('lists pinned accounts once, in a leading 釘選 section, with their currency and balance', () => {
+      const { fixture } = render({ accounts: P_ALL });
+      const panel = openPanel(fixture);
+      expect(Array.from(panel.querySelectorAll('.acct-group-name')).map(text)).toEqual(['釘選', '測試群組甲']);
+      const pinned = panel.querySelector('.acct-group[data-group="pinned"]')!;
+      expect(pinned.getAttribute('aria-label')).toBe('釘選');
+      expect(pinned.querySelector('.acct-group-name .pi-thumbtack')?.getAttribute('aria-hidden')).toBe('true');
+      expect(Array.from(pinned.querySelectorAll('.acct-option')).map(row => row.getAttribute('data-account-id'))).toEqual(['52', '53']);
+      expect(rows(panel)).toEqual(['52', '53', '51', '54']); // 測試群組乙 is left empty and not shown
+      const yen = pinned.querySelector('.acct-option[data-account-id="53"]')!;
+      expect(text(yen.querySelector('.acct-currency'))).toBe('JPY');
+      expect(text(yen.querySelector('.acct-balance'))).toBe('¥5,000');
+    });
+
+    it('↓ / ↑ follow the order on screen through 釘選, and ⏎ chooses the pinned row', () => {
+      const { fixture, picker } = render({ accounts: P_ALL });
+      const panel = openPanel(fixture);
+      const at = () => (document.activeElement as HTMLElement).getAttribute('data-account-id');
+      expect(at()).toBe('52'); // the first row on screen is the first pinned account
+      const order: (string | null)[] = [];
+      for (let step = 0; step < 4; step++) {
+        key(document.activeElement!, 'ArrowDown');
+        fixture.detectChanges();
+        order.push(at());
+      }
+      expect(order).toEqual(['53', '51', '54', '52']);
+      key(document.activeElement!, 'ArrowUp');
+      fixture.detectChanges();
+      expect(at()).toBe('54');
+      key(document.activeElement!, 'ArrowDown');
+      fixture.detectChanges();
+      key(document.activeElement!, 'Enter');
+      fixture.detectChanges();
+      expect(picker.value()).toBe(52);
+      expect(panel.isConnected).toBe(false);
+    });
+
+    it('marks a selected pinned account in 釘選 and opens on it', () => {
+      const { fixture } = render({ accounts: P_ALL, value: 53 });
+      const panel = openPanel(fixture);
+      const row = panel.querySelector('.acct-group[data-group="pinned"] .acct-option[data-account-id="53"]')!;
+      expect(row.getAttribute('aria-selected')).toBe('true');
+      expect(document.activeElement).toBe(row);
+    });
+
+    it('最近使用 skips pinned accounts, so none shows twice', () => {
+      localStorage.setItem(RECENT_ACCOUNTS_KEY, JSON.stringify([52, 51, 53, 54]));
+      const { fixture } = render({ accounts: P_ALL });
+      const panel = openPanel(fixture);
+      const chips = Array.from(panel.querySelectorAll('.acct-recent-chip')).map(chip => chip.getAttribute('data-account-id'));
+      expect(chips).toEqual(['51', '54']);
+      expect(panel.querySelectorAll('[data-account-id="52"]').length).toBe(1);
+    });
+
+    it('has no 最近使用 row when every recent account is pinned', () => {
+      localStorage.setItem(RECENT_ACCOUNTS_KEY, JSON.stringify([52, 53]));
+      const { fixture } = render({ accounts: P_ALL });
+      expect(openPanel(fixture).querySelector('.acct-recent')).toBeNull();
+    });
+
+    it('search narrows 釘選 too, and ⏎ in the search box chooses its first result', () => {
+      const { fixture, picker } = render({ accounts: [...many(7), ...P_ALL] });
+      const panel = openPanel(fixture);
+      const search = panel.querySelector<HTMLInputElement>('.acct-search')!;
+      search.value = '外幣';
+      search.dispatchEvent(new Event('input'));
+      fixture.detectChanges();
+      expect(Array.from(panel.querySelectorAll('.acct-group-name')).map(text)).toEqual(['釘選']);
+      expect(rows(panel)).toEqual(['53']);
+      search.value = '銀行甲';
+      search.dispatchEvent(new Event('input'));
+      fixture.detectChanges();
+      expect(panel.querySelector('[data-group="pinned"]')).toBeNull();
+      expect(rows(panel)).toEqual(['51']);
+      key(search, 'Enter');
+      fixture.detectChanges();
+      expect(picker.value()).toBe(51);
+    });
+
+    it('leaves a pinned archived or excluded account out of 釘選', () => {
+      const archived = { ...P_CARD, is_archived: true };
+      const hidden = render({ accounts: [P_BANK, archived, P_YEN, P_CASH], exclude: [53] });
+      const panel = openPanel(hidden.fixture);
+      expect(panel.querySelector('[data-group="pinned"]')).toBeNull();
+      expect(rows(panel)).toEqual(['51', '54']);
+      TestBed.resetTestingModule();
+
+      const allowed = render({ accounts: [P_BANK, archived, P_YEN, P_CASH], allowArchived: true });
+      const again = openPanel(allowed.fixture);
+      expect(Array.from(again.querySelectorAll('.acct-group-name')).map(text)).toEqual(['釘選', '測試群組甲', '已封存']);
+      expect(rows(again)).toEqual(['53', '51', '54', '52']);
+    });
+  });
 });

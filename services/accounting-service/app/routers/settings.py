@@ -14,7 +14,7 @@ from ..schemas.ledger import (
     PreferenceOut,
     ProjectOut,
 )
-from ..schemas.writes import AccountGroupIn, CategoryIn, CounterpartyIn, OrderIn, PreferenceIn, ProjectIn
+from ..schemas.writes import AccountGroupIn, CategoryIn, CounterpartyIn, OrderIn, PinIn, PreferenceIn, ProjectIn
 from ..services import fx_rate_service, settings_service
 from .errors import service_errors
 
@@ -23,7 +23,7 @@ router = APIRouter(tags=["Settings"], dependencies=[Depends(method_scope(write="
 # method). Creating a counterparty is one (owner, 2026-12-04): booking a receivable or payable for a new person must
 # not wait for the owner, and it is reversible (an unused counterparty can be deleted; a used one refuses deletion).
 # `admin` stays accepted so a token that could create before still can. Renaming and deleting stay on the admin
-# router above.
+# router above. Pinning a category is the other one (owner, 2026-12-27): a display mark, undone by the same call.
 write_router = APIRouter(tags=["Settings"], dependencies=[Depends(require("write", "admin"))])
 
 CURRENCY_PATTERN = r"^[A-Za-z0-9]{3,8}$"
@@ -140,6 +140,15 @@ def put_category_order(payload: OrderIn, db: Session = Depends(get_db)):
 def put_category(category_id: int, payload: CategoryIn, db: Session = Depends(get_db)):
     with service_errors():
         settings_service.update_category(db, category_id, payload)
+    db.commit()
+    return settings_service.get_category(db, category_id)
+
+
+@write_router.put("/categories/{category_id}/pin", response_model=CategoryOut)
+def put_category_pin(category_id: int, payload: PinIn, db: Session = Depends(get_db)):
+    """釘選 (`write` or `admin`): sets `is_pinned` on a main category or a sub-category and nothing else."""
+    with service_errors():
+        settings_service.set_category_pinned(db, category_id, payload.pinned)
     db.commit()
     return settings_service.get_category(db, category_id)
 

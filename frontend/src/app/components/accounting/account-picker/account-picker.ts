@@ -22,7 +22,7 @@ import { isHandledKey, trapFocus } from '../accounting-ui';
 import { availableCreditUnknown, balanceNegative as accountBalanceNegative, balanceText as accountBalanceText, valuationHint } from '../account-balance';
 import { formatMoney } from '../format';
 import { SheetPullDirective } from '../sheet-pull.directive';
-import { pickerGroups, visibleAccounts } from './picker-groups';
+import { PINNED_KEY, isPinnedAccount, pickerGroups, visibleAccounts } from './picker-groups';
 import { readRecentAccounts } from './recent-accounts';
 
 /** The search box appears from this many offerable accounts (spec §3.1). */
@@ -98,7 +98,12 @@ export class AccountPickerComponent {
     if (this.query().trim()) {
       return [];
     }
-    const byId = new Map(this.offerable().filter(account => !account.is_archived).map(account => [account.id, account]));
+    // A pinned account already heads the list in 釘選: a chip for it would show the same account twice.
+    const byId = new Map(
+      this.offerable()
+        .filter(account => !account.is_archived && !isPinnedAccount(account))
+        .map(account => [account.id, account]),
+    );
     return this.recent()
       .map(id => byId.get(id))
       .filter((account): account is LedgerAccount => !!account)
@@ -110,6 +115,7 @@ export class AccountPickerComponent {
   });
 
   readonly valuationHint = valuationHint;
+  readonly pinnedKey = PINNED_KEY;
 
   balanceText(account: LedgerAccount): string {
     if (availableCreditUnknown(account)) {

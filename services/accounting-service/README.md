@@ -81,6 +81,9 @@ Reads
   - Every account read carries `balance_alert_below` (decimal string or `null`): the 提醒值 in the account's own
     currency. The API only stores it; the SPA's notification centre raises a task while a non-credit account's
     `balance`, or a credit account's `available_credit`, is below it. `null` means no alert, the default.
+  - Every account read and every category read (main categories and their `children`) carries `is_pinned` (boolean,
+    `false` by default): the owner's 釘選 mark. The API only stores it; the SPA's account and category pickers list
+    pinned rows first. It is set through the two `/pin` routes under Writes and by nothing else.
   - `available_credit` is `null` on an account without a credit limit, and on every member of a combined family (主帳戶
     plus the cards combined into it, archived ones and nested chains included) unless the whole family is in one
     shared-limit group (`credit_sharing_id`). Readers show it as unknown and do not work out a figure themselves.
@@ -110,12 +113,14 @@ Writes (every new row gets `source = 'manual'`, and an edit of a schedule-posted
 - `POST /accounts`, `PUT /accounts/{id}`, `DELETE /accounts/{id}` (409 while it has entries; archive instead), `POST /accounts/{id}/reset-settings-flag`
   - `balance_alert_below` (`>= 0`, 4 decimals, or `null`; 422 naming the field otherwise) is accepted on `POST` and `PUT` for both kinds of account. A `PUT` that omits the key keeps the stored value, except when the same `PUT` changes `is_credit`: the value is then cleared, because it would be compared with another figure. An explicit `null` clears it. A MOZE backup import never changes it, whatever `settings_locally_edited` says.
   - `PUT /accounts/{id}` never changes `currency` while the account has entries (422) or while it carries a `settlement_source` / `valuation_source` or is a key or value of `settlement.target_accounts` (409 `currency_locked`; clear the source / mapping first) — the R7 writers re-check these currencies under their locks (PR #234).
+- `PUT /accounts/{id}/pin` (`{"pinned": true|false}`, nothing else in the body, else 422; `write` scope; answers the account detail; 404 for an unknown account; repeating the same state changes nothing). It writes `is_pinned` only: unlike `PUT /accounts/{id}` it does not set `settings_locally_edited`, so pinning an imported account does not change what the next MOZE backup import overwrites, and it leaves the row's `updated_at` as it was. `POST` / `PUT /accounts` ignore an `is_pinned` key, archiving keeps the flag, and no import reads or writes it.
 - `POST /accounts/{id}/reward-rules` (appended last unless `sort_order` is given; `reward_account_id` / `reward_project_id` must be live, the card itself always passes; 409 `basic_rule_overlap`). For `method = "per_unit"`, optional `unit_reward` (> 0; `null` means 1) and `spend_rounding` (`keep` | `round` | `floor` | `ceil`, default `keep`) are accepted and rejected (422) on other methods: `units = |amount| / unit_spend`, rounded to a whole number when `spend_rounding != "keep"`, multiplied by `unit_reward ?? 1`, then rounded by `txn_rounding` (refunds negate the magnitude); a `PUT` that omits either key keeps its stored value while the rule stays `per_unit` (clients that predate the fields must not change an estimate silently); an explicit `null` / `keep` resets it, and a `PUT` to another method drops both
 - `PUT /accounts/{id}/reward-rules/{rule_id}` (whole row; keeps `moze_id`; an unchanged archived reference is accepted so 停用 always saves, a new one is 422)
 - `PUT /accounts/{id}/reward-rules/order` (`{"ids": [...]}`, every rule of the account exactly once)
 - `DELETE /accounts/{id}/reward-rules/{rule_id}` (409 `rule_referenced` while entries link or reward from it)
 - `POST /account-groups`, `PUT /account-groups/{id}`, `DELETE /account-groups/{id}`, `PUT /account-groups/order` (`{"ids": [...]}`)
 - `POST /categories`, `PUT /categories/{id}`, `DELETE /categories/{id}`, `PUT /categories/order`
+- `PUT /categories/{id}/pin` (`{"pinned": true|false}`; answers the category; 404 for an unknown category). The one category write open to the `write` scope (`admin` passes too; the other category writes stay `admin`): it writes `is_pinned` only, on a main category or a sub-category, and pinning a sub-category does not pin its parent. `POST` / `PUT /categories` ignore an `is_pinned` key; hiding, renaming and reordering keep the flag, and no import reads or writes it.
 - `POST /projects`, `PUT /projects/{id}`, `DELETE /projects/{id}`
 - `POST /counterparties`, `PUT /counterparties/{id}` (rename), `DELETE /counterparties/{id}`
 - `PUT /preference`

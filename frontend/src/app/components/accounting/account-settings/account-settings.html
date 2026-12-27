@@ -289,10 +289,20 @@
     @if (accountId() !== null) {
       @if (phone()) {
         <div class="set-card">
+          @if (pinShown()) {
+            <div class="set-row pin-row"><span class="row-k"><span class="row-label">釘選</span><small class="row-hint">選帳戶時排在最前面；切換後立即儲存</small></span><ng-container *ngTemplateOutlet="pinCtl" /></div>
+          }
           <div class="set-row"><span class="row-k"><span class="row-label">封存帳戶</span></span><ng-container *ngTemplateOutlet="archiveCtl" /></div>
           <div class="set-row"><span class="row-k"><ng-container *ngTemplateOutlet="deleteCtl" /><small class="row-hint">只能刪除沒有記錄的帳戶</small></span></div>
         </div>
       } @else {
+        @if (pinShown()) {
+          <div class="rw pin-row">
+            <span class="k">釘選</span>
+            <ng-container *ngTemplateOutlet="pinCtl" />
+          </div>
+          <small class="hint pin-hint">選帳戶時排在最前面；切換後立即儲存</small>
+        }
         <div class="rw">
           <span class="k">封存帳戶</span>
           <ng-container *ngTemplateOutlet="archiveCtl" />
@@ -427,6 +437,9 @@
 </ng-template>
 <ng-template #noteCtl>
   <input class="v note-input" [value]="form().note" (input)="set('note', $any($event.target).value)" />
+</ng-template>
+<ng-template #pinCtl>
+  <app-switch class="pin-toggle" ariaLabel="釘選" [checked]="pinned()" [disabled]="pinBusy() || loading() || loadFailed()" (checkedChange)="togglePin($event)" />
 </ng-template>
 <ng-template #archiveCtl>
   <app-switch class="archive-toggle" ariaLabel="封存帳戶" [checked]="form().is_archived" (checkedChange)="set('is_archived', $event)" />

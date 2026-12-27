@@ -17,7 +17,7 @@ import { focusables } from '../accounting-ui';
 import { DirtyFormRegistry } from '../dirty-form.service';
 import { RewardRuleSheetComponent } from '../reward-rule-sheet/reward-rule-sheet';
 import { pullGrab } from '../sheet-pull.testing';
-import { AccountSettingsComponent, LANDING_SETTLE_MS, LANDING_WINDOW_MS, accountToInput, decimalText, safeBack } from './account-settings';
+import { AccountSettingsComponent, LANDING_SETTLE_MS, LANDING_WINDOW_MS, PIN_FAILED_TEXT, accountToInput, decimalText, safeBack } from './account-settings';
 
 function account(fields: Record<string, unknown>): LedgerAccount {
   return {
@@ -4010,5 +4010,241 @@ describe('AccountSettingsComponent', () => {
     layoutMode.set('panes');
     fixture.detectChanges();
     expect(el(fixture).querySelector('header a.header-bell')).toBeNull();
+  });
+
+  // 釘選 (add-pinned-accounts-categories): saved at once through `PUT /accounts/{id}/pin`, never with 儲存.
+  describe('釘選', () => {
+    const PIN_URL = '/api/accounting/accounts/11/pin';
+    const UNPINNED = { ...DETAIL, is_pinned: false } as AccountDetail;
+    const PINNED = { ...DETAIL, is_pinned: true } as AccountDetail;
+    const toggle = (fixture: ComponentFixture<AccountSettingsComponent>) =>
+      el(fixture).querySelector<HTMLButtonElement>('app-switch.pin-toggle button')!;
+
+    it('shows the 釘選 switch with its hint in 其他 for a saved account, reflecting the stored state', async () => {
+      await setup('11');
+      const fixture = render(PINNED);
+      const row = el(fixture).querySelector('#s-more .pin-row')!;
+      expect(row.querySelector('.k')?.textContent?.trim()).toBe('釘選');
+      expect(texts(fixture, '#s-more .pin-hint')).toEqual(['選帳戶時排在最前面；切換後立即儲存']);
+      expect(toggle(fixture).getAttribute('role')).toBe('switch');
+      expect(toggle(fixture).getAttribute('aria-label')).toBe('釘選');
+      expect(toggle(fixture).getAttribute('aria-checked')).toBe('true');
+      // it sits before 封存帳戶
+      const labels = Array.from(el(fixture).querySelectorAll('#s-more .rw .k')).map(k => k.textContent?.trim());
+      expect(labels.indexOf('釘選')).toBeLessThan(labels.indexOf('封存帳戶'));
+    });
+
+    it('is not shown for a new account, nor when the API is older than the field', async () => {
+      await setup(null);
+      const fresh = render(null);
+      expect(el(fresh).querySelector('.pin-toggle')).toBeNull();
+      TestBed.resetTestingModule();
+
+      await setup('11');
+      const old = render(DETAIL); // DETAIL has no is_pinned
+      expect(el(old).querySelector('.pin-toggle')).toBeNull();
+      expect(el(old).querySelector('.pin-row')).toBeNull();
+    });
+
+    it('saves at once through the pin endpoint, without the account save and without making the form dirty', async () => {
+      await setup('11');
+      const fixture = render(UNPINNED);
+      const before = TestBed.inject(AccountingService).accountsChanged();
+
+      flip(fixture, 'pin-toggle');
+      expect(toggle(fixture).getAttribute('aria-checked')).toBe('true'); // moves first
+      expect(toggle(fixture).disabled).toBe(true); // one write at a time
+      const req = http.expectOne(PIN_URL);
+      expect(req.request.method).toBe('PUT');
+      expect(req.request.body).toEqual({ pinned: true });
+      http.expectNone('/api/accounting/accounts/11');
+      req.flush(PINNED);
+      fixture.detectChanges();
+
+      expect(toggle(fixture).getAttribute('aria-checked')).toBe('true');
+      expect(toggle(fixture).disabled).toBe(false);
+      expect(fixture.componentInstance.isDirty()).toBe(false);
+      expect(fixture.componentInstance.dirtyCount()).toBe(0);
+      expect(el(fixture).querySelector('.dirty-count')).toBeNull();
+      expect(TestBed.inject(AccountingService).accountsChanged()).toBe(before + 1); // pickers re-read the list
+      expect(navigate).not.toHaveBeenCalled();
+
+      flip(fixture, 'pin-toggle');
+      const off = http.expectOne(PIN_URL);
+      expect(off.request.body).toEqual({ pinned: false });
+      off.flush(UNPINNED);
+      fixture.detectChanges();
+      expect(toggle(fixture).getAttribute('aria-checked')).toBe('false');
+    });
+
+    it('leaves unsaved form input alone: the count stays, and 儲存 does not send the pin', async () => {
+      await setup('11');
+      const fixture = render(UNPINNED);
+      typeInto(fixture, '.note-input', '測試備註');
+      expect(fixture.componentInstance.dirtyCount()).toBe(1);
+
+      flip(fixture, 'pin-toggle');
+      http.expectOne(PIN_URL).flush(PINNED);
+      fixture.detectChanges();
+      expect(fixture.componentInstance.dirtyCount()).toBe(1);
+      expect((el(fixture).querySelector('.note-input') as HTMLInputElement).value).toBe('測試備註');
+
+      fixture.componentInstance.save();
+      const save = http.expectOne(r => r.method === 'PUT' && r.url === '/api/accounting/accounts/11');
+      expect(save.request.body.note).toBe('測試備註');
+      expect('is_pinned' in save.request.body).toBe(false);
+      expect('pinned' in save.request.body).toBe(false);
+      save.flush(PINNED);
+    });
+
+    it('a failed write puts the switch back and says so', async () => {
+      await setup('11');
+      const fixture = render(UNPINNED);
+      const toast = TestBed.inject(ToastService);
+
+      flip(fixture, 'pin-toggle');
+      http.expectOne(PIN_URL).flush({ detail: 'x' }, { status: 500, statusText: 'Server Error' });
+      fixture.detectChanges();
+
+      expect(toggle(fixture).getAttribute('aria-checked')).toBe('false');
+      expect(toggle(fixture).disabled).toBe(false);
+      expect(toast.current()).toMatchObject({ kind: 'error', text: PIN_FAILED_TEXT });
+      expect(PIN_FAILED_TEXT).toBe('釘選沒有儲存，請再試一次');
+      expect(fixture.componentInstance.isDirty()).toBe(false);
+    });
+
+    it('ignores a second tap while the write is in flight', async () => {
+      await setup('11');
+      const fixture = render(UNPINNED);
+      fixture.componentInstance.togglePin(true);
+      fixture.componentInstance.togglePin(false);
+      const req = http.expectOne(PIN_URL); // exactly one request
+      expect(req.request.body).toEqual({ pinned: true });
+      req.flush(PINNED);
+      expect(fixture.componentInstance.pinned()).toBe(true);
+    });
+
+    it('one write at a time: flips during the flight send nothing, and the switch is released by a success and by a failure', async () => {
+      await setup('11');
+      const fixture = render(UNPINNED);
+      const page = fixture.componentInstance;
+
+      page.togglePin(true);
+      page.togglePin(false);
+      page.togglePin(true);
+      const open = http.match(PIN_URL);
+      expect(open.length).toBe(1); // no second request that an answer could overtake
+      fixture.detectChanges();
+      expect(toggle(fixture).disabled).toBe(true);
+      open[0].flush(PINNED);
+      fixture.detectChanges();
+      expect(toggle(fixture).disabled).toBe(false);
+
+      flip(fixture, 'pin-toggle'); // the next one sends the opposite value
+      const off = http.expectOne(PIN_URL);
+      expect(off.request.body).toEqual({ pinned: false });
+      page.togglePin(true);
+      http.expectNone(PIN_URL);
+      off.flush({ detail: 'x' }, { status: 500, statusText: 'Server Error' });
+      fixture.detectChanges();
+      expect(toggle(fixture).disabled).toBe(false); // released by the failure too
+      expect(toggle(fixture).getAttribute('aria-checked')).toBe('true');
+
+      flip(fixture, 'pin-toggle');
+      const retry = http.expectOne(PIN_URL);
+      expect(retry.request.body).toEqual({ pinned: false });
+      retry.flush(UNPINNED);
+    });
+
+    it('phone: the row sits in the 其他 card with the same hint', async () => {
+      await setup('11');
+      TestBed.inject(LayoutModeService).set('phone');
+      const fixture = render(PINNED);
+      const row = el(fixture).querySelector('#s-more .set-card .pin-row')!;
+      expect(row.querySelector('.row-label')?.textContent).toBe('釘選');
+      expect(row.querySelector('.row-hint')?.textContent).toBe('選帳戶時排在最前面；切換後立即儲存');
+      expect(toggle(fixture).getAttribute('aria-checked')).toBe('true');
+      expect(el(fixture).querySelector('.save-bar')).toBeNull();
+
+      flip(fixture, 'pin-toggle');
+      http.expectOne(PIN_URL).flush(UNPINNED);
+      fixture.detectChanges();
+      expect(el(fixture).querySelector('.save-bar')).toBeNull(); // no 未儲存 bar for a pin
+    });
+
+    it('an answer that arrives after another account was opened is dropped', async () => {
+      await setup('11');
+      const fixture = render(UNPINNED);
+      flip(fixture, 'pin-toggle');
+      const late = http.expectOne(PIN_URL);
+
+      navigateTo('12');
+      fixture.detectChanges();
+      const other = { ...DETAIL, id: 12, name: '測試另一帳戶', reward_rules: [], is_pinned: false } as AccountDetail;
+      http.expectOne('/api/accounting/accounts/12').flush(other);
+      for (const req of http.match(r => r.url === '/api/accounting/accounts' || r.url.endsWith('/account-groups') || r.url.endsWith('/projects'))) {
+        req.flush([]);
+      }
+      fixture.detectChanges();
+      late.flush(PINNED);
+      fixture.detectChanges();
+
+      expect(fixture.componentInstance.pinned()).toBe(false);
+      expect(toggle(fixture).getAttribute('aria-checked')).toBe('false');
+      expect(toggle(fixture).disabled).toBe(false);
+    });
+
+    describe('the write outlives the page (unsaved edits, flip 釘選, then 儲存 answers first and the page closes)', () => {
+      /** Edits a field, flips 釘選, presses 儲存; the save answers and the page is destroyed with the pin in flight. */
+      async function saveClosesThePageFirst() {
+        await setup('11');
+        const fixture = render(UNPINNED);
+        typeInto(fixture, '.note-input', '測試備註');
+        flip(fixture, 'pin-toggle');
+        const pin = http.expectOne(PIN_URL);
+        fixture.componentInstance.save();
+        http.expectOne(r => r.method === 'PUT' && r.url === '/api/accounting/accounts/11').flush(UNPINNED);
+        expect(navigate).toHaveBeenCalledWith(['/accounting/accounts', 11]);
+        fixture.destroy(); // what the navigation does to the page
+        return pin;
+      }
+
+      it('the pin request is not cancelled, and its answer still refreshes the account lists', async () => {
+        const pin = await saveClosesThePageFirst();
+        const service = TestBed.inject(AccountingService);
+        const before = service.accountsChanged();
+
+        expect(pin.cancelled).toBe(false);
+        expect(pin.request.body).toEqual({ pinned: true });
+        pin.flush(PINNED);
+
+        expect(service.accountsChanged()).toBe(before + 1);
+        expect(TestBed.inject(ToastService).current()?.kind).not.toBe('error');
+      });
+
+      it('a pin that fails after the page closed still says so', async () => {
+        const pin = await saveClosesThePageFirst();
+        const service = TestBed.inject(AccountingService);
+        const before = service.accountsChanged();
+
+        expect(pin.cancelled).toBe(false);
+        pin.flush({ detail: 'x' }, { status: 500, statusText: 'Server Error' });
+
+        expect(TestBed.inject(ToastService).current()).toMatchObject({ kind: 'error', text: PIN_FAILED_TEXT });
+        expect(service.accountsChanged()).toBe(before); // nothing was saved: nothing to re-read
+      });
+
+      it('the failure is said once while the page is still open', async () => {
+        await setup('11');
+        const fixture = render(UNPINNED);
+        const toast = TestBed.inject(ToastService);
+        const raised = () => Reflect.get(toast, 'nextId') as number; // the id the next toast would get
+        const before = raised();
+        flip(fixture, 'pin-toggle');
+        http.expectOne(PIN_URL).flush({ detail: 'x' }, { status: 500, statusText: 'Server Error' });
+        expect(toast.current()).toMatchObject({ kind: 'error', text: PIN_FAILED_TEXT });
+        expect(raised()).toBe(before + 1);
+      });
+    });
   });
 });

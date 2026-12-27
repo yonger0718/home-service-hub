@@ -168,6 +168,8 @@ class AccountOut(BaseModel):
     cash_equivalent: bool
     sort_order: int
     settings_locally_edited: bool
+    # 釘選: the pickers list a pinned account first. Set through `PUT /accounts/{id}/pin` only.
+    is_pinned: bool
     moze_id: str | None
     settlement_source: str | None
     valuation_source: str | None
@@ -489,6 +491,8 @@ class CategoryOut(BaseModel):
     color: str | None
     sort_order: int
     is_hidden: bool
+    # 釘選: the category picker lists a pinned category first. Set through `PUT /categories/{id}/pin` only.
+    is_pinned: bool
     default_account_id: int | None
     default_project_id: int | None
     moze_id: str | None

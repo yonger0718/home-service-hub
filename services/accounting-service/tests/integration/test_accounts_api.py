@@ -1,9 +1,9 @@
 import uuid
-from datetime import date, time, timedelta
+from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 
 from app import auth
 from app.models import (
@@ -68,6 +68,7 @@ def test_accounts_list_shows_computed_balances_sorted_by_group_then_order_then_n
         "due_value", "credit_limit", "available_credit", "combined_account_id", "credit_sharing_id",
         "auto_pay_account_id", "fx_fee_pct", "fx_fee_rounding", "fx_fee_refundable", "sort_order",
         "settings_locally_edited", "moze_id", "rule_summaries", "cash_equivalent", "balance_alert_below",
+        "is_pinned",
     }
 
 
@@ -1115,3 +1116,134 @@ def test_balance_alert_does_not_change_available_credit_or_balance(client, db_se
     assert (body["balance"], body["available_credit"], body["balance_alert_below"]) == (
         "-30000.0000", "70000.0000", "80000.0000",
     )
+
+
+# add-pinned-accounts-categories: `is_pinned` (釘選) on every account read, false by default; only
+# `PUT /accounts/{id}/pin` sets it, with `write`, and that write leaves `settings_locally_edited` alone.
+PIN_WRITE = {"Authorization": "Bearer wr-token"}
+
+
+@pytest.fixture
+def pin_scoped(monkeypatch):
+    monkeypatch.setenv(auth.TOKENS_ENV, "adm:adm-token,wr:wr-token,rd:rd-token")
+    monkeypatch.setenv(auth.SCOPES_ENV, "adm=read,write,admin; wr=read,write; rd=read")
+
+
+def test_account_pin_defaults_to_false_and_round_trips(client, db_session):
+    account = _account(db_session, "0000 測試活存")
+    other = _account(db_session, "0000 測試錢包")
+    db_session.commit()
+    assert client.get(f"/accounts/{account.id}").json()["is_pinned"] is False
+
+    pinned = client.put(f"/accounts/{account.id}/pin", json={"pinned": True})
+    assert pinned.status_code == 200, pinned.text
+    assert (pinned.json()["id"], pinned.json()["is_pinned"]) == (account.id, True)
+    assert client.get(f"/accounts/{account.id}").json()["is_pinned"] is True
+    assert {a["name"]: a["is_pinned"] for a in client.get("/accounts").json()} == {
+        "0000 測試活存": True, "0000 測試錢包": False,
+    }
+    db_session.expire_all()
+    assert (db_session.get(Account, account.id).is_pinned, db_session.get(Account, other.id).is_pinned) == (True, False)
+
+    # the body carries the wanted state, so a repeat changes nothing
+    assert client.put(f"/accounts/{account.id}/pin", json={"pinned": True}).json()["is_pinned"] is True
+    unpinned = client.put(f"/accounts/{account.id}/pin", json={"pinned": False})
+    assert unpinned.status_code == 200 and unpinned.json()["is_pinned"] is False
+
+
+@pytest.mark.parametrize("locally_edited", [False, True])
+def test_account_pin_does_not_touch_the_locally_edited_flag(client, db_session, locally_edited):
+    account = _account(db_session, "0000 測試活存")
+    account.settings_locally_edited = locally_edited
+    db_session.commit()
+
+    for wanted in (True, False):
+        body = client.put(f"/accounts/{account.id}/pin", json={"pinned": wanted}).json()
+        assert (body["is_pinned"], body["settings_locally_edited"]) == (wanted, locally_edited)
+    db_session.expire_all()
+    assert db_session.get(Account, account.id).settings_locally_edited is locally_edited
+
+
+def _whole_row(db, table: str, row_id: int) -> dict:
+    return dict(db.execute(text(f"SELECT * FROM {table} WHERE id = :id"), {"id": row_id}).mappings().one())
+
+
+def test_account_pin_changes_is_pinned_and_no_other_column(client, db_session):
+    """The toggle writes one column. `updated_at` (TimestampMixin, `onupdate=now()`) is the one a plain ORM write would
+    move, so the row starts with an old, fixed timestamp and the WHOLE row is compared, not a list of chosen fields."""
+    group = AccountGroup(name="0000 測試群組", sort_order=1)
+    db_session.add(group)
+    db_session.flush()
+    account = _account(db_session, "0000 測試活存")
+    account.group_id, account.note, account.settings_locally_edited, account.moze_id = group.id, "0000 備註", True, "0000-acct"
+    db_session.flush()
+    old = datetime(2020, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
+    db_session.execute(
+        text("UPDATE account SET created_at = :old, updated_at = :old WHERE id = :id"), {"old": old, "id": account.id})
+    db_session.commit()
+    before = _whole_row(db_session, "account", account.id)
+    assert (before["updated_at"], before["is_pinned"]) == (old, False)
+
+    for wanted in (True, True, False):
+        answer = client.put(f"/accounts/{account.id}/pin", json={"pinned": wanted})
+        assert answer.status_code == 200 and answer.json()["is_pinned"] is wanted
+        db_session.rollback()  # a fresh read, not this session's earlier snapshot
+        assert _whole_row(db_session, "account", account.id) == {**before, "is_pinned": wanted}
+    # the ordinary account save still moves the timestamp: the pin route is the exception, not the column
+    client.put(f"/accounts/{account.id}", json={"name": "0000 改名活存", "currency": "TWD"})
+    db_session.rollback()
+    assert _whole_row(db_session, "account", account.id)["updated_at"] > old
+
+
+def test_account_save_keeps_the_pin_and_cannot_set_it(client, db_session):
+    account = _account(db_session, "0000 測試活存")
+    db_session.commit()
+    client.put(f"/accounts/{account.id}/pin", json={"pinned": True})
+
+    saved = client.put(f"/accounts/{account.id}", json={"name": "0000 改名活存", "currency": "TWD"})
+    assert saved.status_code == 200 and (saved.json()["name"], saved.json()["is_pinned"]) == ("0000 改名活存", True)
+    # `is_pinned` in the account body is not a field of the account write: it is ignored
+    again = client.put(f"/accounts/{account.id}", json={"name": "0000 改名活存", "currency": "TWD", "is_pinned": False})
+    assert again.status_code == 200 and again.json()["is_pinned"] is True
+    created = client.post("/accounts", json={"name": "0000 新帳戶", "currency": "TWD", "is_pinned": True})
+    assert created.status_code == 201 and created.json()["is_pinned"] is False
+
+
+def test_an_archived_account_keeps_its_pin(client, db_session):
+    account = _account(db_session, "0000 測試活存")
+    db_session.commit()
+    client.put(f"/accounts/{account.id}/pin", json={"pinned": True})
+
+    archived = client.put(f"/accounts/{account.id}", json={"name": "0000 測試活存", "currency": "TWD", "is_archived": True})
+    assert (archived.json()["is_archived"], archived.json()["is_pinned"]) == (True, True)
+    assert client.get("/accounts").json() == []
+    assert [a["is_pinned"] for a in client.get("/accounts", params={"include_archived": True}).json()] == [True]
+
+
+def test_account_pin_of_an_unknown_or_deleted_account_is_404(client, db_session):
+    account = _account(db_session, "0000 測試活存")
+    db_session.commit()
+    assert client.put(f"/accounts/{account.id + 999}/pin", json={"pinned": True}).status_code == 404
+    assert client.delete(f"/accounts/{account.id}").status_code == 204
+    assert client.put(f"/accounts/{account.id}/pin", json={"pinned": True}).status_code == 404
+
+
+@pytest.mark.parametrize("body", [{}, {"pinned": None}, {"pinned": "yes"}, {"pinned": 1}, {"pinned": True, "x": 1}])
+def test_account_pin_refuses_a_body_that_is_not_one_boolean(client, db_session, body):
+    account = _account(db_session, "0000 測試活存")
+    db_session.commit()
+    assert client.put(f"/accounts/{account.id}/pin", json=body).status_code == 422
+    assert client.get(f"/accounts/{account.id}").json()["is_pinned"] is False
+
+
+def test_account_pin_needs_write_and_read_is_refused(client, db_session, pin_scoped):
+    account = _account(db_session, "0000 測試活存")
+    db_session.commit()
+    read = {"Authorization": "Bearer rd-token"}
+
+    refused = client.put(f"/accounts/{account.id}/pin", headers=read, json={"pinned": True})
+    assert refused.status_code == 403 and refused.json()["message"] == "scope"
+    assert client.get(f"/accounts/{account.id}", headers=read).json()["is_pinned"] is False
+    allowed = client.put(f"/accounts/{account.id}/pin", headers=PIN_WRITE, json={"pinned": True})
+    assert allowed.status_code == 200 and allowed.json()["is_pinned"] is True
+    assert client.put(f"/accounts/{account.id}/pin", json={"pinned": False}).status_code in (401, 403)

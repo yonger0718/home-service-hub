@@ -250,6 +250,55 @@ describe('EntryFormComponent', () => {
     expect(JSON.parse(localStorage.getItem('hh.accounting.amounts.12.TWD')!)).toEqual([170]);
   });
 
+  // 釘選 (add-pinned-accounts-categories): invented categories only.
+  it('a pinned sub-category is on the main page as 主分類 › 子分類; one tap picks it with its defaults and saves its id', async () => {
+    const pinnedSub = makeCategory({ id: 62, parent_id: 6, name: '測試子乙', is_pinned: true, default_account_id: 2, default_project_id: 5 });
+    const main = makeCategory({ id: 6, name: '測試主甲', icon: '🅰', children: [makeCategory({ id: 61, parent_id: 6, name: '測試子甲' }), pinnedSub] });
+    const other = makeCategory({ id: 7, name: '測試主乙', icon: '🅱', is_pinned: true });
+    const { el } = await open('/accounting/entry');
+    respond('/api/accounting/categories', [main, other]);
+    respond('/api/accounting/accounts/1', makeAccountDetail({ id: 1 }));
+
+    const tiles = Array.from(el.querySelectorAll('.grid .cat')).map(text);
+    expect(tiles).toEqual(['🅱釘選 測試主乙', '🅰釘選 測試主甲 › 測試子乙', '🅰測試主甲']);
+
+    tap(el, '.pinned-sub', '測試子乙');
+    respond('/api/accounting/accounts/2', makeAccountDetail({ id: 2 }));
+    expect(text(el.querySelector('.strip .sel b'))).toBe('測試子乙');
+    expect(pickerValue(el)).toBe('2'); // the sub-category's default account applied, as after the two-tap path
+
+    keys(el, '1', '2', '0', '✓');
+    const req = httpMock.expectOne(r => r.method === 'POST' && r.url === '/api/accounting/entries');
+    expect(req.request.body).toMatchObject({ kind: 'expense', amount: '120', category_id: 62, account_id: 2, project_id: 5 });
+    req.flush(makeEntryDetail({ id: 98, amount: '-120.0000', account_id: 2, category_id: 62 }));
+    settle();
+  });
+
+  it('expense pins do not show under 收入: each record type lists only its own pinned categories', async () => {
+    const expense = makeCategory({
+      id: 6, name: '測試主甲', icon: '🅰', is_pinned: true,
+      children: [makeCategory({ id: 62, parent_id: 6, name: '測試子乙', is_pinned: true })],
+    });
+    const income = [
+      makeCategory({ id: 71, kind: 'income', name: '測試收入甲', icon: '💠' }),
+      makeCategory({ id: 72, kind: 'income', name: '測試收入乙', icon: '💠', is_pinned: true }),
+    ];
+    const { el } = await open('/accounting/entry');
+    respond('/api/accounting/categories', [expense]);
+    respond('/api/accounting/accounts/1', makeAccountDetail({ id: 1 }));
+    expect(Array.from(el.querySelectorAll('.grid .cat')).map(text)).toEqual(['🅰釘選 測試主甲', '🅰釘選 測試主甲 › 測試子乙']);
+
+    tap(el, '.kind-tab', '收入');
+    const reads = httpMock.match(r => r.method === 'GET' && r.url === '/api/accounting/categories').filter(request => !request.cancelled);
+    expect(reads.map(request => request.request.params.get('kind'))).toEqual(['income']);
+    reads[0].flush(income);
+    settle();
+
+    expect(Array.from(el.querySelectorAll('.grid .cat')).map(text)).toEqual(['💠釘選 測試收入乙', '💠測試收入甲']);
+    expect(el.querySelector('.pinned-sub')).toBeNull();
+    expect(text(el.querySelector('.grid'))).not.toContain('測試主甲');
+  });
+
   it("prefers this device's last use of the category over the server defaults", async () => {
     localStorage.setItem('hh.accounting.lastUse.12', JSON.stringify({ account_id: 1, project_id: null }));
     const { el } = await open('/accounting/entry');

@@ -174,6 +174,8 @@ const CASES: Case[] = [
   { name: 'updateAccount', call: s => s.updateAccount(3, ACCOUNT_INPUT), method: 'PUT', url: `${API}/accounts/3`, body: ACCOUNT_INPUT },
   { name: 'deleteAccount', call: s => s.deleteAccount(3), method: 'DELETE', url: `${API}/accounts/3` },
   { name: 'resetSettingsFlag', call: s => s.resetSettingsFlag(3), method: 'POST', url: `${API}/accounts/3/reset-settings-flag`, body: {} },
+  { name: 'setAccountPinned (on)', call: s => s.setAccountPinned(3, true), method: 'PUT', url: `${API}/accounts/3/pin`, body: { pinned: true } },
+  { name: 'setAccountPinned (off)', call: s => s.setAccountPinned(3, false), method: 'PUT', url: `${API}/accounts/3/pin`, body: { pinned: false } },
   { name: 'getAccountGroups', call: s => s.getAccountGroups(), method: 'GET', url: `${API}/account-groups` },
   { name: 'createAccountGroup', call: s => s.createAccountGroup({ name: '信用卡', sort_order: 2 }), method: 'POST', url: `${API}/account-groups`, body: { name: '信用卡', sort_order: 2 } },
   { name: 'updateAccountGroup', call: s => s.updateAccountGroup(2, { name: '卡片', sort_order: 2 }), method: 'PUT', url: `${API}/account-groups/2`, body: { name: '卡片', sort_order: 2 } },
@@ -196,6 +198,8 @@ const CASES: Case[] = [
   },
   { name: 'deleteCategory', call: s => s.deleteCategory(12), method: 'DELETE', url: `${API}/categories/12` },
   { name: 'reorderCategories', call: s => s.reorderCategories([12, 11]), method: 'PUT', url: `${API}/categories/order`, body: { ids: [12, 11] } },
+  { name: 'setCategoryPinned (on)', call: s => s.setCategoryPinned(12, true), method: 'PUT', url: `${API}/categories/12/pin`, body: { pinned: true } },
+  { name: 'setCategoryPinned (off)', call: s => s.setCategoryPinned(12, false), method: 'PUT', url: `${API}/categories/12/pin`, body: { pinned: false } },
   { name: 'getProjects', call: s => s.getProjects(), method: 'GET', url: `${API}/projects` },
   { name: 'createProject', call: s => s.createProject({ name: '生活' }), method: 'POST', url: `${API}/projects`, body: { name: '生活' } },
   { name: 'updateProject', call: s => s.updateProject(5, { name: '日常', is_archived: true }), method: 'PUT', url: `${API}/projects/5`, body: { name: '日常', is_archived: true } },
@@ -448,6 +452,69 @@ describe('AccountingService', () => {
     service.importBackup(new File(['zip'], 'b.zip'), { dryRun: false }).subscribe();
     httpMock.expectOne(r => r.url === '/api/accounting/imports/moze-backup').flush({ id: 4, status: 'succeeded' });
     expect(service.accountsChanged()).toBe(before + 3);
+  });
+
+  it('pinning an account reloads account lists; pinning a category bumps nothing (no category list is cached)', () => {
+    const accounts = service.accountsChanged();
+    const entries = service.entriesChanged();
+    service.setAccountPinned(3, true).subscribe();
+    expect(service.accountsChanged()).toBe(accounts);
+    httpMock.expectOne('/api/accounting/accounts/3/pin').flush({ id: 3, is_pinned: true });
+    expect(service.accountsChanged()).toBe(accounts + 1);
+
+    service.setAccountPinned(3, false).subscribe({ error: () => undefined });
+    httpMock.expectOne('/api/accounting/accounts/3/pin').flush(null, { status: 500, statusText: 'Server Error' });
+    expect(service.accountsChanged()).toBe(accounts + 1); // a failed write changes nothing
+
+    service.setCategoryPinned(12, true).subscribe();
+    httpMock.expectOne('/api/accounting/categories/12/pin').flush({ id: 12, is_pinned: true });
+    expect(service.accountsChanged()).toBe(accounts + 1);
+    expect(service.entriesChanged()).toBe(entries);
+  });
+
+  describe('pin writes belong to the service, not to the caller', () => {
+    it('are sent when called, with no subscriber, and still refresh the account lists', () => {
+      const accounts = service.accountsChanged();
+      service.setAccountPinned(3, true);
+      const req = httpMock.expectOne('/api/accounting/accounts/3/pin');
+      req.flush({ id: 3, is_pinned: true });
+      expect(service.accountsChanged()).toBe(accounts + 1);
+
+      service.setCategoryPinned(12, true);
+      httpMock.expectOne('/api/accounting/categories/12/pin').flush({ id: 12, is_pinned: true });
+    });
+
+    it('are sent once however many subscribers there are, and unsubscribing does not cancel them', () => {
+      const accounts = service.accountsChanged();
+      const write = service.setAccountPinned(3, true);
+      const answers: unknown[] = [];
+      const leaving = write.subscribe(detail => answers.push(['left', detail]));
+      write.subscribe(detail => answers.push(['stayed', detail]));
+      leaving.unsubscribe();
+
+      const req = httpMock.expectOne('/api/accounting/accounts/3/pin'); // one request, not one per subscriber
+      expect(req.cancelled).toBe(false);
+      req.flush({ id: 3, is_pinned: true });
+
+      expect(answers).toEqual([['stayed', { id: 3, is_pinned: true }]]);
+      expect(service.accountsChanged()).toBe(accounts + 1);
+      // a subscriber that comes after the answer still gets it
+      write.subscribe(detail => answers.push(['late', detail]));
+      expect(answers[1]).toEqual(['late', { id: 3, is_pinned: true }]);
+      httpMock.expectNone('/api/accounting/accounts/3/pin');
+    });
+
+    it('a failure reaches every subscriber, late ones too, and nobody listening is not an unhandled error', () => {
+      const write = service.setCategoryPinned(12, true);
+      const seen: number[] = [];
+      write.subscribe({ error: err => seen.push(err.status) });
+      httpMock.expectOne('/api/accounting/categories/12/pin').flush(null, { status: 500, statusText: 'Server Error' });
+      write.subscribe({ error: err => seen.push(err.status) });
+      expect(seen).toEqual([500, 500]);
+
+      service.setAccountPinned(3, true); // nobody listens
+      httpMock.expectOne('/api/accounting/accounts/3/pin').flush(null, { status: 500, statusText: 'Server Error' });
+    });
   });
 
   it('maps a 404 from imports/latest to null', () => {
