@@ -24,4 +24,4 @@
 - [x] 4.3 Import page: tax line, 預扣稅, deadline
 - [x] 4.4 Tests: overlapping files, two like dividends, refused import
 - [x] 4.5 Rehearsal on a copy of the production database
-- [ ] 4.6 The assistant's instructions (at deploy, with the owner)
+- [x] 4.6 The assistant's instructions (at deploy, with the owner)
