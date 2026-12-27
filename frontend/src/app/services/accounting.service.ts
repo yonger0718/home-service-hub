@@ -1,6 +1,6 @@
 import { HttpClient, HttpErrorResponse, HttpParams } from '@angular/common/http';
 import { Injectable, inject, signal } from '@angular/core';
-import { Observable, catchError, map, of, shareReplay, tap, throwError } from 'rxjs';
+import { AsyncSubject, Observable, catchError, map, of, shareReplay, tap, throwError } from 'rxjs';
 import { AutoPayRow, AutoPaySwitch, AutoPaySwitchChange } from '../components/accounting/billing/auto-pay';
 
 import {
@@ -128,6 +128,18 @@ export class AccountingService {
     return source.pipe(tap(() => this.accountChangeCount.update(count => count + 1)));
   }
 
+  /**
+   * Sends `source` now and keeps it going whatever its caller does. The request belongs to this service, not to the
+   * page that asked: leaving the page (or unsubscribing) does not cancel it, and whatever `source` does on the way
+   * (a list refresh) still happens. The returned observable replays the answer, or the error, to every subscriber,
+   * late ones included.
+   */
+  private detached<T>(source: Observable<T>): Observable<T> {
+    const answer = new AsyncSubject<T>();
+    source.subscribe(answer);
+    return answer.asObservable();
+  }
+
   // ---- accounts ----------------------------------------------------------
 
   /** `asOf` (`YYYY-MM-DD`) computes balances with `posted_date ≤ asOf`; omitted, the server uses today. */
@@ -201,9 +213,12 @@ export class AccountingService {
   /**
    * 釘選 / 取消釘選 an account (`PUT /accounts/{id}/pin`). Only the flag changes: unlike `updateAccount` the server
    * does not mark the account's settings as edited here. Account lists reload on success.
+   *
+   * The write is sent when this is called, not on subscribe, and it outlives its caller (`detached`): the switch
+   * saves at once beside a form with its own save button, and that save may close the page first.
    */
   setAccountPinned(id: number, pinned: boolean): Observable<AccountDetail> {
-    return this.bumpAccounts(this.http.put<AccountDetail>(`${this.apiUrl}/accounts/${id}/pin`, { pinned }));
+    return this.detached(this.bumpAccounts(this.http.put<AccountDetail>(`${this.apiUrl}/accounts/${id}/pin`, { pinned })));
   }
 
   resetSettingsFlag(id: number): Observable<AccountDetail> {
@@ -398,10 +413,11 @@ export class AccountingService {
 
   /**
    * 釘選 / 取消釘選 a main category or a sub-category (`PUT /categories/{id}/pin`). Category lists are not cached
-   * here: every form reads its tree when it opens, so the caller reloads only its own list.
+   * here: every form reads its tree when it opens, so the caller reloads only its own list. Sent when this is called
+   * and not cancelled by its caller going away, like `setAccountPinned`.
    */
   setCategoryPinned(id: number, pinned: boolean): Observable<CategoryNode> {
-    return this.http.put<CategoryNode>(`${this.apiUrl}/categories/${id}/pin`, { pinned });
+    return this.detached(this.http.put<CategoryNode>(`${this.apiUrl}/categories/${id}/pin`, { pinned }));
   }
 
   deleteCategory(id: number): Observable<void> {

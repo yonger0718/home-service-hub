@@ -4161,5 +4161,58 @@ describe('AccountSettingsComponent', () => {
       expect(toggle(fixture).getAttribute('aria-checked')).toBe('false');
       expect(toggle(fixture).disabled).toBe(false);
     });
+
+    describe('the write outlives the page (unsaved edits, flip 釘選, then 儲存 answers first and the page closes)', () => {
+      /** Edits a field, flips 釘選, presses 儲存; the save answers and the page is destroyed with the pin in flight. */
+      async function saveClosesThePageFirst() {
+        await setup('11');
+        const fixture = render(UNPINNED);
+        typeInto(fixture, '.note-input', '測試備註');
+        flip(fixture, 'pin-toggle');
+        const pin = http.expectOne(PIN_URL);
+        fixture.componentInstance.save();
+        http.expectOne(r => r.method === 'PUT' && r.url === '/api/accounting/accounts/11').flush(UNPINNED);
+        expect(navigate).toHaveBeenCalledWith(['/accounting/accounts', 11]);
+        fixture.destroy(); // what the navigation does to the page
+        return pin;
+      }
+
+      it('the pin request is not cancelled, and its answer still refreshes the account lists', async () => {
+        const pin = await saveClosesThePageFirst();
+        const service = TestBed.inject(AccountingService);
+        const before = service.accountsChanged();
+
+        expect(pin.cancelled).toBe(false);
+        expect(pin.request.body).toEqual({ pinned: true });
+        pin.flush(PINNED);
+
+        expect(service.accountsChanged()).toBe(before + 1);
+        expect(TestBed.inject(ToastService).current()?.kind).not.toBe('error');
+      });
+
+      it('a pin that fails after the page closed still says so', async () => {
+        const pin = await saveClosesThePageFirst();
+        const service = TestBed.inject(AccountingService);
+        const before = service.accountsChanged();
+
+        expect(pin.cancelled).toBe(false);
+        pin.flush({ detail: 'x' }, { status: 500, statusText: 'Server Error' });
+
+        expect(TestBed.inject(ToastService).current()).toMatchObject({ kind: 'error', text: PIN_FAILED_TEXT });
+        expect(service.accountsChanged()).toBe(before); // nothing was saved: nothing to re-read
+      });
+
+      it('the failure is said once while the page is still open', async () => {
+        await setup('11');
+        const fixture = render(UNPINNED);
+        const toast = TestBed.inject(ToastService);
+        const raised = () => Reflect.get(toast, 'nextId') as number; // the id the next toast would get
+        const before = raised();
+        flip(fixture, 'pin-toggle');
+        http.expectOne(PIN_URL).flush({ detail: 'x' }, { status: 500, statusText: 'Server Error' });
+        expect(toast.current()).toMatchObject({ kind: 'error', text: PIN_FAILED_TEXT });
+        expect(raised()).toBe(before + 1);
+      });
+    });
   });
 });

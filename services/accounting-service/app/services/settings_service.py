@@ -945,17 +945,31 @@ def delete_account(db: Session, account_id: int) -> None:
     reward_engine.recompute_accounts(db, moved)
 
 
+def _set_pinned(db: Session, model, row_id: int, label: str, pinned: bool) -> None:
+    """Write `is_pinned` and nothing else. On a model with `updated_at` (`Account`, through `TimestampMixin`) a plain
+    ORM assignment would also fire `onupdate=now()` and move the timestamp, so the statement names `updated_at`
+    itself and hands it its own value back. The loaded row is then expired, so the read that answers the request
+    comes from the database."""
+    row = _get(db, model, row_id, label)
+    values = {"is_pinned": pinned}
+    if "updated_at" in model.__table__.c:
+        values["updated_at"] = model.__table__.c.updated_at
+    db.flush()
+    db.execute(update(model).where(model.id == row_id).values(**values), execution_options={"synchronize_session": False})
+    db.expire(row)
+
+
 def set_account_pinned(db: Session, account_id: int, pinned: bool) -> None:
     """釘選 / 取消釘選. A display mark only: unlike `update_account` it leaves `settings_locally_edited` alone, so
-    pinning an imported account does not stop the next MOZE backup import from refreshing its settings."""
-    _get(db, Account, account_id, "account").is_pinned = pinned
-    db.flush()
+    pinning an imported account does not stop the next MOZE backup import from refreshing its settings; `updated_at`
+    stays as it was too."""
+    _set_pinned(db, Account, account_id, "account", pinned)
 
 
 def set_category_pinned(db: Session, category_id: int, pinned: bool) -> None:
-    """釘選 / 取消釘選 of a main category or a sub-category; nothing else on the row changes."""
-    _get(db, Category, category_id, "category").is_pinned = pinned
-    db.flush()
+    """釘選 / 取消釘選 of a main category or a sub-category; nothing else on the row changes (`category` has no
+    timestamp column today; `_set_pinned` keeps one if it ever gets it)."""
+    _set_pinned(db, Category, category_id, "category", pinned)
 
 
 def reset_settings_flag(db: Session, account_id: int) -> None:

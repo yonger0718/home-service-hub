@@ -7,7 +7,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { OwnerRule } from '../inbox/inbox.model';
 import { AccountingService } from '../../../services/accounting.service';
 import { ToastService } from '../../../services/toast.service';
-import { AccountingSettingsComponent } from './accounting-settings';
+import { AccountingSettingsComponent, CATEGORY_PIN_FAILED_TEXT, CATEGORY_PIN_REREAD_FAILED_TEXT } from './accounting-settings';
 
 const PREFERENCE = {
   expense_income_colors: 'red_green', keypad_layout: 'calculator', week_start: 0, main_currency: 'TWD',
@@ -464,6 +464,9 @@ describe('AccountingSettingsComponent', () => {
       expect(req.request.method).toBe('PUT');
       expect(req.request.body).toEqual({ pinned: true });
       req.flush({ id: 12, is_pinned: true });
+      fixture.detectChanges();
+      // the answer of the write is on the row before the list comes back
+      expect(pinButtons().map(button => button.getAttribute('aria-pressed'))).toEqual(['false', 'false', 'true', 'false']);
       reloadWith(withPins([12]));
       expect(pinButtons().map(button => button.getAttribute('aria-pressed'))).toEqual(['false', 'false', 'true', 'false']);
       expect(el.querySelector('.data-message')).toBeNull();
@@ -491,6 +494,56 @@ describe('AccountingSettingsComponent', () => {
       http.expectOne('/api/accounting/categories/1/pin').flush(null, { status: 409, statusText: 'Conflict' });
       fixture.detectChanges();
       expect(el.querySelector('.data-message')?.textContent).toContain('釘選沒有儲存，請再試一次');
+    });
+
+    it('a failed re-read after a saved pin: the row shows what was saved, the page says so, the next press unpins', () => {
+      showTree(withPins([]));
+      pinButtons()[2].click(); // 晚餐 (id 12)
+      http.expectOne('/api/accounting/categories/12/pin').flush({ id: 12, is_pinned: true });
+      http.expectOne(r => r.method === 'GET' && r.urlWithParams.includes('kind=expense'))
+        .flush({ detail: 'x' }, { status: 503, statusText: 'Service Unavailable' });
+      fixture.detectChanges();
+
+      expect(pinButtons().map(button => button.getAttribute('aria-pressed'))).toEqual(['false', 'false', 'true', 'false']);
+      expect(el.querySelector('.data-message')?.textContent?.trim()).toBe(CATEGORY_PIN_REREAD_FAILED_TEXT);
+      expect(CATEGORY_PIN_REREAD_FAILED_TEXT).toBe('釘選已儲存，類別清單讀取失敗，請重新整理');
+      // the other rows are untouched objects: only the pinned one changed
+      expect(Array.from(el.querySelectorAll<HTMLInputElement>('.cat-row .cat-name')).map(input => input.value))
+        .toEqual(Array.from(EXPENSE_TREE.flatMap(main => [main.name, ...main.children.map(sub => sub.name)])));
+
+      pinButtons()[2].click();
+      const again = http.expectOne('/api/accounting/categories/12/pin');
+      expect(again.request.body).toEqual({ pinned: false }); // not the same value a second time
+      again.flush({ id: 12, is_pinned: false });
+      reloadWith(withPins([]));
+      expect(pinButtons()[2].getAttribute('aria-pressed')).toBe('false');
+      expect(el.querySelector('.data-message')).toBeNull(); // the next write clears the line
+    });
+
+    it('a main category takes the flag from the answer too, and a category of another tab changes nothing here', () => {
+      showTree(withPins([]));
+      pinButtons()[0].click();
+      http.expectOne('/api/accounting/categories/1/pin').flush({ id: 1, is_pinned: true });
+      fixture.detectChanges();
+      expect(pinButtons().map(button => button.getAttribute('aria-pressed'))).toEqual(['true', 'false', 'false', 'false']);
+      reloadWith(withPins([1]));
+
+      pinButtons()[1].click();
+      http.expectOne('/api/accounting/categories/11/pin').flush({ id: 999, is_pinned: true }); // not on this page
+      fixture.detectChanges();
+      expect(pinButtons().map(button => button.getAttribute('aria-pressed'))).toEqual(['true', 'false', 'false', 'false']);
+      reloadWith(withPins([1, 11]));
+    });
+
+    it('leaving the page does not cancel the write; a failure after that shows as a toast', () => {
+      showTree(withPins([]));
+      pinButtons()[0].click();
+      const first = http.expectOne('/api/accounting/categories/1/pin');
+      fixture.destroy();
+      expect(first.cancelled).toBe(false);
+      first.flush({ detail: '測試錯誤' }, { status: 500, statusText: 'Server Error' });
+      expect(TestBed.inject(ToastService).current()).toMatchObject({ kind: 'error', text: CATEGORY_PIN_FAILED_TEXT });
+      expect(CATEGORY_PIN_FAILED_TEXT).toBe('釘選沒有儲存，請再試一次');
     });
 
     it('a hidden category keeps its pin and its button', () => {

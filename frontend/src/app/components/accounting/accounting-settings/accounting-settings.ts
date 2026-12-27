@@ -54,6 +54,22 @@ function swap<T>(list: T[], index: number, delta: number): T[] | null {
   return copy;
 }
 
+/** 釘選 was refused (409), or failed after the page was left (toast). */
+export const CATEGORY_PIN_FAILED_TEXT = '釘選沒有儲存，請再試一次';
+/** 釘選 was saved, the list read that follows it failed: the row shows the saved state, the list may be stale. */
+export const CATEGORY_PIN_REREAD_FAILED_TEXT = '釘選已儲存，類別清單讀取失敗，請重新整理';
+
+/** `tree` with `is_pinned` of the category `id` (main or sub) set; every other node is the same object. */
+function withPin(tree: CategoryNode[], id: number, pinned: boolean): CategoryNode[] {
+  return tree.map(node => {
+    if (node.id === id) {
+      return { ...node, is_pinned: pinned };
+    }
+    const children = node.children ?? [];
+    return children.some(child => child.id === id) ? { ...node, children: withPin(children, id, pinned) } : node;
+  });
+}
+
 type EinvoicePrefField = 'date_window_days' | 'mute_prompt_after';
 
 /** The API's bounds (`EinvoicePreferencesIn`). */
@@ -147,6 +163,8 @@ export class AccountingSettingsComponent implements OnInit, OnDestroy {
   /** A stepper whose PATCH failed: the value it tried, for 重試; shown right under that row. */
   readonly prefFailed = signal<Partial<Record<EinvoicePrefField, number>>>({});
   private readonly toasts = injectToasts();
+  /** The page has been left: its message line is gone, so a late failure of a 釘選 write goes to a toast. */
+  private gone = false;
   /** The API lists the newest 100 dismissed invoices. */
   readonly dismissedCap = DISMISSED_CAP;
   /** 已標成不用記帳: newest three until 看全部 is tapped. */
@@ -210,6 +228,7 @@ export class AccountingSettingsComponent implements OnInit, OnDestroy {
   }
 
   ngOnDestroy(): void {
+    this.gone = true;
     this.preferenceSaves.complete();
   }
 
@@ -509,13 +528,26 @@ export class AccountingSettingsComponent implements OnInit, OnDestroy {
 
   private categoryRequest = 0;
 
-  /** Only the response for the latest request is applied, so a quick tab switch never shows another kind's tree. */
-  private loadCategories(): void {
+  /**
+   * Only the response for the latest request is applied, so a quick tab switch never shows another kind's tree.
+   * `failed`, when given, is the line shown (the page's message line) if this read fails.
+   */
+  private loadCategories(failed?: string): void {
     const request = ++this.categoryRequest;
-    this.service.getCategories(this.categoryKind()).subscribe(tree => {
-      if (request === this.categoryRequest) {
-        this.categories.set(tree);
-      }
+    this.service.getCategories(this.categoryKind()).subscribe({
+      next: tree => {
+        if (request === this.categoryRequest) {
+          this.categories.set(tree);
+        }
+      },
+      error: err => {
+        if (failed === undefined) {
+          throw err; // as before: other callers have no line for a failed read
+        }
+        if (request === this.categoryRequest) {
+          this.dataMessage.set(failed);
+        }
+      },
     });
   }
 
@@ -675,9 +707,29 @@ export class AccountingSettingsComponent implements OnInit, OnDestroy {
     this.write(this.service.updateCategory(node.id, body), () => this.loadCategories(), '同層已有相同名稱');
   }
 
-  /** 釘選 / 取消釘選 saves at once through its own call (`write` scope); the list is re-read, as after any row edit. */
+  /**
+   * 釘選 / 取消釘選 saves at once through its own call (`write` scope). The answer of the write is put on the row
+   * first and the list is re-read after it, as after any row edit: if that re-read fails the row already shows what
+   * was saved (so the next press sends the opposite value, not the same one again) and the page says the list could
+   * not be read. The write itself belongs to the service and is not cancelled by leaving the page; a failure that
+   * comes back after the page has gone shows as a toast, since the page's message line is no longer there.
+   */
   pinCategory(node: CategoryNode): void {
-    this.write(this.service.setCategoryPinned(node.id, node.is_pinned !== true), () => this.loadCategories(), '釘選沒有儲存，請再試一次');
+    this.dataMessage.set(null);
+    this.service.setCategoryPinned(node.id, node.is_pinned !== true).subscribe({
+      next: saved => {
+        this.categories.update(tree => withPin(tree, saved.id, saved.is_pinned === true));
+        this.loadCategories(CATEGORY_PIN_REREAD_FAILED_TEXT);
+      },
+      error: err => {
+        const text = (err as { status?: number })?.status === 409 ? CATEGORY_PIN_FAILED_TEXT : writeErrorMessage(err);
+        if (this.gone) {
+          this.toasts.error(CATEGORY_PIN_FAILED_TEXT);
+        } else {
+          this.dataMessage.set(text);
+        }
+      },
+    });
   }
 
   moveCategory(siblings: CategoryNode[], index: number, delta: number): void {

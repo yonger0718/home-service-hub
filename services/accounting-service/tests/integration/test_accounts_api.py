@@ -1,9 +1,9 @@
 import uuid
-from datetime import date, time, timedelta
+from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 
 from app import auth
 from app.models import (
@@ -1162,6 +1162,37 @@ def test_account_pin_does_not_touch_the_locally_edited_flag(client, db_session, 
         assert (body["is_pinned"], body["settings_locally_edited"]) == (wanted, locally_edited)
     db_session.expire_all()
     assert db_session.get(Account, account.id).settings_locally_edited is locally_edited
+
+
+def _whole_row(db, table: str, row_id: int) -> dict:
+    return dict(db.execute(text(f"SELECT * FROM {table} WHERE id = :id"), {"id": row_id}).mappings().one())
+
+
+def test_account_pin_changes_is_pinned_and_no_other_column(client, db_session):
+    """The toggle writes one column. `updated_at` (TimestampMixin, `onupdate=now()`) is the one a plain ORM write would
+    move, so the row starts with an old, fixed timestamp and the WHOLE row is compared, not a list of chosen fields."""
+    group = AccountGroup(name="0000 測試群組", sort_order=1)
+    db_session.add(group)
+    db_session.flush()
+    account = _account(db_session, "0000 測試活存")
+    account.group_id, account.note, account.settings_locally_edited, account.moze_id = group.id, "0000 備註", True, "0000-acct"
+    db_session.flush()
+    old = datetime(2020, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
+    db_session.execute(
+        text("UPDATE account SET created_at = :old, updated_at = :old WHERE id = :id"), {"old": old, "id": account.id})
+    db_session.commit()
+    before = _whole_row(db_session, "account", account.id)
+    assert (before["updated_at"], before["is_pinned"]) == (old, False)
+
+    for wanted in (True, True, False):
+        answer = client.put(f"/accounts/{account.id}/pin", json={"pinned": wanted})
+        assert answer.status_code == 200 and answer.json()["is_pinned"] is wanted
+        db_session.rollback()  # a fresh read, not this session's earlier snapshot
+        assert _whole_row(db_session, "account", account.id) == {**before, "is_pinned": wanted}
+    # the ordinary account save still moves the timestamp: the pin route is the exception, not the column
+    client.put(f"/accounts/{account.id}", json={"name": "0000 改名活存", "currency": "TWD"})
+    db_session.rollback()
+    assert _whole_row(db_session, "account", account.id)["updated_at"] > old
 
 
 def test_account_save_keeps_the_pin_and_cannot_set_it(client, db_session):

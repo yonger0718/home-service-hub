@@ -472,6 +472,51 @@ describe('AccountingService', () => {
     expect(service.entriesChanged()).toBe(entries);
   });
 
+  describe('pin writes belong to the service, not to the caller', () => {
+    it('are sent when called, with no subscriber, and still refresh the account lists', () => {
+      const accounts = service.accountsChanged();
+      service.setAccountPinned(3, true);
+      const req = httpMock.expectOne('/api/accounting/accounts/3/pin');
+      req.flush({ id: 3, is_pinned: true });
+      expect(service.accountsChanged()).toBe(accounts + 1);
+
+      service.setCategoryPinned(12, true);
+      httpMock.expectOne('/api/accounting/categories/12/pin').flush({ id: 12, is_pinned: true });
+    });
+
+    it('are sent once however many subscribers there are, and unsubscribing does not cancel them', () => {
+      const accounts = service.accountsChanged();
+      const write = service.setAccountPinned(3, true);
+      const answers: unknown[] = [];
+      const leaving = write.subscribe(detail => answers.push(['left', detail]));
+      write.subscribe(detail => answers.push(['stayed', detail]));
+      leaving.unsubscribe();
+
+      const req = httpMock.expectOne('/api/accounting/accounts/3/pin'); // one request, not one per subscriber
+      expect(req.cancelled).toBe(false);
+      req.flush({ id: 3, is_pinned: true });
+
+      expect(answers).toEqual([['stayed', { id: 3, is_pinned: true }]]);
+      expect(service.accountsChanged()).toBe(accounts + 1);
+      // a subscriber that comes after the answer still gets it
+      write.subscribe(detail => answers.push(['late', detail]));
+      expect(answers[1]).toEqual(['late', { id: 3, is_pinned: true }]);
+      httpMock.expectNone('/api/accounting/accounts/3/pin');
+    });
+
+    it('a failure reaches every subscriber, late ones too, and nobody listening is not an unhandled error', () => {
+      const write = service.setCategoryPinned(12, true);
+      const seen: number[] = [];
+      write.subscribe({ error: err => seen.push(err.status) });
+      httpMock.expectOne('/api/accounting/categories/12/pin').flush(null, { status: 500, statusText: 'Server Error' });
+      write.subscribe({ error: err => seen.push(err.status) });
+      expect(seen).toEqual([500, 500]);
+
+      service.setAccountPinned(3, true); // nobody listens
+      httpMock.expectOne('/api/accounting/accounts/3/pin').flush(null, { status: 500, statusText: 'Server Error' });
+    });
+  });
+
   it('maps a 404 from imports/latest to null', () => {
     let latest: ImportRun | null | undefined;
     service.getLatestImport().subscribe(run => (latest = run));

@@ -5,6 +5,7 @@ import uuid
 from decimal import Decimal
 
 import pytest
+from sqlalchemy import text
 
 from app import auth
 from app.models import Account, Category
@@ -654,6 +655,31 @@ def test_category_pin_defaults_to_false_and_round_trips_for_main_and_sub(client,
     assert client.put(f"/categories/{main['id']}/pin", json={"pinned": True}).json()["is_pinned"] is True
     assert client.put(f"/categories/{main['id']}/pin", json={"pinned": False}).json()["is_pinned"] is False
     assert db_session.get(Category, child["id"]).is_pinned is True
+
+
+def test_category_pin_changes_is_pinned_and_no_other_column(client, db_session):
+    """Whole-row comparison for a main category and a sub-category that carry every optional value. `category` has no
+    timestamp column, so there is no clock to move here; the comparison still guards every other column."""
+    account = Account(name="0000 測試活存", currency="TWD", opening_balance=Decimal("0"))
+    db_session.add(account)
+    db_session.commit()
+    main = _category(client, "0000 測試主分類", icon="🍜", color="#f08c3a", default_account_id=account.id)
+    child = _category(client, "0000 測試子分類", parent_id=main["id"], is_hidden=True)
+
+    def rows() -> dict:
+        db_session.rollback()  # a fresh read, not this session's earlier snapshot
+        found = db_session.execute(
+            text("SELECT * FROM category WHERE id IN (:a, :b) ORDER BY id"), {"a": main["id"], "b": child["id"]})
+        return {row["id"]: dict(row) for row in found.mappings()}
+
+    before = rows()
+    assert len(before) == 2 and not any(row["is_pinned"] for row in before.values())
+    for target, other in ((child["id"], main["id"]), (main["id"], child["id"])):
+        start = rows()
+        for wanted in (True, True, False):
+            assert client.put(f"/categories/{target}/pin", json={"pinned": wanted}).json()["is_pinned"] is wanted
+            assert rows() == {other: start[other], target: {**start[target], "is_pinned": wanted}}
+    assert rows() == before
 
 
 def test_category_pin_stays_inside_its_own_kind(client, db_session):

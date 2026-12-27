@@ -66,6 +66,19 @@ The `account` and `category` tables SHALL each carry `is_pinned` (BOOLEAN, NOT N
 - **WHEN** a caller holding only `read` sends `PUT /categories/{id}/pin`
 - **THEN** the API SHALL answer 403 and the category SHALL be unchanged
 
+### Requirement: A pin write changes one column
+
+The two pin routes SHALL write `is_pinned` of the named row and no other column. On an account this includes `updated_at`: the row's last-modified timestamp SHALL keep the value it had before the request, on pin and on unpin alike. Every other account write SHALL keep moving `updated_at` as before.
+
+#### Scenario: The account timestamp is untouched
+- **GIVEN** an account whose `updated_at` is an earlier day
+- **WHEN** it is pinned, pinned again and then unpinned
+- **THEN** after each request every column of the row except `is_pinned` SHALL equal its value before the first request, `updated_at` included
+
+#### Scenario: A category row is otherwise untouched
+- **WHEN** a main category or a sub-category is pinned and then unpinned
+- **THEN** after each request every column of that row except `is_pinned`, and every column of the other rows, SHALL equal its value before
+
 ### Requirement: Imports leave pins alone
 
 A MOZE import SHALL NOT read or write `is_pinned`. Rows an import creates SHALL be unpinned. A re-import SHALL leave every account's and every category's `is_pinned` as it was, pinned or not, whether or not the account's `settings_locally_edited` is set.

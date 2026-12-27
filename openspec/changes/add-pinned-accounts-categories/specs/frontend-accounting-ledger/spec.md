@@ -111,3 +111,25 @@ Every row of 設定 › 類別, main category or sub-category, SHALL carry a 「
 #### Scenario: Failed write
 - **WHEN** the pin write fails
 - **THEN** the row SHALL keep its state and the page SHALL show a message
+
+### Requirement: Pin writes do not depend on the page staying open
+
+A pin write from 帳戶設定 or from 設定 › 類別 SHALL be sent when the control is used and SHALL run to its answer when the page is left, for instance because 儲存 on 帳戶設定 answered first and closed the page. A success SHALL still refresh the account lists. A failure SHALL still show 「釘選沒有儲存，請再試一次」.
+
+#### Scenario: The account page closes before the pin answers
+- **GIVEN** the owner has unsaved input on 帳戶設定, turns 釘選 on and presses 儲存
+- **WHEN** the account save answers first and the page is left while the pin request is still in flight
+- **THEN** the pin request SHALL NOT be cancelled, and its success SHALL refresh the account lists
+
+#### Scenario: A pin fails after the page was left
+- **WHEN** a pin request from 帳戶設定 or 設定 › 類別 fails after its page was left
+- **THEN** the message 「釘選沒有儲存，請再試一次」 SHALL still show
+
+### Requirement: A saved category pin shows before the list is re-read
+
+On 設定 › 類別 the row SHALL take the state the pin write answered before the list is re-read. If that re-read fails the row SHALL keep the saved state and the page's message line SHALL show 「釘選已儲存，類別清單讀取失敗，請重新整理」.
+
+#### Scenario: The list cannot be re-read after a saved pin
+- **GIVEN** the owner pressed 釘選 on an unpinned row and the write succeeded
+- **WHEN** the re-read of the list fails
+- **THEN** that row's button SHALL have `aria-pressed="true"`, the message line SHALL show, and the next press SHALL send `{"pinned": false}`

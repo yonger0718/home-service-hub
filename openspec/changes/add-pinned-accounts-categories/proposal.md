@@ -7,7 +7,7 @@ The owner asked for pins on 2026-12-27: stored on the server so every device agr
 ## What Changes
 
 - **One flag per row**: `account.is_pinned` and `category.is_pinned` (boolean, default false), returned by the account and category reads the SPA already makes.
-- **Two toggle routes**: `PUT /accounts/{id}/pin` and `PUT /categories/{id}/pin`, body `{"pinned": true|false}`, `write` scope. They write the flag and nothing else; the account one does not set `settings_locally_edited`.
+- **Two toggle routes**: `PUT /accounts/{id}/pin` and `PUT /categories/{id}/pin`, body `{"pinned": true|false}`, `write` scope. They write the flag and nothing else: the account one does not set `settings_locally_edited` and does not move the row's `updated_at`.
 - **Account picker**: a 釘選 section first, holding the pinned accounts that can be offered, in list order; they leave their groups. 最近使用 skips pinned accounts.
 - **Category picker**: on the main page the pinned main categories come first, then the pinned sub-categories labelled 「主分類 › 子分類」 (one tap selects), then the rest. Inside a main category its pinned sub-categories come first.
 - **Where to pin**: a 釘選 switch on the account settings page and a 釘選 button on every row of 設定 › 類別, both saved at once.

@@ -1214,8 +1214,13 @@ export class AccountSettingsComponent implements OnInit, DirtyAware {
   }
 
   /**
-   * 釘選 saves at once. The switch moves first and goes back if the write fails; one write at a time. A navigation
-   * to another account drops the answer (the failure toast still shows, naming nothing account-specific).
+   * 釘選 saves at once. The switch moves first and goes back if the write fails; one write at a time.
+   *
+   * The write belongs to the service and outlives this page: with unsaved edits the user can flip the switch and press
+   * 儲存, and the save may answer first and close the page while the pin is still on its way. So the request is not
+   * tied to `destroyRef`, the account lists refresh in the service, and the failure toast has its own subscription
+   * that holds the root toast service only. What is tied to the page is the switch state, nothing else. A navigation
+   * to another account drops the answer for the switch (the toast still shows, naming nothing account-specific).
    */
   togglePin(pinned: boolean): void {
     const id = this.loadedId();
@@ -1226,24 +1231,23 @@ export class AccountSettingsComponent implements OnInit, DirtyAware {
     const before = this.pinned();
     this.pinBusy.set(true);
     this.pinned.set(pinned);
-    this.service
-      .setAccountPinned(id, pinned)
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: detail => {
-          if (loadId === this.loadId) {
-            this.pinned.set(detail.is_pinned === true);
-            this.pinBusy.set(false);
-          }
-        },
-        error: () => {
-          if (loadId === this.loadId) {
-            this.pinned.set(before);
-            this.pinBusy.set(false);
-          }
-          this.toasts.error(PIN_FAILED_TEXT);
-        },
-      });
+    const write = this.service.setAccountPinned(id, pinned); // sent here
+    const toasts = this.toasts;
+    write.subscribe({ error: () => toasts.error(PIN_FAILED_TEXT) });
+    write.pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
+      next: detail => {
+        if (loadId === this.loadId) {
+          this.pinned.set(detail.is_pinned === true);
+          this.pinBusy.set(false);
+        }
+      },
+      error: () => {
+        if (loadId === this.loadId) {
+          this.pinned.set(before);
+          this.pinBusy.set(false);
+        }
+      },
+    });
   }
 
   toggle(key: 'is_credit' | 'include_in_total' | 'cash_equivalent' | 'is_archived' | 'fx_fee_on' | 'fx_fee_refundable'): void {

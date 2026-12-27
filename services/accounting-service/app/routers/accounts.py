@@ -145,7 +145,7 @@ def put_account(account_id: int, payload: AccountIn, db: Session = Depends(get_d
 @router.put("/{account_id}/pin", response_model=AccountDetailOut)
 def put_account_pin(account_id: int, payload: PinIn, db: Session = Depends(get_db)):
     """釘選 (`write`): sets `is_pinned` and nothing else. It does NOT set `settings_locally_edited`, so a pin never
-    changes what the next MOZE backup import may overwrite on this account."""
+    changes what the next MOZE backup import may overwrite on this account, and it does not move `updated_at`."""
     with service_errors():
         settings_service.set_account_pinned(db, account_id, payload.pinned)
     db.commit()
