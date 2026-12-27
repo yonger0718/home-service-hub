@@ -610,10 +610,17 @@ describe('recon-flow-view', () => {
         jpy(80, '車票', '-19.0000'),
         makeGroupMember({ id: 81, title: '咖啡', amount: '-6.0000', original_amount: '-5.0000', original_currency: 'EUR' }),
       ]);
-      expect(groupSetLabel(twoCurrencies, 'USD')).toBe('車票 US$19 + 咖啡 US$6 = US$25');
+      expect(groupSetLabel(twoCurrencies, 'USD')).toBe('車票 US$19.00 + 咖啡 US$6.00 = US$25.00');
       const sameCurrency = makeGroupSet([jpy(82, '車票', '-19.0000'), jpy(83, '代墊車票', '-19.0000')]);
-      expect(groupSetLabel(sameCurrency, 'USD')).toBe('車票 US$19 + 代墊車票 US$19 = US$38');
+      expect(groupSetLabel(sameCurrency, 'USD')).toBe('車票 US$19.00 + 代墊車票 US$19.00 = US$38.00');
       expect(groupSetLabel({ ...sameCurrency, reason: 'group_foreign' }, 'USD')).toBe('車票 3,000 + 代墊車票 3,000 = JPY 6,000');
+    });
+
+    it('a group_foreign set in a currency with cents prints two decimals, also for round amounts', () => {
+      const usd = (id: number, title: string, original: string) =>
+        makeGroupMember({ id, title, amount: '-400.0000', original_amount: original, original_currency: 'USD' });
+      const set = { ...makeGroupSet([usd(84, '車票', '-12.5000'), usd(85, '咖啡', '-6.0000')]), reason: 'group_foreign' as const };
+      expect(groupSetLabel(set, 'TWD')).toBe('車票 12.50 + 咖啡 6.00 = USD 18.50');
     });
 
     it('a foreign set names the difference the grouping leaves; none when it is zero or the set sums', () => {

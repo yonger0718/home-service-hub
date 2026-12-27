@@ -7,6 +7,7 @@ import {
   displayCategory,
   displayTitle,
   formatAmount,
+  formatMagnitude,
   formatMoney,
   formatNumber,
   formatSigned,
@@ -16,9 +17,18 @@ import {
 } from './format';
 
 describe('formatAmount', () => {
-  it('groups thousands and keeps up to 2 decimals for currencies with minor units', () => {
-    expect(formatAmount('2299.5000', 'USD')).toBe('USD 2,299.5');
+  it('groups thousands and shows exactly 2 decimals for currencies with minor units', () => {
+    expect(formatAmount('2299.5000', 'USD')).toBe('USD 2,299.50');
+    expect(formatAmount('2299', 'USD')).toBe('USD 2,299.00');
     expect(formatAmount('1234567.891', 'USD')).toBe('USD 1,234,567.89');
+  });
+
+  it('a value that rounds to zero carries no sign', () => {
+    expect(formatAmount(-0.004, 'USD')).toBe('USD 0.00');
+    expect(formatAmount('-0.4', 'TWD')).toBe('TWD 0');
+    expect(formatAmount(-0.004, 'XYZ')).toBe('XYZ 0.00');
+    expect(formatAmount('-0.0000', 'USD')).toBe('USD 0.00');
+    expect(formatAmount(-0.005, 'USD')).toBe('USD -0.01');
   });
 
   it('rounds TWD to whole dollars, as cash amounts are shown in Taiwan', () => {
@@ -63,13 +73,16 @@ describe('formatSigned / formatMoney / formatNumber', () => {
     expect(formatSigned('-170.0000', 'TWD')).toBe('−$170');
     expect(formatSigned('62000', 'TWD')).toBe('+$62,000');
     expect(formatSigned('-5390', 'JPY')).toBe('−¥5,390');
-    expect(formatSigned('12.5', 'USD')).toBe('+US$12.5');
-    expect(formatSigned('3', 'USDT')).toBe('+USDT 3');
+    expect(formatSigned('12.5', 'USD')).toBe('+US$12.50');
+    expect(formatSigned('-0.3', 'USD')).toBe('−US$0.30');
+    expect(formatSigned('3', 'USDT')).toBe('+USDT 3.00');
   });
 
   it('shows zero, and amounts that round to zero, without a sign', () => {
     expect(formatSigned('0', 'TWD')).toBe('$0');
     expect(formatSigned('-0.4', 'TWD')).toBe('$0');
+    expect(formatSigned('0', 'USD')).toBe('US$0.00');
+    expect(formatSigned('-0.004', 'USD')).toBe('US$0.00');
   });
 
   it('formats money with a minus only for negatives', () => {
@@ -81,6 +94,37 @@ describe('formatSigned / formatMoney / formatNumber', () => {
     expect(formatNumber('1235', 'TWD')).toBe('1,235');
     expect(formatNumber('33.333', 'USD')).toBe('33.33');
     expect(formatNumber(-8, 'TWD')).toBe('−8');
+  });
+
+  it('a bare number is not padded: an input shows what was typed', () => {
+    expect(formatNumber('12.5', 'USD')).toBe('12.5');
+    expect(formatNumber('120', 'USD')).toBe('120');
+    expect(formatNumber('-0.3', 'USD')).toBe('−0.3');
+    expect(formatNumber('1234.5', '')).toBe('1,234.5');
+    expect(formatNumber('1200.4', 'JPY')).toBe('1,200');
+  });
+
+  it('formatMagnitude is the number of a money text: whole units for TWD and JPY, two decimals otherwise', () => {
+    expect(formatMagnitude('-3000.0000', 'JPY')).toBe('3,000');
+    expect(formatMagnitude('12.5', 'USD')).toBe('12.50');
+    expect(formatMagnitude(1234.5, 'USD')).toBe('1,234.50');
+    expect(formatMagnitude('1200.4', 'TWD')).toBe('1,200');
+    // no currency known: the bare number
+    expect(formatMagnitude('12.5', null)).toBe('12.5');
+    expect(formatMagnitude('12.5', '')).toBe('12.5');
+  });
+
+  it('no formatter writes a negative zero', () => {
+    for (const currency of ['USD', 'TWD', 'XYZ']) {
+      const small = currency === 'TWD' ? '-0.4' : '-0.004';
+      expect(formatNumber(small, currency)).toBe('0');
+      expect(formatMagnitude(small, currency)).toBe(currency === 'TWD' ? '0' : '0.00');
+      expect(formatMoney(small, currency)).not.toContain('−');
+      expect(formatSigned(small, currency)).not.toMatch(/[−+-]/);
+      expect(formatSignedShort(small, currency)).not.toMatch(/[−+-]/);
+    }
+    expect(formatNumber('-0.004', '')).toBe('0');
+    expect(formatMagnitude('-0.004', null)).toBe('0');
   });
 });
 
@@ -126,7 +170,9 @@ describe('formatSignedShort', () => {
     expect(formatSignedShort(999, 'TWD')).toBe('+$999');
     expect(formatSignedShort(-170, 'TWD')).toBe('−$170');
     expect(formatSignedShort('-170.0000', 'TWD')).toBe(formatSigned('-170.0000', 'TWD'));
-    expect(formatSignedShort(12.5, 'USD')).toBe('+US$12.5');
+    expect(formatSignedShort(12.5, 'USD')).toBe('+US$12.50');
+    expect(formatSignedShort(999.5, 'USD')).toBe('+US$999.50');
+    expect(formatSignedShort(0, 'USD')).toBe('US$0.00');
   });
 
   it('uses k from 1,000 with one decimal and no trailing .0', () => {

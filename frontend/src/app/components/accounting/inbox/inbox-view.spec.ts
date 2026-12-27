@@ -132,7 +132,7 @@ describe('questionText', () => {
   });
 
   it('a foreign group\'s difference compares the line with the members\' sum', () => {
-    expect(questionText(makeGroupAdjustItem(), 'USD')).toBe('銀行 −US$38.4，你記 −US$38.34（差 US$0.06）');
+    expect(questionText(makeGroupAdjustItem(), 'USD')).toBe('銀行 −US$38.40，你記 −US$38.34（差 US$0.06）');
   });
 
   it('words every question', () => {

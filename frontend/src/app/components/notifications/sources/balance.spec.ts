@@ -95,7 +95,7 @@ describe('balanceTasks', () => {
         bank({ id: 8, name: '測試美元戶', currency: 'USD', balance: '120.5000', balance_main: '3856.0000', balance_alert_below: '300.0000' }),
       );
       expect(rest).toEqual([]);
-      expect(task).toMatchObject({ title: '測試美元戶 餘額偏低', when: '剩 US$120.5', meta: '提醒值 US$300' });
+      expect(task).toMatchObject({ title: '測試美元戶 餘額偏低', when: '剩 US$120.50', meta: '提醒值 US$300.00' });
       // above the threshold in USD, whatever the main-currency figure is
       expect(run(bank({ currency: 'USD', balance: '301.0000', balance_main: '9632.0000', balance_alert_below: '300.0000' }))).toEqual([]);
     });

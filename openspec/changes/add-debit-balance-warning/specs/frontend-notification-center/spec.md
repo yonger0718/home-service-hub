@@ -2,7 +2,7 @@
 
 ### Requirement: Debit balance warning tasks
 
-The page SHALL show one task in 今天 for each debit account whose balance falls short of the sum of its cards' bills still to pay with a debit day from today through three days ahead, when the shortfall is at least the smallest amount the account's currency is shown in (one dollar for TWD, 0.01 for other currencies). The task SHALL be counted and SHALL name the earliest debit day, the shortfall, the balance, the sum and the cards; an estimated amount SHALL carry 「（估算）」.
+The page SHALL show one task in 今天 for each debit account whose balance falls short of the sum of its cards' bills still to pay with a debit day from today through three days ahead, when the shortfall is at least the smallest amount the account's currency is shown in (one whole unit for TWD and JPY, 0.01 for other currencies). The task SHALL be counted and SHALL name the earliest debit day, the shortfall, the balance, the sum and the cards; an estimated amount SHALL carry 「（估算）」.
 
 #### Scenario: Balance short of one bill
 - **GIVEN** 測試活存 with a balance of 20,000, and 甲卡 debited from it on 12/29 with 32,000 left to pay
@@ -56,7 +56,7 @@ The page SHALL show one task in 今天 for each debit account whose balance fall
 
 ### Requirement: Debit balance warning amounts follow the account's currency
 
-Every amount of a debit balance warning task (the shortfall, the balance, the sum and each card's amount) SHALL be shown in the debit account's currency: whole dollars for TWD, and for any other currency two decimals with the currency's mark. The shortfall shown SHALL never be zero.
+Every amount of a debit balance warning task (the shortfall, the balance, the sum and each card's amount) SHALL be shown in the debit account's currency: whole units for TWD and JPY, and for any other currency two decimals with the currency's mark. The shortfall shown SHALL never be zero.
 
 #### Scenario: TWD account
 - **GIVEN** a TWD debit account with a balance of 20,000 and one bill of 32,000 inside the window

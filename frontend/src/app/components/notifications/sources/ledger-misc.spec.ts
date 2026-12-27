@@ -107,7 +107,7 @@ describe('debtsRow', () => {
   it('amounts are summed per currency and joined with 、', () => {
     const a = person('甲', '100');
     const b: Counterparty = { ...person('乙', '50'), open_amounts: [{ currency: 'TWD', amount: '50' }, { currency: 'USD', amount: '3' }] };
-    expect(debtsRow([a, b])!.meta).toBe('應收 $150、US$3（甲、乙）');
+    expect(debtsRow([a, b])!.meta).toBe('應收 $150、US$3.00（甲、乙）');
   });
 });
 
@@ -148,12 +148,12 @@ describe('debtsRow edge data', () => {
     };
     const row = debtsRow([both]);
     expect(row!.count).toBe(1);
-    expect(row!.meta).toBe('應收 $300（甲）· 應付 US$5（甲）');
+    expect(row!.meta).toBe('應收 $300（甲）· 應付 US$5.00（甲）');
   });
 
   it('float sums format cleanly', () => {
     const row = debtsRow([person('甲', '0.1', 1, 'USD'), person('乙', '0.2', 1, 'USD')]);
-    expect(row!.meta).toBe('應收 US$0.3（甲、乙）');
+    expect(row!.meta).toBe('應收 US$0.30（甲、乙）');
   });
 });
 

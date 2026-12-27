@@ -1,7 +1,7 @@
 import { HttpErrorResponse } from '@angular/common/http';
 
 import { slashDate } from '../dates';
-import { formatMoney } from '../format';
+import { formatMagnitude, formatMoney } from '../format';
 import { actionErrorMessage, apiErrorText, splitApiCode } from '../statements/statement-view';
 import {
   InboxAccount,
@@ -49,21 +49,21 @@ const PROPOSAL_ACTION_LABELS: Record<string, string> = {
   group_entries: '併入拆帳',
 };
 
-const ORIGINAL_NUMBER = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });
-
 /**
  * One 併入拆帳 set: a `group_foreign` set 「車票 3,000 + 代墊車票 3,000 = JPY 6,000」 by the members' original amounts (no
- * sign: the line says the direction), a `group_sum` set 「晚餐 $300 + 代墊晚餐 $280 = $580」 by their amounts in
- * `currency`, whatever originals its members carry.
+ * sign: the line says the direction; whole units for JPY and TWD, two decimals otherwise: 「= USD 18.50」), a
+ * `group_sum` set 「晚餐 $300 + 代墊晚餐 $280 = $580」 by their amounts in `currency`, whatever originals its members
+ * carry.
  */
 export function groupSetLabel(set: InboxGroupCandidate, currency: string): string {
   const foreign = set.reason === 'group_foreign';
   const money = (value: number) => formatMoney(Math.abs(value), currency);
   const magnitude = (m: InboxGroupCandidate['members'][number]) =>
-    foreign ? ORIGINAL_NUMBER.format(Math.abs(Number(m.original_amount))) : money(Number(m.amount));
+    foreign ? formatMagnitude(m.original_amount, m.original_currency) : money(Number(m.amount));
   const parts = set.members.map((m) => `${m.title} ${magnitude(m)}`).join(' + ');
   const sum = set.members.reduce((total, m) => total + Math.abs(Number(foreign ? m.original_amount : m.amount)), 0);
-  return `${parts} = ${foreign ? `${set.members[0].original_currency} ${ORIGINAL_NUMBER.format(sum)}` : money(sum)}`;
+  const original = set.members[0].original_currency;
+  return `${parts} = ${foreign ? `${original} ${formatMagnitude(sum, original)}` : money(sum)}`;
 }
 
 /** The proposed set of a pending `group_entries` proposal, as the item lists it; null when the item does not list it. */

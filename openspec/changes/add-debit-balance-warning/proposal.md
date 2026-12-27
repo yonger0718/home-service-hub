@@ -10,9 +10,9 @@ owner asked for it on 2026-12-27 and ruled on the open points the same day (reco
 - **A new kind of task in the notification center**: for each debit account whose balance falls short of what its
   cards' bills will take from it from today through three days ahead, one task in 今天, counted, snoozable. The
   id is `debit:<debit account id>`.
-- **Amounts follow the debit account's currency** (owner ruling 2026-12-27, second round): whole dollars for TWD,
-  two decimals with the currency's mark otherwise (`US$0.77`). A shortfall under the smallest amount shown (one
-  dollar, or 0.01) raises no task, so the row never reads 「差 $0」.
+- **Amounts follow the debit account's currency** (owner ruling 2026-12-27, second round): whole units for TWD
+  and JPY, two decimals with the currency's mark otherwise (`US$0.77`). A shortfall under the smallest amount shown
+  (one whole unit, or 0.01) raises no task, so the row never reads 「差 $0」.
 - **What counts as a debit**: a card with a debit account (`auto_pay_account_id`), whose current bill is resolved
   with something left to pay and whose debit day (the due date moved to a business day) is inside the window. An
   estimated bill counts and its amount is marked 「（估算）」 (ruling i). Every such bill of one debit account is

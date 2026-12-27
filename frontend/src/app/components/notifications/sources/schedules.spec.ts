@@ -172,6 +172,6 @@ describe('scheduleTasks', () => {
       ],
       TODAY,
     );
-    expect(t.amount).toBe('−US$0.3');
+    expect(t.amount).toBe('−US$0.30');
   });
 });
