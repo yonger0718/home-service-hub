@@ -109,6 +109,17 @@
   padding: 8px 6px 2px;
 }
 
+.acct-group-name.pinned {
+  align-items: center;
+  color: var(--app-primary);
+  display: flex;
+  gap: 4px;
+}
+
+.acct-pin {
+  font-size: var(--fs-micro);
+}
+
 .acct-option {
   align-items: center;
   border-radius: var(--radius-sm);

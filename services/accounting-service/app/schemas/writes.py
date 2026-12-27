@@ -5,7 +5,9 @@ from decimal import Decimal
 from typing import Annotated, Literal, get_args
 from uuid import UUID
 
-from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Discriminator, Field, Tag, model_validator
+from pydantic import (
+    AfterValidator, BaseModel, BeforeValidator, ConfigDict, Discriminator, Field, StrictBool, Tag, model_validator,
+)
 
 from .ledger import EntryDetailOut, EntryKind
 
@@ -242,6 +244,13 @@ class AccountIn(BaseModel):
     # the same PUT changes `is_credit`: the number then means something else, so it is cleared. An explicit null
     # clears it.
     balance_alert_below: NonNegativeMoney | None = None
+
+
+class PinIn(BaseModel):
+    """Body of `PUT /accounts/{id}/pin` and `PUT /categories/{id}/pin`: the wanted state, so a repeat is harmless."""
+    model_config = ConfigDict(extra="forbid")
+
+    pinned: StrictBool
 
 
 class AccountGroupIn(BaseModel):

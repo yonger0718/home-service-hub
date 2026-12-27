@@ -53,6 +53,47 @@
   max-width: 100%;
 }
 
+/*
+ * 釘選: a small pin on the corner of a pinned tile's circle (the tile is a centred column, the circle 42px wide). The
+ * mark is decoration; the word 釘選 for assistive technology is in `.pin-sr`.
+ */
+.cat.pinned {
+  position: relative;
+}
+
+.pin-mark {
+  align-items: center;
+  background: var(--app-surface);
+  border-radius: var(--radius-pill);
+  color: var(--app-primary);
+  display: flex;
+  font-size: var(--fs-micro);
+  height: 16px;
+  justify-content: center;
+  left: calc(50% + 9px);
+  position: absolute;
+  top: -3px;
+  width: 16px;
+}
+
+.pin-sr {
+  border: 0;
+  clip: rect(0 0 0 0);
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  padding: 0;
+  position: absolute;
+  white-space: nowrap;
+  width: 1px;
+}
+
+.pin-path {
+  display: block;
+  max-width: 100%;
+  min-width: 0;
+}
+
 .back-ico {
   background: var(--app-surface-soft);
   color: var(--app-text-muted);

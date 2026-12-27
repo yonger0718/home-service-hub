@@ -945,6 +945,19 @@ def delete_account(db: Session, account_id: int) -> None:
     reward_engine.recompute_accounts(db, moved)
 
 
+def set_account_pinned(db: Session, account_id: int, pinned: bool) -> None:
+    """釘選 / 取消釘選. A display mark only: unlike `update_account` it leaves `settings_locally_edited` alone, so
+    pinning an imported account does not stop the next MOZE backup import from refreshing its settings."""
+    _get(db, Account, account_id, "account").is_pinned = pinned
+    db.flush()
+
+
+def set_category_pinned(db: Session, category_id: int, pinned: bool) -> None:
+    """釘選 / 取消釘選 of a main category or a sub-category; nothing else on the row changes."""
+    _get(db, Category, category_id, "category").is_pinned = pinned
+    db.flush()
+
+
 def reset_settings_flag(db: Session, account_id: int) -> None:
     """Let the next backup import overwrite this account's settings again (還原 MOZE 設定)."""
     _get(db, Account, account_id, "account").settings_locally_edited = False
@@ -1003,6 +1016,7 @@ def _category_dict(category: Category, parent: Category | None) -> dict:
         "color": category.color or (parent.color if parent is not None else None),
         "sort_order": category.sort_order,
         "is_hidden": category.is_hidden,
+        "is_pinned": category.is_pinned,
         "default_account_id": category.default_account_id,
         "default_project_id": category.default_project_id,
         "moze_id": category.moze_id,

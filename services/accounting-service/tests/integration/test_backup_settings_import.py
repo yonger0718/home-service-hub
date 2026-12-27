@@ -153,6 +153,55 @@ def test_reimport_never_changes_the_balance_alert(db_session, backup, locally_ed
     assert (card.settings_locally_edited, bank.settings_locally_edited) == (locally_edited, locally_edited)
 
 
+# add-pinned-accounts-categories: the backup has no 釘選, so an import neither sets nor clears `is_pinned`, on an
+# account or a category, whatever `settings_locally_edited` says.
+@pytest.mark.parametrize("locally_edited", [False, True])
+def test_reimport_never_changes_the_pins(db_session, backup, locally_edited):
+    def data(**account_fields):
+        return backup.data(
+            accounts=[
+                backup.account("A-0001", "0000 測試活存", **account_fields),
+                backup.account("A-0002", "0000 測試錢包"),
+            ],
+            categories=[backup.category("C-0001", "0000 測試主分類", 1), backup.category("C-0002", "0000 另一主分類", 1)],
+            classifications=[
+                backup.classification("K-0001", "0000 測試子分類", "C-0001"),
+                backup.classification("K-0002", "0000 另一子分類", "C-0001"),
+            ],
+        )
+
+    def category(name: str) -> Category:
+        return db_session.scalar(select(Category).where(Category.name == name))
+
+    def pins() -> dict[str, bool]:
+        db_session.expire_all()
+        rows = [*db_session.scalars(select(Account)), *db_session.scalars(select(Category))]
+        return {row.name: row.is_pinned for row in rows if row.name.startswith("0000")}
+
+    _import_backup(db_session, data())
+    assert set(pins().values()) == {False}  # a first import pins nothing
+
+    bank = _account(db_session, "0000 測試活存")
+    bank.is_pinned = category("0000 測試主分類").is_pinned = category("0000 測試子分類").is_pinned = True
+    bank.settings_locally_edited = _account(db_session, "0000 測試錢包").settings_locally_edited = locally_edited
+    db_session.commit()
+    wanted = {
+        "0000 測試活存": True, "0000 測試錢包": False, "0000 測試主分類": True, "0000 另一主分類": False,
+        "0000 測試子分類": True, "0000 另一子分類": False,
+    }
+    assert pins() == wanted
+
+    _import_backup(db_session, data(desc="0000 備註", originalAmount=800))
+
+    # the import did rewrite what it owns (the note unless locally edited, the opening balance always) ...
+    bank = _account(db_session, "0000 測試活存")
+    assert bank.note == (None if locally_edited else "0000 備註")
+    assert bank.opening_balance == Decimal("800.0000")
+    # ... and left every pin as it was, the unpinned rows included
+    assert pins() == wanted
+    assert bank.settings_locally_edited is locally_edited
+
+
 def test_reimport_that_changes_the_account_kind_keeps_the_balance_alert(db_session, backup):
     # "An import SHALL NOT change it": only an account write clears the threshold on an is_credit change.
     _import_backup(db_session, backup.data(accounts=[backup.account("A-1", "測試帳戶")]))

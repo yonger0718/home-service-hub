@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { LayoutMode, LayoutModeService } from '../../../services/layout-mode.service';
 import { CategoryNode } from '../../../models/accounting.model';
 import { makeCategory } from '../testing/fixtures';
-import { Bubble, CategoryPickerComponent, parentNetLines } from './category-picker';
+import { Bubble, CategoryPickerComponent, isPinnedCategory, mainTiles, parentNetLines } from './category-picker';
 
 const LUNCH = makeCategory({ id: 12, parent_id: 1, name: '午餐', icon: null, color: null });
 const DINNER = makeCategory({ id: 13, parent_id: 1, name: '晚餐' });
@@ -522,5 +522,170 @@ describe('CategoryPickerComponent', () => {
     child.dispatchEvent(handled);
     fixture.detectChanges();
     expect(el.querySelector('.back')).not.toBeNull();
+  });
+});
+
+// 釘選 (add-pinned-accounts-categories): invented categories only.
+describe('CategoryPickerComponent: 釘選', () => {
+  const sub = (id: number, parent: number, name: string, extra: Partial<CategoryNode> = {}) =>
+    makeCategory({ id, parent_id: parent, name, icon: null, ...extra });
+  const A1 = sub(11, 1, '測試子一');
+  const A2 = sub(12, 1, '測試子二', { is_pinned: true });
+  const A3 = sub(13, 1, '測試子三', { is_pinned: true });
+  const MAIN_A = makeCategory({ id: 1, name: '測試主甲', icon: '🅰', children: [A1, A2, A3] });
+  const MAIN_B = makeCategory({ id: 2, name: '測試主乙', icon: '🅱' });
+  const C1 = sub(31, 3, '測試子四', { is_pinned: true });
+  const MAIN_C = makeCategory({ id: 3, name: '測試主丙', icon: '🅲', is_pinned: true, children: [C1, sub(32, 3, '測試子五')] });
+  const MAIN_D = makeCategory({ id: 4, name: '測試主丁', icon: '🅳', is_pinned: true });
+  const PINS: CategoryNode[] = [MAIN_A, MAIN_B, MAIN_C, MAIN_D];
+  const unpin = (node: CategoryNode): CategoryNode => ({ ...node, is_pinned: false, children: node.children.map(unpin) });
+  const ids = (el: HTMLElement) =>
+    Array.from(el.querySelectorAll<HTMLElement>('.grid .cat')).map(
+      tile => tile.getAttribute('data-pinned-category-id') ? 'c' + tile.getAttribute('data-pinned-category-id') : 'm' + tile.getAttribute('data-category-id'),
+    );
+
+  it('without a pin the main page and the sub page are what they were', () => {
+    const { el, tap } = render({ categories: PINS.map(unpin) });
+    expect(labels(el, '.grid .cat')).toEqual(['🅰測試主甲', '🅱測試主乙', '🅲測試主丙', '🅳測試主丁']);
+    expect(el.querySelector('.pin-mark')).toBeNull();
+    expect(el.querySelector('.cat.pinned')).toBeNull();
+    tap('.cat', '測試主甲');
+    expect(labels(el, '.grid .cat')).toEqual(['‹返回', '🅰測試子一', '🅰測試子二', '🅰測試子三']);
+  });
+
+  it('an API older than the field (no is_pinned) reads as no pins', () => {
+    const strip = (node: CategoryNode): CategoryNode => {
+      const { is_pinned: _dropped, ...rest } = node;
+      return { ...rest, children: node.children.map(strip) };
+    };
+    const old = PINS.map(strip);
+    expect(old.some(isPinnedCategory)).toBe(false);
+    const { el } = render({ categories: old });
+    expect(ids(el)).toEqual(['m1', 'm2', 'm3', 'm4']);
+    expect(el.querySelector('.pin-mark')).toBeNull();
+  });
+
+  it('main page: pinned main categories, then pinned sub-categories as 主分類 › 子分類, then the rest, each in list order', () => {
+    const { el } = render({ categories: PINS });
+    expect(ids(el)).toEqual(['m3', 'm4', 'c12', 'c13', 'c31', 'm1', 'm2']);
+    expect(labels(el, '.grid .cat')).toEqual([
+      '🅲釘選 測試主丙', '🅳釘選 測試主丁',
+      '🅰釘選 測試主甲 › 測試子二', '🅰釘選 測試主甲 › 測試子三', '🅲釘選 測試主丙 › 測試子四',
+      '🅰測試主甲', '🅱測試主乙',
+    ]);
+    expect(labels(el, '.grid .pinned-sub .pin-path')).toEqual(['測試主甲 › 測試子二', '測試主甲 › 測試子三', '測試主丙 › 測試子四']);
+    // a pinned main category is moved, never listed twice; the pin mark is decoration only
+    expect(el.querySelectorAll('[data-category-id="3"]').length).toBe(1);
+    expect(el.querySelectorAll('.grid .cat.pinned').length).toBe(5);
+    expect(Array.from(el.querySelectorAll('.pin-mark')).every(mark => mark.getAttribute('aria-hidden') === 'true')).toBe(true);
+  });
+
+  it('two pinned sub-categories with the same name stay apart by their main category', () => {
+    const same = [
+      makeCategory({ id: 1, name: '測試主甲', icon: '🅰', children: [sub(11, 1, '測試同名', { is_pinned: true })] }),
+      makeCategory({ id: 2, name: '測試主乙', icon: '🅱', children: [sub(21, 2, '測試同名', { is_pinned: true })] }),
+    ];
+    const { el } = render({ categories: same });
+    expect(labels(el, '.grid .pinned-sub .pin-path')).toEqual(['測試主甲 › 測試同名', '測試主乙 › 測試同名']);
+  });
+
+  it('one tap on a pinned sub-category selects it: parent and child at once', () => {
+    const { el, component } = render({ categories: PINS });
+    const picked: CategoryNode[] = [];
+    component.picked.subscribe(node => picked.push(node));
+
+    el.querySelector<HTMLButtonElement>('[data-pinned-category-id="13"]')!.click();
+    expect(picked.map(node => node.id)).toEqual([13]);
+    expect(component.selected()?.id).toBe(13);
+    expect(component.parentOf(component.selected()!)?.id).toBe(1);
+    expect(component.openParent()).toBeNull();
+  });
+
+  it('after the pick the strip shows the sub-category, and reopening rings both its pinned tile and its main category', () => {
+    const { el, tap, fixture } = render({ categories: PINS, selected: A3 });
+    expect(el.querySelector('.grid')).toBeNull();
+    expect(el.querySelector('.strip .sel b')?.textContent).toBe('測試子三');
+    tap('.sel', '測試子三');
+    fixture.detectChanges();
+    expect(Array.from(el.querySelectorAll('.grid .cat.on')).map(tile => tile.getAttribute('data-pinned-category-id') ?? 'm' + tile.getAttribute('data-category-id')))
+      .toEqual(['13', 'm1']);
+    expect(document.activeElement?.getAttribute('data-pinned-category-id')).toBe('13');
+  });
+
+  it('inside a main category the pinned sub-categories come first, the rest keep their order', () => {
+    const { el, tap } = render({ categories: PINS });
+    tap('[data-category-id="1"]', '測試主甲');
+    expect(labels(el, '.grid .cat')).toEqual(['‹返回', '🅰釘選 測試子二', '🅰釘選 測試子三', '🅰測試子一']);
+    expect(el.querySelectorAll('.grid .cat.pinned').length).toBe(2);
+    tap('.back', '返回');
+    expect(document.activeElement?.getAttribute('data-category-id')).toBe('1');
+  });
+
+  it('a hidden pinned category is not shown: hidden main, hidden sub, and the subs of a hidden main', () => {
+    const tree = [
+      { ...MAIN_A, children: [A1, { ...A2, is_hidden: true }, A3] },
+      MAIN_B,
+      { ...MAIN_C, is_hidden: true },
+      MAIN_D,
+    ];
+    const { el, tap } = render({ categories: tree });
+    expect(ids(el)).toEqual(['m4', 'c13', 'm1', 'm2']);
+    tap('[data-category-id="1"]', '測試主甲');
+    expect(labels(el, '.grid .cat')).toEqual(['‹返回', '🅰釘選 測試子三', '🅰測試子一']);
+  });
+
+  it('shows only the pins of the tree it is given: an expense pin never shows under income', () => {
+    const income = [
+      makeCategory({ id: 91, kind: 'income', name: '測試收入甲', icon: '💠' }),
+      makeCategory({ id: 92, kind: 'income', name: '測試收入乙', icon: '💠', is_pinned: true }),
+    ];
+    const { el, fixture } = render({ categories: PINS });
+    expect(el.querySelectorAll('.grid .cat.pinned').length).toBe(5);
+
+    fixture.componentRef.setInput('kind', 'income');
+    fixture.componentRef.setInput('categories', income);
+    fixture.detectChanges();
+    expect(labels(el, '.grid .cat')).toEqual(['💠釘選 測試收入乙', '💠測試收入甲']);
+    expect(el.querySelector('.pinned-sub')).toBeNull();
+    expect(el.textContent).not.toContain('測試主');
+    expect(el.textContent).not.toContain('測試子');
+  });
+
+  it('arrow keys walk the tiles in the order on screen, the pinned ones first', () => {
+    const { el } = render({ categories: PINS });
+    const buttons = Array.from(el.querySelectorAll<HTMLButtonElement>('.grid .cat'));
+    buttons.forEach(button => {
+      button.getBoundingClientRect = () => ({ top: 0 }) as DOMRect;
+    });
+    const press = (target: Element, name: string) =>
+      target.dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true }));
+    buttons[0].focus();
+    const seen: string[] = [];
+    for (let step = 0; step < 6; step++) {
+      press(document.activeElement!, 'ArrowRight');
+      const tile = document.activeElement as HTMLElement;
+      seen.push(tile.getAttribute('data-pinned-category-id') ? 'c' + tile.getAttribute('data-pinned-category-id') : 'm' + tile.getAttribute('data-category-id'));
+    }
+    expect(seen).toEqual(['m4', 'c12', 'c13', 'c31', 'm1', 'm2']);
+  });
+
+  it('⏎ on a pinned sub-category tile picks it', () => {
+    const { el, component } = render({ categories: PINS });
+    const tile = el.querySelector<HTMLButtonElement>('[data-pinned-category-id="12"]')!;
+    tile.focus();
+    const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+    tile.dispatchEvent(enter);
+    expect(enter.defaultPrevented).toBe(true);
+    expect(component.selected()?.id).toBe(12);
+  });
+
+  it('mainTiles keeps list order inside each of its three parts and gives every tile its own key', () => {
+    const tiles = mainTiles(PINS);
+    expect(tiles.map(tile => [tile.key, tile.pinned])).toEqual([
+      ['m3', true], ['m4', true], ['c12', true], ['c13', true], ['c31', true], ['m1', false], ['m2', false],
+    ]);
+    expect(tiles.filter(tile => tile.child).map(tile => [tile.main.id, tile.child!.id])).toEqual([[1, 12], [1, 13], [3, 31]]);
+    expect(new Set(tiles.map(tile => tile.key)).size).toBe(tiles.length);
+    expect(mainTiles(PINS.map(unpin)).map(tile => tile.key)).toEqual(['m1', 'm2', 'm3', 'm4']);
   });
 });

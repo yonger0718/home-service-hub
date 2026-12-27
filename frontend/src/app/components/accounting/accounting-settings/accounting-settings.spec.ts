@@ -416,6 +416,92 @@ describe('AccountingSettingsComponent', () => {
     http.expectOne(r => r.method === 'GET' && r.url === '/api/accounting/counterparties').flush(COUNTERPARTIES);
   });
 
+  // 釘選 (add-pinned-accounts-categories): one button per category row, saved at once through its own call.
+  describe('category 釘選', () => {
+    const withPins = (pins: number[]) =>
+      EXPENSE_TREE.map(main => ({
+        ...main,
+        is_pinned: pins.includes(main.id),
+        children: main.children.map(sub => ({ ...sub, is_pinned: pins.includes(sub.id) })),
+      }));
+    const pinButtons = () => Array.from(el.querySelectorAll<HTMLButtonElement>('.cat-row .cat-pin'));
+    /** Answers the list read that follows a row write with `tree`. */
+    const reloadWith = (tree: unknown) => {
+      http.expectOne(r => r.method === 'GET' && r.urlWithParams.includes('kind=expense')).flush(tree as object);
+      fixture.detectChanges();
+    };
+    /** Puts `tree` on the page: any row write re-reads the list, so a rename to the same name loads it. */
+    const showTree = (tree: unknown) => {
+      change('.cat-name', '飲食', el.querySelectorAll('.cat-row')[0]);
+      http.expectOne(r => r.method === 'PUT' && r.url === '/api/accounting/categories/1').flush({});
+      reloadWith(tree);
+    };
+
+    it('an API older than the field shows no pin button', () => {
+      expect(pinButtons()).toEqual([]);
+    });
+
+    it('every row, main or sub, has a 釘選 button showing its state', () => {
+      showTree(withPins([11, 2]));
+      const buttons = pinButtons();
+      expect(buttons.length).toBe(4);
+      expect(buttons.map(button => button.getAttribute('aria-pressed'))).toEqual(['false', 'true', 'false', 'true']);
+      expect(buttons.map(button => button.classList.contains('on'))).toEqual([false, true, false, true]);
+      expect(buttons.every(button => button.getAttribute('aria-label') === '釘選' && button.type === 'button')).toBe(true);
+      expect(buttons[0].getAttribute('title')).toBe('釘選：記帳時排在最前面');
+      expect(buttons[0].querySelector('.pi-thumbtack')?.getAttribute('aria-hidden')).toBe('true');
+      // keyboard reachable: a plain button in the row's tab order, before 隱藏
+      const row = el.querySelectorAll('.cat-row')[1];
+      const order = Array.from(row.querySelectorAll('button')).map(button => button.className.split(' ')[0]);
+      expect(order.slice(0, 2)).toEqual(['cat-pin', 'cat-hide']);
+      expect(buttons[1].tabIndex).toBe(0);
+    });
+
+    it('pins a sub-category at once through the pin endpoint and re-reads the list', () => {
+      showTree(withPins([]));
+      pinButtons()[2].click(); // 晚餐 (id 12)
+      const req = http.expectOne('/api/accounting/categories/12/pin');
+      expect(req.request.method).toBe('PUT');
+      expect(req.request.body).toEqual({ pinned: true });
+      req.flush({ id: 12, is_pinned: true });
+      reloadWith(withPins([12]));
+      expect(pinButtons().map(button => button.getAttribute('aria-pressed'))).toEqual(['false', 'false', 'true', 'false']);
+      expect(el.querySelector('.data-message')).toBeNull();
+    });
+
+    it('unpins a pinned main category with the same button', () => {
+      showTree(withPins([1]));
+      pinButtons()[0].click();
+      const req = http.expectOne('/api/accounting/categories/1/pin');
+      expect(req.request.body).toEqual({ pinned: false });
+      req.flush({ id: 1, is_pinned: false });
+      reloadWith(withPins([]));
+      expect(pinButtons()[0].getAttribute('aria-pressed')).toBe('false');
+    });
+
+    it('keeps the row and says so when the write fails', () => {
+      showTree(withPins([]));
+      pinButtons()[0].click();
+      http.expectOne('/api/accounting/categories/1/pin').flush({ detail: '測試錯誤' }, { status: 500, statusText: 'Server Error' });
+      fixture.detectChanges();
+      expect(pinButtons()[0].getAttribute('aria-pressed')).toBe('false');
+      expect(el.querySelector('.data-message')?.textContent).toContain('測試錯誤');
+
+      pinButtons()[0].click();
+      http.expectOne('/api/accounting/categories/1/pin').flush(null, { status: 409, statusText: 'Conflict' });
+      fixture.detectChanges();
+      expect(el.querySelector('.data-message')?.textContent).toContain('釘選沒有儲存，請再試一次');
+    });
+
+    it('a hidden category keeps its pin and its button', () => {
+      const tree = withPins([11]).map(main => ({ ...main, children: main.children.map(sub => (sub.id === 11 ? { ...sub, is_hidden: true } : sub)) }));
+      showTree(tree);
+      const row = el.querySelectorAll('.cat-row')[1];
+      expect(row.classList.contains('hidden-cat')).toBe(true);
+      expect(row.querySelector('.cat-pin')?.getAttribute('aria-pressed')).toBe('true');
+    });
+  });
+
   it('keeps the latest category tab when an earlier tree arrives late', () => {
     const tabs = el.querySelectorAll<HTMLButtonElement>('.kind-tab');
     tabs[1].click();

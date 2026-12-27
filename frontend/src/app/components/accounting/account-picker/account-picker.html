@@ -55,8 +55,8 @@
   }
   <div class="acct-list" role="listbox" [attr.aria-label]="label()">
     @for (group of groupList(); track group.key) {
-      <div class="acct-group" role="group" [attr.aria-label]="group.name">
-        <div class="acct-group-name" aria-hidden="true">{{ group.name }}</div>
+      <div class="acct-group" role="group" [attr.aria-label]="group.name" [attr.data-group]="group.key">
+        <div class="acct-group-name" [class.pinned]="group.key === pinnedKey" aria-hidden="true">@if (group.key === pinnedKey) {<i class="pi pi-thumbtack acct-pin" aria-hidden="true"></i>}{{ group.name }}</div>
         @for (account of group.accounts; track account.id) {
           <div
             class="acct-option"

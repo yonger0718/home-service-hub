@@ -198,6 +198,14 @@ export class AccountingService {
     this.accountChangeCount.update(count => count + 1);
   }
 
+  /**
+   * 釘選 / 取消釘選 an account (`PUT /accounts/{id}/pin`). Only the flag changes: unlike `updateAccount` the server
+   * does not mark the account's settings as edited here. Account lists reload on success.
+   */
+  setAccountPinned(id: number, pinned: boolean): Observable<AccountDetail> {
+    return this.bumpAccounts(this.http.put<AccountDetail>(`${this.apiUrl}/accounts/${id}/pin`, { pinned }));
+  }
+
   resetSettingsFlag(id: number): Observable<AccountDetail> {
     return this.bumpAccounts(this.http.post<AccountDetail>(`${this.apiUrl}/accounts/${id}/reset-settings-flag`, {}));
   }
@@ -386,6 +394,14 @@ export class AccountingService {
 
   updateCategory(id: number, input: CategoryInput): Observable<CategoryNode> {
     return this.http.put<CategoryNode>(`${this.apiUrl}/categories/${id}`, input);
+  }
+
+  /**
+   * 釘選 / 取消釘選 a main category or a sub-category (`PUT /categories/{id}/pin`). Category lists are not cached
+   * here: every form reads its tree when it opens, so the caller reloads only its own list.
+   */
+  setCategoryPinned(id: number, pinned: boolean): Observable<CategoryNode> {
+    return this.http.put<CategoryNode>(`${this.apiUrl}/categories/${id}/pin`, { pinned });
   }
 
   deleteCategory(id: number): Observable<void> {

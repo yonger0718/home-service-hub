@@ -28,6 +28,44 @@ export function categoryColor(node: CategoryNode, parent: CategoryNode | null): 
   return node.color ?? parent?.color ?? 'var(--app-surface-soft)';
 }
 
+/** Pinned on the server; an API older than the field (no `is_pinned`) reads as not pinned. */
+export function isPinnedCategory(node: CategoryNode): boolean {
+  return node.is_pinned === true;
+}
+
+/** Separator of a pinned sub-category's label on the main page: 「主分類 › 子分類」. */
+export const PINNED_PATH_SEPARATOR = ' › ';
+
+/**
+ * One tile of the main page. `child` is set for a pinned sub-category shown there as 「主分類 › 子分類」: one tap
+ * selects it (parent and child at once). Without `child` the tile is the main category `main`.
+ */
+export interface MainTile {
+  key: string;
+  main: CategoryNode;
+  child: CategoryNode | null;
+  pinned: boolean;
+}
+
+/**
+ * Main-page order: the pinned main categories, then the pinned sub-categories (by their main category's place in the
+ * list, then their own place under it), then every other main category. Each group keeps the list's order, a pinned
+ * main category is moved (never listed twice), and a pinned sub-category also stays under its main category. Hidden
+ * categories, and the sub-categories of a hidden main category, are left out; without a pin this is `mains` as it was.
+ */
+export function mainTiles(mains: CategoryNode[]): MainTile[] {
+  const tile = (main: CategoryNode, child: CategoryNode | null, pinned: boolean): MainTile => ({
+    key: child ? `c${child.id}` : `m${main.id}`, main, child, pinned,
+  });
+  return [
+    ...mains.filter(isPinnedCategory).map(main => tile(main, null, true)),
+    ...mains.flatMap(main =>
+      main.children.filter(child => !child.is_hidden && isPinnedCategory(child)).map(child => tile(main, child, true)),
+    ),
+    ...mains.filter(main => !isPinnedCategory(main)).map(main => tile(main, null, false)),
+  ];
+}
+
 /** Space kept between a revealed bubble and the strip's edge (or the pinned parent tile), in px. */
 const BUBBLE_GAP = 8;
 
@@ -86,6 +124,9 @@ export class CategoryPickerComponent {
   readonly reopened = signal(false);
 
   readonly mains = computed(() => this.categories().filter(node => !node.is_hidden));
+  /** The main page: pinned main categories, pinned sub-categories, then the rest (see `mainTiles`). */
+  readonly tiles = computed(() => mainTiles(this.mains()));
+  readonly pathSeparator = PINNED_PATH_SEPARATOR;
   private readonly parentById = computed(() => {
     const parents = new Map<number, CategoryNode>();
     for (const main of this.categories()) {
@@ -166,8 +207,14 @@ export class CategoryPickerComponent {
     return this.parentById().get(node.id) ?? null;
   }
 
+  /** The sub-categories shown under `main`: the pinned ones first, each part in the list's order. */
   visibleChildren(main: CategoryNode): CategoryNode[] {
-    return main.children.filter(child => !child.is_hidden);
+    const shown = main.children.filter(child => !child.is_hidden);
+    return [...shown.filter(isPinnedCategory), ...shown.filter(child => !isPinnedCategory(child))];
+  }
+
+  isPinned(node: CategoryNode): boolean {
+    return isPinnedCategory(node);
   }
 
   iconOf(node: CategoryNode): string {

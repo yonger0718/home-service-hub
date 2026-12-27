@@ -241,8 +241,9 @@ def _account_settings(account: dict, result: SettingsResult) -> dict:
     """Backup values of the settings columns, except the two account links (second pass).
 
     These keys, the two links, and the columns `_upsert_accounts` assigns by name are everything an import writes on
-    an account. A column HomeHub alone owns (`balance_alert_below`, `cash_equivalent`, the portfolio sources) is not
-    among them, so it survives a re-import whatever `settings_locally_edited` says; keep it that way."""
+    an account. A column HomeHub alone owns (`balance_alert_below`, `cash_equivalent`, `is_pinned`, the portfolio
+    sources) is not among them, so it survives a re-import whatever `settings_locally_edited` says; keep it that way.
+    The same holds for `category.is_pinned`: `_upsert_categories` never names it."""
     where = f"AHAccount '{account['name']}'"
     credit = account["isCreditAccount"]
     system = account["type"] in SYSTEM_ACCOUNT_TYPES

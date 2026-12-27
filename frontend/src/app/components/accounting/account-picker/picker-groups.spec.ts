@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 
 import { AccountGroup } from '../../../models/accounting.model';
 import { makeAccount } from '../testing/fixtures';
-import { pickerGroups, visibleAccounts } from './picker-groups';
+import { PINNED_GROUP, PINNED_KEY, isPinnedAccount, pickerGroups, visibleAccounts } from './picker-groups';
 
 const ACCOUNTS = [
   makeAccount({ id: 1, name: '錢包', group_id: 1, group_name: '現金' }),
@@ -52,4 +52,95 @@ describe('pickerGroups', () => {
       .toEqual(['現金', '信用卡', '銀行', '未分組']);
   });
 
+});
+
+// 釘選 (add-pinned-accounts-categories): invented accounts only.
+describe('pickerGroups: 釘選', () => {
+  const PIN_GROUPS: AccountGroup[] = [
+    { id: 1, name: '測試群組甲', sort_order: 0, moze_id: null },
+    { id: 2, name: '測試群組乙', sort_order: 1, moze_id: null },
+  ];
+  const A1 = makeAccount({ id: 1, name: '測試帳戶一', group_id: 1, group_name: '測試群組甲' });
+  const A2 = makeAccount({ id: 2, name: '測試帳戶二', group_id: 1, group_name: '測試群組甲', is_pinned: true });
+  const B1 = makeAccount({ id: 3, name: '測試帳戶三', group_id: 2, group_name: '測試群組乙', is_pinned: true, currency: 'JPY' });
+  const LOOSE = makeAccount({ id: 4, name: '測試帳戶四', group_id: null, group_name: null });
+  const ALL = [A1, A2, B1, LOOSE];
+  const open = { allowArchived: false, exclude: [], query: '' };
+
+  it('without a pin there is no 釘選 section and the list is what it was', () => {
+    const plain = ALL.map(account => ({ ...account, is_pinned: false }));
+    const sections = pickerGroups(plain, PIN_GROUPS, open);
+    expect(sections.map(section => section.key)).toEqual(['g1', 'g2', 'none']);
+    expect(names(sections)).toEqual([
+      ['測試群組甲', ['測試帳戶一', '測試帳戶二']],
+      ['測試群組乙', ['測試帳戶三']],
+      ['未分組', ['測試帳戶四']],
+    ]);
+  });
+
+  it('an API older than the field (no is_pinned) reads as no pins', () => {
+    const old = ALL.map(account => {
+      const { is_pinned: _dropped, ...rest } = account;
+      return rest;
+    });
+    expect(old.some(isPinnedAccount)).toBe(false);
+    expect(pickerGroups(old, PIN_GROUPS, open).map(section => section.key)).toEqual(['g1', 'g2', 'none']);
+  });
+
+  it('puts pinned accounts first in list order, moved out of their groups; a group left empty is not shown', () => {
+    const sections = pickerGroups(ALL, PIN_GROUPS, open);
+    expect(sections[0]).toMatchObject({ key: PINNED_KEY, name: PINNED_GROUP });
+    expect(names(sections)).toEqual([
+      ['釘選', ['測試帳戶二', '測試帳戶三']],
+      ['測試群組甲', ['測試帳戶一']],
+      ['未分組', ['測試帳戶四']],
+    ]);
+    // no account is listed twice
+    const ids = sections.flatMap(section => section.accounts.map(account => account.id));
+    expect(ids).toEqual([2, 3, 1, 4]);
+    expect(new Set(ids).size).toBe(ids.length);
+  });
+
+  it('keeps the list order inside 釘選 whatever the group order, also without AccountGroup data', () => {
+    const reversed = [B1, LOOSE, A2, A1];
+    expect(names(pickerGroups(reversed, PIN_GROUPS, open))[0]).toEqual(['釘選', ['測試帳戶三', '測試帳戶二']]);
+    expect(names(pickerGroups(ALL, null, open))).toEqual([
+      ['釘選', ['測試帳戶二', '測試帳戶三']],
+      ['測試群組甲', ['測試帳戶一']],
+      ['未分組', ['測試帳戶四']],
+    ]);
+  });
+
+  it('a pinned archived account is not in 釘選: hidden, or in 已封存 where archived accounts are allowed', () => {
+    const archived = [A1, { ...A2, is_archived: true }, B1];
+    expect(names(pickerGroups(archived, PIN_GROUPS, open))).toEqual([
+      ['釘選', ['測試帳戶三']],
+      ['測試群組甲', ['測試帳戶一']],
+    ]);
+    expect(names(pickerGroups(archived, PIN_GROUPS, { ...open, allowArchived: true }))).toEqual([
+      ['釘選', ['測試帳戶三']],
+      ['測試群組甲', ['測試帳戶一']],
+      ['已封存', ['測試帳戶二']],
+    ]);
+    // un-archived, the flag it kept puts it back
+    expect(names(pickerGroups([A1, A2, B1], PIN_GROUPS, open))[0]).toEqual(['釘選', ['測試帳戶二', '測試帳戶三']]);
+  });
+
+  it('an excluded account (the other side of a transfer) is not offered, pinned or not', () => {
+    expect(names(pickerGroups(ALL, PIN_GROUPS, { ...open, exclude: [2] }))).toEqual([
+      ['釘選', ['測試帳戶三']],
+      ['測試群組甲', ['測試帳戶一']],
+      ['未分組', ['測試帳戶四']],
+    ]);
+    expect(pickerGroups(ALL, PIN_GROUPS, { ...open, exclude: [2, 3] }).map(section => section.key)).toEqual(['g1', 'none']);
+  });
+
+  it('search narrows 釘選 like every other section, by account or group name', () => {
+    expect(names(pickerGroups(ALL, PIN_GROUPS, { ...open, query: '帳戶三' }))).toEqual([['釘選', ['測試帳戶三']]]);
+    expect(names(pickerGroups(ALL, PIN_GROUPS, { ...open, query: '群組甲' }))).toEqual([
+      ['釘選', ['測試帳戶二']],
+      ['測試群組甲', ['測試帳戶一']],
+    ]);
+    expect(names(pickerGroups(ALL, PIN_GROUPS, { ...open, query: '帳戶一' }))).toEqual([['測試群組甲', ['測試帳戶一']]]);
+  });
 });

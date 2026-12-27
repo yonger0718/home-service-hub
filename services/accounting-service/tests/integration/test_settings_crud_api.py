@@ -6,7 +6,8 @@ from decimal import Decimal
 
 import pytest
 
-from app.models import Account
+from app import auth
+from app.models import Account, Category
 from tests.integration.statement_fixtures import run  # noqa: F401  (fixture)
 
 
@@ -619,3 +620,108 @@ def test_account_logo_put_rejects_a_bad_slug(client, db_session):
     response = client.put(f"/accounts/{created['id']}", json=_account_body(logo="Bad Slug!"))
     assert response.status_code == 422
     assert client.get("/accounts").json()[0]["logo"] == "cathay-united"
+
+
+# --- category pins (add-pinned-accounts-categories) ---------------------------
+# `is_pinned` (釘選) on every category read, false by default; only `PUT /categories/{id}/pin` sets it. It takes
+# `write` (every other category write stays `admin`): a display mark, undone by the same call.
+
+
+@pytest.fixture
+def pin_scoped(monkeypatch):
+    monkeypatch.setenv(auth.TOKENS_ENV, "adm:adm-token,boss:boss-token,wr:wr-token,rd:rd-token")
+    monkeypatch.setenv(auth.SCOPES_ENV, "adm=read,write,admin; boss=admin; wr=read,write; rd=read")
+
+
+def test_category_pin_defaults_to_false_and_round_trips_for_main_and_sub(client, db_session):
+    main = _category(client, "0000 測試主分類")
+    child = _category(client, "0000 測試子分類", parent_id=main["id"])
+    sibling = _category(client, "0000 另一子分類", parent_id=main["id"])
+    assert (main["is_pinned"], child["is_pinned"]) == (False, False)
+
+    pinned_child = client.put(f"/categories/{child['id']}/pin", json={"pinned": True})
+    assert pinned_child.status_code == 200, pinned_child.text
+    assert (pinned_child.json()["id"], pinned_child.json()["is_pinned"]) == (child["id"], True)
+    [tree] = client.get("/categories", params={"kind": "expense"}).json()
+    assert tree["is_pinned"] is False  # pinning a sub-category does not pin its parent
+    assert {c["id"]: c["is_pinned"] for c in tree["children"]} == {child["id"]: True, sibling["id"]: False}
+
+    pinned_main = client.put(f"/categories/{main['id']}/pin", json={"pinned": True})
+    assert pinned_main.status_code == 200 and pinned_main.json()["is_pinned"] is True
+    assert {c["id"]: c["is_pinned"] for c in pinned_main.json()["children"]} == {child["id"]: True, sibling["id"]: False}
+
+    # the body carries the wanted state, so a repeat changes nothing
+    assert client.put(f"/categories/{main['id']}/pin", json={"pinned": True}).json()["is_pinned"] is True
+    assert client.put(f"/categories/{main['id']}/pin", json={"pinned": False}).json()["is_pinned"] is False
+    assert db_session.get(Category, child["id"]).is_pinned is True
+
+
+def test_category_pin_stays_inside_its_own_kind(client, db_session):
+    expense = _category(client, "0000 同名分類", kind="expense")
+    income = _category(client, "0000 同名分類", kind="income")
+
+    client.put(f"/categories/{expense['id']}/pin", json={"pinned": True})
+
+    assert [c["is_pinned"] for c in client.get("/categories", params={"kind": "expense"}).json()] == [True]
+    assert [c["is_pinned"] for c in client.get("/categories", params={"kind": "income"}).json()] == [False]
+    assert db_session.get(Category, income["id"]).is_pinned is False
+
+
+def test_category_save_reorder_and_hide_keep_the_pin_and_cannot_set_it(client, db_session):
+    first = _category(client, "0000 測試分類甲")
+    second = _category(client, "0000 測試分類乙", sort_order=1)
+    client.put(f"/categories/{first['id']}/pin", json={"pinned": True})
+
+    # `is_pinned` is not a field of the category write: it is ignored there, on create as on save
+    saved = client.put(
+        f"/categories/{first['id']}",
+        json={"kind": "expense", "name": "0000 改名分類", "is_hidden": True, "is_pinned": False},
+    )
+    assert saved.status_code == 200
+    assert (saved.json()["name"], saved.json()["is_hidden"], saved.json()["is_pinned"]) == ("0000 改名分類", True, True)
+    created = client.post("/categories", json={"kind": "expense", "name": "0000 新分類", "is_pinned": True})
+    assert created.status_code == 201 and created.json()["is_pinned"] is False
+
+    reordered = client.put("/categories/order", json={"ids": [second["id"], first["id"]]})
+    assert [(c["id"], c["is_pinned"]) for c in reordered.json()] == [(second["id"], False), (first["id"], True)]
+    tree = client.get("/categories", params={"kind": "expense"}).json()
+    assert {c["id"]: c["is_pinned"] for c in tree}[first["id"]] is True
+
+
+def test_category_pin_of_an_unknown_or_deleted_category_is_404(client, db_session):
+    category = _category(client, "0000 測試分類")
+    assert client.put(f"/categories/{category['id'] + 999}/pin", json={"pinned": True}).status_code == 404
+    assert client.delete(f"/categories/{category['id']}").status_code == 204
+    assert client.put(f"/categories/{category['id']}/pin", json={"pinned": True}).status_code == 404
+
+
+@pytest.mark.parametrize("body", [{}, {"pinned": None}, {"pinned": "yes"}, {"pinned": 1}, {"pinned": True, "x": 1}])
+def test_category_pin_refuses_a_body_that_is_not_one_boolean(client, db_session, body):
+    category = _category(client, "0000 測試分類")
+    assert client.put(f"/categories/{category['id']}/pin", json=body).status_code == 422
+    assert db_session.get(Category, category["id"]).is_pinned is False
+
+
+def test_category_pin_takes_write_while_other_category_writes_stay_admin(client, db_session, pin_scoped):
+    admin, boss = {"Authorization": "Bearer adm-token"}, {"Authorization": "Bearer boss-token"}
+    write, read = {"Authorization": "Bearer wr-token"}, {"Authorization": "Bearer rd-token"}
+    created = client.post("/categories", headers=admin, json={"kind": "expense", "name": "0000 測試分類"})
+    assert created.status_code == 201, created.text
+    category_id = created.json()["id"]
+
+    refused = client.put(f"/categories/{category_id}/pin", headers=read, json={"pinned": True})
+    assert refused.status_code == 403 and refused.json()["message"] == "scope"
+    assert client.put(f"/categories/{category_id}/pin", json={"pinned": True}).status_code in (401, 403)
+    assert db_session.get(Category, category_id).is_pinned is False
+
+    allowed = client.put(f"/categories/{category_id}/pin", headers=write, json={"pinned": True})
+    assert allowed.status_code == 200 and allowed.json()["is_pinned"] is True
+    # `admin` without `write` may pin too, as it may every other category write
+    assert client.put(f"/categories/{category_id}/pin", headers=boss, json={"pinned": False}).json()["is_pinned"] is False
+
+    # the rest of the category writes did not open up
+    body = {"kind": "expense", "name": "0000 改名分類"}
+    assert client.put(f"/categories/{category_id}", headers=write, json=body).status_code == 403
+    assert client.post("/categories", headers=write, json=body).status_code == 403
+    assert client.put("/categories/order", headers=write, json={"ids": [category_id]}).status_code == 403
+    assert client.delete(f"/categories/{category_id}", headers=write).status_code == 403

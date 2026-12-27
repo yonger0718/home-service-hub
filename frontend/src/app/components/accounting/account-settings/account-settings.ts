@@ -118,6 +118,9 @@ function textOrNull(value: string): string | null {
   return value.trim() ? value.trim() : null;
 }
 
+/** Toast when the 釘選 switch could not be saved (the switch has gone back). */
+export const PIN_FAILED_TEXT = '釘選沒有儲存，請再試一次';
+
 /** Full `AccountInput` of a loaded account; omits `credit_sharing_members`, so saving it leaves the membership alone. */
 export function accountToInput(account: AccountDetail): AccountInput {
   return {
@@ -371,6 +374,16 @@ export class AccountSettingsComponent implements OnInit, DirtyAware {
   readonly logoHash = signal<string | null>(null);
   readonly uploadingLogo = signal(false);
 
+  /**
+   * 釘選 as stored. Like the logo it is written at once through its own call (`PUT /accounts/{id}/pin`), not with
+   * 儲存: the account save marks the account 已自訂 (a MOZE import then stops refreshing its settings) and a pin must
+   * not. So it is outside `form`: toggling it leaves the dirty form, its baseline and the 未儲存 count alone.
+   */
+  readonly pinned = signal(false);
+  readonly pinBusy = signal(false);
+  /** The row shows for a saved account whose API reports the field (an older API has no pin to set). */
+  readonly pinShown = computed(() => this.accountId() !== null && this.detail()?.is_pinned !== undefined);
+
   readonly roundingOptions = Object.entries(ROUNDING_LABELS) as [RoundingMode, string][];
   readonly roundingPickerOptions: PickerOption[] = this.roundingOptions.map(([value, label]) => ({ value, label }));
   readonly formatMoney = formatMoney;
@@ -593,6 +606,8 @@ export class AccountSettingsComponent implements OnInit, DirtyAware {
         this.loadedId.set(null);
         this.logoHash.set(null);
         this.uploadingLogo.set(false);
+        this.pinned.set(false);
+        this.pinBusy.set(false);
         this.detail.set(null);
         this.form.set(EMPTY_FORM);
         this.sharing.set([]);
@@ -713,6 +728,7 @@ export class AccountSettingsComponent implements OnInit, DirtyAware {
     this.loadedId.set(loaded.id);
     this.detail.set(loaded.detail);
     this.logoHash.set(loaded.detail?.logo_hash ?? null);
+    this.pinned.set(loaded.detail?.is_pinned === true);
     this.form.set(loaded.detail ? formFrom(loaded.detail) : EMPTY_FORM);
     this.sharing.set((loaded.detail?.credit_sharing_members ?? []).filter(id => id !== loaded.id));
     this.baseline.set(this.form());
@@ -1195,6 +1211,39 @@ export class AccountSettingsComponent implements OnInit, DirtyAware {
       },
       complete: settle,
     });
+  }
+
+  /**
+   * 釘選 saves at once. The switch moves first and goes back if the write fails; one write at a time. A navigation
+   * to another account drops the answer (the failure toast still shows, naming nothing account-specific).
+   */
+  togglePin(pinned: boolean): void {
+    const id = this.loadedId();
+    if (id === null || this.pinBusy()) {
+      return;
+    }
+    const loadId = this.loadId;
+    const before = this.pinned();
+    this.pinBusy.set(true);
+    this.pinned.set(pinned);
+    this.service
+      .setAccountPinned(id, pinned)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: detail => {
+          if (loadId === this.loadId) {
+            this.pinned.set(detail.is_pinned === true);
+            this.pinBusy.set(false);
+          }
+        },
+        error: () => {
+          if (loadId === this.loadId) {
+            this.pinned.set(before);
+            this.pinBusy.set(false);
+          }
+          this.toasts.error(PIN_FAILED_TEXT);
+        },
+      });
   }
 
   toggle(key: 'is_credit' | 'include_in_total' | 'cash_equivalent' | 'is_archived' | 'fx_fee_on' | 'fx_fee_refundable'): void {

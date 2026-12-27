@@ -675,6 +675,11 @@ export class AccountingSettingsComponent implements OnInit, OnDestroy {
     this.write(this.service.updateCategory(node.id, body), () => this.loadCategories(), '同層已有相同名稱');
   }
 
+  /** 釘選 / 取消釘選 saves at once through its own call (`write` scope); the list is re-read, as after any row edit. */
+  pinCategory(node: CategoryNode): void {
+    this.write(this.service.setCategoryPinned(node.id, node.is_pinned !== true), () => this.loadCategories(), '釘選沒有儲存，請再試一次');
+  }
+
   moveCategory(siblings: CategoryNode[], index: number, delta: number): void {
     const reordered = swap(siblings, index, delta);
     if (reordered) {

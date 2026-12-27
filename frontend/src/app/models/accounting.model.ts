@@ -278,6 +278,11 @@ export interface LedgerAccount {
    * below it. Null = no alert; absent from an API older than the field.
    */
   balance_alert_below?: string | null;
+  /**
+   * 釘選: the account pickers list a pinned account first, in a 釘選 section. Set through `PUT /accounts/{id}/pin`
+   * only; absent from an API older than the field, which reads as not pinned.
+   */
+  is_pinned?: boolean;
   rule_summaries: string[];
   settings_locally_edited: boolean;
 }
@@ -736,6 +741,11 @@ export interface CategoryNode {
   color: string | null;
   sort_order: number;
   is_hidden: boolean;
+  /**
+   * 釘選: the category picker lists a pinned category first. Set through `PUT /categories/{id}/pin` only; absent
+   * from an API older than the field, which reads as not pinned.
+   */
+  is_pinned?: boolean;
   default_account_id: number | null;
   default_project_id: number | null;
   /** `CategoryOut.moze_id`; optional so hand-written test literals may omit it. */
