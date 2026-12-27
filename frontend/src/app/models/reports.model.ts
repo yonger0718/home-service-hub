@@ -23,7 +23,7 @@ export type ReportCompare = 'previous' | 'last_year';
 
 export type TrendGranularity = 'month' | 'week' | 'day';
 
-/** The `/entries` filters plus `weekday[]` (1 = Monday) and several `project_id[]`. */
+/** The `/entries` filters plus `weekday` (1 = Monday) and several `project_id`, each sent as a repeated bare key (`weekday=6&weekday=7`). */
 export interface ReportFilters {
   account_id?: number[];
   category_id?: number[];
