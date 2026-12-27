@@ -679,7 +679,7 @@ describe('NotificationCenterService', () => {
       expect(ids(svc)).toEqual([]);
     });
 
-    it('snoozed: a lower balance keeps the snooze; a changed total wakes the task and drops the entry', async () => {
+    it('snoozed: a smaller shortfall (a top-up that still leaves a gap, a part payment) keeps the snooze; a bigger one wakes the task and drops the entry', async () => {
       const svc = service();
       svc.start();
       await answer(0, { accounts: [bank(), linked(11, 26)] });
@@ -688,23 +688,47 @@ describe('NotificationCenterService', () => {
       expect(ids(svc)).toEqual([]);
       expect(stored()).toEqual({
         'debit:3': {
-          until: new Date(2026, 9, 25, 9, 0).toISOString(), tier: 'today', from: 'bills', wake: { amount: '1000', due: '2026-10-26' },
+          until: new Date(2026, 9, 25, 9, 0).toISOString(), tier: 'today', from: 'bills', wake: { count: 500, members: ['card:11'] },
         },
       });
 
+      // Topped up to 800: still 200 short.
       svc.invalidate();
-      await answer(1, { accounts: [bank({ balance: '10.0000' }), linked(11, 26)] });
+      await answer(1, { accounts: [bank({ balance: '800.0000' }), linked(11, 26)] });
       expect(ids(svc)).toEqual([]);
       expect(svc.snoozedCount()).toBe(1);
 
-      summaryOf('-2500');
+      // 400 of the bill paid: the total went down, 100 short.
+      (accountingStub['getEntries'] as ReturnType<typeof vi.fn>).mockImplementation(() =>
+        of({ items: [makeEntry({ id: 70, kind: 'transfer_in', amount: '400' })], total: 1, limit: 100, offset: 0 }),
+      );
       svc.invalidate();
-      await answer(2, { accounts: [bank({ balance: '10.0000' }), linked(11, 26)] });
-      expect(svc.tasks().map(t => [t.id, t.when])).toEqual([['debit:3', '10/26 扣款 · 差 $2,490']]);
+      await answer(2, { accounts: [bank(), linked(11, 26)] });
+      expect(svc.countedTasks().map(t => t.when)).toEqual(['10/26 扣款 · 差 $100']);
+      expect(ids(svc)).toEqual([]);
+      expect(svc.snoozedCount()).toBe(1);
+
+      // The balance falls to 10: 590 short, more than the 500 when snoozed.
+      svc.invalidate();
+      await answer(3, { accounts: [bank({ balance: '10.0000' }), linked(11, 26)] });
+      expect(svc.tasks().map(t => [t.id, t.when])).toEqual([['debit:3', '10/26 扣款 · 差 $590']]);
       expect(stored()).toEqual({});
     });
 
-    it('snoozed: another card joining with an earlier debit day wakes the task', async () => {
+    it('snoozed: a bill that rose wakes the task', async () => {
+      const svc = service();
+      svc.start();
+      await answer(0, { accounts: [bank(), linked(11, 26)] });
+      svc.snooze(svc.countedTasks()[0], 'tomorrow');
+      TestBed.tick();
+      summaryOf('-2500');
+      svc.invalidate();
+      await answer(1, { accounts: [bank(), linked(11, 26)] });
+      expect(svc.tasks().map(t => [t.id, t.when])).toEqual([['debit:3', '10/26 扣款 · 差 $2,000']]);
+      expect(stored()).toEqual({});
+    });
+
+    it("snoozed: another card's debit joining wakes the task; a card dropping out does not", async () => {
       const svc = service();
       svc.start();
       await answer(0, { accounts: [bank(), linked(11, 27)] });
@@ -714,6 +738,66 @@ describe('NotificationCenterService', () => {
       svc.invalidate();
       await answer(1, { accounts: [bank(), linked(11, 27), linked(12, 26)] });
       expect(svc.tasks().map(t => [t.id, t.when])).toEqual([['debit:3', '10/26 扣款 · 差 $1,500']]);
+      expect(stored()).toEqual({});
+
+      // Snoozed with both cards; card 12 loses its debit account: one card less, a smaller gap, still asleep.
+      svc.snooze(svc.countedTasks()[0], 'tomorrow');
+      TestBed.tick();
+      svc.invalidate();
+      await answer(2, { accounts: [bank(), linked(11, 27), card(12, 26)] });
+      expect(svc.countedTasks().map(t => t.when)).toEqual(['10/27 扣款 · 差 $500']);
+      expect(ids(svc)).toEqual([]);
+      expect(svc.snoozedCount()).toBe(1);
+    });
+
+    it('snoozed before the debit day: the day arriving wakes it once; snoozed again that day it stays asleep until the shortfall grows', async () => {
+      const svc = service();
+      svc.start();
+      await answer(0, { accounts: [bank(), linked(11, 26)] });
+      // 下週一 09:00 = Monday 2026-10-26 09:00, the debit day itself.
+      svc.snooze(svc.countedTasks()[0], 'monday');
+      TestBed.tick();
+      expect(ids(svc)).toEqual([]);
+
+      // Sunday: one day ahead, nothing else changed.
+      clockNow = new Date(2026, 9, 25, 8, 0, 0);
+      vi.setSystemTime(clockNow);
+      svc.invalidate();
+      await answer(1, { accounts: [bank(), linked(11, 26)] });
+      expect(ids(svc)).toEqual([]);
+      expect(svc.snoozedCount()).toBe(1);
+
+      // Monday 08:00, an hour before the snooze ends: the debit day wakes it.
+      clockNow = new Date(2026, 9, 26, 8, 0, 0);
+      vi.setSystemTime(clockNow);
+      svc.invalidate();
+      await answer(2, { accounts: [bank(), linked(11, 26)] });
+      // (The bill itself is due today as well, so its own row is in 今天 beside it.)
+      expect(svc.tasks().map(t => [t.id, t.when])).toEqual([['bill:11:2026-10-26', '今天截止'], ['debit:3', '今天扣款 · 差 $500']]);
+      expect(stored()).toEqual({});
+
+      // Snoozed again on the debit day: later reads that day do not wake it.
+      svc.snooze(svc.countedTasks().find(t => t.id === 'debit:3')!, '3h');
+      TestBed.tick();
+      expect(stored()).toEqual({
+        'debit:3': {
+          until: new Date(2026, 9, 26, 11, 0).toISOString(), tier: 'today', from: 'bills',
+          wake: { count: 500, members: ['card:11', 'day:2026-10-26'] },
+        },
+      });
+      clockNow = new Date(2026, 9, 26, 8, 30, 0);
+      vi.setSystemTime(clockNow);
+      svc.invalidate();
+      await answer(3, { accounts: [bank(), linked(11, 26)] });
+      expect(ids(svc)).toEqual(['bill:11:2026-10-26']);
+      svc.invalidate();
+      await answer(4, { accounts: [bank({ balance: '700.0000' }), linked(11, 26)] });
+      expect(ids(svc)).toEqual(['bill:11:2026-10-26']);
+      expect(svc.snoozedCount()).toBe(1);
+
+      svc.invalidate();
+      await answer(5, { accounts: [bank({ balance: '100.0000' }), linked(11, 26)] });
+      expect(svc.tasks().map(t => [t.id, t.when])).toEqual([['bill:11:2026-10-26', '今天截止'], ['debit:3', '今天扣款 · 差 $900']]);
       expect(stored()).toEqual({});
     });
 
@@ -730,6 +814,104 @@ describe('NotificationCenterService', () => {
       await answer(2, { accounts: [bank(), linked(11, 26)] });
       expect(ids(svc)).toEqual(['debit:3']);
     });
+    describe('a statement re-read that is given up on (the previous figures are not used)', () => {
+      type Page = { items: unknown[]; total: number; limit: number; offset: number };
+      const EMPTY: Page = { items: [], total: 0, limit: 100, offset: 0 };
+      const PAID: Page = { items: [makeEntry({ id: 70, kind: 'transfer_in', amount: '1000' })], total: 1, limit: 100, offset: 0 };
+      /** Payments reads of card `hung` stay open from the second read on (returned for the test to answer); every other read answers at once. */
+      function hangRereads(hung: number): Subject<Page>[] {
+        const open: Subject<Page>[] = [];
+        let reads = 0;
+        accountingStub['getEntries'] = vi.fn((accountId: number) => {
+          if (accountId !== hung || reads++ === 0) {
+            return of(EMPTY);
+          }
+          const subject = new Subject<Page>();
+          open.push(subject);
+          return subject;
+        });
+        return open;
+      }
+
+      /** Round 1 read the bill as unpaid; round 2's re-read of card 11 hangs and the round is given up on after the timeout. */
+      async function timedOut(accountsList: LedgerAccount[]): Promise<{ svc: NotificationCenterService; open: Subject<Page>[] }> {
+        const open = hangRereads(11);
+        const svc = service();
+        svc.start();
+        await answer(0, { accounts: accountsList });
+        expect(svc.settledRound()).toBe(1);
+        svc.invalidate();
+        await answer(1, { accounts: accountsList });
+        expect(open).toHaveLength(1);
+        // Still inside the timeout: the round is in flight and the task stays as it was (no flicker).
+        expect(svc.settledRound()).toBe(1);
+        expect(svc.failedSources()).toEqual([]);
+        vi.advanceTimersByTime(READ_TIMEOUT_MS - 1);
+        await microtasks();
+        TestBed.tick();
+        return { svc, open };
+      }
+
+      async function giveUp(): Promise<void> {
+        vi.advanceTimersByTime(1);
+        await microtasks();
+        TestBed.tick();
+      }
+
+      async function late(subject: Subject<Page>, page: Page): Promise<void> {
+        land(subject, page);
+        await microtasks();
+        TestBed.tick();
+      }
+
+      it('inside the timeout the task stays; at the timeout the 帳單 source fails and the task goes', async () => {
+        const { svc } = await timedOut([bank(), linked(11, 26)]);
+        expect(ids(svc)).toEqual(['debit:3']);
+        await giveUp();
+        expect(svc.settledRound()).toBe(2);
+        expect(svc.failedSources()).toEqual(['bills']);
+        expect(ids(svc)).toEqual([]);
+        expect(svc.summary().total).toBe(0);
+      });
+
+      it('the late answer says paid (on another device): the task stays away', async () => {
+        const { svc, open } = await timedOut([bank(), linked(11, 26)]);
+        await giveUp();
+        await late(open[0], PAID);
+        expect(ids(svc)).toEqual([]);
+      });
+
+      it('the late answer says still unpaid: the task is back, from the fresh figures', async () => {
+        const { svc, open } = await timedOut([bank(), linked(11, 26)]);
+        await giveUp();
+        await late(open[0], { items: [makeEntry({ id: 71, kind: 'transfer_in', amount: '300' })], total: 1, limit: 100, offset: 0 });
+        expect(svc.tasks().map(t => [t.id, t.when, t.meta])).toEqual([
+          ['debit:3', '10/26 扣款 · 差 $200', '餘額 $500 · 要扣 $700（估算） · 測試銀行卡11'],
+        ]);
+      });
+
+      it('another card of the same debit account that was read still counts, alone', async () => {
+        const { svc } = await timedOut([bank(), linked(11, 26, '甲卡'), linked(12, 27, '乙卡')]);
+        expect(svc.tasks().map(t => t.meta)).toEqual(['餘額 $500 · 要扣 $2,000 · 甲卡 $1,000（估算）、乙卡 $1,000（估算）']);
+        await giveUp();
+        expect(svc.failedSources()).toEqual(['bills']);
+        expect(svc.tasks().map(t => [t.id, t.when, t.meta])).toEqual([['debit:3', '10/27 扣款 · 差 $500', '餘額 $500 · 要扣 $1,000（估算） · 乙卡']]);
+      });
+
+      it('the next round reads everything again: the task follows the fresh figures and the source is fine', async () => {
+        const { svc, open } = await timedOut([bank(), linked(11, 26)]);
+        await giveUp();
+        // The next round's re-read of card 11 answers (unpaid); the abandoned read never does.
+        svc.invalidate();
+        await answer(2, { accounts: [bank(), linked(11, 26)] });
+        expect(open).toHaveLength(2);
+        expect(ids(svc)).toEqual([]);
+        await late(open[1], EMPTY);
+        expect(svc.failedSources()).toEqual([]);
+        expect(ids(svc)).toEqual(['debit:3']);
+      });
+    });
+
   });
 
   // ---- carried over from nav-badge.service.spec.ts ---------------------------------------------------------------

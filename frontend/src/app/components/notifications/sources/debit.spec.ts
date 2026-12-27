@@ -3,6 +3,7 @@ import { BillingEvent } from '../../accounting/billing/billing-math';
 import { BillState } from '../../accounting/billing/billing.service';
 import { makeAccount } from '../../accounting/testing/fixtures';
 import { NotifTask } from '../notif-task';
+import { snoozeEntry, wakes } from '../snooze';
 import { debitTasks } from './debit';
 
 /** Today in this spec: Sunday 2026-12-27. Every name and amount is invented. */
@@ -72,7 +73,7 @@ describe('debitTasks', () => {
           primary: { label: '查看帳戶', route: '/accounting/accounts/3' },
           secondary: [{ label: '查看帳單', route: '/accounting/accounts/11' }],
           sortKey: '2026-12-29',
-          wake: { amount: '32000', due: '2026-12-29' },
+          wake: { count: 12000, members: ['card:11'] },
         },
       ]);
     });
@@ -82,23 +83,24 @@ describe('debitTasks', () => {
     });
 
     it.each([
-      ['31999.9999', 1],
-      ['32000.0000', 0],
-      ['32000.0001', 0],
-    ])('balance %s against a bill of 32,000 → %i task (strictly below only, one unit of 0.0001 decides)', (balance, count) => {
-      expect(run([bank({ balance }), A], [{ card: A, payDate: '2026-12-29', statement: 32000 }])).toHaveLength(count);
+      ['31999.0001', 0, null],
+      ['31999.0000', 1, '12/29 扣款 · 差 $1'],
+      ['31998.6000', 1, '12/29 扣款 · 差 $1'],
+      ['31998.5000', 1, '12/29 扣款 · 差 $2'],
+      ['31999.4000', 0, null],
+      ['31999.9999', 0, null],
+      ['32000.0000', 0, null],
+      ['32000.0001', 0, null],
+    ])('TWD balance %s against a bill of 32,000 → %i task (a shortfall under one dollar is no task; 差 never reads $0)', (balance, count, when) => {
+      const tasks = run([bank({ balance }), A], [{ card: A, payDate: '2026-12-29', statement: 32000 }]);
+      expect(tasks).toHaveLength(count);
+      expect(tasks[0]?.when ?? null).toBe(when);
     });
 
-    it('a bill one unit above the balance alerts: amounts are compared in exact units, not as floats', () => {
-      // 0.1 + 0.2 is 0.30000000000000004 as a float; as units it is exactly 0.3.
-      const usd = card(11, '甲卡', { currency: 'USD' });
-      const usdBank = (balance: string) => bank({ currency: 'USD', balance });
-      const bill = { card: usd, payDate: '2026-12-29', statement: 0.1 + 0.2 };
-      expect(run([usdBank('0.3000'), usd], [bill])).toEqual([]);
-      expect(lines(run([usdBank('0.2900'), usd], [bill]))).toEqual([
-        ['debit:3', '12/29 扣款 · 差 US$0.01', '餘額 US$0.29 · 要扣 US$0.3 · 甲卡'],
+    it('TWD amounts are whole dollars, rounded as everywhere else', () => {
+      expect(lines(run([bank({ balance: '19999.5000' }), A], [{ card: A, payDate: '2026-12-29', statement: 32000.4 }]))).toEqual([
+        ['debit:3', '12/29 扣款 · 差 $12,001', '餘額 $20,000 · 要扣 $32,000 · 甲卡'],
       ]);
-      expect(run([usdBank('0.2999'), usd], [bill])).toHaveLength(1);
     });
 
     it('partly paid: only what is left counts', () => {
@@ -163,7 +165,7 @@ describe('debitTasks', () => {
       expect(lines(tasks)).toEqual([['debit:3', '12/29 扣款 · 差 $5,000', '餘額 $30,000 · 要扣 $35,000 · 乙卡 $15,000、甲卡 $20,000']]);
       expect(tasks[0].secondary).toEqual([]);
       expect(tasks[0].sortKey).toBe('2026-12-29');
-      expect(tasks[0].wake).toEqual({ amount: '35000', due: '2026-12-29' });
+      expect(tasks[0].wake).toEqual({ count: 5000, members: ['card:12', 'card:11'] });
     });
 
     it('each bill alone is covered, the sum is not: still a task', () => {
@@ -264,28 +266,133 @@ describe('debitTasks', () => {
     });
   });
 
-  it('a foreign card on an account of the same currency is compared in that currency', () => {
-    const usdBank = bank({ currency: 'USD', balance: '120.5000' });
-    const usd = card(11, '甲卡', { currency: 'USD' });
-    expect(lines(run([usdBank, usd], [{ card: usd, payDate: '2026-12-29', statement: 200.75 }]))).toEqual([
-      ['debit:3', '12/29 扣款 · 差 US$80.25', '餘額 US$120.5 · 要扣 US$200.75 · 甲卡'],
-    ]);
-  });
+  describe('a USD debit account with USD cards', () => {
+    const usdBank = (balance: string) => bank({ name: '測試美元戶', currency: 'USD', balance });
+    const X = card(11, '甲卡', { currency: 'USD' });
+    const Y = card(12, '乙卡', { currency: 'USD' });
 
-  describe('the snooze wake values', () => {
-    const wake = (accounts: LedgerAccount[], bills: Bill[]) => run(accounts, bills)[0].wake;
-    const base = wake([bank(), A], [{ card: A, payDate: '2026-12-29', statement: 32000 }]);
-
-    it('a balance that only moves leaves them unchanged', () => {
-      expect(wake([bank({ balance: '900.0000' }), A], [{ card: A, payDate: '2026-12-29', statement: 32000 }])).toEqual(base);
+    it('a shortfall with cents: two decimals and the US$ mark on every amount', () => {
+      expect(run([usdBank('120.5000'), X], [{ card: X, payDate: '2026-12-29', statement: 121.27 }])).toMatchObject([
+        { id: 'debit:3', title: '測試美元戶 餘額不夠扣款', when: '12/29 扣款 · 差 US$0.77', meta: '餘額 US$120.50 · 要扣 US$121.27 · 甲卡' },
+      ]);
+      expect(lines(run([usdBank('1120.5000'), X], [{ card: X, payDate: '2026-12-29', statement: 2200.75 }]))).toEqual([
+        ['debit:3', '12/29 扣款 · 差 US$1,080.25', '餘額 US$1,120.50 · 要扣 US$2,200.75 · 甲卡'],
+      ]);
     });
 
-    it('a new total or another earliest debit day changes them', () => {
-      expect(wake([bank(), A], [{ card: A, payDate: '2026-12-29', statement: 33000 }])).toEqual({ amount: '33000', due: '2026-12-29' });
-      expect(wake([bank(), A], [{ card: A, payDate: '2026-12-28', statement: 32000 }])).toEqual({ amount: '32000', due: '2026-12-28' });
-      expect(
-        wake([bank(), A, B], [{ card: A, payDate: '2026-12-29', statement: 32000 }, { card: B, payDate: '2026-12-28', statement: 10 }]),
-      ).toEqual({ amount: '32010', due: '2026-12-28' });
+    it.each([
+      ['0.2960', 0, null],
+      ['0.2901', 0, null],
+      ['0.2900', 1, '12/29 扣款 · 差 US$0.01'],
+      ['0.2849', 1, '12/29 扣款 · 差 US$0.02'],
+      ['0.3000', 0, null],
+    ])('USD balance %s against a bill of 0.30 → %i task (a shortfall under one cent is no task; 差 never reads US$0.00)', (balance, count, when) => {
+      // 0.1 + 0.2 is 0.30000000000000004 as a float; as units it is exactly 0.3.
+      const tasks = run([usdBank(balance), X], [{ card: X, payDate: '2026-12-29', statement: 0.1 + 0.2 }]);
+      expect(tasks).toHaveLength(count);
+      expect(tasks[0]?.when ?? null).toBe(when);
+      if (count) expect(tasks[0].meta).toMatch(/要扣 US\$0\.30 · 甲卡$/);
+    });
+
+    it('two USD cards are summed; the estimated one carries the mark', () => {
+      const tasks = run(
+        [usdBank('300.0000'), X, Y],
+        [{ card: X, payDate: '2026-12-29', statement: 250.4 }, { card: Y, payDate: '2026-12-30', statement: 80.15, estimated: true }],
+      );
+      expect(lines(tasks)).toEqual([
+        ['debit:3', '12/29 扣款 · 差 US$30.55', '餘額 US$300.00 · 要扣 US$330.55 · 甲卡 US$250.40、乙卡 US$80.15（估算）'],
+      ]);
+      expect(tasks[0].wake).toEqual({ count: 3055, members: ['card:11', 'card:12'] });
+    });
+
+    it('an overdrawn USD account keeps its minus sign', () => {
+      expect(lines(run([usdBank('-5.5000'), X], [{ card: X, payDate: '2026-12-29', statement: 10 }]))).toEqual([
+        ['debit:3', '12/29 扣款 · 差 US$15.50', '餘額 −US$5.50 · 要扣 US$10.00 · 甲卡'],
+      ]);
+    });
+
+    it('a JPY account is shown in whole yen', () => {
+      const jpy = card(11, '甲卡', { currency: 'JPY' });
+      expect(lines(run([bank({ currency: 'JPY', balance: '1000.0000' }), jpy], [{ card: jpy, payDate: '2026-12-29', statement: 5390 }]))).toEqual([
+        ['debit:3', '12/29 扣款 · 差 ¥4,390', '餘額 ¥1,000 · 要扣 ¥5,390 · 甲卡'],
+      ]);
+    });
+  });
+
+  describe('the snooze wake rule (with `wakes` of snooze.ts)', () => {
+    /** Mid-day of `iso`; the snooze below runs far past every date used here. */
+    const at = (iso: string) => new Date(`${iso}T12:00:00`);
+    const UNTIL = new Date('2027-01-10T09:00:00');
+    const bill = (owner: LedgerAccount, statement: number, payDate = '2026-12-29'): Bill => ({ card: owner, payDate, statement });
+    const one = (accounts: LedgerAccount[], bills: Bill[], today = TODAY) => {
+      const tasks = run(accounts, bills, today);
+      expect(tasks).toHaveLength(1);
+      return tasks[0];
+    };
+    /** Snoozed as [`accounts`, `bills`] looked on `today`; does the task as it looks later (`then`, on `thenDay`) wake? */
+    const wakesLater = (was: NotifTask, then: NotifTask, thenDay = TODAY) => wakes(snoozeEntry(was, UNTIL), then, at(thenDay));
+    const snoozed = one([bank(), A], [bill(A, 32000)]);
+
+    it('the wake values: the shortfall as shown and the cards; the debit day is marked only on that day', () => {
+      expect(snoozed.wake).toEqual({ count: 12000, members: ['card:11'] });
+      expect(one([bank(), A], [bill(A, 32000)], '2026-12-29').wake).toEqual({ count: 12000, members: ['card:11', 'day:2026-12-29'] });
+    });
+
+    it('nothing changed: stays asleep', () => {
+      expect(wakesLater(snoozed, one([bank(), A], [bill(A, 32000)]))).toBe(false);
+    });
+
+    it('(a) a bigger shortfall wakes: the bill rose, or the balance fell', () => {
+      expect(wakesLater(snoozed, one([bank(), A], [bill(A, 33000)]))).toBe(true);
+      expect(wakesLater(snoozed, one([bank({ balance: '19000.0000' }), A], [bill(A, 32000)]))).toBe(true);
+    });
+
+    it('a smaller or equal shortfall stays asleep: a part payment, a top-up that still leaves a gap, both moving alike', () => {
+      expect(wakesLater(snoozed, one([bank(), A], [{ card: A, payDate: '2026-12-29', statement: 32000, paid: 5000 }]))).toBe(false);
+      expect(wakesLater(snoozed, one([bank({ balance: '25000.0000' }), A], [bill(A, 32000)]))).toBe(false);
+      expect(wakesLater(snoozed, one([bank({ balance: '21000.0000' }), A], [bill(A, 33000)]))).toBe(false);
+    });
+
+    it('a shortfall that grows by less than the smallest shown amount stays asleep', () => {
+      expect(wakesLater(snoozed, one([bank({ balance: '19999.6000' }), A], [bill(A, 32000)]))).toBe(false);
+    });
+
+    it("(b) another card's debit joining wakes, even when the shortfall did not grow", () => {
+      const joined = one([bank({ balance: '30000.0000' }), A, B], [bill(A, 32000), bill(B, 10000, '2026-12-30')]);
+      expect(joined.wake).toEqual({ count: 12000, members: ['card:11', 'card:12'] });
+      expect(wakesLater(snoozed, joined)).toBe(true);
+    });
+
+    it('a card dropping out stays asleep', () => {
+      const two = one([bank(), A, B], [bill(A, 32000), bill(B, 10000, '2026-12-30')]);
+      expect(wakesLater(two, one([bank(), A], [bill(A, 32000)]))).toBe(false);
+      expect(wakesLater(two, one([bank(), B], [bill(B, 30000, '2026-12-30')]))).toBe(false);
+    });
+
+    it('(c) the debit day arriving wakes once; the day before does not', () => {
+      expect(wakesLater(snoozed, one([bank(), A], [bill(A, 32000)], '2026-12-28'), '2026-12-28')).toBe(false);
+      expect(wakesLater(snoozed, one([bank(), A], [bill(A, 32000)], '2026-12-29'), '2026-12-29')).toBe(true);
+    });
+
+    it('snoozed again on the debit day: stays asleep on every later read that day, until the shortfall grows', () => {
+      const onTheDay = one([bank(), A], [bill(A, 32000)], '2026-12-29');
+      expect(wakesLater(onTheDay, one([bank(), A], [bill(A, 32000)], '2026-12-29'), '2026-12-29')).toBe(false);
+      expect(wakesLater(onTheDay, one([bank({ balance: '26000.0000' }), A], [bill(A, 32000)], '2026-12-29'), '2026-12-29')).toBe(false);
+      expect(wakesLater(onTheDay, one([bank({ balance: '15000.0000' }), A], [bill(A, 32000)], '2026-12-29'), '2026-12-29')).toBe(true);
+    });
+
+    it("snoozed on one card's debit day: the next day, with that card gone and another still ahead, it stays asleep; that card's own debit day wakes it", () => {
+      const first = one([bank(), A, B], [bill(A, 32000, '2026-12-27'), bill(B, 10000, '2026-12-29')]);
+      expect(first.wake.members).toEqual(['card:11', 'card:12', 'day:2026-12-27']);
+      const dayAfter = one([bank({ balance: '5000.0000' }), A, B], [bill(A, 32000, '2026-12-27'), bill(B, 10000, '2026-12-29')], '2026-12-28');
+      expect(dayAfter.wake).toEqual({ count: 5000, members: ['card:12'] });
+      expect(wakesLater(first, dayAfter, '2026-12-28')).toBe(false);
+      const secondDay = one([bank({ balance: '5000.0000' }), A, B], [bill(A, 32000, '2026-12-27'), bill(B, 10000, '2026-12-29')], '2026-12-29');
+      expect(wakesLater(first, secondDay, '2026-12-29')).toBe(true);
+    });
+
+    it('the snooze running out wakes it whatever the figures', () => {
+      expect(wakes(snoozeEntry(snoozed, at('2026-12-28')), one([bank(), A], [bill(A, 32000)], '2026-12-28'), at('2026-12-28'))).toBe(true);
     });
   });
 });

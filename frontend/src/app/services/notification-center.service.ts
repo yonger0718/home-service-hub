@@ -6,7 +6,7 @@ import { AutoPayRow, AutoPaySwitch, autoPayPending, autoPayRowsSince } from '../
 
 import { BillingEvent, reminderDues } from '../components/accounting/billing/billing-math';
 import { WEEKENDS_ONLY } from '../components/accounting/billing/business-days';
-import { BillingService } from '../components/accounting/billing/billing.service';
+import { BillState, BillingService } from '../components/accounting/billing/billing.service';
 import { todayIso } from '../components/accounting/dates';
 import { InboxOut } from '../components/accounting/inbox/inbox.model';
 import { InboxService } from '../components/accounting/inbox/inbox.service';
@@ -363,7 +363,7 @@ export class NotificationCenterService {
         // 餘額 / 可用額度提醒: from the same account list, with the API's own figures.
         ...balanceTasks({ accounts, today }),
         // 扣款餘額預警: the debit account's balance against the bills due from it in the next days.
-        ...debitTasks({ accounts, dues: this.dues(), bill: event => this.bills.bill(event), today }),
+        ...debitTasks({ accounts, dues: this.dues(), bill: event => this.readBill(event), today }),
       );
     }
     if (autoPay) {
@@ -406,6 +406,19 @@ export class NotificationCenterService {
     }
     return sortTasks(tasks);
   });
+
+  /** The bills source's last applied answer was a failure (a statement read failed or was given up on). */
+  private readonly billsFailed = computed(() => this.status().bills.state === 'failed');
+
+  /**
+   * A bill for a comparison with fresh figures (the debit balance warning): its figures must come from a completed
+   * read. `BillingService` keeps the previous round's figures until a re-read lands; once the bills source is marked
+   * failed, a bill whose re-read is still unanswered is left out (null) until its answer lands, so an old unpaid
+   * figure is never set against a balance read later. Inside the timeout nothing changes: the row does not flicker.
+   */
+  private readBill(event: BillingEvent): BillState | null {
+    return this.billsFailed() && this.bills.pending(event) ? null : this.bills.bill(event);
+  }
 
   /** Whether the card's current bill with this debit day is paid (remaining ≤ 0); false when not among the dues. */
   /**

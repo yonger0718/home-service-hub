@@ -59,7 +59,8 @@ export interface NotifTask {
 /**
  * A task's wake values. A snoozed task wakes early when `count` grows (a lower count does not wake), `amount` or `due`
  * changes, a `members` id is new, or `key` changes; an absent field never wakes. Tier escalation to 已逾期 is checked
- * separately (owner rulings 2026-11-25).
+ * separately (owner rulings 2026-11-25). `count` is any number that should wake only by growing: a number of items,
+ * or the debit balance warning's shortfall (`sources/debit.ts`).
  */
 export interface NotifWake {
   readonly count?: number;

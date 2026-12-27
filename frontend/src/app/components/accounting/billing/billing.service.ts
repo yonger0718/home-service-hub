@@ -109,6 +109,8 @@ export class BillingService {
    */
   private readonly failures = signal<ReadonlyMap<string, string | null>>(new Map());
   private readonly rounds = new Map<string, Pending>();
+  /** Keys whose latest round has not committed yet (`rounds` itself is not reactive). */
+  private readonly unanswered = signal<ReadonlySet<string>>(new Set());
   private waiters: Waiter[] = [];
   private requestId = 0;
 
@@ -180,6 +182,9 @@ export class BillingService {
       committed: false,
     };
     this.rounds.set(key, round);
+    if (!untracked(this.unanswered).has(key)) {
+      this.unanswered.update(keys => new Set(keys).add(key));
+    }
     const cards = [event.accountId, ...(event.childIds ?? [])];
     const commit = () => {
       if (cards.some(id => !round.summaries.has(id) || !round.payments.has(id))) {
@@ -197,6 +202,11 @@ export class BillingService {
       });
       this.states.update(states => new Map(states).set(key, this.resolve(event, round, cards)));
       round.committed = true;
+      this.unanswered.update(keys => {
+        const next = new Set(keys);
+        next.delete(key);
+        return next;
+      });
       const waiting = this.waiters;
       this.waiters = waiting.filter(waiter => !this.landed(waiter));
       for (const waiter of waiting) {
@@ -249,6 +259,15 @@ export class BillingService {
   /** The due event's statement once resolved (reactive); null while unresolved or when a read failed. */
   bill(event: BillingEvent): BillState | null {
     return this.states().get(billKey(event)) ?? null;
+  }
+
+  /**
+   * True while the due event's latest round has a read still unanswered (reactive): `bill` then still returns the
+   * previous round's figures, or null on a first read. A consumer that must not act on figures older than a re-read
+   * it gave up waiting for checks this.
+   */
+  pending(event: BillingEvent): boolean {
+    return this.unanswered().has(billKey(event));
   }
 
   /** True when the due event's latest round failed (it then has no figures: never "all clear"). */
