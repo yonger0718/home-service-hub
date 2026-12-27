@@ -7,7 +7,8 @@ The ledger's money formatter printed a foreign amount with "up to two decimals",
 - `components/accounting/format.ts`: `formatMoney`, `formatSigned`, `formatSignedShort` (below 1,000) and `formatAmount` write exactly two decimals for every currency other than TWD and JPY (`US$120.50`, `US$100.00`, `US$0.30`, `US$0.00`); TWD and JPY stay whole. Sign rule, currency marks, grouping and rounding (half away from zero) are unchanged; "zero carries no sign" now tests the rounded text instead of the literal `0`.
 - `formatNumber` (bare number without a mark: amount fields after a calculation, the fee sheet, the installment amount, reward points, a statement line of unknown currency) keeps "up to two decimals, no padding": it feeds editable fields and figures that are no money.
 - New `formatMagnitude` (the number part of a money text) for the 併入拆帳 set label, which writes the currency once: `12.50 + 6.00 = USD 18.50`; JPY originals stay `3,000 + 3,000 = JPY 6,000`.
-- The debit balance warning writes its amounts through `formatMoney` (after its own exact rounding) instead of a private copy of the rule; its texts are unchanged.
+- The debit balance warning keeps writing its amounts from exact decimals (a float cannot hold every cent of a 16-digit amount); its texts are unchanged, and a test holds them equal to `formatMoney` for ordinary values so the two cannot drift apart.
+- `formatAmount` no longer writes a negative zero (`USD -0.00`) for a value that rounds to zero.
 - The portfolio cash-row delete confirmation writes `+120.50 USD` instead of `+120.5 USD`. The portfolio's other amounts already had fixed decimals (`formatNativeAmount`, the `nativeAmount` pipe, `formatCash`, `ui/format.ts`).
 - Spec wording of `add-debit-balance-warning` names TWD and JPY as the whole-unit currencies (it named TWD only; the code already treated JPY the same).
 

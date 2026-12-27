@@ -4,7 +4,8 @@ import { BillState } from '../../accounting/billing/billing.service';
 import { makeAccount } from '../../accounting/testing/fixtures';
 import { NotifTask } from '../notif-task';
 import { snoozeEntry, wakes } from '../snooze';
-import { debitTasks } from './debit';
+import { formatMoney } from '../../accounting/format';
+import { debitMoney, debitTasks } from './debit';
 
 /** Today in this spec: Sunday 2026-12-27. Every name and amount is invented. */
 const TODAY = '2026-12-27';
@@ -316,6 +317,41 @@ describe('debitTasks', () => {
       expect(lines(run([bank({ currency: 'JPY', balance: '1000.0000' }), jpy], [{ card: jpy, payDate: '2026-12-29', statement: 5390 }]))).toEqual([
         ['debit:3', '12/29 扣款 · 差 ¥4,390', '餘額 ¥1,000 · 要扣 ¥5,390 · 甲卡'],
       ]);
+    });
+  });
+
+  describe('the amount text is exact, and is the text formatMoney writes', () => {
+    it('keeps every cent of a 16-digit shortfall (a float would print …000.02)', () => {
+      const X = card(11, '甲卡', { currency: 'USD' });
+      const usd = bank({ name: '測試美元戶', currency: 'USD', balance: '-79999999999999.0100' });
+      expect(lines(run([usd, X], [{ card: X, payDate: '2026-12-29', statement: 1 }]))).toEqual([
+        ['debit:3', '12/29 扣款 · 差 US$80,000,000,000,000.01', '餘額 −US$79,999,999,999,999.01 · 要扣 US$1.00 · 甲卡'],
+      ]);
+    });
+
+    it('keeps every dollar of a TWD shortfall past what a float can count', () => {
+      // 9,007,199,254,740,993 is 2^53 + 1: a float holds …992 or …994, not …993.
+      const twd = bank({ balance: '-9007199254740992.0000' });
+      expect(lines(run([twd, A], [{ card: A, payDate: '2026-12-29', statement: 1 }]))).toEqual([
+        ['debit:3', '12/29 扣款 · 差 $9,007,199,254,740,993', '餘額 −$9,007,199,254,740,992 · 要扣 $1 · 甲卡'],
+      ]);
+    });
+
+    /** Units of 0.0001 as the decimal string the API would send (`-12.3450`). */
+    const decimal = (units: bigint): string => {
+      const magnitude = (units < 0n ? -units : units).toString().padStart(5, '0');
+      return `${units < 0n ? '-' : ''}${magnitude.slice(0, -4)}.${magnitude.slice(-4)}`;
+    };
+    const ORDINARY = [
+      0n, 1n, -1n, 40n, -40n, 49n, 50n, -50n, 51n, 4_999n, 5_000n, -5_000n, 5_001n, 7_700n, -7_700n, 10_000n, -10_000n, 25_000n, -25_000n,
+      123_450n, -123_450n, 123_449n, 123_451n, 1_205_000n, -801_500n, 3_000_000n, 12_345_000n, -12_345_000n, 9_999_950n, 9_999_949n,
+      320_000_000n, -320_000_000n, 12_345_678_900n, -12_345_678_950n, 999_999_999_999n,
+    ];
+
+    it.each(['TWD', 'JPY', 'USD', 'EUR', 'XYZ'])('%s: equals formatMoney for ordinary values (sign, zero, half-way cases)', currency => {
+      for (const units of ORDINARY) {
+        expect([decimal(units), debitMoney(units, currency)]).toEqual([decimal(units), formatMoney(decimal(units), currency)]);
+      }
     });
   });
 

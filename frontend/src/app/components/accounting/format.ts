@@ -62,9 +62,11 @@ export function currencySymbol(currency: string): string {
  * TWD and JPY are rounded to whole units (half away from zero); every other currency shows exactly 2 decimals.
  * Display only — stored amounts keep 4 decimals.
  * Uses the code as text (not Intl currency style) because MOZE codes such as USDT are not ISO-4217.
+ * A value that rounds to zero carries no sign (`USD 0.00`, never `USD -0.00`).
  */
 export function formatAmount(value: string | number | null | undefined, currency: string): string {
-  return `${currency} ${numberFormat(currency).format(toNumber(value))}`;
+  const body = numberFormat(currency).format(toNumber(value));
+  return `${currency} ${isZeroText(body) ? body.replace(/^-/, '') : body}`;
 }
 
 /**
@@ -84,7 +86,7 @@ export function formatMagnitude(value: string | number | null | undefined, curre
 export function formatNumber(value: string | number | null | undefined, currency: string): string {
   const amount = toNumber(value);
   const body = (WHOLE_UNIT_CURRENCIES.has(currency) ? WHOLE_FORMAT : PLAIN_DECIMAL_FORMAT).format(Math.abs(amount));
-  return amount < 0 && body !== '0' ? `${MINUS}${body}` : body;
+  return amount < 0 && !isZeroText(body) ? `${MINUS}${body}` : body;
 }
 
 /**

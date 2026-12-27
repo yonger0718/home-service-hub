@@ -23,6 +23,14 @@ describe('formatAmount', () => {
     expect(formatAmount('1234567.891', 'USD')).toBe('USD 1,234,567.89');
   });
 
+  it('a value that rounds to zero carries no sign', () => {
+    expect(formatAmount(-0.004, 'USD')).toBe('USD 0.00');
+    expect(formatAmount('-0.4', 'TWD')).toBe('TWD 0');
+    expect(formatAmount(-0.004, 'XYZ')).toBe('XYZ 0.00');
+    expect(formatAmount('-0.0000', 'USD')).toBe('USD 0.00');
+    expect(formatAmount(-0.005, 'USD')).toBe('USD -0.01');
+  });
+
   it('rounds TWD to whole dollars, as cash amounts are shown in Taiwan', () => {
     expect(formatAmount('-360.1234', 'TWD')).toBe('TWD -360');
     expect(formatAmount('1234567.891', 'TWD')).toBe('TWD 1,234,568');
@@ -104,6 +112,19 @@ describe('formatSigned / formatMoney / formatNumber', () => {
     // no currency known: the bare number
     expect(formatMagnitude('12.5', null)).toBe('12.5');
     expect(formatMagnitude('12.5', '')).toBe('12.5');
+  });
+
+  it('no formatter writes a negative zero', () => {
+    for (const currency of ['USD', 'TWD', 'XYZ']) {
+      const small = currency === 'TWD' ? '-0.4' : '-0.004';
+      expect(formatNumber(small, currency)).toBe('0');
+      expect(formatMagnitude(small, currency)).toBe(currency === 'TWD' ? '0' : '0.00');
+      expect(formatMoney(small, currency)).not.toContain('−');
+      expect(formatSigned(small, currency)).not.toMatch(/[−+-]/);
+      expect(formatSignedShort(small, currency)).not.toMatch(/[−+-]/);
+    }
+    expect(formatNumber('-0.004', '')).toBe('0');
+    expect(formatMagnitude('-0.004', null)).toBe('0');
   });
 });
 

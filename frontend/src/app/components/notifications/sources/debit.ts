@@ -2,7 +2,7 @@ import { LedgerAccount } from '../../../models/accounting.model';
 import { BillingEvent } from '../../accounting/billing/billing-math';
 import { BillState, estimateMark } from '../../accounting/billing/billing.service';
 import { addDays, shortDate } from '../../accounting/dates';
-import { currencyDecimals, formatMoney } from '../../accounting/format';
+import { currencyDecimals, currencySymbol } from '../../accounting/format';
 import { NotifTask } from '../notif-task';
 import { amountOf } from './balance';
 
@@ -48,17 +48,22 @@ function shown(units: bigint, currency: string): bigint {
 }
 
 /**
- * An amount in the account's currency, as `formatMoney` writes every amount: `$12,000` for TWD and JPY (whole units),
- * `US$0.77` otherwise (two decimals and the currency's mark), `−` for a negative amount. The rounding is done here on
- * the exact units (`shown`), so the text always agrees with the threshold and the wake figure; `formatMoney` only
- * writes the already rounded value (a number holds two decimals exactly up to about 9 × 10^13, far past any balance).
+ * An amount in the account's currency, the text `formatMoney` writes: `$12,000` for TWD and JPY (whole units),
+ * `US$0.77` otherwise (two decimals and the currency's mark), `−` for a negative amount, no sign on zero.
+ *
+ * This row keeps its own exact path instead of calling `formatMoney`: the shortfall is a difference of exact decimals
+ * (a balance fits Numeric(20,4)), and `formatMoney` goes through a float, which cannot hold every cent of a 16-digit
+ * amount (`80,000,000,000,000.01` would read `…000.02`). The text is written from the same exact units the threshold
+ * and the wake figure use; the mark and the decimals still come from `currencySymbol` / `currencyDecimals`, and a
+ * test holds the two texts equal for ordinary values.
  */
-function money(units: bigint, currency: string): string {
+export function debitMoney(units: bigint, currency: string): string {
   const decimals = currencyDecimals(currency);
+  const scale = 10n ** BigInt(decimals);
   const amount = shown(units, currency);
-  const digits = (amount < 0n ? -amount : amount).toString().padStart(decimals + 1, '0');
-  const text = decimals > 0 ? `${digits.slice(0, -decimals)}.${digits.slice(-decimals)}` : digits;
-  return formatMoney(`${amount < 0n ? '-' : ''}${text}`, currency);
+  const magnitude = amount < 0n ? -amount : amount;
+  const fraction = decimals > 0 ? `.${(magnitude % scale).toString().padStart(decimals, '0')}` : '';
+  return `${amount < 0n ? '−' : ''}${currencySymbol(currency)}${(magnitude / scale).toLocaleString('en-US')}${fraction}`;
 }
 
 /**
@@ -81,7 +86,7 @@ function payAccount(card: LedgerAccount | undefined, state: BillState, accounts:
 /** `甲卡 $20,000（估算）`; a lone card leaves the amount to the total before it. */
 function cardText(debit: Debit, alone: boolean, currency: string): string {
   const { state } = debit;
-  return alone ? state.name : `${state.name} ${money(debit.units, currency)}${estimateMark(state)}`;
+  return alone ? state.name : `${state.name} ${debitMoney(debit.units, currency)}${estimateMark(state)}`;
 }
 
 function task(pay: LedgerAccount, debits: readonly Debit[], today: string): NotifTask | null {
@@ -95,7 +100,7 @@ function task(pay: LedgerAccount, debits: readonly Debit[], today: string): Noti
   }
   const first = debits.reduce((min, debit) => (debit.state.payDate < min ? debit.state.payDate : min), debits[0].state.payDate);
   const alone = debits.length === 1;
-  const totalText = `${money(total, currency)}${alone ? estimateMark(debits[0].state) : ''}`;
+  const totalText = `${debitMoney(total, currency)}${alone ? estimateMark(debits[0].state) : ''}`;
   const cards = debits.map(debit => cardText(debit, alone, currency)).join('、');
   return {
     id: `debit:${pay.id}`,
@@ -105,8 +110,8 @@ function task(pay: LedgerAccount, debits: readonly Debit[], today: string): Noti
     tier: 'today',
     icon: 'pi-wallet',
     title: `${pay.name} 餘額不夠扣款`,
-    when: `${first === today ? '今天' : `${shortDate(first)} `}扣款 · 差 ${money(gap, currency)}`,
-    meta: `餘額 ${money(balance, currency)} · 要扣 ${totalText} · ${cards}`,
+    when: `${first === today ? '今天' : `${shortDate(first)} `}扣款 · 差 ${debitMoney(gap, currency)}`,
+    meta: `餘額 ${debitMoney(balance, currency)} · 要扣 ${totalText} · ${cards}`,
     amount: null,
     progress: null,
     primary: { label: '查看帳戶', route: `/accounting/accounts/${pay.id}` },
