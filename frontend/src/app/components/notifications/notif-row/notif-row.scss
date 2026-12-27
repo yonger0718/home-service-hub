@@ -29,8 +29,8 @@
 }
 
 :host(.notif-row--alert) .notif-icon {
-  background: var(--c-red-soft);
-  color: var(--c-red-ink);
+  background: var(--app-state-danger-bg);
+  color: var(--app-danger);
 }
 
 .notif-body {
@@ -95,7 +95,7 @@
 }
 
 :host(.notif-row--alert) .notif-when {
-  color: var(--c-red-ink);
+  color: var(--app-danger);
 }
 
 .notif-meta {

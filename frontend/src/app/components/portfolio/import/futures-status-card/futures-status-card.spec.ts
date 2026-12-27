@@ -336,12 +336,12 @@ describe('FuturesStatusCardComponent', () => {
       expect(el.textContent).not.toContain('資料日');
     });
 
-    it('the stale line is in the warning ink (--app-banner-warn), text only', () => {
+    it('the stale line is in the warning ink (--app-warning), text only', () => {
       const css = readFileSync(join(process.cwd(), 'src/app/components/portfolio/import/futures-status-card/futures-status-card.scss'), 'utf8');
       const start = css.indexOf('\n.futures-frozen {');
       expect(start).toBeGreaterThan(-1);
       const rule = css.slice(start, css.indexOf('\n}', start + 1)).replace(/\s+/g, ' ');
-      expect(rule).toContain('color: var(--app-banner-warn);');
+      expect(rule).toContain('color: var(--app-warning);');
       expect(rule).not.toContain('background');
     });
 

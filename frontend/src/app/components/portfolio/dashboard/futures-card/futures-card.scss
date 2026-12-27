@@ -165,16 +165,16 @@
 }
 
 /* Margin warning (spec §9): amber, never red (red means up here), with the ⚠ 追繳 tag so colour is not the only
-   signal. --app-banner-warn on --app-surface: 6.15:1 light, 7.26:1 dark; on its 10 % / 14 % tint 5.36 / 5.71. */
+   signal. --app-warning on --app-surface: 8.00:1 light, 11.37:1 dark; on its 12 % / 16 % tint 6.65 / 7.78. */
 .futures-row--warn .futures-value {
-  color: var(--app-banner-warn);
+  color: var(--app-warning);
 }
 
 .margin-warn-tag {
   align-items: center;
-  background: var(--app-banner-warn-soft);
+  background: var(--app-state-warning-bg);
   border-radius: var(--radius-sm);
-  color: var(--app-banner-warn);
+  color: var(--app-warning);
   display: inline-flex;
   font-size: var(--fs-label);
   font-weight: 700;
@@ -216,13 +216,13 @@
   }
 }
 
-/* C2: the stale banner, --app-banner-warn ink on its soft fill (5.36:1 light, 5.71:1 dark). Narrow card: icon, then
+/* C2: the stale banner, --app-warning ink on its soft fill (6.65:1 light, 7.78:1 dark). Narrow card: icon, then
    title / body / link stacked; the wide layout is in the container rule above. */
 .futures-stale {
   align-items: flex-start;
-  background: var(--app-banner-warn-soft);
+  background: var(--app-state-warning-bg);
   border-radius: var(--radius-md);
-  color: var(--app-banner-warn);
+  color: var(--app-warning);
   display: flex;
   gap: 10px;
   margin: 0 0 var(--space-3);

@@ -184,14 +184,15 @@ describe('BannerComponent', () => {
   it('scss uses tokens only', () => {
     const scss = readFileSync(join(process.cwd(), 'src/app/components/ui/banner/banner.scss'), 'utf8');
     for (const t of [
-      'var(--c-red-soft)',
-      'var(--c-red-pill-ink)',
-      'var(--app-banner-warn-soft)',
-      'var(--app-banner-warn)',
+      'var(--app-state-danger-bg)',
+      'var(--app-danger)',
+      'var(--app-state-warning-bg)',
+      'var(--app-warning)',
       'var(--app-primary-soft)',
     ]) {
       expect(scss).toContain(t);
     }
     expect(scss).not.toMatch(/#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\(/);
+    expect(scss).not.toMatch(/--c-(red|green)|--app-banner-warn/);
   });
 });

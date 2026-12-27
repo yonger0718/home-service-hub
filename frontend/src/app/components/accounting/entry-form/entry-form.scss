@@ -218,7 +218,7 @@
   outline: 2px solid var(--app-primary);
 
   &.invalid {
-    outline-color: var(--c-red);
+    outline-color: var(--app-danger);
   }
 
   .amount-value,
@@ -292,8 +292,8 @@
   }
 
   &.fee {
-    background: var(--c-red-soft);
-    color: var(--c-red-pill-ink);
+    background: var(--app-state-danger-bg);
+    color: var(--app-danger);
   }
 }
 
@@ -449,8 +449,8 @@
 }
 
 .form-error {
-  background: var(--c-red-soft);
-  color: var(--c-red);
+  background: var(--app-state-danger-bg);
+  color: var(--app-danger);
 }
 
 .form-notice {
@@ -459,8 +459,8 @@
 }
 
 .saved-flash {
-  background: var(--c-green-soft);
-  color: var(--c-green);
+  background: var(--app-state-success-bg);
+  color: var(--app-success);
 }
 
 .fee-prompt {
@@ -598,9 +598,9 @@
 
   .delete-group {
     background: none;
-    border: 1px solid var(--c-red);
+    border: 1px solid var(--app-danger);
     border-radius: var(--radius-sm);
-    color: var(--c-red);
+    color: var(--app-danger);
     cursor: pointer;
     font: inherit;
     justify-self: start;
@@ -675,9 +675,9 @@
   }
 
   .delete-group-confirm {
-    background: var(--c-red);
-    border-color: var(--c-red);
-    color: #fff;
+    background: var(--app-danger);
+    border-color: var(--app-danger);
+    color: var(--app-on-state);
   }
 }
 

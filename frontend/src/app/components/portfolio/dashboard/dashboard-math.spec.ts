@@ -181,9 +181,9 @@ describe('dashboard math', () => {
       expect(slices.map(s => [s.name, s.symbol, s.pct, s.token])).toEqual([
         ['台積電', '2330', 42.9, '--app-primary'],
         ['元大台灣50', '0050', 21.4, '--app-accent'],
-        ['鴻海', '2317', 12.8, '--app-dividend'],
-        ['中華電', '2412', 10.0, '--app-success'],
-        ['國泰永續高股息', '00878', 8.6, '--app-warning'],
+        ['鴻海', '2317', 12.8, '--app-series-5'],
+        ['中華電', '2412', 10.0, '--app-series-6'],
+        ['國泰永續高股息', '00878', 8.6, '--app-slate'],
         ['其他', '', 4.3, '--app-text-muted'],
       ]);
       expect(Math.round(slices.reduce((sum, s) => sum + s.pct, 0) * 10)).toBe(1000);
@@ -200,7 +200,9 @@ describe('dashboard math', () => {
       const slices = allocation([5, 4, 3, 2, 1].map(v => holding(`S${v}`, v)));
 
       expect(slices.map(s => s.token)).toEqual([...ALLOCATION_SERIES]);
-      expect(ALLOCATION_SERIES).toEqual(['--app-primary', '--app-accent', '--app-dividend', '--app-success', '--app-warning']);
+      expect(ALLOCATION_SERIES).toEqual(['--app-primary', '--app-accent', '--app-series-5', '--app-series-6', '--app-slate']);
+      // chart colours only: a semantic ink means a state, never "this holding"
+      for (const token of ALLOCATION_SERIES) expect(token).not.toMatch(/--app-(danger|success|warning|dividend)$/);
     });
 
     it('is empty without holdings or market value', () => {
@@ -366,9 +368,9 @@ describe('abbrInk', () => {
   it.each([
     ['--app-primary', 'light'],
     ['--app-accent', 'light'],
-    ['--app-dividend', 'dark'],
-    ['--app-success', 'dark'],
-    ['--app-warning', 'dark'],
+    ['--app-series-5', 'dark'],
+    ['--app-series-6', 'dark'],
+    ['--app-slate', 'dark'],
     ['--app-text-muted', 'light'],
   ])('%s -> %s', (token, ink) => {
     expect(abbrInk(token)).toBe(ink);

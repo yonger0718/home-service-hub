@@ -172,9 +172,10 @@ describe('MobileNavComponent', () => {
     expect(tab(el, '設定').classList.contains('active')).toBe(false);
   });
 
-  it('styles dots with the red-ink and primary tokens and has no count rule', () => {
+  it('styles dots with the danger and primary tokens and has no count rule', () => {
     const scss = readFileSync(join(process.cwd(), 'src/app/components/mobile-nav/mobile-nav.scss'), 'utf8');
-    expect(scss).toContain('var(--c-red-ink)');
+    expect(scss).toContain('var(--app-danger)');
+    expect(scss).not.toMatch(/--c-(red|green)/);
     expect(scss).toContain('var(--app-primary)');
     expect(scss).not.toMatch(/\.tab-count|\.sub-count|\.item-count|\.group-count/);
   });

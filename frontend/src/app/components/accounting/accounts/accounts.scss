@@ -100,7 +100,7 @@
 .pill { border: 1px solid var(--app-border); border-radius: var(--radius-pill); color: var(--app-text-muted); font-size: var(--fs-micro); font-weight: 700; padding: 0 6px; white-space: nowrap; }
 .pill.rv { background: var(--app-primary-soft); border-color: transparent; color: var(--app-primary); }
 .pill.warn { background: var(--app-state-warning-bg); border-color: transparent; color: var(--app-text); }
-.pill.warn.overdue { color: var(--tone-neg-pill-ink, var(--c-red-pill-ink)); }
+.pill.warn.overdue { background: var(--app-state-danger-bg); color: var(--app-danger); }
 .neg { color: var(--tone-neg, var(--c-red)); }
 .muted { color: var(--app-text-muted); font-size: var(--fs-sm); }
 

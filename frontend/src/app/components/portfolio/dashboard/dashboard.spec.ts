@@ -2032,8 +2032,8 @@ describe('PortfolioDashboardComponent', () => {
       const abbrs = Array.from(root.querySelectorAll<HTMLElement>('.stock-abbr'));
       expect(abbrs.map(text)).toEqual(['30', '50', '78', '17', '12', '01']);
       expect(abbrs.map(a => a.style.background)).toEqual([
-        'var(--app-primary)', 'var(--app-accent)', 'var(--app-dividend)',
-        'var(--app-success)', 'var(--app-warning)', 'var(--app-text-muted)',
+        'var(--app-primary)', 'var(--app-accent)', 'var(--app-series-5)',
+        'var(--app-series-6)', 'var(--app-slate)', 'var(--app-text-muted)',
       ]);
     });
 

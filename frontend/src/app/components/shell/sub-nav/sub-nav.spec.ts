@@ -120,9 +120,10 @@ describe('SubNavComponent', () => {
     expect(el.querySelector('a')).toBeNull();
   });
 
-  it('styles dots with the red-ink and primary tokens and has no count rule', () => {
+  it('styles dots with the danger and primary tokens and has no count rule', () => {
     const scss = readFileSync(join(process.cwd(), 'src/app/components/shell/sub-nav/sub-nav.scss'), 'utf8');
-    expect(scss).toContain('var(--c-red-ink)');
+    expect(scss).toContain('var(--app-danger)');
+    expect(scss).not.toMatch(/--c-(red|green)/);
     expect(scss).toContain('var(--app-primary)');
     expect(scss).not.toMatch(/\.sub-count|\.item-count|\.group-count/);
   });

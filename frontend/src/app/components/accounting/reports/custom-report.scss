@@ -28,13 +28,13 @@
 }
 
 .cr-stale {
-  color: var(--c-red-ink);
+  color: var(--app-danger);
   font-size: var(--fs-label);
   margin: 0;
 }
 
 .cr-error {
-  color: var(--c-red-ink);
+  color: var(--app-danger);
   font-size: var(--fs-sm);
 }
 
@@ -187,7 +187,7 @@
   .cr-delete {
     color: var(--app-text-muted);
 
-    &.danger { color: var(--c-red-ink); font-weight: 800; }
+    &.danger { color: var(--app-danger); font-weight: 800; }
   }
 }
 

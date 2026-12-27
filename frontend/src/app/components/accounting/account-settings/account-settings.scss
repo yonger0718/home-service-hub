@@ -159,7 +159,7 @@
   &:disabled { cursor: default; opacity: 0.5; }
 }
 
-.delete-account { background: none; border: 0; color: var(--c-red, var(--app-danger)); cursor: pointer; font: inherit; padding: 0; }
+.delete-account { background: none; border: 0; color: var(--app-danger); cursor: pointer; font: inherit; padding: 0; }
 .delete-account:disabled { cursor: default; opacity: 0.5; }
 .field-error, .form-message { color: var(--app-danger); font-size: var(--fs-xs); }
 .currency-note { color: var(--app-text-muted); font-size: var(--fs-label); }
