@@ -6,8 +6,8 @@
 
 ## 2. Frontend
 
-- [x] Accounts list: 「可用額度 —」 and the 「先設定共用額度」 hint
-- [x] Account picker: 「可用額度 —」, no fallback to the balance
+- [x] Accounts list: 「可用額度 —」 and the 「先設定共用額度」 hint for a card with a limit; nothing for a card without one
+- [x] Account picker: 「可用額度 —」 for a card with a limit; a card without one keeps its own balance
 - [x] Balance alert source follows the null
 - [x] Account settings row mirrors the family rule on the unsaved form
 - [x] Specs for each, including partly grouped families and families across two groups

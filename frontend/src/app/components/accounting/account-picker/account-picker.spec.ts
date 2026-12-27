@@ -82,8 +82,8 @@ describe('AccountPickerComponent', () => {
     expect(text(trigger)).toContain('選擇帳戶');
   });
 
-  it('a card without an available credit reads 可用額度 — on the trigger and in the list, never its own balance', () => {
-    const unknown = { ...CARD, available_credit: null };
+  it('a card with a limit and no available credit reads 可用額度 — on the trigger and in the list, never its own balance', () => {
+    const unknown = { ...CARD, credit_limit: '100000', available_credit: null };
     const debt = { ...BANK, balance: '-500' };
     const { fixture, el } = render({ accounts: [unknown, debt], value: 2 });
     expect(text(el.querySelector('.acct-trigger-balance'))).toBe('· 可用額度 —');
@@ -93,6 +93,18 @@ describe('AccountPickerComponent', () => {
     expect(balance(2).classList).not.toContain('neg');
     expect(text(balance(3))).toBe('−$500'); // a non-credit account keeps its balance, in red
     expect(balance(3).classList).toContain('neg');
+  });
+
+  it('a card without a credit limit shows its own balance, red when negative, in a combined family too', () => {
+    const single = { ...CARD, balance: '-1200', available_credit: null };
+    const child = { ...single, id: 5, name: '無額度子卡', balance: '-800', combined_account_id: 6 };
+    const master = { ...single, id: 6, name: '無額度主卡', balance: '900', combined_child_ids: [5] };
+    const { fixture, el } = render({ accounts: [single, child, master], value: 2 });
+    expect(text(el.querySelector('.acct-trigger-balance'))).toBe('· −$1,200');
+    const panel = openPanel(fixture);
+    const balance = (id: number) => panel.querySelector(`.acct-option[data-account-id="${id}"] .acct-balance`)!;
+    expect([2, 5, 6].map(id => text(balance(id)))).toEqual(['−$1,200', '−$800', '$900']);
+    expect([2, 5, 6].map(id => balance(id).classList.contains('neg'))).toEqual([true, true, false]);
   });
 
   it('renders the logo in the trigger, the recent chip and the option row', () => {

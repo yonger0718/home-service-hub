@@ -21,6 +21,16 @@ export function balanceNegative(account: Pick<LedgerAccount, 'balance'>): boolea
   return account.balance !== null && Number(account.balance) < 0;
 }
 
+/**
+ * A credit account with a limit but no `available_credit`: its combined-card family is not wholly in one shared-limit
+ * group (#554). A card without a limit never has a figure and is not meant here.
+ */
+export function availableCreditUnknown(
+  account: Pick<LedgerAccount, 'is_credit' | 'credit_limit' | 'available_credit'>,
+): boolean {
+  return account.is_credit && account.available_credit === null && account.credit_limit !== null;
+}
+
 /** 市值 / 市值（資料較舊） for a valuation account with a value; null for ledger balances and unavailable valuations. */
 export function valuationHint(account: KindFields & Pick<LedgerAccount, 'balance'>): string | null {
   if (account.balance_kind !== 'valuation' || account.balance === null) {

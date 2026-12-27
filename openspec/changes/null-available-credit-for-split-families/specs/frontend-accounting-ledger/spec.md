@@ -2,7 +2,7 @@
 
 ### Requirement: Unknown available credit
 
-For a credit account whose `available_credit` is null, the accounts list and the account picker SHALL show 「可用額度 —」, never red, and SHALL NOT show the card's own balance or limit as its available credit. The accounts list SHALL add 「先設定共用額度」 when the card has a credit limit and belongs to a combined-card family. Non-credit accounts SHALL be unchanged.
+For a credit account with a `credit_limit` and a null `available_credit`, the accounts list SHALL show 「可用額度 —」 followed by 「先設定共用額度」, and the account picker SHALL show 「可用額度 —」, never red and never the card's own balance. For a credit account without a `credit_limit`, in a combined-card family or not, the list SHALL show no 可用額度 and the picker SHALL show the card's own balance, red when negative.
 
 #### Scenario: Combined card without a figure in the list
 - **GIVEN** a combined card with a credit limit and a null `available_credit`
@@ -10,13 +10,18 @@ For a credit account whose `available_credit` is null, the accounts list and the
 - **THEN** its second line SHALL read 「可用額度 — · 先設定共用額度」
 
 #### Scenario: Card without a credit limit in the list
-- **GIVEN** a credit account with no credit limit
-- **THEN** its second line SHALL read 「可用額度 —」 without 「先設定共用額度」
+- **GIVEN** a credit account with no credit limit, in a combined-card family or in none
+- **THEN** its second line SHALL show neither 「可用額度」 nor 「先設定共用額度」
 
-#### Scenario: Account picker
-- **GIVEN** a credit account with a balance of -3,000 and a null `available_credit`
+#### Scenario: Card with a limit in the account picker
+- **GIVEN** a credit account with a credit limit, a balance of -3,000 and a null `available_credit`
 - **WHEN** the account picker shows it, on the trigger or in the list
 - **THEN** it SHALL read 「可用額度 —」 and SHALL NOT show the balance
+
+#### Scenario: Card without a limit in the account picker
+- **GIVEN** a credit account with no credit limit and a balance of -3,000, in a combined-card family or in none
+- **WHEN** the account picker shows it, on the trigger or in the list
+- **THEN** it SHALL show the balance of -3,000, in red in the list
 
 ## MODIFIED Requirements
 
@@ -25,7 +30,7 @@ For a credit account whose `available_credit` is null, the accounts list and the
 The SPA SHALL provide the route `/accounting/accounts`. It SHALL list every non-archived account returned by `GET /api/accounting/accounts`, grouped by account group in group order, each group with a collapsible header showing its subtotal in the main currency. Each row SHALL show:
 
 - its logo, and name: the uploaded image when `logo_hash` is set, else the bundled brand logo when `logo` is set, else its icon
-- a second line: currency when not the main currency, and for credit accounts the available credit as the API returns it (see Unknown available credit) and, when rules exist, the names and rates of enabled rules
+- a second line: currency when not the main currency, and for credit accounts the available credit as the API returns it (when it is null, see Unknown available credit) and, when rules exist, the names and rates of enabled rules
 - balance, formatted in the account's currency with grouping separators: TWD and JPY rounded to whole units (half away from zero), other currencies with up to 2 decimals; rounding is display-only
 - for accounts whose `combined_account_id` points at a 主帳戶, nesting under that master's row, which shows a count badge and the sum of its own and its children's balances
 
