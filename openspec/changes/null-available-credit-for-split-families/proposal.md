@@ -7,7 +7,7 @@ The owner ruled on 2026-12-26: no pooled figure is worked out for such a family;
 ## What Changes
 
 - **API**: `available_credit` is null for every member of a combined family whose members are not all in the same shared-limit group. Archived members and nested chains count. A family wholly in one group and a card outside any family are unchanged.
-- **Accounts list and account picker**: a credit account with a null `available_credit` shows 「可用額度 —」; the picker no longer falls back to the card's own balance. The list adds 「先設定共用額度」 when the family is the reason.
+- **Accounts list and account picker**: a credit account with a credit limit and a null `available_credit` shows 「可用額度 —」, and the list adds 「先設定共用額度」. A card without a credit limit stays as it was, inside a family too: no 可用額度 in the list, its own balance in the picker.
 - **Balance alerts**: a null figure is the only rule, so partly grouped families and families across two groups raise no task either. The settings row applies the same family rule to the unsaved form.
 
 ## Non-goals

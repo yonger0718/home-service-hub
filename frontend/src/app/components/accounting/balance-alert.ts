@@ -13,14 +13,6 @@ export const CREDIT_ALERT_BLOCK_HINT: Readonly<Record<CreditAlertBlock, string>>
   no_sharing: '先設定共用額度',
 };
 
-/** A master (cards are combined into it) or a card combined into another account; a self-reference counts as none. */
-export function inCombinedFamily(
-  account: Pick<LedgerAccount, 'combined_account_id' | 'combined_child_ids'> & { readonly id: number | null },
-): boolean {
-  const master = account.combined_account_id;
-  return (account.combined_child_ids?.length ?? 0) > 0 || (master !== null && master !== undefined && master !== account.id);
-}
-
 /**
  * Every other member of the combined family of `self`, archived cards and nested chains included: the accounts linked
  * to it through any run of 主帳戶 links. `self` is read as given (a form not saved yet), not from `accounts`.
