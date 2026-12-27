@@ -1,5 +1,6 @@
 import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, TestRequest, provideHttpClientTesting } from '@angular/common/http/testing';
+import { effect } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
@@ -321,6 +322,54 @@ describe('BillingService', () => {
     // The refreshed round is the current one: a plain ensure does not ask again.
     billing.ensure([SEPT], TODAY);
     http.expectNone(r => r.url.startsWith('/api/accounting/accounts/'));
+  });
+
+  it('pending: true from the start of a round until every read of it has landed, a failed read included; reactive', () => {
+    const seen: boolean[] = [];
+    const watch = TestBed.runInInjectionContext(() => effect(() => seen.push(billing.pending(SEPT))));
+    TestBed.tick();
+    expect(billing.pending(SEPT)).toBe(false);
+
+    billing.ensure([SEPT], TODAY);
+    const first = requests();
+    expect(billing.pending(SEPT)).toBe(true);
+    first.summary.flush({
+      account_id: 9, currency: 'TWD', date_from: '', date_to: '', spend: '-100.0000', income: '0', rewards: '0', net: '-100.0000',
+      end_balance: '-100.0000', count: 1,
+    });
+    // One of the two reads is still open.
+    expect(billing.pending(SEPT)).toBe(true);
+    first.payments.flush({ items: [], total: 0, limit: BILL_PAYMENT_LIMIT, offset: 0 });
+    expect(billing.pending(SEPT)).toBe(false);
+
+    // A re-read: the previous figure stays shown and the statement is pending until the new answers land.
+    billing.refresh([SEPT], TODAY);
+    const second = requests();
+    expect(billing.bill(SEPT)?.remaining).toBe(100);
+    expect(billing.pending(SEPT)).toBe(true);
+    second.summary.flush('boom', { status: 500, statusText: 'Server Error' });
+    second.payments.flush({ items: [], total: 0, limit: BILL_PAYMENT_LIMIT, offset: 0 });
+    expect(billing.pending(SEPT)).toBe(false);
+    expect(billing.failed(SEPT)).toBe(true);
+
+    TestBed.tick();
+    expect(seen[0]).toBe(false);
+    expect(seen[seen.length - 1]).toBe(false);
+    watch.destroy();
+  });
+
+  it('pending: a superseded round answering does not end it; another statement is not affected', () => {
+    billing.ensure([SEPT], TODAY);
+    answer(requests(), '-100.0000');
+    billing.refresh([SEPT], TODAY);
+    const first = requests();
+    billing.refresh([SEPT], TODAY);
+    const second = requests();
+    answer(first, '-111.0000');
+    expect(billing.pending(SEPT)).toBe(true);
+    expect(billing.pending(OCT)).toBe(false);
+    answer(second, '-222.0000');
+    expect(billing.pending(SEPT)).toBe(false);
   });
 
   it('drops a refreshed round superseded by a newer one', () => {

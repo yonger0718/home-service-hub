@@ -20,7 +20,7 @@ interface LowAccount {
  * A decimal string in exact units of 0.0001 (the scale the API stores), sign kept; null for a missing or unreadable
  * value. Never a float: amounts one unit apart must compare as different, and equal shortfalls as equal.
  */
-function amountOf(text: string | null | undefined): bigint | null {
+export function amountOf(text: string | null | undefined): bigint | null {
   const value = text?.trim() ?? '';
   if (value === '') {
     return null;
