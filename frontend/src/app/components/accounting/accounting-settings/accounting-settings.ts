@@ -165,6 +165,8 @@ export class AccountingSettingsComponent implements OnInit, OnDestroy {
   private readonly toasts = injectToasts();
   /** The page has been left: its message line is gone, so a late failure of a 釘選 write goes to a toast. */
   private gone = false;
+  /** Ids of the categories whose 釘選 write is in flight; their button ignores presses until the answer (`pinCategory`). */
+  readonly pinBusy = signal<ReadonlySet<number>>(new Set<number>());
   /** The API lists the newest 100 dismissed invoices. */
   readonly dismissedCap = DISMISSED_CAP;
   /** 已標成不用記帳: newest three until 看全部 is tapped. */
@@ -713,15 +715,31 @@ export class AccountingSettingsComponent implements OnInit, OnDestroy {
    * was saved (so the next press sends the opposite value, not the same one again) and the page says the list could
    * not be read. The write itself belongs to the service and is not cancelled by leaving the page; a failure that
    * comes back after the page has gone shows as a toast, since the page's message line is no longer there.
+   *
+   * One write per category at a time (`pinBusy`): a press on a row whose write is in flight does nothing. Without
+   * that, two answers for one row could come back in the other order and the older one would be the one left on
+   * screen. Other rows stay usable; an answer only ever touches its own row. The row is released when its answer
+   * arrives, success or failure. The answer of a detached write always comes back to the instance that sent it, so a
+   * page that was left releases its own set (nothing shows it any more), and the page opened next is a new instance:
+   * it starts with an empty set and a tree it has just read, and the old answer cannot reach its rows.
    */
   pinCategory(node: CategoryNode): void {
+    const id = node.id;
+    if (this.pinBusy().has(id)) {
+      return;
+    }
+    this.setPinBusy(id, true);
     this.dataMessage.set(null);
-    this.service.setCategoryPinned(node.id, node.is_pinned !== true).subscribe({
+    this.service.setCategoryPinned(id, node.is_pinned !== true).subscribe({
       next: saved => {
+        this.setPinBusy(id, false);
         this.categories.update(tree => withPin(tree, saved.id, saved.is_pinned === true));
-        this.loadCategories(CATEGORY_PIN_REREAD_FAILED_TEXT);
+        if (!this.gone) {
+          this.loadCategories(CATEGORY_PIN_REREAD_FAILED_TEXT);
+        }
       },
       error: err => {
+        this.setPinBusy(id, false);
         const text = (err as { status?: number })?.status === 409 ? CATEGORY_PIN_FAILED_TEXT : writeErrorMessage(err);
         if (this.gone) {
           this.toasts.error(CATEGORY_PIN_FAILED_TEXT);
@@ -729,6 +747,18 @@ export class AccountingSettingsComponent implements OnInit, OnDestroy {
           this.dataMessage.set(text);
         }
       },
+    });
+  }
+
+  private setPinBusy(id: number, busy: boolean): void {
+    this.pinBusy.update(ids => {
+      const next = new Set(ids);
+      if (busy) {
+        next.add(id);
+      } else {
+        next.delete(id);
+      }
+      return next;
     });
   }
 

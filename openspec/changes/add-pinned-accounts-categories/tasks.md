@@ -20,6 +20,7 @@
 - [x] 帳戶設定: 釘選 switch saved at once, outside the dirty form; hidden for a new account and for an API without the field
 - [x] 設定 › 類別: 釘選 button on every row (`aria-pressed`, keyboard reachable), saved at once; the row takes the write's answer before the re-read, a failed re-read says so
 - [x] Pin writes are owned by the data service: not cancelled when the page is left, list refresh and failure message still happen
+- [x] One pin write per category row at a time (`aria-disabled`, presses ignored, focus kept); released on success and on failure
 - [x] Unit tests for every row of the case table in the design; entry-form tests for the one-tap pick and for expense pins not showing under 收入
 - [x] Rendered check at 390 and 1440, light and dark, with invented data: no pins, a few pins, many pins; the two settings controls
 

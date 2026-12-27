@@ -75,6 +75,8 @@ summary.srow::-webkit-details-marker { display: none; }
 
   &.on { background: var(--app-primary); border-color: var(--app-primary); color: #fff; }
   &:focus-visible { outline: 2px solid var(--app-primary); outline-offset: 2px; }
+  /* Its write is in flight: presses are ignored. `aria-disabled`, not `disabled`, so the keyboard focus stays put. */
+  &[aria-disabled='true'] { cursor: progress; opacity: 0.55; }
 }
 .cp-open { color: var(--app-text-muted); font-size: var(--fs-xs); font-variant-numeric: tabular-nums; }
 .cp-filter { margin: 6px 0; max-width: 100%; width: 100%; }

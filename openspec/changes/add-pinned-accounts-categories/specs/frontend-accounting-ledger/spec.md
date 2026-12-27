@@ -114,7 +114,7 @@ Every row of 設定 › 類別, main category or sub-category, SHALL carry a 「
 
 ### Requirement: Pin writes do not depend on the page staying open
 
-A pin write from 帳戶設定 or from 設定 › 類別 SHALL be sent when the control is used and SHALL run to its answer when the page is left, for instance because 儲存 on 帳戶設定 answered first and closed the page. A success SHALL still refresh the account lists. A failure SHALL still show 「釘選沒有儲存，請再試一次」.
+A pin write from 帳戶設定 or from 設定 › 類別 SHALL be sent when the control is used and SHALL run to its answer when the page is left, for instance because 儲存 on 帳戶設定 answered first and closed the page. A successful account pin SHALL still refresh the account lists (a category pin refreshes no account list; its page re-reads its own category tree while it is open). A failure of either SHALL still show 「釘選沒有儲存，請再試一次」.
 
 #### Scenario: The account page closes before the pin answers
 - **GIVEN** the owner has unsaved input on 帳戶設定, turns 釘選 on and presses 儲存
@@ -133,3 +133,20 @@ On 設定 › 類別 the row SHALL take the state the pin write answered before 
 - **GIVEN** the owner pressed 釘選 on an unpinned row and the write succeeded
 - **WHEN** the re-read of the list fails
 - **THEN** that row's button SHALL have `aria-pressed="true"`, the message line SHALL show, and the next press SHALL send `{"pinned": false}`
+
+### Requirement: One pin write per row at a time
+
+While the pin write of a category row is in flight, that row's 釘選 button SHALL ignore presses and SHALL state `aria-disabled="true"`; it SHALL keep the keyboard focus. The other rows SHALL stay usable, and an answer SHALL change only its own row. The row SHALL be released when its answer arrives, on success and on failure. The 釘選 switch of 帳戶設定 SHALL likewise send one write at a time.
+
+#### Scenario: Double press
+- **WHEN** the owner presses 釘選 twice on an unpinned row before the first answer
+- **THEN** one request SHALL be sent, and the press after the answer SHALL send `{"pinned": false}`
+
+#### Scenario: Two rows at once
+- **GIVEN** the pin writes of two different rows are in flight
+- **WHEN** the second row's answer arrives first
+- **THEN** each row SHALL show the state its own answer carried, and the first row SHALL stay busy until its own answer
+
+#### Scenario: Released after a failure
+- **WHEN** a row's pin write fails
+- **THEN** the row SHALL keep its state and its next press SHALL send a request again

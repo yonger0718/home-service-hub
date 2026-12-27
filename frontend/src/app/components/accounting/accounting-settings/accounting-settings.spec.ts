@@ -546,6 +546,157 @@ describe('AccountingSettingsComponent', () => {
       expect(CATEGORY_PIN_FAILED_TEXT).toBe('釘選沒有儲存，請再試一次');
     });
 
+    describe('one write per row at a time', () => {
+      const PIN = (id: number) => `/api/accounting/categories/${id}/pin`;
+      const pressed = () => pinButtons().map(button => button.getAttribute('aria-pressed'));
+      const busy = () => pinButtons().map(button => button.getAttribute('aria-disabled'));
+
+      it('a double press sends one request; the row says it is busy and keeps the focus', () => {
+        showTree(withPins([]));
+        const button = pinButtons()[2]; // 晚餐 (id 12)
+        button.focus();
+        button.click();
+        button.click();
+        fixture.detectChanges();
+
+        const req = http.expectOne(PIN(12)); // exactly one
+        expect(req.request.body).toEqual({ pinned: true });
+        expect(busy()).toEqual([null, null, 'true', null]);
+        expect(pinButtons()[2].disabled).toBe(false); // aria-disabled, not disabled: the focus is not thrown away
+        expect(document.activeElement).toBe(pinButtons()[2]);
+        expect(fixture.componentInstance.pinBusy()).toEqual(new Set([12]));
+
+        req.flush({ id: 12, is_pinned: true });
+        fixture.detectChanges();
+        expect(busy()).toEqual([null, null, null, null]);
+        expect(pressed()).toEqual(['false', 'false', 'true', 'false']);
+        expect(document.activeElement).toBe(pinButtons()[2]);
+        reloadWith(withPins([12]));
+        expect(document.activeElement).toBe(pinButtons()[2]);
+      });
+
+      it('a press during the flight is ignored; the press after the answer sends the opposite value', () => {
+        showTree(withPins([]));
+        pinButtons()[0].click();
+        const first = http.expectOne(PIN(1));
+        pinButtons()[0].click(); // ignored: no second `true`, and no `false` built on a state that is not on screen yet
+        http.expectNone(PIN(1));
+
+        first.flush({ id: 1, is_pinned: true });
+        reloadWith(withPins([1]));
+        pinButtons()[0].click();
+        const second = http.expectOne(PIN(1));
+        expect(second.request.body).toEqual({ pinned: false });
+        second.flush({ id: 1, is_pinned: false });
+        reloadWith(withPins([]));
+        expect(pressed()[0]).toBe('false');
+      });
+
+      it('answers for one row cannot arrive out of order: there is never a second request to overtake the first', () => {
+        showTree(withPins([]));
+        const sent: unknown[] = [];
+        for (let round = 0; round < 3; round++) {
+          // press, press, press: whatever the user does before the answer, one request is open for this row
+          pinButtons()[0].click();
+          pinButtons()[0].click();
+          pinButtons()[0].click();
+          const open = http.match(PIN(1));
+          expect(open.length).toBe(1);
+          sent.push(open[0].request.body);
+          const wanted = round % 2 === 0;
+          open[0].flush({ id: 1, is_pinned: wanted });
+          fixture.detectChanges();
+          expect(pressed()[0]).toBe(String(wanted)); // the row shows the answer of the only write there was
+          reloadWith(withPins(wanted ? [1] : []));
+        }
+        expect(sent).toEqual([{ pinned: true }, { pinned: false }, { pinned: true }]);
+      });
+
+      it('a failed re-read after the guarded write still leaves the saved state and the message, and releases the row', () => {
+        showTree(withPins([]));
+        pinButtons()[2].click();
+        pinButtons()[2].click();
+        http.expectOne(PIN(12)).flush({ id: 12, is_pinned: true });
+        http.expectOne(r => r.method === 'GET' && r.urlWithParams.includes('kind=expense'))
+          .flush({ detail: 'x' }, { status: 503, statusText: 'Service Unavailable' });
+        fixture.detectChanges();
+
+        expect(pressed()).toEqual(['false', 'false', 'true', 'false']);
+        expect(busy()).toEqual([null, null, null, null]);
+        expect(el.querySelector('.data-message')?.textContent?.trim()).toBe(CATEGORY_PIN_REREAD_FAILED_TEXT);
+
+        pinButtons()[2].click();
+        const again = http.expectOne(PIN(12));
+        expect(again.request.body).toEqual({ pinned: false });
+        again.flush({ id: 12, is_pinned: false });
+        reloadWith(withPins([]));
+      });
+
+      it('two rows can be written at the same time and each answer lands on its own row', () => {
+        showTree(withPins([]));
+        pinButtons()[1].click(); // 午餐 (id 11)
+        pinButtons()[2].click(); // 晚餐 (id 12)
+        fixture.detectChanges();
+        const lunch = http.expectOne(PIN(11));
+        const dinner = http.expectOne(PIN(12));
+        expect(busy()).toEqual([null, 'true', 'true', null]);
+
+        dinner.flush({ id: 12, is_pinned: true }); // the later press answers first
+        fixture.detectChanges();
+        expect(pressed()).toEqual(['false', 'false', 'true', 'false']);
+        expect(busy()).toEqual([null, 'true', null, null]); // 午餐 is still on its way
+        const firstRead = http.expectOne(r => r.method === 'GET' && r.urlWithParams.includes('kind=expense'));
+
+        lunch.flush({ id: 11, is_pinned: true });
+        fixture.detectChanges();
+        expect(pressed()).toEqual(['false', 'true', 'true', 'false']);
+        expect(busy()).toEqual([null, null, null, null]);
+
+        // the list read that followed the first answer was taken before 午餐 was saved: it is dropped, not applied
+        firstRead.flush(withPins([12]));
+        fixture.detectChanges();
+        expect(pressed()).toEqual(['false', 'true', 'true', 'false']);
+        reloadWith(withPins([11, 12]));
+        expect(pressed()).toEqual(['false', 'true', 'true', 'false']);
+      });
+
+      it('a failed write releases the row: the next press sends again', () => {
+        showTree(withPins([]));
+        pinButtons()[0].click();
+        http.expectOne(PIN(1)).flush({ detail: '測試錯誤' }, { status: 500, statusText: 'Server Error' });
+        fixture.detectChanges();
+        expect(busy()[0]).toBeNull();
+        expect(pressed()[0]).toBe('false');
+
+        pinButtons()[0].click();
+        const retry = http.expectOne(PIN(1));
+        expect(retry.request.body).toEqual({ pinned: true });
+        retry.flush({ id: 1, is_pinned: true });
+        reloadWith(withPins([1]));
+      });
+
+      it('an answer that arrives after the page was left releases the row and asks for no list', () => {
+        showTree(withPins([]));
+        pinButtons()[0].click();
+        pinButtons()[2].click();
+        const kept = http.expectOne(PIN(1));
+        const failed = http.expectOne(PIN(12));
+        const page = fixture.componentInstance;
+        fixture.destroy();
+
+        kept.flush({ id: 1, is_pinned: true });
+        expect(page.pinBusy()).toEqual(new Set([12]));
+        http.expectNone(r => r.method === 'GET' && r.url.startsWith('/api/accounting/categories')); // nobody to show it to
+        failed.flush({ detail: 'x' }, { status: 500, statusText: 'Server Error' });
+        expect(page.pinBusy().size).toBe(0);
+
+        // the page opened next is a new instance: nothing is busy on it
+        const reopened = TestBed.createComponent(AccountingSettingsComponent);
+        expect(reopened.componentInstance.pinBusy().size).toBe(0);
+        reopened.destroy();
+      });
+    });
+
     it('a hidden category keeps its pin and its button', () => {
       const tree = withPins([11]).map(main => ({ ...main, children: main.children.map(sub => (sub.id === 11 ? { ...sub, is_hidden: true } : sub)) }));
       showTree(tree);

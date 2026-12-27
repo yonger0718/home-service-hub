@@ -4124,6 +4124,38 @@ describe('AccountSettingsComponent', () => {
       expect(fixture.componentInstance.pinned()).toBe(true);
     });
 
+    it('one write at a time: flips during the flight send nothing, and the switch is released by a success and by a failure', async () => {
+      await setup('11');
+      const fixture = render(UNPINNED);
+      const page = fixture.componentInstance;
+
+      page.togglePin(true);
+      page.togglePin(false);
+      page.togglePin(true);
+      const open = http.match(PIN_URL);
+      expect(open.length).toBe(1); // no second request that an answer could overtake
+      fixture.detectChanges();
+      expect(toggle(fixture).disabled).toBe(true);
+      open[0].flush(PINNED);
+      fixture.detectChanges();
+      expect(toggle(fixture).disabled).toBe(false);
+
+      flip(fixture, 'pin-toggle'); // the next one sends the opposite value
+      const off = http.expectOne(PIN_URL);
+      expect(off.request.body).toEqual({ pinned: false });
+      page.togglePin(true);
+      http.expectNone(PIN_URL);
+      off.flush({ detail: 'x' }, { status: 500, statusText: 'Server Error' });
+      fixture.detectChanges();
+      expect(toggle(fixture).disabled).toBe(false); // released by the failure too
+      expect(toggle(fixture).getAttribute('aria-checked')).toBe('true');
+
+      flip(fixture, 'pin-toggle');
+      const retry = http.expectOne(PIN_URL);
+      expect(retry.request.body).toEqual({ pinned: false });
+      retry.flush(UNPINNED);
+    });
+
     it('phone: the row sits in the 其他 card with the same hint', async () => {
       await setup('11');
       TestBed.inject(LayoutModeService).set('phone');
