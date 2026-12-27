@@ -27,6 +27,7 @@ import { autoPayTasks } from '../components/notifications/sources/auto-pay';
 import { balanceTasks } from '../components/notifications/sources/balance';
 import { billTasks } from '../components/notifications/sources/bills';
 import { CathayView, RUN_RESULTS, cathayMore, cathayTasks, cathayView } from '../components/notifications/sources/cathay';
+import { debitTasks } from '../components/notifications/sources/debit';
 import { debtsRow, handledText, importReviewTask, upcomingRow } from '../components/notifications/sources/ledger-misc';
 import {
   INBOX_READ_LIMIT,
@@ -361,6 +362,8 @@ export class NotificationCenterService {
         }),
         // 餘額 / 可用額度提醒: from the same account list, with the API's own figures.
         ...balanceTasks({ accounts, today }),
+        // 扣款餘額預警: the debit account's balance against the bills due from it in the next days.
+        ...debitTasks({ accounts, dues: this.dues(), bill: event => this.bills.bill(event), today }),
       );
     }
     if (autoPay) {

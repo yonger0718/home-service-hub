@@ -573,6 +573,165 @@ describe('NotificationCenterService', () => {
     });
   });
 
+  // ---- 扣款餘額預警 (add-debit-balance-warning) ---------------------------------------------------------------------
+
+  describe('扣款餘額預警 (add-debit-balance-warning)', () => {
+    /** 測試活存 (id 3): 500 unless overridden. */
+    const bank = (overrides: Partial<LedgerAccount> = {}) => makeAccount({ id: 3, name: '測試活存', balance: '500.0000', ...overrides });
+    /** A card debited from account 3; its statement (the stub's 1,000, an estimate) falls due on `dueDay` of October. */
+    const linked = (id: number, dueDay: number, name = `測試銀行卡${id}`) => ({ ...card(id, dueDay, name), auto_pay_account_id: 3 });
+    const stored = () => JSON.parse(localStorage.getItem(SNOOZE_KEY) ?? '{}') as Record<string, unknown>;
+    const summaryOf = (spend: string) =>
+      (accountingStub['getAccountSummary'] as ReturnType<typeof vi.fn>).mockImplementation((accountId: number) =>
+        of({
+          account_id: accountId, currency: 'TWD', date_from: '', date_to: '', spend, income: '0',
+          rewards: '0', net: spend, end_balance: spend, count: 1,
+        }),
+      );
+
+    it('a debit account short of a bill due in two days: one counted 今天 task; the bill itself is still only tracked', async () => {
+      const svc = service();
+      svc.start();
+      // Monday 2026-10-26 is two days after today (Saturday).
+      await answer(0, { accounts: [bank(), linked(11, 26)] });
+      expect(svc.failedSources()).toEqual([]);
+      expect(svc.tasks().map(t => [t.id, t.tier, t.source, t.from, t.title, t.when, t.meta])).toEqual([
+        ['debit:3', 'today', 'ledger', 'bills', '測試活存 餘額不夠扣款', '10/26 扣款 · 差 $500', '餘額 $500 · 要扣 $1,000（估算） · 測試銀行卡11'],
+      ]);
+      expect(svc.summary()).toEqual({ total: 1, overdue: 0, tone: 'primary', label: '通知，1 件要處理' });
+      expect(svc.nextUpcoming()?.id).toBe('bill:11:2026-10-26');
+    });
+
+    it('a weekend due date counts by its debit day; two cards on one account are summed', async () => {
+      const svc = service();
+      svc.start();
+      // Card 11 is due today (Saturday) and debited on Monday the 26th; card 12 is due on Tuesday the 27th (day 3).
+      await answer(0, { accounts: [bank({ balance: '1500.0000' }), linked(11, 24, '甲卡'), linked(12, 27, '乙卡')] });
+      expect(svc.tasks().map(t => [t.id, t.when, t.meta])).toEqual([
+        ['debit:3', '10/26 扣款 · 差 $500', '餘額 $1,500 · 要扣 $2,000 · 甲卡 $1,000（估算）、乙卡 $1,000（估算）'],
+      ]);
+      expect(svc.summary().total).toBe(1);
+    });
+
+    it('nothing to warn about: a covered bill, a bill four days ahead, a card without a debit account', async () => {
+      const svc = service();
+      svc.start();
+      await answer(0, {
+        accounts: [bank({ balance: '1000.0000' }), linked(11, 26), bank({ id: 4, name: '測試薪轉', balance: '0.0000' }),
+          { ...card(12, 28), auto_pay_account_id: 4 }, card(13, 26)],
+      });
+      expect(svc.settledRound()).toBe(1);
+      expect(ids(svc)).toEqual([]);
+      expect(svc.summary()).toEqual(NO_TASKS);
+    });
+
+    it("HomeHub's own auto-pay switch plays no part: on or off, the task is the same", async () => {
+      const svc = service();
+      svc.start();
+      await answer(0, { accounts: [bank(), linked(11, 26)], autoPaySwitch: { enabled: true, enabled_from: '2026-01-01' } });
+      expect(ids(svc)).toEqual(['debit:3']);
+    });
+
+    it('topped up: the next round drops the task and the count', async () => {
+      const svc = service();
+      svc.start();
+      await answer(0, { accounts: [bank(), linked(11, 26)] });
+      expect(svc.summary().total).toBe(1);
+      svc.invalidate();
+      await answer(1, { accounts: [bank({ balance: '1000.0000' }), linked(11, 26)] });
+      expect(ids(svc)).toEqual([]);
+      expect(svc.summary().total).toBe(0);
+    });
+
+    it('the bill paid: the next round drops the task', async () => {
+      const svc = service();
+      svc.start();
+      await answer(0, { accounts: [bank(), linked(11, 26)] });
+      expect(ids(svc)).toEqual(['debit:3']);
+      (accountingStub['getEntries'] as ReturnType<typeof vi.fn>).mockImplementation(() =>
+        of({ items: [makeEntry({ id: 70, kind: 'transfer_in', amount: '1000' })], total: 1, limit: 100, offset: 0 }),
+      );
+      svc.invalidate();
+      await answer(1, { accounts: [bank({ balance: '0.0000' }), linked(11, 26)] });
+      expect(svc.failedSources()).toEqual([]);
+      expect(ids(svc)).toEqual([]);
+      expect(svc.summary().total).toBe(0);
+    });
+
+    it('after the debit day the task is gone and the overdue bill row stands alone', async () => {
+      const svc = service();
+      svc.start();
+      await answer(0, { accounts: [bank(), linked(11, 26)] });
+      expect(ids(svc)).toEqual(['debit:3']);
+      clockNow = new Date(2026, 9, 27, 10, 0, 0);
+      vi.setSystemTime(clockNow);
+      svc.invalidate();
+      await answer(1, { accounts: [bank(), linked(11, 26)] });
+      expect(svc.tasks().map(t => [t.id, t.tier])).toEqual([['bill:11:2026-10-26', 'overdue']]);
+    });
+
+    it('a statement that cannot be read: no task, and the 帳單 source is named', async () => {
+      (accountingStub['getAccountSummary'] as ReturnType<typeof vi.fn>).mockImplementation(() => throwError(() => new Error('boom')));
+      const svc = service();
+      svc.start();
+      await answer(0, { accounts: [bank(), linked(11, 26)] });
+      expect(svc.failedSources()).toEqual(['bills']);
+      expect(ids(svc)).toEqual([]);
+    });
+
+    it('snoozed: a lower balance keeps the snooze; a changed total wakes the task and drops the entry', async () => {
+      const svc = service();
+      svc.start();
+      await answer(0, { accounts: [bank(), linked(11, 26)] });
+      svc.snooze(svc.countedTasks()[0], 'tomorrow');
+      TestBed.tick();
+      expect(ids(svc)).toEqual([]);
+      expect(stored()).toEqual({
+        'debit:3': {
+          until: new Date(2026, 9, 25, 9, 0).toISOString(), tier: 'today', from: 'bills', wake: { amount: '1000', due: '2026-10-26' },
+        },
+      });
+
+      svc.invalidate();
+      await answer(1, { accounts: [bank({ balance: '10.0000' }), linked(11, 26)] });
+      expect(ids(svc)).toEqual([]);
+      expect(svc.snoozedCount()).toBe(1);
+
+      summaryOf('-2500');
+      svc.invalidate();
+      await answer(2, { accounts: [bank({ balance: '10.0000' }), linked(11, 26)] });
+      expect(svc.tasks().map(t => [t.id, t.when])).toEqual([['debit:3', '10/26 扣款 · 差 $2,490']]);
+      expect(stored()).toEqual({});
+    });
+
+    it('snoozed: another card joining with an earlier debit day wakes the task', async () => {
+      const svc = service();
+      svc.start();
+      await answer(0, { accounts: [bank(), linked(11, 27)] });
+      svc.snooze(svc.countedTasks()[0], 'tomorrow');
+      TestBed.tick();
+      expect(ids(svc)).toEqual([]);
+      svc.invalidate();
+      await answer(1, { accounts: [bank(), linked(11, 27), linked(12, 26)] });
+      expect(svc.tasks().map(t => [t.id, t.when])).toEqual([['debit:3', '10/26 扣款 · 差 $1,500']]);
+      expect(stored()).toEqual({});
+    });
+
+    it('snoozed, then covered: the entry is dropped with the task, so a later shortfall shows at once', async () => {
+      const svc = service();
+      svc.start();
+      await answer(0, { accounts: [bank(), linked(11, 26)] });
+      svc.snooze(svc.countedTasks()[0], 'tomorrow');
+      TestBed.tick();
+      svc.invalidate();
+      await answer(1, { accounts: [bank({ balance: '5000.0000' }), linked(11, 26)] });
+      expect(stored()).toEqual({});
+      svc.invalidate();
+      await answer(2, { accounts: [bank(), linked(11, 26)] });
+      expect(ids(svc)).toEqual(['debit:3']);
+    });
+  });
+
   // ---- carried over from nav-badge.service.spec.ts ---------------------------------------------------------------
 
   it('a failed recalc chain → a 系統 task import:fail:… and the red 匯入 dot 最近一次匯入失敗', async () => {

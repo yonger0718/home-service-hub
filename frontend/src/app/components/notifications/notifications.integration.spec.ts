@@ -1077,7 +1077,8 @@ describe('NotificationsComponent with the real services (入帳 interleavings)',
       await settle();
     }
 
-    async function open(accounts: unknown[] | null): Promise<void> {
+    /** `cardReads`: the list holds card 11 with a due rule, so its statement reads are answered too. */
+    async function open(accounts: unknown[] | null, cardReads = false): Promise<void> {
       localStorage.clear();
       clock = new Date(2026, 9, 24, 10, 0, 0).getTime();
       boot(false);
@@ -1088,6 +1089,9 @@ describe('NotificationsComponent with the real services (入帳 interleavings)',
       fixture.autoDetectChanges();
       root = fixture.nativeElement as HTMLElement;
       await answer(take(), accounts);
+      if (cardReads) {
+        await flushSide();
+      }
       expect(center.settledRound()).toBe(1);
     }
 
@@ -1111,6 +1115,36 @@ describe('NotificationsComponent with the real services (入帳 interleavings)',
     }
 
     afterEach(() => localStorage.clear());
+
+    it('扣款餘額預警: a debit account short of a card bill due in two days is one 財務 row in 今天 with both links, counted once', async () => {
+      const pay = makeAccount({ id: 3, name: '測試活存', balance: '500.0000' });
+      // Card 11 closes on the 5th and is debited on Monday 2026-10-26; its statement read answers 1,000, an estimate.
+      const debited = makeAccount({
+        id: 11, name: '測試銀行卡', is_credit: true, closing_day: 5, due_rule: 'fixed_day', due_value: 26, auto_pay_account_id: 3,
+      });
+      await open([pay, debited], true);
+      const nav = TestBed.inject(NavBadgeService);
+      const task = root.querySelector<HTMLElement>('app-notif-row[data-task-id="debit:3"]')!;
+      expect(text(task.closest('section.notif-section')?.querySelector('h2'))).toBe('今天 1');
+      expect(text(task.querySelector('.notif-title'))).toBe('測試活存 餘額不夠扣款');
+      expect(text(task.querySelector('.notif-tag'))).toBe('財務');
+      expect(text(task.querySelector('.notif-when'))).toBe('10/26 扣款 · 差 $500');
+      expect(text(task.querySelector('.notif-meta'))).toBe('· 餘額 $500 · 要扣 $1,000（估算） · 測試銀行卡');
+      expect(task.querySelector('.notif-amount')).toBeNull();
+      const primary = task.querySelector<HTMLAnchorElement>('a.notif-primary')!;
+      expect(text(primary)).toBe('查看帳戶');
+      expect(primary.getAttribute('href')).toBe('/accounting/accounts/3');
+      const secondary = task.querySelector<HTMLAnchorElement>('a.notif-secondary')!;
+      expect(text(secondary)).toBe('查看帳單');
+      expect(secondary.getAttribute('href')).toBe('/accounting/accounts/11');
+      expect(task.querySelector('.notif-snooze')).not.toBeNull();
+
+      expect(center.summary().total).toBe(1);
+      expect(center.failedSources()).toEqual([]);
+      expect(nav.summary().total).toBe(1);
+      expect(nav.summary().label).toBe('通知，1 件要處理');
+      expect(text(root.querySelector('.notif-chips button'))).toBe('全部1');
+    });
 
     it('a bank account below its threshold: one 財務 row in 今天 with 剩 / 提醒值 and both links, counted once everywhere', async () => {
       await open([BANK]);

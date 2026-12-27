@@ -33,7 +33,7 @@ export interface NotifCommandAction {
 }
 
 export interface NotifTask {
-  /** bill:<accountId>:<due> | sched:<definitionId> | recon:<statementId> | import:<runId|started_at> | einvoice | balance:<accountId> */
+  /** bill:<accountId>:<due> | sched:<definitionId> | recon:<statementId> | import:<runId|started_at> | einvoice | balance:<accountId> | debit:<payAccountId> */
   readonly id: string;
   readonly source: NotifSource;
   readonly from: NotifSourceKey;
