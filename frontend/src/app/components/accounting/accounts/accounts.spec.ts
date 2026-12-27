@@ -667,7 +667,7 @@ describe('AccountingAccountsComponent', () => {
     ], LATEST).nativeElement as HTMLElement;
 
     expect(rows(el)[1].querySelector('.meta')?.textContent?.trim()).toBe('USD · 約 —');
-    expect(rows(el)[1].querySelector('.bal')?.textContent?.trim()).toBe('US$100');
+    expect(rows(el)[1].querySelector('.bal')?.textContent?.trim()).toBe('US$100.00');
     expect(el.querySelector('.total-amount')?.textContent?.trim()).toBe('$3,070');
     expect(el.querySelector('.grp b')?.textContent?.trim()).toBe('+$3,070');
     // 總額 / 總資產 / 總負債 say that one account was left out.

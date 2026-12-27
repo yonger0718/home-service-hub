@@ -367,7 +367,7 @@ describe('EntryDetailComponent', () => {
         original_currency: 'USD', name: '收款', account_name: '錢包',
       })],
     }));
-    expect(el(fixture).querySelector('.breakdown')?.textContent?.trim()).toBe('原始 US$20 · 已收 US$20 · 剩餘 US$0');
+    expect(el(fixture).querySelector('.breakdown')?.textContent?.trim()).toBe('原始 US$20.00 · 已收 US$20.00 · 剩餘 US$0.00');
     expect(el(fixture).querySelector('.settled')?.textContent?.trim()).toBe('已結清');
   });
 
@@ -1304,7 +1304,7 @@ describe('EntryDetailComponent', () => {
       expect(el(fixture).querySelector('.inline-form')!.textContent).toContain('收到金額');
       expect(el(fixture).querySelector('.inline-form')!.textContent).toContain('抵銷 USD');
       field(fixture, '.form-amount', '640');
-      expect(el(fixture).querySelector('.form-conversion')?.textContent?.trim()).toBe('US$20 × 32 = $640');
+      expect(el(fixture).querySelector('.form-conversion')?.textContent?.trim()).toBe('US$20.00 × 32 = $640');
       submit(fixture);
       expect(posted()).toMatchObject({ account_id: 3, amount: '640', original_amount: '20' });
     });

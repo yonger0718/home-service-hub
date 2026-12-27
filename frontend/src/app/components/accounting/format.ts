@@ -5,7 +5,14 @@ const WHOLE_UNIT_CURRENCIES = new Set(['TWD', 'JPY']);
 
 const WHOLE_FORMAT = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 });
 
+/** Money text of every other currency: always two decimals (`US$120.50`, `US$0.30`). */
 const DECIMAL_FORMAT = new Intl.NumberFormat('en-US', {
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+});
+
+/** Bare numbers (`formatNumber`: input values, figures without a currency mark): up to two decimals, no padding. */
+const PLAIN_DECIMAL_FORMAT = new Intl.NumberFormat('en-US', {
   minimumFractionDigits: 0,
   maximumFractionDigits: 2,
 });
@@ -30,8 +37,14 @@ function toNumber(value: string | number | null | undefined): number {
   return Number.isFinite(amount) ? amount : 0;
 }
 
+/** The number part of a money text: whole units for TWD and JPY, exactly two decimals for every other currency. */
 function numberFormat(currency: string): Intl.NumberFormat {
   return WHOLE_UNIT_CURRENCIES.has(currency) ? WHOLE_FORMAT : DECIMAL_FORMAT;
+}
+
+/** A formatted number that shows no non-zero digit (`0`, `0.00`): zero after display rounding. */
+function isZeroText(body: string): boolean {
+  return !/[1-9]/.test(body);
 }
 
 /** Decimals shown and typed for a currency: 0 for TWD and JPY, 2 otherwise (display rounding only). */
@@ -46,7 +59,7 @@ export function currencySymbol(currency: string): string {
 
 /**
  * Format a ledger amount in its own currency: code prefix and grouping separators.
- * TWD and JPY are rounded to whole units (half away from zero); other currencies keep up to 2 decimals.
+ * TWD and JPY are rounded to whole units (half away from zero); every other currency shows exactly 2 decimals.
  * Display only — stored amounts keep 4 decimals.
  * Uses the code as text (not Intl currency style) because MOZE codes such as USDT are not ISO-4217.
  */
@@ -54,16 +67,30 @@ export function formatAmount(value: string | number | null | undefined, currency
   return `${currency} ${numberFormat(currency).format(toNumber(value))}`;
 }
 
-/** Grouped number with the currency's decimals and `−` for negatives, no symbol (amount tiles, inputs). */
+/**
+ * The number part of a money text without sign or mark: `6,000` for JPY, `12.50` for USD. For a line whose currency
+ * is written once elsewhere (`車票 12.50 + 咖啡 6.00 = USD 18.50`). Without a currency it is the bare number (up to
+ * two decimals, no padding): nothing says the figure has minor units.
+ */
+export function formatMagnitude(value: string | number | null | undefined, currency: string | null | undefined): string {
+  return (currency ? numberFormat(currency) : PLAIN_DECIMAL_FORMAT).format(Math.abs(toNumber(value)));
+}
+
+/**
+ * Grouped bare number, `−` for negatives, no symbol: what an amount input shows after a commit, and figures that
+ * carry no currency mark (points, a statement line of unknown currency). TWD and JPY whole units; otherwise up to
+ * two decimals with trailing zeros dropped (`12.5`), unlike the money texts below, so a typed value is not padded.
+ */
 export function formatNumber(value: string | number | null | undefined, currency: string): string {
   const amount = toNumber(value);
-  const body = numberFormat(currency).format(Math.abs(amount));
+  const body = (WHOLE_UNIT_CURRENCIES.has(currency) ? WHOLE_FORMAT : PLAIN_DECIMAL_FORMAT).format(Math.abs(amount));
   return amount < 0 && body !== '0' ? `${MINUS}${body}` : body;
 }
 
 /**
- * `−$1,166`, `¥5,390`, `US$12.5`, `USDT 3`: symbol, grouping, `−` only for negatives;
+ * `−$1,166`, `¥5,390`, `US$12.50`, `USDT 3.00`: symbol, grouping, `−` only for negatives;
  * `{ sign: true }` adds `+` to positive amounts (zero after display rounding never gets a sign).
+ * TWD and JPY are whole units; every other currency always shows two decimals (`US$120.50`, `US$0.00`).
  */
 export function formatMoney(
   value: string | number | null | undefined,
@@ -72,19 +99,19 @@ export function formatMoney(
 ): string {
   const amount = toNumber(value);
   const body = numberFormat(currency).format(Math.abs(amount));
-  if (body === '0') {
+  if (isZeroText(body)) {
     return `${currencySymbol(currency)}${body}`;
   }
   const sign = amount < 0 ? MINUS : options.sign ? '+' : '';
   return `${sign}${currencySymbol(currency)}${body}`;
 }
 
-/** `+$62,000` / `−$170`; zero (after display rounding) has no sign. */
+/** `+$62,000` / `−$170` / `+US$12.50`; zero (after display rounding) has no sign (`$0`, `US$0.00`). */
 export function formatSigned(value: string | number | null | undefined, currency: string): string {
   const amount = toNumber(value);
   const body = numberFormat(currency).format(Math.abs(amount));
-  if (body === '0') {
-    return `${currencySymbol(currency)}0`;
+  if (isZeroText(body)) {
+    return `${currencySymbol(currency)}${body}`;
   }
   return `${amount < 0 ? MINUS : '+'}${currencySymbol(currency)}${body}`;
 }

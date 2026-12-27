@@ -31,7 +31,7 @@ The SPA SHALL provide the route `/accounting/accounts`. It SHALL list every non-
 
 - its logo, and name: the uploaded image when `logo_hash` is set, else the bundled brand logo when `logo` is set, else its icon
 - a second line: currency when not the main currency, and for credit accounts the available credit as the API returns it (when it is null, see Unknown available credit) and, when rules exist, the names and rates of enabled rules
-- balance, formatted in the account's currency with grouping separators: TWD and JPY rounded to whole units (half away from zero), other currencies with up to 2 decimals; rounding is display-only
+- balance, formatted in the account's currency with grouping separators: TWD and JPY rounded to whole units (half away from zero), every other currency with exactly two decimals (`US$120.50`, `US$100.00`); rounding is display-only
 - for accounts whose `combined_account_id` points at a 主帳戶, nesting under that master's row, which shows a count badge and the sum of its own and its children's balances
 
 Negative balances SHALL be visually distinguished. A header SHALL show the total of accounts with `include_in_total` in the main currency, plus assets and liabilities (the sums of positive and negative balances). A collapsed 封存 section SHALL list archived accounts. A "+" in the page header SHALL open the new-account form.

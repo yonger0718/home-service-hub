@@ -2,7 +2,7 @@ import { LedgerAccount } from '../../../models/accounting.model';
 import { BillingEvent } from '../../accounting/billing/billing-math';
 import { BillState, estimateMark } from '../../accounting/billing/billing.service';
 import { addDays, shortDate } from '../../accounting/dates';
-import { currencyDecimals, currencySymbol } from '../../accounting/format';
+import { currencyDecimals, formatMoney } from '../../accounting/format';
 import { NotifTask } from '../notif-task';
 import { amountOf } from './balance';
 
@@ -48,16 +48,17 @@ function shown(units: bigint, currency: string): bigint {
 }
 
 /**
- * An amount in the account's currency: `$12,000` for TWD (whole dollars, as everywhere), `US$0.77` otherwise, always
- * with two decimals and the currency's mark; `−` for a negative amount. Worked out from exact units, never a float.
+ * An amount in the account's currency, as `formatMoney` writes every amount: `$12,000` for TWD and JPY (whole units),
+ * `US$0.77` otherwise (two decimals and the currency's mark), `−` for a negative amount. The rounding is done here on
+ * the exact units (`shown`), so the text always agrees with the threshold and the wake figure; `formatMoney` only
+ * writes the already rounded value (a number holds two decimals exactly up to about 9 × 10^13, far past any balance).
  */
 function money(units: bigint, currency: string): string {
   const decimals = currencyDecimals(currency);
-  const scale = 10n ** BigInt(decimals);
   const amount = shown(units, currency);
-  const magnitude = amount < 0n ? -amount : amount;
-  const fraction = decimals > 0 ? `.${(magnitude % scale).toString().padStart(decimals, '0')}` : '';
-  return `${amount < 0n ? '−' : ''}${currencySymbol(currency)}${(magnitude / scale).toLocaleString('en-US')}${fraction}`;
+  const digits = (amount < 0n ? -amount : amount).toString().padStart(decimals + 1, '0');
+  const text = decimals > 0 ? `${digits.slice(0, -decimals)}.${digits.slice(-decimals)}` : digits;
+  return formatMoney(`${amount < 0n ? '-' : ''}${text}`, currency);
 }
 
 /**

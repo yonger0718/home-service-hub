@@ -596,9 +596,11 @@ export class PortfolioAccountDetailComponent implements OnInit {
   }
 
   confirmDelete(txn: CashTransaction): void {
+    // TWD and JPY whole units, every other currency exactly two decimals (`+120.50 USD`), as amounts read elsewhere.
+    const digits = txn.currency === 'JPY' || txn.currency === 'TWD' ? 0 : 2;
     const signedAmount = Number(txn.amount).toLocaleString('zh-TW', {
-      maximumFractionDigits: txn.currency === 'JPY' || txn.currency === 'TWD' ? 0 : 2,
-      minimumFractionDigits: 0,
+      maximumFractionDigits: digits,
+      minimumFractionDigits: digits,
       signDisplay: 'always',
     });
     const note = txn.note ? ` — ${txn.note}` : '';

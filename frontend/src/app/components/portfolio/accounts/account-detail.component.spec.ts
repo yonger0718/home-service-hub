@@ -373,6 +373,21 @@ describe('PortfolioAccountDetailComponent', () => {
     expect(deleteButtons).toHaveLength(1);
   });
 
+  it('the delete confirmation prints a foreign amount with two decimals', () => {
+    const fixture = createFixture();
+    flushInitial();
+    const confirmSpy = vi.spyOn(fixture.debugElement.injector.get(ConfirmationService), 'confirm');
+    const message = (overrides: Partial<CashTransaction>): string => {
+      confirmSpy.mockClear();
+      fixture.componentInstance.confirmDelete(cashTxn({ id: 43, txn_date: '2026-06-03', type: 'deposit', source: 'manual', note: '', ...overrides }));
+      return String(confirmSpy.mock.calls[0][0].message);
+    };
+
+    expect(message({ amount: '120.5', currency: 'USD' })).toBe('入金 +120.50 USD on 2026-06-03');
+    expect(message({ amount: '-80', currency: 'USD' })).toBe('入金 -80.00 USD on 2026-06-03');
+    expect(message({ amount: '5390', currency: 'JPY' })).toBe('入金 +5,390 JPY on 2026-06-03');
+  });
+
   it('opens confirmation dialog with row context when trash icon is clicked', () => {
     const fixture = createFixture();
     flushInitial();
