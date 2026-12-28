@@ -21,7 +21,7 @@
 - [x] Owned matches refused with `statement_matched`, also beside automatic ones and with the confirmation; `also_automatic`
 - [x] `released_matches` in both answers; one API log line per released row (ids and caller label)
 - [x] Tests: exact preview bodies; confirmed merge and release; next run (member matched again, group line back in the inbox, dirty tracking on and off); owned beside automatic; child match; group-level and member-level; historical statement; preview out of date (match gone, added, taken over by the owner); injected failure after the release and after the group write; statement row held; match on another statement while waiting; log line; scope
-- [ ] Rehearsal on a copy of the production database before review (five automatically matched groups released, the scan run, counts before and after); the record stays on the host
+- [x] Rehearsal on a copy of the production database before review (five automatically matched groups released, the scan run, counts before and after); the record stays on the host
 
 ## 4. After merge
 
