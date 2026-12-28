@@ -223,6 +223,42 @@ def _legacy_tw_cathay_balance(db: Session, *, as_of_date: date) -> Decimal | Non
     return Decimal(opening_balance or "0") + Decimal(txn_sum or "0")
 
 
+def list_rows(
+    db: Session,
+    *,
+    broker: str | None = None,
+    date_from: date | None = None,
+    date_to: date | None = None,
+    type_: str | None = None,
+    offset: int = 0,
+    limit: int = 50,
+) -> tuple[list[models.BrokerCashFlow], int]:
+    """One page of ``broker_cash_flows`` rows and the number of rows the filters match.
+
+    Reads only: one count and one page query. The dates are inclusive. The order is fixed (date, then id, both
+    descending), so while no row is added or removed between two calls the pages neither overlap nor skip a row;
+    a row written in between shifts the later pages by one. The Cathay TWD cash lives in the legacy
+    ``cash_transaction`` ledger and has no rows here.
+    """
+    query = db.query(models.BrokerCashFlow)
+    if broker is not None:
+        query = query.filter(models.BrokerCashFlow.broker == broker)
+    if date_from is not None:
+        query = query.filter(models.BrokerCashFlow.date >= date_from)
+    if date_to is not None:
+        query = query.filter(models.BrokerCashFlow.date <= date_to)
+    if type_ is not None:
+        query = query.filter(models.BrokerCashFlow.type == type_)
+    total = query.with_entities(func.count(models.BrokerCashFlow.id)).scalar() or 0
+    rows = (
+        query.order_by(models.BrokerCashFlow.date.desc(), models.BrokerCashFlow.id.desc())
+        .offset(offset)
+        .limit(limit)
+        .all()
+    )
+    return rows, int(total)
+
+
 def list_balances(db: Session, *, as_of_date: date | None = None) -> list[dict[str, object]]:
     effective_date = as_of_date or date.today()
     rows = (
