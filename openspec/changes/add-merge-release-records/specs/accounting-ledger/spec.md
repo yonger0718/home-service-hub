@@ -177,7 +177,7 @@ When every match in the way is the reconciliation run's own (`match_kind` `auto`
 
 ### Requirement: The preview marks a line the inbox cannot offer to regroup
 
-Each previewed match SHALL carry `no_group_hint`, and the detail its count. It SHALL be true for a `back_to_inbox` match whose records are not 2 or 3, are not on one account and one entry date, or include one with a fee / discount child: the inbox's group hint lists no such set, so the line returns as a plain bank-only case that an owner rule may answer by recording a new entry. False SHALL mean only that the records have the shape the hint needs.
+Each previewed match SHALL carry `no_group_hint`, and the detail its count. It SHALL be true for a `back_to_inbox` match whose records are not 2 or 3, are not on one account and one entry date, or include one with a fee / discount child: the inbox's group hint lists no such set, so the line may return as a plain bank-only case that an owner rule may answer by recording a new entry. False SHALL mean only that the records have the shape the hint needs, not that a hint will appear.
 
 #### Scenario: Two records of one day
 - **GIVEN** a group of two records of one account and one day that a live statement prints as one line

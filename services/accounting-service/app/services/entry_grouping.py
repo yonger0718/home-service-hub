@@ -238,9 +238,11 @@ def _preview(db: Session, lines: Sequence[MatchedLine]) -> dict:
     historical statement writes no case: there the line just stays unmatched). `no_group_hint`: such a line whose
     records the inbox cannot offer to put together again, because 併入拆帳 (`matching.GROUP_SET_SIZES`,
     `group_reading`, `_group_plain`) lists only 2 or 3 records of one account and one entry date, none with a fee /
-    discount child. The line then comes back as a plain bank-only question, which a `record` rule the owner taught
-    may answer by booking a new entry beside the former members. The flag is one-sided: true is certain, false
-    means only that the records have the shape the hint needs (the matcher's other conditions are not run here).
+    discount child. The line may then come back as a plain bank-only question, which a `record` rule the owner
+    taught may answer by booking a new entry beside the former members (another record or another set may still
+    match it). The flag is one-sided: true rules out the hint for this set as it is, false means only that the
+    records have the shape the hint needs, not that a hint will appear (the matcher's other conditions are not
+    run here).
     `rematch_may_differ` is always true: the next run matches from the ledger as it then is, and may match another
     record or none."""
     statements = {row.id: row for row in db.scalars(
