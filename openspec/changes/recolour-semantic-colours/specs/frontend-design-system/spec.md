@@ -86,8 +86,8 @@ A mark that states a condition SHALL use a semantic colour: danger for overdue, 
 - **THEN** their fills SHALL be `--app-series-6` and `--app-slate`, not `--app-success` or `--app-warning`
 
 #### Scenario: Component stylesheet names a market colour
-- **WHEN** a component stylesheet outside the ledger layout names `--c-red` other than as the fallback of a `--tone-*` token
-- **THEN** the colour tests SHALL fail, except for the three amounts that name it on purpose: the category picker's chosen row, the entry form's 手續費 chip and the portfolio timeline's income amount
+- **WHEN** a component stylesheet outside the ledger layout names the market red or green (`--c-red`, `--c-green`, including their variants) other than as the fallback of a `--tone-*` token
+- **THEN** the colour tests SHALL fail, except for the three amounts that name one of them on purpose: the category picker's chosen row, the entry form's 手續費 chip and the portfolio timeline's income amount
 
 #### Scenario: Fee chip in the entry form
 - **WHEN** the entry form shows the suggested fee 「＋ 國外交易手續費 −$17」 or an added fee 「手續費 −$5」
