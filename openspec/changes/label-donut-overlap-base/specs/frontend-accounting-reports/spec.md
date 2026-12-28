@@ -2,7 +2,7 @@
 
 ### Requirement: Donut of overlapping tag rows
 
-A saved report drawn as 圓環 SHALL have one base: the rows above zero added up. Arcs and legend shares SHALL divide by it; a zero or negative row SHALL take no share of the ring (it does not advance the angle; the ring's existing minimum stroke for a row is unchanged) and SHALL read a share of —. The centre SHALL show 合計 from `totals`. When the response is `overlapping` and the base is above zero, a line next to the ring SHALL read 「合計依標籤計」 with that base, and the ring SHALL name it as its description.
+A saved report drawn as 圓環 SHALL have one base: the rows above zero added up. Arcs and legend shares SHALL divide by it; a zero or negative row SHALL take no share of the ring and read —. The centre SHALL show 合計 from `totals`. When the response is `overlapping` and the base is above zero, a line next to the ring SHALL read 「合計依標籤計」 with that base, and the ring SHALL name it as its description.
 
 #### Scenario: One entry with two tags
 - **GIVEN** a 圓環 report grouped by 標籤 whose rows are 家用 900 and 朋友 600 while `totals` say 900, because one 600 entry carries both tags
