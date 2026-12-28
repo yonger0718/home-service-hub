@@ -5,7 +5,7 @@ import io
 import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import date as date_type, datetime, timezone
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
 import structlog
@@ -52,21 +52,37 @@ _TAX_AMOUNT = re.compile(r"(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?")  # the whole t
 # not recognised, and a row with it is booked by its category.
 _TAX_WORDS = re.compile(r"\bTAX(?:ES)?\b|WITHH[EO]LD|W/H|NON-RES|\bNRA\b|\bIRS\b|\b1042|FATCA", re.IGNORECASE)
 _TAKEN_WORDS = re.compile(r"WITHH[EO]LD|W/H|NON-RES|\bNRA\b|DEDUCT", re.IGNORECASE)
-_GIVEN_BACK_WORDS = re.compile(r"\b(?:REFUND|REVERS|RECLAIM|ADJ|CORRECT|REBATE|RETURN|REIMBURS)\w*", re.IGNORECASE)
+_GIVEN_BACK_STEMS = "REFUND|REVERS|RECLAIM|ADJ|CORRECT|REBATE|RETURN|REIMBURS"
+_GIVEN_BACK_WORDS = re.compile(rf"\b(?:{_GIVEN_BACK_STEMS})\w*", re.IGNORECASE)
 _DIVIDEND_WORD = re.compile(r"\bDIV(?:IDENDS?)?\b", re.IGNORECASE)
 # A fully-paid-lending rebate comes in the interest category. Like a dividend its 金額 is the amount before tax, and
 # what was withheld is in the description only, in a form of its own with the due date and a rate before the amount
 # ("FULLYPAID LENDING REBATE <month> REBATE NON-RES TAX WITHHELD DUE 12/31/2035 0.000 $0.01000").
 # REBATE is a word of ``_GIVEN_BACK_WORDS``, and a rebate's description has it twice of its own: in the name, and
-# once more after the month.
+# once more, as a word by itself, after the month.
 _LENDING_NAME = re.compile(r"FULLYPAID\s+LENDING\s+REBATE(?=\s|$)", re.IGNORECASE)
-_OWN_REBATE = re.compile(r"\bREBATE\b", re.IGNORECASE)
-# The whole description of a rebate that states withheld tax. Nothing stands between its parts or after them; only
-# the blanks between them may be more than one.
+_OWN_REBATE = re.compile(r"(?<!\S)REBATE(?!\S)", re.IGNORECASE)
+# Something given back or corrected, wherever the letters stand: by themselves or glued to letters, digits or an
+# underscore ("Feb_REFUND", "CORRECTION2026").
+_GIVEN_BACK_ANYWHERE = re.compile(_GIVEN_BACK_STEMS, re.IGNORECASE)
+_MONTH_NAMES = (
+    "JANUARY", "FEBRUARY", "MARCH", "APRIL", "MAY", "JUNE", "JULY", "AUGUST", "SEPTEMBER", "OCTOBER", "NOVEMBER",
+    "DECEMBER",
+)
+# A month as the description names it: the English name, its first three letters, or SEPT.
+_MONTH_WORDS = sorted({word for name in _MONTH_NAMES for word in (name, name[:3])} | {"SEPT"}, key=len, reverse=True)
+# The whole description of a rebate that states withheld tax, from its first character to its last. Every part has
+# its own spelling and nothing else stands anywhere: the name, a month with a four-digit year, REBATE NON-RES TAX
+# WITHHELD DUE, a date mm/dd/yyyy, a rate (digits, at most one point among them), a dollar sign and one plain number.
+# Between the parts stand spaces and tabs only, one or more. Letters and digits are the ASCII ones; the case of the
+# letters states nothing.
 _LENDING_TAXED = re.compile(
-    r"FULLYPAID\s+LENDING\s+REBATE\s+(?P<month>\S+)\s+REBATE\s+NON-RES\s+TAX\s+WITHHELD\s+DUE\s+\d{2}/\d{2}/\d{4}"
-    r"\s+\d+(?:\.\d+)?\s+\$\s*(?P<tax>\S+)",
-    re.IGNORECASE,
+    r"[ \t]+".join((
+        "FULLYPAID", "LENDING", "REBATE", rf"(?:{'|'.join(_MONTH_WORDS)})\d{{4}}", "REBATE", "NON-RES", "TAX", "WITHHELD",
+        "DUE", r"(?P<month>\d{2})/(?P<day>\d{2})/(?P<year>\d{4})", r"\d+(?:\.\d+)?",
+        rf"\$[ \t]*(?P<tax>{_TAX_AMOUNT.pattern})",
+    )),
+    re.IGNORECASE | re.ASCII,
 )
 # On the interest row of a rebate whose stated tax is nothing as stored: the amount as the description states it.
 ZERO_TAX_KEY = "tax_rounds_to_zero"
@@ -128,21 +144,35 @@ def _withheld_tax(note: str | None, amount: Decimal) -> Decimal | None:
 
 
 def _is_lending_rebate(action: str, note: str | None) -> bool:
-    """A fully-paid-lending rebate: the interest category, a description that starts with its name, and no word of
-    something given back or corrected besides the name and one more REBATE.
+    """A fully-paid-lending rebate: the interest category, a description that starts with its name, and nothing of
+    something given back or corrected besides the name and one more REBATE that is a word by itself.
 
-    A line with such a word is not this rule's: it gets what it got before lending rebates were read, a refusal as
-    ``tax_refund`` when it speaks of tax (``_is_tax_row``), its category otherwise.
+    A line with such wording, glued to other characters or not, is not this rule's: it gets what it got before
+    lending rebates were read, a refusal as ``tax_refund`` when it speaks of tax (``_is_tax_row``), its category
+    otherwise.
     """
     text = note or ""
     name = _LENDING_NAME.match(text) if action == "利息收入" else None
     if name is None:
         return False
-    return not _GIVEN_BACK_WORDS.search(_OWN_REBATE.sub(" ", text[name.end():], count=1))
+    return not _GIVEN_BACK_ANYWHERE.search(_OWN_REBATE.sub(" ", text[name.end():], count=1))
 
 
 def _speaks_of_tax_or_an_amount(text: str) -> bool:
     return bool(_TAX_WORDS.search(text) or _TAKEN_WORDS.search(text) or "$" in text)
+
+
+def _lending_form(text: str) -> re.Match | None:
+    """The description as the one form that states withheld tax, or ``None``: every character of it is a part of
+    ``_LENDING_TAXED``, and the due date is a day of the calendar."""
+    form = _LENDING_TAXED.fullmatch(text)
+    if form is None:
+        return None
+    try:
+        date_type(int(form["year"]), int(form["month"]), int(form["day"]))
+    except ValueError:
+        return None
+    return form
 
 
 def _lending_tax(note: str | None, amount: Decimal) -> tuple[Decimal | None, str | None]:
@@ -150,21 +180,18 @@ def _lending_tax(note: str | None, amount: Decimal) -> tuple[Decimal | None, str
     ``None`` when it states none. The tax alone is ``None`` when the stated amount is nothing as stored: the
     interest is booked without a tax row, and the check of the file says so (``ZERO_TAX_KEY``).
 
-    Tax is read only from a description that is, as a whole, the one form ``_LENDING_TAXED``: the name, the month,
-    ``REBATE NON-RES TAX WITHHELD DUE mm/dd/yyyy <rate> $x``, x being one whole plain number. Raises
-    ``TaxUnreadable`` for any other description that speaks of tax or carries a dollar sign, for an x that is not
-    wholly a number, and for a tax, zero included, that does not fit the rebate: the rebate is above zero as stored
-    and the tax below it. The amount is never guessed.
+    Tax is read only from a description that is, as a whole, the one form (``_lending_form``). Raises
+    ``TaxUnreadable`` for any other description that speaks of tax or carries a dollar sign, and for a tax, zero
+    included, that does not fit the rebate: the rebate is above zero as stored and the tax below it. The amount is
+    never guessed.
     """
     text = note or ""
-    form = _LENDING_TAXED.fullmatch(text)
+    form = _lending_form(text)
     if form is None:
         if _speaks_of_tax_or_an_amount(text):
             raise TaxUnreadable("the description mentions an amount or a tax that cannot be read")
         return None, None
-    month, token = form.group("month", "tax")
-    if _speaks_of_tax_or_an_amount(month) or not _TAX_AMOUNT.fullmatch(token):
-        raise TaxUnreadable("the description mentions an amount or a tax that cannot be read")
+    token = form["tax"]
     # The rebate is looked at before the tax: a rebate of nothing, or one taken back, has no tax withheld from it,
     # whatever amount is stated.
     rebate = _as_stored(amount)

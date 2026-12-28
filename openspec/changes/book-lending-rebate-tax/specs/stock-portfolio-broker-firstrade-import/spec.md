@@ -19,7 +19,7 @@ A row in the interest category whose description starts with `FULLYPAID LENDING 
 
 ### Requirement: Correction wording on a lending line keeps the earlier refusal
 
-A row in the interest category that starts with that name and holds, besides the name and one more `REBATE`, a word beginning with `REFUND`, `REVERS`, `RECLAIM`, `ADJ`, `CORRECT`, `REBATE`, `RETURN` or `REIMBURS` is no lending rebate. It SHALL get what it got before lending rebates were read: `unsupported` with code `tax_refund` and the message of that refusal when its description speaks of tax, its category otherwise. No tax row and no warning SHALL come of it.
+A row in the interest category that starts with that name and holds, besides the name and one more `REBATE` standing by itself, the letters `REFUND`, `REVERS`, `RECLAIM`, `ADJ`, `CORRECT`, `REBATE`, `RETURN` or `REIMBURS` anywhere, by themselves or glued to other characters, is no lending rebate. It SHALL get what it got before lending rebates were read: `unsupported` with code `tax_refund` when its description speaks of tax, its category otherwise. No tax row and no warning SHALL come of it.
 
 #### Scenario: Correction before a statement in the right form
 - **GIVEN** an interest row of 0.20 described as `FULLYPAID LENDING REBATE CORRECTION NON-RES TAX WITHHELD DUE 12/31/2040 0.000 $0.06`
@@ -30,21 +30,45 @@ A row in the interest category that starts with that name and holds, besides the
 - **WHEN** `REFUND` stands between the month's `REBATE` and the statement, or `CORRECTED` after the amount
 - **THEN** the row SHALL be `unsupported` with code `tax_refund`
 
+#### Scenario: Glued wording
+- **WHEN** the month slot of the form holds `Feb_REFUND` or `REFUND2026`, or `REFUNDED`, `XREFUNDX` or `CORRECTION2026` stands between two parts, or such letters are glued to a part
+- **THEN** the row SHALL be `unsupported` with code `tax_refund` and nothing of it SHALL be booked
+
 #### Scenario: Correction without a word of tax
 - **WHEN** such a row holds `CORRECTION` and no word by which a description is taken to speak of tax
 - **THEN** it SHALL be booked as interest by its category, as before, with no tax row
 
 ### Requirement: Lending tax is read from one form only
 
-The tax of a lending rebate SHALL be read only from a description that is, as a whole, the name, one word for the month, and `REBATE NON-RES TAX WITHHELD DUE mm/dd/yyyy r $x`, r being a plain number and x what follows the dollar sign. Only blanks SHALL stand between these parts, in any number, and nothing after x. Case SHALL NOT matter.
+The tax of a lending rebate SHALL be read only from a description that is, from its first character to its last, the name, a month, `REBATE NON-RES TAX WITHHELD DUE`, a date `mm/dd/yyyy`, a rate and `$x`. Between these parts SHALL stand spaces and tabs only, one or more; `$` and x MAY be parted by them. Letters and digits SHALL be the ASCII ones, and case SHALL NOT matter. Blanks of any kind around the description are trimmed first, as for every row.
 
-#### Scenario: More blanks, another case
-- **WHEN** the parts are written in mixed case with two blanks between some of them
+#### Scenario: More blanks, tabs, another case
+- **WHEN** the parts are written in mixed case with two spaces or a tab between some of them
 - **THEN** the tax SHALL be read as from the form in upper case, and the rows SHALL carry the description as the file has it
+
+#### Scenario: Another character between two parts
+- **WHEN** a line break, a no-break space or any character but a space or a tab stands between two parts of the form
+- **THEN** the line SHALL NOT be booked: it SHALL be `flagged` with code `tax_unreadable`, or refused as before when the name or a `REBATE` is no longer a word by itself
 
 #### Scenario: A description without the form
 - **WHEN** a lending rebate's description is not that form and holds neither a dollar sign nor a word that speaks of tax
 - **THEN** the line SHALL give the interest row only, as before
+
+### Requirement: Every part of the lending form has its own spelling
+
+The month SHALL be an English month name, its first three letters or `Sept`, followed by four digits. The date SHALL be a day of the calendar. The rate SHALL be digits with at most one point among them. x SHALL be one plain number: digits, with or without groups of three parted by commas, and at most one point followed by digits. A lending rebate whose description speaks of tax or holds a dollar sign and is not this form SHALL be `flagged` with code `tax_unreadable`.
+
+#### Scenario: Something else for the month
+- **WHEN** the month slot holds `---`, `0.15`, `Void2026`, `TAX2026`, `Feb26` or `Feb-2026`
+- **THEN** the line SHALL be `flagged` with code `tax_unreadable`
+
+#### Scenario: A date, a rate or an amount spelled otherwise
+- **WHEN** the date is `13/45/2040` or `02/30/2040`, the rate is `1e3` or `.5`, the amount is `$.06`, `$0.06.` or `$-0.06`, or a digit is not an ASCII digit
+- **THEN** the line SHALL be `flagged` with code `tax_unreadable`
+
+#### Scenario: Every month name
+- **WHEN** the month is `Feb2026`, `SEPT2026` or `december2026`
+- **THEN** the tax SHALL be read
 
 ### Requirement: The tax withheld from a lending rebate is a row of its own
 
