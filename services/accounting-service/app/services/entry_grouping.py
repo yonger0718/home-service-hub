@@ -8,8 +8,9 @@ the entry and group locks. The ledger routes `POST /splits/merge` and `POST /spl
 `merge_entries` / `release_group`, which take their own locks in the order every group write uses (the
 `entry_group` row, then the entries in one SELECT … FOR UPDATE by ascending id) and check again under them. With the
 owner's confirmation they first release the automatic statement matches that stand in the way, in the same
-transaction, under the statement rows taken NOWAIT before any group or entry lock. No function here commits or reads
-a reconciliation case."""
+transaction, under the statement rows taken NOWAIT before any group or entry lock. After the entries they lock the
+entries' fee / discount children (`_lock_children`), because a statement match can sit on a child alone. No function
+here commits or reads a reconciliation case."""
 from __future__ import annotations
 
 import json
@@ -45,6 +46,7 @@ from app.services.errors import (
 )
 from app.services.reconciliation_actions.base import NotRevertable, schedule_rows
 from app.services.statements import retired
+from app.services.statements.matching import GROUP_SET_SIZES
 
 
 def _not_groupable(reason: str, entry_id: int) -> CodedValidationError:
@@ -153,7 +155,8 @@ class Released:
     """`release_group`: the group that is gone, its former fields and its former top-level members (ascending id):
     what `merge_entries` needs to build it again. `remergeable` is False when that merge would be refused (the
     members are in several currencies, their dates lie more than MERGE_SPAN_DAYS apart, or there are more than
-    MAX_SPLIT_MEMBERS of them). `released_matches`: as on `Merged`."""
+    MAX_SPLIT_MEMBERS of them). `filled`: the members whose blank `name` or `merchant` took the group's value, one
+    `{"entry_id", "fields"}` each (a merge does not blank them again). `released_matches`: as on `Merged`."""
 
     group_id: int
     member_ids: list[int]
@@ -161,6 +164,7 @@ class Released:
     merchant: str | None
     description: str | None
     remergeable: bool
+    filled: list[dict]
     released_matches: list[dict]
 
 
@@ -170,7 +174,7 @@ class MatchedLine:
     row of the line (a line is claimed and released as a whole). `automatic`: every row is the reconciliation run's
     own (`match_kind` auto) and no applied reconciliation action holds it; the next run derives such a match again
     from the ledger, so it may be released. `group_level`: the line is matched to the group being released;
-    `members`: how many top-level records the line is matched to (its rows that are not a fee / discount child)."""
+    `member_ids`: the top-level records the line is matched to (its rows that are not a fee / discount child)."""
 
     statement_id: int
     account_id: int
@@ -178,7 +182,7 @@ class MatchedLine:
     rows: tuple[dict, ...]  # {"entry_id", "group_id", "action_id"}, coverage id order
     automatic: bool
     group_level: bool
-    members: int
+    member_ids: tuple[int, ...]
 
 
 def _matched_lines(db: Session, entry_ids: Sequence[int], group_id: int | None = None) -> list[MatchedLine]:
@@ -221,7 +225,7 @@ def _matched_lines(db: Session, entry_ids: Sequence[int], group_id: int | None =
                    for row in found),
         automatic=all(row.match_kind == "auto" and row.id not in holders for row in found),
         group_level=group_id is not None and any(row.group_id == group_id for row in found),
-        members=sum(1 for row in found if row.role != "child"),
+        member_ids=tuple(sorted({row.entry_id for row in found if row.role != "child" and row.entry_id is not None})),
     ) for (statement_id, account_id, line_id), found in by_line.items()]
 
 
@@ -231,25 +235,41 @@ def _preview(db: Session, lines: Sequence[MatchedLine]) -> dict:
     line's posting date and its signed amount (the ledger's sign: a purchase is negative) in the statement's
     currency. `back_to_inbox`: the line is matched to two or more records of the group being released, on a live
     statement; apart, no single one of them equals the line, so the next run is expected to open it as unmatched (a
-    historical statement writes no case: there the line just stays unmatched). `rematch_may_differ` is always true:
-    the next run matches from the ledger as it then is, and may match another record or none."""
+    historical statement writes no case: there the line just stays unmatched). `no_group_hint`: such a line whose
+    records the inbox cannot offer to put together again, because 併入拆帳 (`matching.GROUP_SET_SIZES`,
+    `group_reading`, `_group_plain`) lists only 2 or 3 records of one account and one entry date, none with a fee /
+    discount child. The line then comes back as a plain bank-only question, which a `record` rule the owner taught
+    may answer by booking a new entry beside the former members. The flag is one-sided: true is certain, false
+    means only that the records have the shape the hint needs (the matcher's other conditions are not run here).
+    `rematch_may_differ` is always true: the next run matches from the ledger as it then is, and may match another
+    record or none."""
     statements = {row.id: row for row in db.scalars(
         select(AccountStatement).where(AccountStatement.id.in_({line.statement_id for line in lines})))}
     printed = {row.id: row for row in db.scalars(
         select(StatementLine).where(StatementLine.id.in_({line.line_id for line in lines})))}
+    member_ids = sorted({entry_id for line in lines if line.group_level for entry_id in line.member_ids})
+    shape = {row.id: (row.account_id, row.entry_date) for row in db.execute(
+        select(LedgerEntry.id, LedgerEntry.account_id, LedgerEntry.entry_date)
+        .where(LedgerEntry.id.in_(member_ids)))} if member_ids else {}
+    parents = set(db.scalars(select(LedgerEntry.parent_entry_id)
+                             .where(LedgerEntry.parent_entry_id.in_(member_ids)))) if member_ids else set()
     matches = []
     for line in lines:
         statement, row = statements[line.statement_id], printed[line.line_id]
+        back = line.group_level and len(line.member_ids) > 1 and statement.mode == "live"
+        offered = (len(line.member_ids) in GROUP_SET_SIZES and len({shape.get(i) for i in line.member_ids}) == 1
+                   and not parents & set(line.member_ids))
         matches.append({
             "statement_id": statement.id, "account_id": statement.account_id,
             "statement_date": (statement.closing_date or statement.period_end).isoformat(),
             "line_id": row.id, "line_date": row.posted_date.isoformat(), "amount": str(row.flow_amount),
             "currency": statement.currency, "group_level": line.group_level,
-            "back_to_inbox": line.group_level and line.members > 1 and statement.mode == "live",
+            "back_to_inbox": back, "no_group_hint": back and not offered,
             "rows": [{"entry_id": item["entry_id"], "group_id": item["group_id"]} for item in line.rows],
         })
     return {"count": len(matches), "matches": matches, "rematch_may_differ": True,
-            "back_to_inbox": sum(1 for match in matches if match["back_to_inbox"]), "confirm": CONFIRM}
+            "back_to_inbox": sum(1 for match in matches if match["back_to_inbox"]),
+            "no_group_hint": sum(1 for match in matches if match["no_group_hint"]), "confirm": CONFIRM}
 
 
 def _releasable(db: Session, entry_ids: Sequence[int], group_id: int | None, *, confirmed: bool) -> list[MatchedLine]:
@@ -330,6 +350,24 @@ def _release_lines(db: Session, lines: Sequence[MatchedLine], statements: dict[i
     return released
 
 
+def _lock_children(db: Session, parent_ids: Sequence[int]) -> None:
+    """The fee / discount children of the locked rows, FOR UPDATE in one statement by ascending id, before the last
+    read of the statement matches. A match can land on a child without its parent's row lock: reconcile reaches the
+    unmatched child of a record another statement already holds through that record as a carrier and locks the child
+    only (`reconciliation_service._carriers`). Waiting here lets that reconcile commit, so the read that follows sees
+    its match (released with the others when its statement is held, else 409 `retry`); a reconcile or an action that
+    comes later finds the child held and yields (`reconcile_busy`, `action_busy`). Parent first, then child, is the
+    order every writer that waits has: an entry edit, a split rewrite and a delete write the children under the
+    parent's lock; a child deleted by itself, or held by the reward posting job as an accrual's source, is followed
+    by accrual windows and reward rows only, and a reward row is refused here before any lock; reconcile and the
+    reconciliation actions never wait on a ledger row. A new child cannot appear meanwhile: its insert needs a key
+    share on the locked parent. Taken before the first write, so no dirty-barrier share is held while waiting."""
+    ids = sorted(parent_ids)
+    if ids:
+        db.execute(select(LedgerEntry.id).where(LedgerEntry.parent_entry_id.in_(ids))
+                   .order_by(LedgerEntry.id).with_for_update()).all()
+
+
 def _member_refusal(entry: LedgerEntry) -> str | None:
     """Why a row can be neither merged nor released, from its own columns: a fee / discount child, a transfer leg,
     or a kind outside `EDITABLE_KINDS` (reward, interest, fee, discount, refund, balance adjustment)."""
@@ -395,12 +433,13 @@ def merge_entries(db: Session, entry_ids: Sequence[int], *, fields: dict | None 
 
     Phases: the unlocked read and its refusals (so no lock is ever taken on a grouped row or a transfer leg without
     its group or its other leg) → with matches to release, their statement rows NOWAIT (`_lock_statements`) → the
-    entries FOR UPDATE in one statement by ascending id → the same refusals on the locked rows (a concurrent merge
-    of one of them then answers `already_grouped`, a concurrent owner match `statement_matched`); a row deleted
-    meanwhile is 409 `retry`. The matches are read again under the locks: the confirmed call releases the automatic
-    matches that are there then, not the previewed list (the answer names them), and refuses when one is no longer
-    automatic. Reconcile takes its entry locks NOWAIT before it claims, so no match can land between the check and
-    the commit. Raises NotFoundError for an unknown id."""
+    entries FOR UPDATE in one statement by ascending id → their fee / discount children the same way
+    (`_lock_children`) → the same refusals on the locked rows (a concurrent merge of one of them then answers
+    `already_grouped`, a concurrent owner match `statement_matched`); a row deleted meanwhile is 409 `retry`. The
+    matches are read again under the locks: the confirmed call releases the automatic matches that are there then,
+    not the previewed list (the answer names them), and refuses when one is no longer automatic. Reconcile and the
+    reconciliation actions take the rows they claim NOWAIT, the entries and the children alike, so no match can land
+    on a held row between that read and the commit. Raises NotFoundError for an unknown id."""
     ids = sorted(set(entry_ids))
     if len(ids) != len(entry_ids):
         raise ValidationError("entry_ids", "an entry is listed twice")
@@ -417,6 +456,7 @@ def merge_entries(db: Session, entry_ids: Sequence[int], *, fields: dict | None 
         .with_for_update().execution_options(populate_existing=True)))
     if [entry.id for entry in locked] != ids:
         raise CodedConflictError(RETRY, "an entry of the merge was deleted concurrently; read the entries again")
+    _lock_children(db, ids)
     lines = _refuse_merge(db, locked, confirmed=release_matches)
     released = _release_lines(db, lines, statements, "split:merge")
     fields = fields or {}
@@ -485,8 +525,9 @@ def release_group(db: Session, group_id: int, *, release_matches: bool = False) 
     reversible); 409 `invoice_linked` when an e-invoice is linked to the group (the link is ON DELETE CASCADE:
     deleting the group would drop it silently); 409 `statement_matched` / `matches_unconfirmed` for a line matched
     to the group, a member or a member's child (`_releasable`). Phases: unlocked read and refusals → with matches to
-    release, their statement rows NOWAIT → the group row FOR UPDATE → its rows FOR UPDATE by ascending id → every
-    refusal again under the locks; a member set that moved since the unlocked read is 409 `retry`. The group lock
+    release, their statement rows NOWAIT → the group row FOR UPDATE → its rows FOR UPDATE by ascending id → their
+    fee / discount children the same way (`_lock_children`) → every refusal again under the locks; a member set
+    that moved since the unlocked read is 409 `retry`. The group lock
     also keeps a new e-invoice link or group match from landing before the commit (both reference the row)."""
     group = db.get(EntryGroup, group_id)
     if group is None:
@@ -504,19 +545,23 @@ def release_group(db: Session, group_id: int, *, release_matches: bool = False) 
     rows = _group_rows(db, group_id, lock=True)
     if [row.id for row in rows] != seen:
         raise CodedConflictError(RETRY, f"split {group_id} changed concurrently; read it again")
+    _lock_children(db, seen)
     lines = _refuse_release(db, group, rows, confirmed=release_matches)
     released = _release_lines(db, lines, statements, "split:release")
     name, merchant, description = group.name, group.merchant, group.description
     remergeable = 2 <= len(rows) <= MAX_SPLIT_MEMBERS and _set_refusal(rows) is None
+    filled: dict[int, list[str]] = {}
     for field, value in (("name", name), ("merchant", merchant)):
         if ews.is_blank(value):
             continue
         for row in rows:
             if ews.is_blank(getattr(row, field)):
                 setattr(row, field, value)
+                filled.setdefault(row.id, []).append(field)
     db.flush()
     db.execute(update(LedgerEntry).where(LedgerEntry.group_id == group_id).values(group_id=None)
                .execution_options(synchronize_session=False))
     db.execute(delete(EntryGroup).where(EntryGroup.id == group_id))
     db.expire_all()
-    return Released(group_id, seen, name, merchant, description, remergeable, released)
+    return Released(group_id, seen, name, merchant, description, remergeable,
+                    [{"entry_id": entry_id, "fields": fields} for entry_id, fields in sorted(filled.items())], released)

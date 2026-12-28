@@ -23,6 +23,13 @@
 - [x] Tests: exact preview bodies; confirmed merge and release; next run (member matched again, group line back in the inbox, dirty tracking on and off); owned beside automatic; child match; group-level and member-level; historical statement; preview out of date (match gone, added, taken over by the owner); injected failure after the release and after the group write; statement row held; match on another statement while waiting; log line; scope
 - [x] Rehearsal on a copy of the production database before review (five automatically matched groups released, the scan run, counts before and after); the record stays on the host
 
-## 4. After merge
+## 4. Review round 1 (2026-12-28)
+
+- [x] F1: both routes lock the fee / discount children of their entries (one statement, ascending id) after the entries and before the deciding read of the matches; lock order against reconcile, the reconciliation actions, entry edit, split rewrite, delete, the reward posting job and the MOZE importers traced (design 6a)
+- [x] Tests on two connections, merge and release, a match landing late on a member and on a child: preview (unconfirmed), `retry` (statement not held), released and named (statement held), owner's match refused; the real reconcile claiming a carried child while a confirmed merge waits; reconcile yielding while a merge holds the child
+- [x] Preview flag `no_group_hint` per line and as a count (one-sided, from the records' shape)
+- [x] What a release writes on a member stated (design 9) and listed in the answer (`filled`)
+
+## 5. After merge
 
 - [ ] Screens: 分開 on the group page, 與其他記錄合併 on the record page, the confirm dialog for `matches_unconfirmed`, the owner's sentences for the coded refusals

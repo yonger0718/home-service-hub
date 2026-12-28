@@ -22,9 +22,9 @@
 - **WHEN** a merge names an id that is no entry
 - **THEN** the answer SHALL be HTTP 404
 
-### Requirement: Merge and release write the group link only
+### Requirement: What a merge and a release write
 
-A merge SHALL write `group_id` on its members and one `entry_group` row, and nothing else. A release SHALL clear `group_id`, fill blank member names and merchants from the group, delete the `entry_group` row, and write nothing else. Neither SHALL delete an entry or change an amount, date, account, category, project, reward rule link, reward accrual, reward entry, e-invoice link or child entry.
+A merge SHALL write `group_id` on its members and one `entry_group` row, and nothing else. A release SHALL clear `group_id` on the members, delete the `entry_group` row, write the fill of the next requirement, and nothing else. Neither SHALL delete an entry or change an amount, date, account, category, project, description, reward rule link, reward accrual, reward entry, e-invoice link or child entry.
 
 #### Scenario: Rewards untouched
 - **GIVEN** two purchases with reward rule links and accruals, one with a reward entry booked for it
@@ -40,6 +40,26 @@ A merge SHALL write `group_id` on its members and one `entry_group` row, and not
 - **GIVEN** a group one of whose members has an e-invoice linked to it
 - **WHEN** the group is released
 - **THEN** the link SHALL still point at that member
+
+### Requirement: A release fills blank member names and merchants
+
+A release SHALL copy the group's `name` onto each member whose `name` is null or only spaces, and the group's `merchant` likewise, when the group's value is not blank: while grouped, such a member is reported, found and titled by the group's. It SHALL NOT overwrite a non-blank value and SHALL NOT copy `description`. The answer SHALL list each member written in `filled` (`entry_id`, `fields`). A later merge SHALL NOT blank the values again.
+
+#### Scenario: Blank name and blank merchant
+- **GIVEN** a group with a name and a merchant, one member whose name is spaces and one member without a merchant
+- **WHEN** it is released
+- **THEN** `filled` SHALL list the first with `name` and the second with `merchant`
+- **AND** no other column of a member SHALL differ except `group_id`
+
+#### Scenario: Nothing to fill
+- **GIVEN** a group without a name and a merchant
+- **WHEN** it is released
+- **THEN** `filled` SHALL be empty and no member SHALL get a name or a merchant
+
+#### Scenario: Description
+- **GIVEN** a group with a description
+- **WHEN** it is released
+- **THEN** the answer SHALL carry the description and no member's `description` SHALL change
 
 ### Requirement: Merge refusals
 
@@ -72,7 +92,7 @@ A merge SHALL answer HTTP 409 and write nothing when an entry is already in a gr
 
 ### Requirement: Releasing a split
 
-`POST /splits/{group_id}/release` (`write`) SHALL take every member out of a `split` group, delete the group row and answer HTTP 200 with the former `group_id`, `member_ids` (ascending), `name`, `merchant`, `description`, `remergeable` and `released_matches`. A merge of those members with those three fields SHALL build an equal group under a new id. `remergeable` SHALL be false when that merge would be refused for currency, date span or member count.
+`POST /splits/{group_id}/release` (`write`) SHALL take every member out of a `split` group, delete the group row and answer HTTP 200 with the former `group_id`, `member_ids` (ascending), `name`, `merchant`, `description`, `remergeable`, `filled` and `released_matches`. A merge of those members with those three fields SHALL build an equal group under a new id. `remergeable` SHALL be false when that merge would be refused for currency, date span or member count.
 
 #### Scenario: Split built by the form
 - **GIVEN** a split of two members made by `POST /splits`, one member without a name or merchant
@@ -155,6 +175,20 @@ When every match in the way is the reconciliation run's own (`match_kind` `auto`
 - **WHEN** the group is released without the confirmation
 - **THEN** the match SHALL carry `back_to_inbox` false
 
+### Requirement: The preview marks a line the inbox cannot offer to regroup
+
+Each previewed match SHALL carry `no_group_hint`, and the detail its count. It SHALL be true for a `back_to_inbox` match whose records are not 2 or 3, are not on one account and one entry date, or include one with a fee / discount child: the inbox's group hint lists no such set, so the line returns as a plain bank-only case that an owner rule may answer by recording a new entry. False SHALL mean only that the records have the shape the hint needs.
+
+#### Scenario: Two records of one day
+- **GIVEN** a group of two records of one account and one day that a live statement prints as one line
+- **WHEN** it is released without the confirmation
+- **THEN** the match SHALL carry `no_group_hint` false and the count SHALL be 0
+
+#### Scenario: Four records, two days, a fee child
+- **GIVEN** such a group with four members, or with members on two entry dates, or with a member that has a fee child
+- **WHEN** it is released without the confirmation
+- **THEN** the match SHALL carry `no_group_hint` true and the count SHALL be 1
+
 ### Requirement: Confirmed merge and release free automatic matches in one transaction
 
 With `release_matches=true` (`write`) both routes SHALL release the automatic matches found under their locks and write the group in one transaction; a failure at any step SHALL leave nothing written. Each released line's coverage rows SHALL go `stale` and its statement SHALL be flagged `needs_recheck` and recounted; no reconciliation run SHALL start in the request. The answer SHALL list `released_matches`; the API log SHALL get one line per released row, ids and caller label only.
@@ -232,6 +266,32 @@ A confirmed call that has matches to release SHALL take the statement rows of th
 #### Scenario: Match on another statement while a confirmed merge waited
 - **WHEN** a match on a statement the confirmed merge did not lock commits while it waits for an entry
 - **THEN** the merge SHALL answer 409 `retry` and release nothing
+
+### Requirement: Merge and release lock the children of their entries
+
+After its entries and before the read of the matches that decides the call, each route SHALL lock the fee / discount children of those entries in one `SELECT … FOR UPDATE` by ascending id, confirmed or not. A match that commits while the call waits SHALL be previewed, released and named, or refused (409 `retry`, `statement_matched`). No call SHALL succeed while an active match its answer does not name stays on its entries or their children.
+
+#### Scenario: Reconcile claims a fee child while a confirmed merge waits
+- **GIVEN** an entry one statement matched, with a fee child a later statement prints
+- **WHEN** the later statement's reconcile has claimed the child and commits while a confirmed merge of the entry waits
+- **THEN** the merge SHALL answer 409 `retry` and write nothing
+- **AND** the same call made again SHALL release both matches and name both
+
+#### Scenario: Late match on a statement the call holds
+- **WHEN** an automatic match on a child or a member commits while a confirmed merge or release waits, on a statement the call already holds
+- **THEN** the call SHALL release it with the others and name it in `released_matches`
+
+#### Scenario: Late match and no confirmation
+- **WHEN** an automatic match on a child or a member commits while an unconfirmed merge or release waits
+- **THEN** the call SHALL answer 409 `matches_unconfirmed` listing that match
+
+#### Scenario: Late owner match
+- **WHEN** a match the owner made on a child or a member commits while a confirmed merge or release waits
+- **THEN** the call SHALL answer 409 `statement_matched` and release nothing
+
+#### Scenario: Reconcile after the merge took the child
+- **WHEN** a statement's reconcile needs a fee child an uncommitted merge holds
+- **THEN** the reconcile SHALL answer `reconcile_busy` without waiting and claim nothing
 
 ### Requirement: Reconciliation group action after a release by hand
 

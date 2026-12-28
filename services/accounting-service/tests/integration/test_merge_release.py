@@ -33,7 +33,7 @@ from app.services import reconciliation_service as rec
 from app.services.errors import ALREADY_GROUPED, RETRY, CodedConflictError, NotFoundError
 from app.services.reconciliation_actions import engine
 from tests.helpers import race
-from tests.integration.statement_fixtures import _active, _card, _cases, _line, _submit, run  # noqa: F401
+from tests.integration.statement_fixtures import OCT, _active, _card, _cases, _line, _submit, run  # noqa: F401
 
 DAY = date(2026, 9, 5)
 WRITE = {"Authorization": "Bearer wr-token"}
@@ -360,6 +360,7 @@ def test_release_of_a_split_the_form_built(client, seed, db_session):
     assert response.status_code == 200, response.text
     assert response.json() == {"group_id": group_id, "member_ids": [first, second], "name": "測試聚餐",
                                "merchant": "測試餐廳", "description": "測試說明", "remergeable": True,
+                               "filled": [{"entry_id": second, "fields": ["name", "merchant"]}],
                                "released_matches": []}
     assert groups(db_session) == []
     assert db_session.scalar(select(func.count()).select_from(LedgerEntry).where(
@@ -677,9 +678,9 @@ def test_merge_of_an_automatically_matched_entry_asks_first(client, db_session, 
         "count": 1,
         "matches": [{"statement_id": s["statement"], "account_id": s["card"], "statement_date": "2026-09-30",
                      "line_id": s["line"], "line_date": DAY.isoformat(), "amount": "-90.0000", "currency": "TWD",
-                     "group_level": False, "back_to_inbox": False,
+                     "group_level": False, "back_to_inbox": False, "no_group_hint": False,
                      "rows": [{"entry_id": s["other"], "group_id": None}]}],
-        "rematch_may_differ": True, "back_to_inbox": 0, "confirm": "release_matches"}
+        "rematch_may_differ": True, "back_to_inbox": 0, "no_group_hint": 0, "confirm": "release_matches"}
     assert sent == [] and state(db_session) == before
 
 
@@ -752,8 +753,9 @@ def test_release_after_a_member_got_a_statement_match(client, seed, db_session, 
         "count": 1,
         "matches": [{"statement_id": stmt.id, "account_id": card_id, "statement_date": "2026-09-30",
                      "line_id": line.id, "line_date": DAY.isoformat(), "amount": "-300.0000", "currency": "TWD",
-                     "group_level": False, "back_to_inbox": False, "rows": [{"entry_id": a, "group_id": None}]}],
-        "rematch_may_differ": True, "back_to_inbox": 0, "confirm": "release_matches"}
+                     "group_level": False, "back_to_inbox": False, "no_group_hint": False,
+                     "rows": [{"entry_id": a, "group_id": None}]}],
+        "rematch_may_differ": True, "back_to_inbox": 0, "no_group_hint": 0, "confirm": "release_matches"}
     assert sent == [] and state(db_session) == before
 
     response = release(client, group_id, confirmed=True)
@@ -794,10 +796,10 @@ def test_release_of_a_group_printed_as_one_line_asks_first(client, db_session, p
         "count": 1,
         "matches": [{"statement_id": s["statement"], "account_id": s["card"], "statement_date": "2026-09-30",
                      "line_id": s["line"], "line_date": DAY.isoformat(), "amount": "-580.0000", "currency": "TWD",
-                     "group_level": True, "back_to_inbox": True,
+                     "group_level": True, "back_to_inbox": True, "no_group_hint": False,
                      "rows": [{"entry_id": s["a"], "group_id": s["group"]},
                               {"entry_id": s["b"], "group_id": s["group"]}]}],
-        "rematch_may_differ": True, "back_to_inbox": 1, "confirm": "release_matches"}
+        "rematch_may_differ": True, "back_to_inbox": 1, "no_group_hint": 0, "confirm": "release_matches"}
     assert sent == [] and state(db_session) == before
 
 
@@ -1244,3 +1246,277 @@ def test_release_after_a_concurrent_member_delete_retries(pg_engine, seed, db_se
 
     assert isinstance(result, CodedConflictError) and result.code == RETRY
     assert len(groups(db_session)) == 1 and group_of(db_session, b) == group_id
+
+
+# --- a match that lands while the call waits: on a member, and on a fee child (review round 1, F1) ------------------
+# A match can sit on a fee / discount child alone, and the child's row is not the member's: both routes lock the
+# children after the members and before the read of the matches that decides the call.
+
+def late(seed, db, run, route: str, target: str, held: bool) -> dict:
+    """Two records (merged first for the release route), a fee child of the second, and a 90 the run matched to a
+    statement line. `held`: the statement also prints a line the run matched to the first record (by itself, also
+    inside the group, which the statement does not print whole), so the confirmed call holds that statement.
+    `claim` is the other transaction: it holds the
+    target row (the second record, or its child), as reconcile and the actions do before they claim, and moves
+    the 90's match onto it."""
+    card = _card(seed, db)
+    first = seed.entry(card, "-300", day=DAY, name="測試晚餐")
+    second = seed.entry(card, "-280", day=DAY, name="測試飲料")
+    lone = seed.entry(card, "-90", day=DAY)
+    db.commit()
+    ids, lone_id, card_id = [first.id, second.id], lone.id, card.id
+    group_id = None
+    if route == "release":
+        group_id = entry_grouping.merge_entries(db, ids).group_id
+        db.commit()
+    printed = [_line(1, DAY, "測試商店", 90)]
+    if held:
+        printed.append(_line(2, DAY, "測試餐廳", 300))
+    stmt, lines, _ = _submit(db, run, card, printed)
+    statement_id, line_ids = stmt.id, [line.id for line in lines]
+    there = [(c.line_id, c.entry_id, c.group_id, c.match_kind) for c in _active(db, statement_id)]
+    earlier = [(line_ids[1], ids[0], None, "auto")] if held else []
+    assert sorted(there) == sorted([(line_ids[0], lone_id, None, "auto"), *earlier])
+    child = seed.entry(card, "-9", kind="fee", day=DAY, parent_entry_id=ids[1])
+    db.commit()
+    target_id = child.id if target == "child" else ids[1]
+    claim_id = db.scalar(select(StatementCoverage.id).where(StatementCoverage.entry_id == lone_id))
+
+    def claim(match_kind="auto"):
+        def run_claim(other):
+            other.execute(select(LedgerEntry.id).where(LedgerEntry.id == target_id).with_for_update())
+            other.execute(update(StatementCoverage).where(StatementCoverage.id == claim_id).values(
+                entry_id=target_id, match_kind=match_kind, role="child" if target == "child" else "principal"))
+        return run_claim
+
+    def call(confirmed):
+        if route == "release":
+            return lambda other: entry_grouping.release_group(other, group_id, release_matches=confirmed)
+        return lambda other: entry_grouping.merge_entries(other, ids, release_matches=confirmed)
+
+    return {"ids": ids, "group": group_id, "target": target_id, "statement": statement_id, "card": card_id,
+            "line": line_ids[0], "earlier": [(entry_id, line_id) for line_id, entry_id, _, _ in earlier],
+            "claim": claim, "call": call}
+
+
+def grouped(db, s) -> bool:
+    """The group as the call would leave it: written by a merge, gone after a release."""
+    found = {group_of(db, entry_id) for entry_id in s["ids"]}
+    return found != {None} if s["group"] is None else found == {None}
+
+
+ROUTES_AND_TARGETS = [(route, target) for route in ("merge", "release") for target in ("member", "child")]
+
+
+@pytest.mark.parametrize("route,target", ROUTES_AND_TARGETS)
+def test_an_unconfirmed_call_previews_a_match_that_lands_while_it_waits(pg_engine, seed, db_session, run, route,
+                                                                        target):
+    s = late(seed, db_session, run, route, target, held=False)
+    before = state(db_session)
+
+    result = race(pg_engine, s["claim"](), s["call"](False))
+
+    assert isinstance(result, CodedConflictError) and result.code == "matches_unconfirmed"
+    preview = json.loads(str(result)[len("matches_unconfirmed: "):])
+    assert [match["rows"] for match in preview["matches"]] == [[{"entry_id": s["target"], "group_id": None}]]
+    after = state(db_session)
+    assert {k: v for k, v in after.items() if k != "statement_coverage"} == \
+        {k: v for k, v in before.items() if k != "statement_coverage"}  # only the other transaction's claim moved
+    assert not grouped(db_session, s)
+
+
+@pytest.mark.parametrize("route,target", ROUTES_AND_TARGETS)
+def test_a_confirmed_call_retries_on_a_late_match_of_a_statement_it_does_not_hold(pg_engine, seed, db_session, run,
+                                                                                 route, target):
+    """Nothing was matched when the call read first, so it holds no statement: the match that landed meanwhile is
+    not released under a lock the call never took, and the call does not succeed past it either."""
+    s = late(seed, db_session, run, route, target, held=False)
+
+    result = race(pg_engine, s["claim"](), s["call"](True))
+
+    assert isinstance(result, CodedConflictError) and result.code == RETRY
+    assert not grouped(db_session, s)
+    assert [(c.entry_id, c.status) for c in db_session.scalars(select(StatementCoverage))] == \
+        [(s["target"], "active")]
+
+
+@pytest.mark.parametrize("route,target", ROUTES_AND_TARGETS)
+def test_a_confirmed_call_releases_and_names_a_late_match_of_a_statement_it_holds(pg_engine, seed, db_session, run,
+                                                                                 route, target):
+    """The late match is on the statement the call already holds for the matches it read: it is released with
+    them, and the answer (which the route logs line by line) names it. No active match is left on a member or a
+    child."""
+    s = late(seed, db_session, run, route, target, held=True)
+    answers = []
+
+    def call(other):
+        answers.append(s["call"](True)(other))
+
+    result = race(pg_engine, s["claim"](), call)
+
+    assert result == "committed"
+    (answer,) = answers
+    named = sorted((match["entry_id"], match["line_id"]) for match in answer.released_matches)
+    assert named == sorted([(s["target"], s["line"]), *s["earlier"]])
+    assert {match["statement_id"] for match in answer.released_matches} == {s["statement"]}
+    assert grouped(db_session, s)
+    assert _active(db_session, s["statement"]) == []
+    assert header(db_session, s["statement"]) == (True, 0)
+
+
+@pytest.mark.parametrize("route,target", ROUTES_AND_TARGETS)
+def test_a_late_owner_match_refuses_the_confirmed_call(pg_engine, seed, db_session, run, route, target):
+    """The match that landed is the owner's: nothing is released, also not the automatic matches read before."""
+    s = late(seed, db_session, run, route, target, held=True)
+
+    result = race(pg_engine, s["claim"]("manual"), s["call"](True))
+
+    assert isinstance(result, CodedConflictError) and result.code == "statement_matched"
+    detail = json.loads(str(result)[len("statement_matched: "):])
+    assert [match["entry_id"] for match in detail["matches"]] == [s["target"]]
+    assert detail["also_automatic"] == 1
+    assert not grouped(db_session, s)
+    db_session.expire_all()
+    assert len(_active(db_session, s["statement"])) == 1 + len(s["earlier"])
+    assert header(db_session, s["statement"])[0] is False
+
+
+@pytest.fixture
+def carried(seed, db_session, run):
+    """A record its own statement matched gets a fee child afterwards, and a later statement of the card prints
+    that fee. Reconciling the later statement reaches the child through the matched record (a carrier) and takes
+    the child's row only, never the record's."""
+    card, other_card = _card(seed, db_session), _card(seed, db_session, "測試卡乙")
+    day, next_day = date(2026, 9, 30), date(2026, 10, 1)
+    p = seed.entry(card, "-300", day=day)
+    q = seed.entry(other_card, "-280", day=day)
+    db_session.commit()
+    p_id, q_id, card_id = p.id, q.id, card.id
+    first, (line_p,), _ = _submit(db_session, run, card, [_line(1, day, "測試小館", 300)])
+    later, (line_fee,), _ = _submit(db_session, run, card, [_line(1, next_day, "國外交易手續費", 9, "fee")],
+                                    period=OCT)
+    assert [c.entry_id for c in _active(db_session, first.id)] == [p_id] and _active(db_session, later.id) == []
+    child = seed.entry(card, "-9", kind="fee", day=day, parent_entry_id=p_id)
+    db_session.commit()
+    return {"p": p_id, "q": q_id, "child": child.id, "card": card_id, "first": first.id, "later": later.id,
+            "line_p": line_p.id, "line_fee": line_fee.id}
+
+
+def test_a_confirmed_merge_retries_when_reconcile_claims_a_child_while_it_waits(pg_engine, db_session, carried):
+    """The interleaving of the review, with the real reconcile: the later statement claims the fee child under
+    the child's lock alone and has not committed when the merge reads the matches. The merge waits for the child,
+    then finds a match on a statement it does not hold: 409 `retry`, nothing written. The call made again
+    releases both matches and names both."""
+    s = carried
+    before = state(db_session)
+
+    result = race(pg_engine, lambda db: rec.reconcile(db, s["later"]),
+                  lambda db: entry_grouping.merge_entries(db, [s["p"], s["q"]], release_matches=True))
+
+    assert isinstance(result, CodedConflictError) and result.code == RETRY
+    after = state(db_session)
+    assert (after["ledger_entry"], after["entry_group"]) == (before["ledger_entry"], before["entry_group"])
+    assert [c.entry_id for c in _active(db_session, s["first"])] == [s["p"]]
+    assert [c.entry_id for c in _active(db_session, s["later"])] == [s["child"]]
+
+    again = entry_grouping.merge_entries(db_session, [s["p"], s["q"]], release_matches=True)
+    db_session.commit()
+
+    assert again.released_matches == [
+        {"entry_id": s["p"], "group_id": None, "account_id": s["card"], "statement_id": s["first"],
+         "line_id": s["line_p"]},
+        {"entry_id": s["child"], "group_id": None, "account_id": s["card"], "statement_id": s["later"],
+         "line_id": s["line_fee"]}]
+    assert _active(db_session, s["first"]) == [] and _active(db_session, s["later"]) == []
+    assert group_of(db_session, s["p"]) == group_of(db_session, s["q"]) == again.group_id
+
+
+def test_reconcile_yields_while_a_merge_holds_the_child(pg_engine, db_session, carried):
+    """The other order: the merge holds the record and its fee child and has not committed. Reconcile takes the
+    rows it claims without waiting, so the later statement answers `reconcile_busy` and claims nothing."""
+    s = carried
+    factory = sessionmaker(bind=pg_engine, autoflush=False)
+    merging, reconciling = factory(), factory()
+    try:
+        entry_grouping.merge_entries(merging, [s["p"], s["q"]], release_matches=True)
+        with pytest.raises(CodedConflictError) as busy:
+            rec.reconcile(reconciling, s["later"])
+        reconciling.rollback()
+        merging.commit()
+    finally:
+        merging.close()
+        reconciling.close()
+
+    assert busy.value.code == "reconcile_busy"
+    assert _active(db_session, s["later"]) == [] and group_of(db_session, s["p"]) is not None
+
+
+# --- what a release writes on its members; the group-hint flag of the preview (review round 1) ----------------------
+
+def test_release_lists_the_members_it_filled_and_writes_no_other_column(client, seed, db_session):
+    """A release writes `group_id`, and `name` / `merchant` where the member's own is blank (None or spaces) and
+    the group's is not. The answer lists exactly those writes; the description is answered, never copied."""
+    card = _card(seed, db_session)
+    kept = seed.entry(card, "-300", day=DAY, name="測試午餐", merchant="測試小館")
+    spaces = seed.entry(card, "-120", day=DAY, name="  ", merchant="測試飲料店")
+    bare = seed.entry(card, "-80", day=DAY, name="測試點心", merchant=None)
+    db_session.commit()
+    ids = [kept.id, spaces.id, bare.id]
+    group_id = merge(client, *ids, name="測試聚餐", merchant="測試餐廳", description="測試說明").json()["group_id"]
+    rows = {row["id"]: row for row in entries(db_session)}
+
+    answer = release(client, group_id).json()
+
+    assert answer["filled"] == [{"entry_id": ids[1], "fields": ["name"]}, {"entry_id": ids[2], "fields": ["merchant"]}]
+    after = {row["id"]: row for row in entries(db_session)}
+    changed = {entry_id: {key for key in after[entry_id] if after[entry_id][key] != rows[entry_id][key]}
+               for entry_id in ids}  # `entries` leaves out `group_id` and `updated_at`, which every member gets
+    assert changed == {ids[0]: set(), ids[1]: {"name"}, ids[2]: {"merchant"}}
+    assert db_session.scalar(select(func.count()).select_from(LedgerEntry).where(
+        LedgerEntry.group_id.is_not(None))) == 0
+    assert (after[ids[1]]["name"], after[ids[2]]["merchant"]) == ("測試聚餐", "測試餐廳")
+    assert {row["description"] for row in after.values()} == {None}
+
+
+def test_release_of_a_group_without_a_name_fills_nothing(client, seed, db_session):
+    card = _card(seed, db_session)
+    a = seed.entry(card, "-300", day=DAY, name=None, merchant=None)
+    b = seed.entry(card, "-120", day=DAY, name=None, merchant=None)
+    db_session.commit()
+    group_id = merge(client, a.id, b.id).json()["group_id"]
+
+    answer = release(client, group_id).json()
+
+    assert (answer["name"], answer["merchant"], answer["filled"]) == (None, None, [])
+
+
+def hinted(client, seed, db, run, amounts, days=(), fee=False) -> dict:
+    """The preview of releasing a group of these records that a live statement prints as one line."""
+    card = _card(seed, db)
+    days = list(days) or [DAY] * len(amounts)
+    members = [seed.entry(card, f"-{amount}", day=day).id for amount, day in zip(amounts, days)]
+    total = sum(amounts)
+    if fee:
+        seed.entry(card, "-9", kind="fee", day=days[0], parent_entry_id=members[0])
+        total += 9
+    db.commit()
+    group_id = merge(client, *members).json()["group_id"]
+    db.expire_all()
+    stmt, _, _ = _submit(db, run, card, [_line(1, days[0], "測試餐廳", total)])
+    assert {c.group_id for c in _active(db, stmt.id)} == {group_id}
+    return unconfirmed(release(client, group_id))
+
+
+@pytest.mark.parametrize("shape,flag", [
+    ({"amounts": (300, 280)}, False),  # two records of one day: the inbox may offer to put them together again
+    ({"amounts": (300, 280, 150)}, False),
+    ({"amounts": (300, 280, 150, 70)}, True),  # four: more than the inbox lists as one set
+    ({"amounts": (300, 280), "days": (DAY, DAY + timedelta(days=1))}, True),  # two entry dates
+    ({"amounts": (300, 280), "fee": True}, True),  # a member with a fee child is not offered
+])
+def test_the_preview_says_when_the_inbox_cannot_offer_the_group_again(client, seed, db_session, run, shape, flag):
+    preview = hinted(client, seed, db_session, run, **shape)
+
+    (match,) = preview["matches"]
+    assert (match["group_level"], match["back_to_inbox"], match["no_group_hint"]) == (True, True, flag)
+    assert (preview["back_to_inbox"], preview["no_group_hint"]) == (1, int(flag))

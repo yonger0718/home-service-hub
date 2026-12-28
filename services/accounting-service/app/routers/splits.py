@@ -53,10 +53,11 @@ def merge_entries(payload: SplitMergeIn, request: Request, release_matches: bool
 
 @router.post("/{group_id}/release", response_model=SplitReleaseOut)
 def release_split(group_id: int, request: Request, release_matches: bool = False, db: Session = Depends(get_db)):
-    """Take every member out of a split group and delete the group row (`write`); no entry is deleted. The answer
-    is what `POST /splits/merge` needs to undo it. 409 `group_scheduled`, `not_releasable`, `statement_matched`,
-    `invoice_linked`, `locked_until_cutover`, `retry`; 409 `matches_unconfirmed` and `?release_matches=true` as on
-    the merge."""
+    """Take every member out of a split group and delete the group row (`write`); no entry is deleted. On a member
+    it writes `group_id`, and the group's name / merchant where the member's own is blank (`filled` lists those).
+    The answer is what `POST /splits/merge` needs to undo it. 409 `group_scheduled`, `not_releasable`,
+    `statement_matched`, `invoice_linked`, `locked_until_cutover`, `retry`; 409 `matches_unconfirmed` and
+    `?release_matches=true` as on the merge."""
     with service_errors():
         released = entry_grouping.release_group(db, group_id, release_matches=release_matches)
     db.commit()

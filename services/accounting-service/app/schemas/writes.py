@@ -413,6 +413,13 @@ class ReleasedMatchOut(BaseModel):
     line_id: int
 
 
+class SplitFilledOut(BaseModel):
+    """One member a release wrote a name or merchant on: `fields` holds `name`, `merchant` or both."""
+
+    entry_id: int
+    fields: list[str]
+
+
 class SplitMergeOut(BaseModel):
     """POST /splits/merge: the new group and its members (ascending id). `POST /splits/{group_id}/release` undoes
     it. `released_matches` is empty unless the call carried `?release_matches=true`."""
@@ -428,7 +435,9 @@ class SplitMergeOut(BaseModel):
 class SplitReleaseOut(BaseModel):
     """POST /splits/{group_id}/release: the group that is gone, with what `POST /splits/merge` needs to build it
     again (`entry_ids` = `member_ids`, and the three fields). `remergeable` is false when that merge would be
-    refused: several currencies, dates more than 7 days apart, or more than 50 members."""
+    refused: several currencies, dates more than 7 days apart, or more than 50 members. `filled`: the members
+    whose blank `name` or `merchant` took the group's value (the only member columns a release writes besides
+    `group_id`); a merge does not blank them again."""
 
     group_id: int
     member_ids: list[int]
@@ -436,6 +445,7 @@ class SplitReleaseOut(BaseModel):
     merchant: str | None
     description: str | None
     remergeable: bool
+    filled: list[SplitFilledOut] = []
     released_matches: list[ReleasedMatchOut] = []
 
 
