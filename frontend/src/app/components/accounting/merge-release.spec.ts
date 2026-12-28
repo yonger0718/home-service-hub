@@ -39,11 +39,12 @@ describe('merge-release: the matches_unconfirmed preview', () => {
       noGroupHint: 0,
       confirmedStatements: 0,
       outsidePeriod: 0,
+      readsAsGroup: 0,
       wouldFill: [],
       matches: [{
         statementId: 7, accountId: 3, statementDate: '2026-11-05', lineId: 31, lineDate: '2026-10-28', amount: '-500.0000',
         currency: 'TWD', groupLevel: false, backToInbox: false, noGroupHint: false, records: 1, statementConfirmed: false,
-        outsidePeriod: false,
+        outsidePeriod: false, readsAsGroup: false,
       }],
     });
   });
@@ -91,6 +92,10 @@ describe('merge-release: the matches_unconfirmed preview', () => {
     ['confirmed_statements beside the statuses', matchesBody([matchItemBody({ statement_status: 'reconciled' })], { confirmed_statements: 0 })],
     ['outside_period count beside the marks', matchesBody([matchItemBody({ outside_period: true })], { outside_period: 0 })],
     ['would_fill missing', matchesBody([matchItemBody()], { would_fill: undefined })],
+    ['reads_as_group missing on a line', matchesBody([matchItemBody({ reads_as_group: undefined })])],
+    ['reads_as_group as a number on a line', matchesBody([matchItemBody({ reads_as_group: 1 })])],
+    ['reads_as_group count beside the marks', matchesBody([matchItemBody({ reads_as_group: true })], { reads_as_group: 0 })],
+    ['reads_as_group count missing', matchesBody([matchItemBody()], { reads_as_group: undefined })],
   ];
   it.each(broken)('refuses a body with %s', (_name, detail) => {
     expect(parseMatchPreview(unconfirmed(detail))).toBeNull();
@@ -152,6 +157,25 @@ describe('merge-release: the confirm dialog text', () => {
       '其中 2 張帳單你已確認過。取消對應後帳單仍是「已確認」，但會標示「需重新檢查」；下次對帳若配不回去，會再出現待處理項目。帳單金額與已繳狀態不變。',
       '有 1 筆對應的記錄不在該帳單的期間內。重新配對之前，這張或前一張帳單對帳時可能出現「差額」。',
     ]);
+  });
+
+  it('a merge whose total reads as a statement line: the line is marked and the dialog says what the owner will find', () => {
+    const preview = parseMatchPreview(
+      unconfirmed(matchesBody([matchItemBody({ amount: '-990.0000', reads_as_group: true }), matchItemBody({ line_id: 34, amount: '-40.0000' })])),
+    )!;
+    expect(preview.readsAsGroup).toBe(1);
+    expect(preview.matches.map(match => match.readsAsGroup)).toEqual([true, false]);
+    const view = matchPreviewView(preview, 'merge');
+    expect(view.rows.map(row => row.marks)).toEqual([['會被當成整組金額'], []]);
+    expect(view.notes).toEqual([
+      '重新配對的結果可能和現在不同。',
+      '合併後的總額和帳單上 1 行的金額太接近，系統會把那一行當成整組的金額，不會再配回原本那一筆。' +
+        '那一行會回到收件匣（只有銀行有），這幾筆記錄會列在只有帳本有；可以在收件匣手動把那一行對回原本那一筆。',
+    ]);
+    // a release never carries it; if one did, the dialog says nothing about a merged total
+    const released = matchPreviewView(preview, 'release');
+    expect(released.rows[0].marks).toEqual([]);
+    expect(released.notes).toEqual(['重新配對的結果可能和現在不同。']);
   });
 
   it('names the buttons by what the call does', () => {

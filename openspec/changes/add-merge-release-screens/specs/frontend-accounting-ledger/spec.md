@@ -67,6 +67,19 @@ The confirmation SHALL add a sentence for each preview count above zero: `back_t
 - **GIVEN** a preview with `outside_period` 1
 - **THEN** the dialog SHALL show a sentence containing 「不在該帳單的期間內」 and 「差額」
 
+### Requirement: Merge confirmation names lines that will read as the group
+
+When a merge's preview has `reads_as_group` above zero, the sheet SHALL mark each such row and say, after the general sentence, that the merged total is too close to that many statement lines, that those lines will not be matched back to their record, where the owner will find the line and the records, and that the line can be matched back by hand in the inbox. A row without the mark SHALL be promised nothing. A release SHALL show neither the mark nor the sentence.
+
+#### Scenario: Merged total close to a matched line
+- **GIVEN** a merge refusal with `reads_as_group` 1
+- **THEN** the row SHALL be marked 會被當成整組金額
+- **AND** the sheet SHALL show, after 「重新配對的結果可能和現在不同。」, 「合併後的總額和帳單上 1 行的金額太接近，系統會把那一行當成整組的金額，不會再配回原本那一筆。那一行會回到收件匣（只有銀行有），這幾筆記錄會列在只有帳本有；可以在收件匣手動把那一行對回原本那一筆。」
+
+#### Scenario: No line reads as the group
+- **GIVEN** a merge refusal with `reads_as_group` 0
+- **THEN** the sheet SHALL show 「重新配對的結果可能和現在不同。」 and no sentence about the merged total
+
 ### Requirement: Preview bodies are read strictly
 
 The app SHALL show figures only from a preview that holds together: the count equals the listed lines, each line appears once, every field has its type, the per-line flags add up to the top-level counts, and the members to fill belong to the group and name a value the group has. Otherwise it SHALL show no figure and no confirm button, and say that the content could not be read. 重試 SHALL be offered only for a release preview that could not be read, not for one the server refused.

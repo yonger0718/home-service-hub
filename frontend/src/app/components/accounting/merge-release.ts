@@ -52,6 +52,8 @@ export interface MatchPreviewItem {
   statementConfirmed: boolean;
   /** A matched record's posting date lies outside the statement's period: a 差額 can show until the line is matched again. */
   outsidePeriod: boolean;
+  /** Merge only: the merged total is so close to this line that the matcher reads the line as the whole group. */
+  readsAsGroup: boolean;
 }
 
 /** The matches a confirmed merge / release frees, as the server lists them. */
@@ -64,6 +66,8 @@ export interface MatchPreview {
   confirmedStatements: number;
   /** How many matches hold a record outside the statement's period. */
   outsidePeriod: number;
+  /** Merge only: how many lines will be read as the whole group and not be matched back to their record. */
+  readsAsGroup: number;
   /** The members a release fills from the group (always empty for a merge). */
   wouldFill: FillPreview[];
 }
@@ -105,7 +109,7 @@ function matchItem(value: unknown): MatchPreviewItem | null {
     !isDecimal(item['amount']) || !isText(item['currency']) || !isBool(item['group_level']) ||
     !isBool(item['back_to_inbox']) || !isBool(item['no_group_hint']) || (item['no_group_hint'] && !item['back_to_inbox']) ||
     typeof item['statement_status'] !== 'string' || !STATEMENT_STATUSES.includes(item['statement_status']) ||
-    !isBool(item['outside_period']) || !Array.isArray(item['rows']) || item['rows'].length === 0
+    !isBool(item['outside_period']) || !isBool(item['reads_as_group']) || !Array.isArray(item['rows']) || item['rows'].length === 0
   ) {
     return null;
   }
@@ -121,13 +125,14 @@ function matchItem(value: unknown): MatchPreviewItem | null {
     records: item['rows'].length,
     statementConfirmed: item['statement_status'] === 'reconciled',
     outsidePeriod: item['outside_period'],
+    readsAsGroup: item['reads_as_group'],
   };
 }
 
 /**
  * The detail of `matches_unconfirmed` (also the `matches` of the release preview) → the preview, or null when it does
  * not hold together. It must: list at least one match and as many as `count`; name each line once; carry every field
- * with its type; have `back_to_inbox`, `no_group_hint` and `outside_period` equal to the number of lines so marked
+ * with its type; have `back_to_inbox`, `no_group_hint`, `outside_period` and `reads_as_group` equal to the number of lines so marked
  * and `confirmed_statements` equal to the number of confirmed statements among them; list the members to fill; say
  * that the next match may differ; and name `release_matches` as the confirmation, the only one this app sends.
  */
@@ -148,18 +153,20 @@ function matchesDetail(value: unknown): MatchPreview | null {
   const noHint = matches.filter(match => match.noGroupHint).length;
   const confirmed = new Set(matches.filter(match => match.statementConfirmed).map(match => match.statementId)).size;
   const outside = matches.filter(match => match.outsidePeriod).length;
+  const asGroup = matches.filter(match => match.readsAsGroup).length;
   const wouldFill = fillList(body['would_fill'], null);
   if (
     body['count'] !== matches.length || new Set(matches.map(match => match.lineId)).size !== matches.length ||
     body['back_to_inbox'] !== back || body['no_group_hint'] !== noHint ||
-    body['confirmed_statements'] !== confirmed || body['outside_period'] !== outside || wouldFill === null ||
+    body['confirmed_statements'] !== confirmed || body['outside_period'] !== outside || body['reads_as_group'] !== asGroup ||
+    wouldFill === null ||
     body['rematch_may_differ'] !== true || body['confirm'] !== 'release_matches'
   ) {
     return null;
   }
   return {
     count: matches.length, matches, backToInbox: back, noGroupHint: noHint, confirmedStatements: confirmed,
-    outsidePeriod: outside, wouldFill,
+    outsidePeriod: outside, readsAsGroup: asGroup, wouldFill,
   };
 }
 
@@ -363,7 +370,7 @@ export interface MatchRowView {
   /** `入帳日 2026/11/28 · 對到 2 筆記錄`. */
   sub: string;
   amount: string;
-  /** Text marks (never colour alone): 整組對一行, 會回到收件匣, 帳單已確認, 不在帳單期間內. */
+  /** Text marks (never colour alone): 整組對一行, 會回到收件匣, 會被當成整組金額, 帳單已確認, 不在帳單期間內. */
   marks: string[];
 }
 
@@ -383,6 +390,13 @@ const NO_GROUP_HINT_TAIL = '收件匣可能不會提示「併入拆帳」；如�
 export function matchPreviewView(preview: MatchPreview, action: GroupAction): MatchPreviewView {
   const verb = VERB[action];
   const notes = [REMATCH_NOTE];
+  // Certain for the lines so marked; a line without the mark is promised nothing (the sentence above stays).
+  if (action === 'merge' && preview.readsAsGroup > 0) {
+    notes.push(
+      `合併後的總額和帳單上 ${preview.readsAsGroup} 行的金額太接近，系統會把那一行當成整組的金額，不會再配回原本那一筆。` +
+        '那一行會回到收件匣（只有銀行有），這幾筆記錄會列在只有帳本有；可以在收件匣手動把那一行對回原本那一筆。',
+    );
+  }
   if (preview.backToInbox > 0) {
     notes.push(action === 'release' ? BACK_TO_INBOX_NOTE : `其中 ${preview.backToInbox} 行在取消對應後會回到收件匣。`);
   }
@@ -412,6 +426,7 @@ export function matchPreviewView(preview: MatchPreview, action: GroupAction): Ma
       marks: [
         match.groupLevel ? '整組對一行' : null,
         match.backToInbox ? '會回到收件匣' : null,
+        match.readsAsGroup && action === 'merge' ? '會被當成整組金額' : null,
         match.statementConfirmed ? '帳單已確認' : null,
         match.outsidePeriod ? '不在帳單期間內' : null,
       ].filter((mark): mark is string => mark !== null),

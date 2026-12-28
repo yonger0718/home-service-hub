@@ -1,6 +1,6 @@
 ## Decisions
 
-0. **No promise of a re-match.** After a merge a member is not always matched back to its old line. The dialog and the notice say 「下次對帳時會重新嘗試配對」 and keep 「重新配對的結果可能和現在不同。」 as the first warning.
+0. **No promise of a re-match.** After a merge a member is not always matched back to its old line. The dialog and the notice say 「下次對帳時會重新嘗試配對」 and keep 「重新配對的結果可能和現在不同。」 as the first warning. Where the server is certain (`reads_as_group` on a merge: the merged total is close enough to a line that the matcher reads the line as the whole group), the row is marked and the sheet says what the owner will find in the inbox and how to match the line back by hand. A line without the mark is promised nothing.
 
 1. **One file reads the server's bodies.** `merge-release.ts` parses the release preview, the `matches_unconfirmed` detail, `statement_matched` and `settlement_matched`, and builds every sentence. Components receive typed values. A renamed field is a change to that file and to the spec fixtures only.
 2. **Strict parsing, as for the MOZE reward preview.** The dialog shows the server's figures or none: the count must equal the list, each line appears once, the per-line flags must add up to the top-level counts, `confirmed_statements` must equal the confirmed statements among the lines, and the members to fill must belong to the group and name a value the group has. A body that fails any of these gives 「讀不到…」 with no confirm button.

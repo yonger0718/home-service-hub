@@ -20,6 +20,7 @@ export function matchItemBody(overrides: Record<string, unknown> = {}): Record<s
     back_to_inbox: false,
     no_group_hint: false,
     outside_period: false,
+    reads_as_group: false,
     rows: [{ entry_id: 42, group_id: null }],
     ...overrides,
   };
@@ -35,6 +36,7 @@ export function matchesBody(items: Record<string, unknown>[] = [matchItemBody()]
     no_group_hint: items.filter(item => item['no_group_hint'] === true).length,
     confirmed_statements: new Set(items.filter(item => item['statement_status'] === 'reconciled').map(item => item['statement_id'])).size,
     outside_period: items.filter(item => item['outside_period'] === true).length,
+    reads_as_group: items.filter(item => item['reads_as_group'] === true).length,
     would_fill: [],
     confirm: 'release_matches',
     ...overrides,

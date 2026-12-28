@@ -159,6 +159,20 @@ describe('MergeSheetComponent (與其他記錄合併)', () => {
     expect(merged).toHaveBeenCalledTimes(1);
   });
 
+  it('a merged total that reads as a statement line: the row is marked and the sentence follows the general one', () => {
+    const { fixture } = render();
+    pick(fixture, 0);
+    press(fixture, '.sheet-merge');
+    mergeRequest().flush(conflictBody('matches_unconfirmed', matchesBody([matchItemBody({ reads_as_group: true })])), CONFLICT);
+    fixture.detectChanges();
+    expect(Array.from(el(fixture).querySelectorAll('.match-preview-mark')).map(node => node.textContent)).toEqual(['會被當成整組金額']);
+    const notes = Array.from(el(fixture).querySelectorAll('.match-preview-warning')).map(node => node.textContent?.trim());
+    expect(notes[0]).toBe('重新配對的結果可能和現在不同。');
+    expect(notes[1]).toContain('合併後的總額和帳單上 1 行的金額太接近');
+    expect(notes[1]).toContain('可以在收件匣手動把那一行對回原本那一筆。');
+    expect(text(fixture, '.sheet-confirm')).toBe('取消對應並合併');
+  });
+
   it('a refused confirm is shown with its link and never sent again', () => {
     const { fixture, merged } = render();
     pick(fixture, 0);
