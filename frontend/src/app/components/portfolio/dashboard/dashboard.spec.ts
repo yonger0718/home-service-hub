@@ -1083,6 +1083,50 @@ describe('PortfolioDashboardComponent', () => {
       expect(grouped.classList.contains('down')).toBe(true);
     });
 
+    describe('the price a phone shows: the currency symbol, no ISO code (#162)', () => {
+      const price = (overrides: Partial<StockHolding>, mode: 'phone' | null) => {
+        TestBed.inject(LayoutModeService).set(mode);
+        try {
+          const root = open({ symbol: '9998', name: '測試股', ...overrides });
+          return root.querySelector('.stock-row .stock-price')?.textContent?.replace(/\s+/g, ' ').trim();
+        } finally {
+          TestBed.inject(LayoutModeService).set(null);
+        }
+      };
+      const us: Partial<StockHolding> = { market: 'US', native_currency: 'USD', native_close: 412.35 };
+      const pence: Partial<StockHolding> = { market: 'LSE', native_currency: 'GBp', native_close: 8050 };
+      const home: Partial<StockHolding> = { market: 'TW', native_currency: 'TWD', current_price: 1085 };
+
+      it('drops the code and keeps the symbol on a phone', () => {
+        expect(price(us, 'phone')).toBe('US$412.35');
+        expect(price(pence, 'phone')).toBe('8050.0000p');
+      });
+
+      it('keeps the code of a currency without a symbol on a phone', () => {
+        expect(price({ market: 'LSE', native_currency: 'CHF', native_close: 12 }, 'phone')).toBe('12.00 CHF');
+      });
+
+      it('leaves a home-currency price as it is, on a phone and on a wide screen', () => {
+        expect(price(home, 'phone')).toBe('1,085.00');
+        expect(price(home, null)).toBe('1,085.00');
+      });
+
+      it('leaves the wide-screen price as it is: the number and the code', () => {
+        expect(price(us, null)).toBe('412.35 USD');
+        expect(price(pence, null)).toBe('8050.0000 GBp');
+      });
+
+      it('does not touch the detail panel, which keeps the code on a phone', () => {
+        TestBed.inject(LayoutModeService).set('phone');
+        try {
+          const root = open({ symbol: '9998', name: '測試股', ...us, market_value_native: 4948.2 });
+          expect(detail(root, '市值').textContent?.trim()).toBe('4948.20 USD');
+        } finally {
+          TestBed.inject(LayoutModeService).set(null);
+        }
+      });
+    });
+
     describe('the day change a phone shows (#162)', () => {
       const parts = (overrides: Partial<StockHolding>) => {
         const day = open({ symbol: '9998', name: '測試股', ...overrides }).querySelector('.stock-day') as HTMLElement;

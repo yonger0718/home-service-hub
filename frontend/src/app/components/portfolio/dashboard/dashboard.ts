@@ -31,7 +31,7 @@ import {
   StockHolding,
   holdingKey,
 } from '../../../models/portfolio.model';
-import { NativeAmountPipe, formatNativeAmount } from '../../../pipes/native-amount.pipe';
+import { NativeAmountPipe, formatNativeAmount, formatNativeAmountShort } from '../../../pipes/native-amount.pipe';
 import { BannerComponent } from '../../ui/banner/banner';
 import { BtnComponent } from '../../ui/btn/btn';
 import { SegToggleComponent, SegToggleOption } from '../../ui/seg-toggle/seg-toggle';
@@ -608,6 +608,11 @@ export class PortfolioDashboardComponent implements OnInit {
 
   pct(value: Amount, sign?: 'change'): string {
     return formatPct(value, { sign });
+  }
+
+  /** The collapsed row's price below 760 px: the currency's symbol and the number, no ISO code (#162). */
+  protected phonePrice(holding: StockHolding): string {
+    return formatNativeAmountShort(holding.native_close, holding.native_currency);
   }
 
   nativeMarketValue(holding: StockHolding): number | null {
