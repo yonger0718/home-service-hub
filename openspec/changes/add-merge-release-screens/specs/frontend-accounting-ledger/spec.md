@@ -2,7 +2,7 @@
 
 ### Requirement: Release a group from its page
 
-The group page SHALL offer 分開 for a group the owner may delete, disabled while the group is locked and absent for a scheduled group. Pressing it SHALL read `GET /splits/{group_id}/release-preview` and open a confirm dialog built from the answer; it SHALL send no write. Confirming SHALL send `POST /splits/{group_id}/release`, with `?release_matches=true` only when the dialog listed statement matches. Cancelling or Escape SHALL close the dialog without a write.
+The group page SHALL offer 分開 for a group the owner may delete, disabled while the group is locked and absent for a scheduled group. Pressing it SHALL read `GET /splits/{group_id}/release-preview` and open a confirm dialog built from the answer; it SHALL send no write. Confirming SHALL send `POST /splits/{group_id}/release`, adding `release_matches=true` and the list's `confirm_token` only when the dialog listed matches. Cancelling or Escape SHALL close the dialog without a write.
 
 #### Scenario: Preview before any write
 - **WHEN** the owner presses 分開 on a group of two records
@@ -12,7 +12,7 @@ The group page SHALL offer 分開 for a group the owner may delete, disabled whi
 #### Scenario: Confirm without matches
 - **GIVEN** a preview whose `matches` is null
 - **WHEN** the owner presses 分開 in the dialog
-- **THEN** the release SHALL be sent without `release_matches`
+- **THEN** the release SHALL be sent without `release_matches` and without `confirm_token`
 
 #### Scenario: Scheduled or locked group
 - **WHEN** the group belongs to a schedule
@@ -34,12 +34,12 @@ The release dialog SHALL list, from the preview's `would_fill`, each member that
 
 ### Requirement: Match confirmation from the server preview
 
-When statement matches stand in the way, the app SHALL show a confirmation built only from the server's preview: the count in the title, one row per statement line with the statement date, the posting date and the signed amount in the line's currency, and the sentence 「重新配對的結果可能和現在不同。」. The confirm button SHALL read 取消對應並合併 or 取消對應並分開 and the other 先不要. Confirming SHALL send the same call with `?release_matches=true`.
+When statement matches stand in the way, the app SHALL show a confirmation built only from the server's preview: the count in the title, one row per statement line with the statement date, the posting date and the signed amount in the line's currency, and the sentence 「重新配對的結果可能和現在不同。」. The confirm button SHALL read 取消對應並合併 or 取消對應並分開 and the other 先不要. Confirming SHALL send the same call with `release_matches=true` and the `confirm_token` of the list on screen, unchanged.
 
 #### Scenario: Member-level match on a merge
 - **WHEN** a merge answers 409 `matches_unconfirmed` with one match
 - **THEN** the sheet SHALL show 「要先取消 1 筆帳單對應」, one row with 帳單日 and 入帳日, and the amount
-- **AND** 取消對應並合併 SHALL send the same record ids with `release_matches=true`
+- **AND** 取消對應並合併 SHALL send the same record ids with `release_matches=true` and the `confirm_token` that answer carried
 
 #### Scenario: Release with matches
 - **GIVEN** a release preview whose `matches` lists two lines
@@ -82,29 +82,75 @@ When a merge's preview has `reads_as_group` above zero, the sheet SHALL mark eac
 
 ### Requirement: Preview bodies are read strictly
 
-The app SHALL show figures only from a preview that holds together: the count equals the listed lines, each line appears once, every field has its type, the per-line flags add up to the top-level counts, and the members to fill belong to the group and name a value the group has. Otherwise it SHALL show no figure and no confirm button, and say that the content could not be read. 重試 SHALL be offered only for a release preview that could not be read, not for one the server refused.
+The app SHALL show figures only from a preview that holds together: the count equals the listed lines, each line appears once, every field has its type, the per-line flags add up to the top-level counts, the lines of one statement agree on its account, date, status and currency, and the members to fill belong to the group and name a value it has. Otherwise it SHALL show no figure and no confirm button, and say that the content could not be read.
 
 #### Scenario: Count beside the list
 - **WHEN** a merge answers `matches_unconfirmed` whose `count` differs from its list
 - **THEN** the sheet SHALL show 「讀不到要取消的帳單對應，現在不能合併。請重新載入後再試。」 and no confirm button
 
+#### Scenario: One statement, two statuses
+- **WHEN** a preview lists two lines of one `statement_id`, one `open` and one `reconciled`, with `confirmed_statements` 1
+- **THEN** the app SHALL show no figure and no confirm button
+
 #### Scenario: Release preview unreadable
 - **WHEN** the release preview route answers a server error
 - **THEN** the dialog SHALL show 「讀不到分開的內容，現在不能分開。請稍後再試。」 with 重試 and no 分開 button
+- **AND** 重試 SHALL not be offered for a preview the server refused with a code
 
-### Requirement: A refused confirmation is never sent again
+### Requirement: Preview bodies are read for their operation
 
-The app SHALL send a confirmed merge or release once per press. Whatever it answers SHALL be shown. When an unconfirmed release answers `matches_unconfirmed` after a preview without matches, the app SHALL read the release preview again, say that the matches changed and that nothing was written, and wait for the owner; it SHALL not resend the release by itself.
+A merge's preview SHALL be refused when it carries a line matched to a group as a whole, a line returning to the inbox, a missing group hint, or members to fill. A release preview SHALL be refused when a line reads as a group, when `group_level` disagrees with the line's rows of the released group, when `changed` is true, or when members or fields to fill are out of order. Either SHALL be refused without a `confirm_token` of 64 lowercase hex characters.
 
-#### Scenario: Match made after the preview
+#### Scenario: Release preview with a merge's mark
+- **WHEN** a release preview's `matches` has a line with `reads_as_group` true and `reads_as_group` 1
+- **THEN** the dialog SHALL show 「讀不到分開的內容，現在不能分開。請稍後再試。」 and no 分開 button
+
+#### Scenario: Merge preview with members to fill
+- **WHEN** a merge answers `matches_unconfirmed` with a non-empty `would_fill`
+- **THEN** the sheet SHALL show no figure and no confirm button
+
+#### Scenario: List without a confirmation code
+- **WHEN** a list of matches carries no `confirm_token`, or one of another shape
+- **THEN** the app SHALL show no figure and no confirm button
+
+### Requirement: A refusal withdraws the confirmation
+
+A confirmation SHALL be valid for the list on screen and for one call. After any refusal of a merge sent with it, the sheet SHALL drop the list, return to the picks, show the refusal and say that 合併 must be pressed again; it SHALL not send a merge by itself. After any refusal of a release, the dialog SHALL drop what it listed, show the refusal and offer 重新讀取; a confirm button SHALL return only with a preview read after the refusal.
+
+#### Scenario: Confirmed merge refused
+- **WHEN** a merge sent with `release_matches=true` answers `statement_matched`, `settlement_matched`, `retry`, 403 or a server error
+- **THEN** the sheet SHALL show the picks with the refusal and 「剛才列出的對應已經不算數。要再試，請再按一次「合併」；還有要取消的對應時會重新列出。」
+- **AND** it SHALL show no list and no 取消對應並合併, and send nothing further
+- **AND** the next 合併 SHALL be sent without `release_matches`
+
+#### Scenario: Release refused
+- **WHEN** a release answers `settlement_matched`, `retry`, `statement_matched`, 403 or a server error
+- **THEN** the dialog SHALL show the refusal and 「要再試，請按「重新讀取」，看過最新的內容後再確認。」, no list and no confirm button
+- **AND** it SHALL send nothing further until the owner presses 重新讀取
+
+#### Scenario: Preview read again after a refusal
+- **WHEN** the owner presses 重新讀取
+- **THEN** the app SHALL send one GET to the preview route
+- **AND** the dialog SHALL show that preview with 「這是重新讀取的內容，還沒有寫入任何東西。請再看一次再確認。」 and confirm it with its own `confirm_token`
+
+### Requirement: A changed list needs a new press
+
+When a call answers 409 `matches_unconfirmed` to a confirmation, nothing SHALL be resent. A merge SHALL show the answer's list, which SHALL have `changed` true, under 「帳單對應剛剛有變動，還沒有寫入任何東西。請再看一次下面的內容。」 and confirm it only on a new press with the new code; an empty list SHALL return to the picks and say that the matches are gone. A release SHALL read its preview again and show it under the same line, also after a preview without matches.
+
+#### Scenario: Merge list changed under the confirmation
+- **WHEN** a merge sent with a `confirm_token` answers `matches_unconfirmed` with `changed` true and two matches
+- **THEN** the sheet SHALL show the two rows under the changed line and send nothing
+- **AND** the next 取消對應並合併 SHALL send the new `confirm_token`
+
+#### Scenario: Matches gone under the confirmation
+- **WHEN** a merge sent with a `confirm_token` answers `matches_unconfirmed` with `count` 0 and `changed` true
+- **THEN** the sheet SHALL show the picks with 「這些對應已經不在了，還沒有寫入任何東西。要合併，請再按一次「合併」。」 and send nothing
+
+#### Scenario: Match made after a release preview
 - **GIVEN** a release dialog built from a preview without matches
 - **WHEN** the release answers 409 `matches_unconfirmed`
 - **THEN** the app SHALL send one GET to the preview route and no further POST
 - **AND** the dialog SHALL show 「帳單對應剛剛有變動，還沒有寫入任何東西。請再看一次下面的內容。」
-
-#### Scenario: Confirmed merge refused
-- **WHEN** a merge sent with `release_matches=true` answers 409 `statement_matched`
-- **THEN** the sheet SHALL show the refusal and send nothing further
 
 ### Requirement: Merge a record with others from its page
 
@@ -150,7 +196,7 @@ A coded refusal of a merge, a release or the release preview SHALL be shown as t
 
 #### Scenario: Concurrent change
 - **WHEN** a call answers `retry`
-- **THEN** the app SHALL say that nothing was written and ask to press again
+- **THEN** the app SHALL show 「記錄或帳單對應剛剛有變動，沒有寫入任何東西。」; a merge SHALL add 「請再按一次合併。」 and a release SHALL offer 重新讀取
 
 ### Requirement: Notice after a merge or a release
 
@@ -171,7 +217,7 @@ After a merge or a release the app SHALL show a toast and, on the pages of the r
 
 ### Requirement: Undo of a merge or a release
 
-The toast SHALL offer 復原 after a merge (it releases the new group) and after a release only when the answer said `remergeable` (it merges the former members with the group's name, merchant and description). 復原 SHALL never send `release_matches`. With released matches the notice SHALL say 「復原只會把群組拆開，帳單對應要等下次對帳。」 or its release form. A refused 復原 SHALL say why; pages showing the records SHALL read them again after a 復原.
+The toast SHALL offer 復原 after a merge (it releases the new group) and after a release only when the answer said `remergeable` (it merges the former members with the group's name, merchant and description). 復原 SHALL send neither `release_matches` nor a `confirm_token`. With released matches the notice SHALL say 「復原只會把群組拆開，帳單對應要等下次對帳。」 or its release form. A refused 復原 SHALL say why; pages showing the records SHALL read them again after a 復原.
 
 #### Scenario: Release that cannot be merged back
 - **GIVEN** a release answer with `remergeable` false

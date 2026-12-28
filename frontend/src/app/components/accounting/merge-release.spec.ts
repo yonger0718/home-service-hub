@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { formatMoney } from './format';
 import {
   BACK_TO_INBOX_NOTE,
+  MatchPreview,
   REMATCH_NOTE,
   confirmLabel,
   fillHead,
@@ -14,7 +15,7 @@ import {
   matchPreviewView,
   mergeCandidates,
   mergeable,
-  parseMatchPreview,
+  parseMergePreview,
   parseReleasePreview,
   parseStatementMatched,
   previewFailedText,
@@ -26,14 +27,34 @@ import {
   undoScopeLine,
 } from './merge-release';
 import { makeEntry } from './testing/fixtures';
-import { conflictError, groupLineBody, matchItemBody, matchesBody, releasePreviewBody } from './testing/merge-release-fixtures';
+import {
+  changedBody,
+  conflictError,
+  goneBody,
+  groupLineBody,
+  matchItemBody,
+  matchesBody,
+  otherLineBody,
+  releasePreviewBody,
+  token,
+} from './testing/merge-release-fixtures';
 
 const unconfirmed = (detail: unknown) => conflictError('matches_unconfirmed', detail);
+/** The list a merge's 409 asks to confirm (`confirming`: as the answer to a confirming call), or null. */
+function mergeList(detail: unknown, confirming = false): MatchPreview | null {
+  const ask = parseMergePreview(unconfirmed(detail), confirming);
+  return ask?.kind === 'list' ? ask.preview : null;
+}
+/** The matches of group 4's release preview, or null when the preview is refused. */
+function releaseList(items: Record<string, unknown>[], overrides: Record<string, unknown> = {}): MatchPreview | null {
+  return parseReleasePreview(releasePreviewBody({ matches: matchesBody(items, overrides) }), 4)?.matches ?? null;
+}
 
 describe('merge-release: the matches_unconfirmed preview', () => {
   it('reads a member-level match: every field, one record, no marks', () => {
-    const preview = parseMatchPreview(unconfirmed(matchesBody()));
+    const preview = mergeList(matchesBody());
     expect(preview).toEqual({
+      confirmToken: token(),
       count: 1,
       backToInbox: 0,
       noGroupHint: 0,
@@ -50,7 +71,7 @@ describe('merge-release: the matches_unconfirmed preview', () => {
   });
 
   it('reads a group-level line that goes back to the inbox, with and without the group hint', () => {
-    const preview = parseMatchPreview(unconfirmed(matchesBody([groupLineBody(), groupLineBody({ line_id: 33, no_group_hint: true })])));
+    const preview = releaseList([groupLineBody(), groupLineBody({ line_id: 33, no_group_hint: true, rows: [{ entry_id: 44, group_id: 4 }, { entry_id: 45, group_id: 4 }] })]);
     expect(preview?.count).toBe(2);
     expect(preview?.backToInbox).toBe(2);
     expect(preview?.noGroupHint).toBe(1);
@@ -64,7 +85,7 @@ describe('merge-release: the matches_unconfirmed preview', () => {
     expect(isMatchesUnconfirmed(unconfirmed('not json'))).toBe(true);
     expect(isMatchesUnconfirmed(conflictError('retry', 'try again'))).toBe(false);
     expect(isMatchesUnconfirmed(new HttpErrorResponse({ status: 500 }))).toBe(false);
-    expect(parseMatchPreview(conflictError('statement_matched', matchesBody()))).toBeNull();
+    expect(parseMergePreview(conflictError('statement_matched', matchesBody()), false)).toBeNull();
   });
 
   const broken: [string, unknown][] = [
@@ -72,9 +93,7 @@ describe('merge-release: the matches_unconfirmed preview', () => {
     ['no matches', matchesBody([])],
     ['count beside the list', matchesBody([matchItemBody()], { count: 2 })],
     ['a line listed twice', matchesBody([matchItemBody(), matchItemBody()])],
-    ['back_to_inbox count beside the marks', matchesBody([groupLineBody()], { back_to_inbox: 0 })],
-    ['no_group_hint count beside the marks', matchesBody([groupLineBody()], { no_group_hint: 1 })],
-    ['no_group_hint without back_to_inbox', matchesBody([matchItemBody({ no_group_hint: true })])],
+    ['a record on two lines', matchesBody([matchItemBody(), matchItemBody({ line_id: 34 })])],
     ['rematch_may_differ not true', matchesBody([matchItemBody()], { rematch_may_differ: false })],
     ['another confirmation', matchesBody([matchItemBody()], { confirm: 'force' })],
     ['an amount that is no decimal', matchesBody([matchItemBody({ amount: '5e2' })])],
@@ -98,13 +117,116 @@ describe('merge-release: the matches_unconfirmed preview', () => {
     ['reads_as_group count missing', matchesBody([matchItemBody()], { reads_as_group: undefined })],
   ];
   it.each(broken)('refuses a body with %s', (_name, detail) => {
-    expect(parseMatchPreview(unconfirmed(detail))).toBeNull();
+    expect(parseMergePreview(unconfirmed(detail), false)).toBeNull();
+  });
+
+  // One statement is one statement: its lines cannot disagree about it.
+  const second = (overrides: Record<string, unknown>) => otherLineBody(overrides);
+  const twoFaced: [string, unknown][] = [
+    ['open and confirmed at once', matchesBody([matchItemBody(), second({ statement_status: 'reconciled' })])],
+    ['open and confirmed at once, the count saying one confirmed statement', matchesBody([matchItemBody(), second({ statement_status: 'reconciled' })], { confirmed_statements: 1 })],
+    ['two accounts', matchesBody([matchItemBody(), second({ account_id: 9 })])],
+    ['two statement dates', matchesBody([matchItemBody(), second({ statement_date: '2026-12-05' })])],
+    ['two currencies', matchesBody([matchItemBody(), second({ currency: 'USD' })])],
+  ];
+  it.each(twoFaced)('refuses one statement with %s', (_name, detail) => {
+    expect(parseMergePreview(unconfirmed(detail), false)).toBeNull();
+  });
+
+  it('reads two lines of one statement that agree, and counts a confirmed statement once', () => {
+    const preview = mergeList(matchesBody([matchItemBody({ statement_status: 'reconciled' }), second({ statement_status: 'reconciled' })]));
+    expect(preview?.count).toBe(2);
+    expect(preview?.confirmedStatements).toBe(1);
+  });
+
+  // What only a release can carry: a merge has no group yet.
+  const notAMerge: [string, unknown][] = [
+    ['a line matched to a group as a whole', matchesBody([groupLineBody({ back_to_inbox: false })])],
+    ['a line that goes back to the inbox', matchesBody([groupLineBody()])],
+    ['a line without the group hint', matchesBody([groupLineBody({ no_group_hint: true })])],
+    ['members to fill', matchesBody([matchItemBody()], { would_fill: [{ entry_id: 42, fields: ['name'] }] })],
+  ];
+  it.each(notAMerge)('refuses a merge body with %s', (_name, detail) => {
+    expect(parseMergePreview(unconfirmed(detail), false)).toBeNull();
+    expect(parseMergePreview(unconfirmed(detail), true)).toBeNull();
+  });
+
+  // What only a merge can carry, and what a line of a release must be.
+  const notARelease: [string, Record<string, unknown>[], Record<string, unknown>][] = [
+    ['a line that reads as a group', [matchItemBody({ reads_as_group: true })], {}],
+    ['a reads_as_group count without such a line', [matchItemBody()], { reads_as_group: 1 }],
+    ['back_to_inbox count beside the marks', [groupLineBody()], { back_to_inbox: 0 }],
+    ['no_group_hint count beside the marks', [groupLineBody()], { no_group_hint: 1 }],
+    ['no_group_hint without back_to_inbox', [groupLineBody({ back_to_inbox: false, no_group_hint: true })], {}],
+    ['back_to_inbox on a line that is not the group\'s', [matchItemBody({ back_to_inbox: true })], {}],
+    ['back_to_inbox on a group line of one record', [groupLineBody({ rows: [{ entry_id: 42, group_id: 4 }] })], {}],
+    ['group_level on a line with no row of the group', [matchItemBody({ group_level: true })], {}],
+    ['group_level on a line of another group', [groupLineBody({ rows: [{ entry_id: 42, group_id: 5 }, { entry_id: 43, group_id: 5 }] })], {}],
+    ['a row of the group on a line not marked group_level', [matchItemBody({ rows: [{ entry_id: 42, group_id: 4 }] })], {}],
+    ['a record twice on one line', [groupLineBody({ rows: [{ entry_id: 42, group_id: 4 }, { entry_id: 42, group_id: 4 }] })], {}],
+    ['a record on the group\'s line and on its own', [groupLineBody(), matchItemBody({ line_id: 34 })], {}],
+    ['changed set', [groupLineBody()], { changed: true }],
+  ];
+  it.each(notARelease)('refuses a release preview with %s', (_name, items, overrides) => {
+    expect(releaseList(items, overrides)).toBeNull();
+    expect(parseReleasePreview(releasePreviewBody({ matches: matchesBody(items, overrides) }), 4)).toBeNull();
+  });
+
+  it('reads a release line of one member (not the group as a whole) beside a group line', () => {
+    const preview = releaseList([matchItemBody(), groupLineBody({ back_to_inbox: false, rows: [{ entry_id: 43, group_id: 4 }] })]);
+    expect(preview?.matches.map(match => [match.groupLevel, match.backToInbox])).toEqual([[false, false], [true, false]]);
+  });
+});
+
+describe('merge-release: the confirmation code', () => {
+  it('is read from the list and kept as it came', () => {
+    expect(mergeList(matchesBody([matchItemBody()], { confirm_token: token('d') }))?.confirmToken).toBe(token('d'));
+    expect(releaseList([groupLineBody()], { confirm_token: token('e') })?.confirmToken).toBe(token('e'));
+  });
+
+  const noCode: [string, unknown][] = [
+    ['missing', undefined],
+    ['empty', ''],
+    ['too short', token().slice(1)],
+    ['too long', `${token()}a`],
+    ['in capitals', token('A')],
+    ['not hex', token('g')],
+    ['a number', 7],
+  ];
+  it.each(noCode)('a list whose code is %s is refused: nothing to confirm with', (_name, value) => {
+    expect(parseMergePreview(unconfirmed(matchesBody([matchItemBody()], { confirm_token: value })), false)).toBeNull();
+    expect(releaseList([groupLineBody()], { confirm_token: value })).toBeNull();
+  });
+
+  it('the answer to a plain merge is not marked changed, the answer to a confirming merge is', () => {
+    expect(mergeList(matchesBody())).not.toBeNull();
+    expect(mergeList(changedBody([matchItemBody()]))).toBeNull();
+    expect(mergeList(matchesBody([matchItemBody()], { changed: undefined }))).toBeNull();
+    expect(mergeList(changedBody([matchItemBody()]), true)?.confirmToken).toBe(token('b'));
+    expect(mergeList(matchesBody(), true)).toBeNull();
+  });
+
+  it('a confirming merge can be told that no match is in the way any more; a plain merge cannot', () => {
+    expect(parseMergePreview(unconfirmed(goneBody()), true)).toEqual({ kind: 'gone' });
+    expect(parseMergePreview(unconfirmed(goneBody()), false)).toBeNull();
+  });
+
+  const notGone: [string, Record<string, unknown>][] = [
+    ['no code', goneBody({ confirm_token: undefined })],
+    ['not marked changed', goneBody({ changed: false })],
+    ['a count beside the empty list', goneBody({ count: 1 })],
+    ['a total that is not zero', goneBody({ outside_period: 1 })],
+    ['members to fill', goneBody({ would_fill: [{ entry_id: 42, fields: ['name'] }] })],
+    ['another confirmation', goneBody({ confirm: 'force' })],
+  ];
+  it.each(notGone)('refuses an empty list with %s', (_name, detail) => {
+    expect(parseMergePreview(unconfirmed(detail), true)).toBeNull();
   });
 });
 
 describe('merge-release: the confirm dialog text', () => {
   it('lists one row per line with the statement date, the posting date and the signed amount', () => {
-    const preview = parseMatchPreview(unconfirmed(matchesBody()))!;
+    const preview = mergeList(matchesBody())!;
     const view = matchPreviewView(preview, 'merge');
     expect(view.title).toBe('要先取消 1 筆帳單對應');
     expect(view.body).toBe('這些記錄已自動對到帳單。合併後會先取消下列對應，下次對帳時會重新嘗試配對。');
@@ -117,7 +239,7 @@ describe('merge-release: the confirm dialog text', () => {
   });
 
   it('a release names the lines that go back to the inbox and the ones the inbox may not offer to regroup', () => {
-    const preview = parseMatchPreview(unconfirmed(matchesBody([groupLineBody(), groupLineBody({ line_id: 33, no_group_hint: true })])))!;
+    const preview = releaseList([groupLineBody(), groupLineBody({ line_id: 33, no_group_hint: true, rows: [{ entry_id: 44, group_id: 4 }, { entry_id: 45, group_id: 4 }] })])!;
     const view = matchPreviewView(preview, 'release');
     expect(view.title).toBe('要先取消 2 筆帳單對應');
     expect(view.body).toContain('分開後會先取消下列對應');
@@ -132,21 +254,19 @@ describe('merge-release: the confirm dialog text', () => {
   });
 
   it('says 這一行 when the only line is the one without a group hint', () => {
-    const preview = parseMatchPreview(unconfirmed(matchesBody([groupLineBody({ no_group_hint: true })])))!;
+    const preview = releaseList([groupLineBody({ no_group_hint: true })])!;
     expect(matchPreviewView(preview, 'release').notes[2]).toBe(
       '這一行分開後，收件匣可能不會提示「併入拆帳」；如果這個商家有自動記帳規則，下次對帳可能會再記一筆。',
     );
   });
 
   it('a confirmed statement and a record outside the period are marked on the row and explained once', () => {
-    const preview = parseMatchPreview(
-      unconfirmed(
-        matchesBody([
-          matchItemBody({ statement_status: 'reconciled' }),
-          matchItemBody({ line_id: 34, statement_status: 'reconciled', outside_period: true }),
-          matchItemBody({ line_id: 35, statement_id: 8, statement_status: 'reconciled' }),
-        ]),
-      ),
+    const preview = mergeList(
+      matchesBody([
+        matchItemBody({ statement_status: 'reconciled' }),
+        otherLineBody({ statement_status: 'reconciled', outside_period: true }),
+        otherLineBody({ line_id: 35, statement_id: 8, statement_status: 'reconciled', rows: [{ entry_id: 51, group_id: null }] }),
+      ]),
     )!;
     expect(preview.confirmedStatements).toBe(2);
     expect(preview.outsidePeriod).toBe(1);
@@ -160,9 +280,7 @@ describe('merge-release: the confirm dialog text', () => {
   });
 
   it('a merge whose total reads as a statement line: the line is marked and the dialog says what the owner will find', () => {
-    const preview = parseMatchPreview(
-      unconfirmed(matchesBody([matchItemBody({ amount: '-990.0000', reads_as_group: true }), matchItemBody({ line_id: 34, amount: '-40.0000' })])),
-    )!;
+    const preview = mergeList(matchesBody([matchItemBody({ amount: '-990.0000', reads_as_group: true }), otherLineBody({ amount: '-40.0000' })]))!;
     expect(preview.readsAsGroup).toBe(1);
     expect(preview.matches.map(match => match.readsAsGroup)).toEqual([true, false]);
     const view = matchPreviewView(preview, 'merge');
@@ -172,10 +290,6 @@ describe('merge-release: the confirm dialog text', () => {
       '合併後的總額和帳單上 1 行的金額太接近，系統會把那一行當成整組的金額，不會再配回原本那一筆。' +
         '那一行會回到收件匣（只有銀行有），這幾筆記錄會列在只有帳本有；可以在收件匣手動把那一行對回原本那一筆。',
     ]);
-    // a release never carries it; if one did, the dialog says nothing about a merged total
-    const released = matchPreviewView(preview, 'release');
-    expect(released.rows[0].marks).toEqual([]);
-    expect(released.notes).toEqual(['重新配對的結果可能和現在不同。']);
   });
 
   it('names the buttons by what the call does', () => {
@@ -197,15 +311,15 @@ describe('merge-release: the release preview', () => {
     const preview = parseReleasePreview(
       releasePreviewBody({
         remergeable: false,
-        would_fill: [{ entry_id: 43, fields: ['merchant', 'name'] }, { entry_id: 42, fields: ['merchant'] }],
+        would_fill: [{ entry_id: 42, fields: ['merchant'] }, { entry_id: 43, fields: ['name', 'merchant'] }],
         matches: matchesBody([groupLineBody()], {
-          would_fill: [{ entry_id: 43, fields: ['name', 'merchant'] }, { entry_id: 42, fields: ['merchant'] }],
+          would_fill: [{ entry_id: 42, fields: ['merchant'] }, { entry_id: 43, fields: ['name', 'merchant'] }],
         }),
       }),
       4,
     );
     expect(preview?.remergeable).toBe(false);
-    expect(preview?.wouldFill).toEqual([{ entryId: 43, fields: ['name', 'merchant'] }, { entryId: 42, fields: ['merchant'] }]);
+    expect(preview?.wouldFill).toEqual([{ entryId: 42, fields: ['merchant'] }, { entryId: 43, fields: ['name', 'merchant'] }]);
     expect(preview?.matches?.backToInbox).toBe(1);
     expect(fillText(['name', 'merchant'], preview!)).toBe('名稱「東京旅行」、商家「成田機場」');
     expect(fillText(['merchant'], preview!)).toBe('商家「成田機場」');
@@ -216,6 +330,12 @@ describe('merge-release: the release preview', () => {
     ['another group', releasePreviewBody({ group_id: 5 })],
     ['no members', releasePreviewBody({ member_ids: [] })],
     ['a member listed twice', releasePreviewBody({ member_ids: [42, 42] })],
+    ['members out of order', releasePreviewBody({ member_ids: [43, 42] })],
+    ['members to fill out of order', releasePreviewBody({ would_fill: [{ entry_id: 43, fields: ['name'] }, { entry_id: 42, fields: ['name'] }] })],
+    ['fields to fill out of order', releasePreviewBody({ would_fill: [{ entry_id: 42, fields: ['merchant', 'name'] }] })],
+    ['a field to fill named twice', releasePreviewBody({ would_fill: [{ entry_id: 42, fields: ['name', 'name'] }] })],
+    ['matches that are a merge\'s (no row of this group, a line read as a group)', releasePreviewBody({ matches: matchesBody([matchItemBody({ reads_as_group: true })]) })],
+    ['matches without a confirmation code', releasePreviewBody({ matches: matchesBody([groupLineBody()], { confirm_token: undefined }) })],
     ['remergeable missing', releasePreviewBody({ remergeable: undefined })],
     ['would_fill missing', releasePreviewBody({ would_fill: undefined })],
     ['a fill of a record outside the group', releasePreviewBody({ would_fill: [{ entry_id: 99, fields: ['name'] }] })],
@@ -335,7 +455,7 @@ describe('merge-release: refusals in the owner\'s words', () => {
     ['not_releasable', 'weather: entry 50', 'release', '這個群組不能分開。'],
     ['group_scheduled', 'group 4 belongs to a schedule', 'release', '排程產生的群組不能分開；要改請到排程。'],
     ['retry', 'a statement of these matches is being reconciled; try again', 'merge', '記錄或帳單對應剛剛有變動，沒有寫入任何東西。請再按一次合併。'],
-    ['retry', 'split 4 changed concurrently; read it again', 'release', '記錄或帳單對應剛剛有變動，沒有寫入任何東西。請再按一次分開。'],
+    ['retry', 'split 4 changed concurrently; read it again', 'release', '記錄或帳單對應剛剛有變動，沒有寫入任何東西。'],
     ['locked_until_cutover', undefined, 'merge', 'MOZE 匯入資料，切換後可編輯'],
     ['matches_unconfirmed', 'not json', 'release', '讀不到要取消的帳單對應，現在不能分開。請重新載入後再試。'],
   ];

@@ -23,15 +23,18 @@ import { MatchPreviewComponent } from '../group-change/match-preview';
 import {
   CANCEL_LABEL,
   GroupActionProblem,
+  MERGE_MATCHES_GONE_TEXT,
   MERGE_MAX,
+  MERGE_REFUSED_NEXT_TEXT,
   MERGE_SPAN_DAYS,
   MERGE_SPAN_TEXT,
   MatchPreview,
+  PREVIEW_CHANGED_TEXT,
   confirmLabel,
   groupActionProblem,
   isMatchesUnconfirmed,
   mergeCandidates,
-  parseMatchPreview,
+  parseMergePreview,
   previewFailedText,
   spanDays,
 } from '../merge-release';
@@ -84,6 +87,12 @@ export class MergeSheetComponent implements OnInit {
   readonly problem = signal<GroupActionProblem | null>(null);
   /** The matches the server would free for the picked records: the confirm step while not null. */
   readonly preview = signal<MatchPreview | null>(null);
+  /** The list on screen replaced one the owner had confirmed: the matches changed in between. */
+  readonly previewChanged = signal(false);
+  /** A confirmed merge was refused: the listed matches are withdrawn and the owner starts again with 合併. */
+  readonly startAgain = signal(false);
+  /** The record ids the list on screen was read for; the confirmation sends exactly these, with that list's code. */
+  private listed: readonly number[] | null = null;
 
   readonly anchorText = computed(() => this.rowView(this.entry()));
   readonly rows = computed(() => {
@@ -109,6 +118,8 @@ export class MergeSheetComponent implements OnInit {
   readonly mergeLabel = computed(() => (this.pickedCount() > 0 ? `合併 ${this.pickedCount() + 1} 筆` : '合併'));
   readonly confirmLabel = confirmLabel('merge', true);
   readonly cancelLabel = CANCEL_LABEL;
+  readonly changedText = PREVIEW_CHANGED_TEXT;
+  readonly startAgainText = MERGE_REFUSED_NEXT_TEXT;
   readonly spanText = MERGE_SPAN_TEXT;
   readonly scopeText = `只列出前後 ${MERGE_SPAN_DAYS} 天內、同幣別、還沒有分組的支出、收入、應收、應付記錄。`;
 
@@ -148,35 +159,58 @@ export class MergeSheetComponent implements OnInit {
     }
     this.picks.set(next);
     this.problem.set(null);
+    this.startAgain.set(false);
   }
 
   /** 合併: the picked records with the opened one, without a confirmation. */
   merge(): void {
     if (this.canMerge()) {
-      this.send(false);
+      this.send([this.entry().id, ...this.picked().map(entry => entry.id)], null);
     }
   }
 
-  /** 取消對應並合併: the same records again, now with the confirmation of the matches the sheet lists. */
+  /**
+   * 取消對應並合併: the records the listed matches were read for, now with the confirmation. The right to confirm
+   * belongs to the list on screen and is used once: whatever the server answers but success withdraws it.
+   */
   confirm(): void {
-    if (this.preview() !== null && !this.busy()) {
-      this.send(true);
+    const listed = this.listed;
+    const preview = this.preview();
+    if (preview !== null && listed !== null && !this.busy()) {
+      this.send(listed, preview.confirmToken);
     }
   }
 
   /** 先不要: back to the rows, the picks kept; nothing was written. */
   backToRows(): void {
-    this.preview.set(null);
+    this.dropPreview();
     this.problem.set(null);
+    this.startAgain.set(false);
     focusSheetField(this.host.nativeElement, '.sheet', this.injector);
   }
 
-  private send(confirmed: boolean): void {
-    const ids = [this.entry().id, ...this.picked().map(entry => entry.id)];
+  private dropPreview(): void {
+    this.preview.set(null);
+    this.previewChanged.set(false);
+    this.listed = null;
+  }
+
+  /**
+   * One merge call. Unconfirmed (`token` null): a 409 `matches_unconfirmed` is the server's list of what a
+   * confirmation would release, shown for the owner to confirm. Confirmed (`token`: the code of the list on screen,
+   * used for this one call): any refusal drops the list, its code and the confirm button with them. A confirmed
+   * call answered with a new list (the matches changed) shows that list, marked as changed, and waits for a new
+   * press with the new code; one answered that no match is in the way any more, or any other refusal, goes back to
+   * the rows, where 合併 asks again from the start. The unconfirmed call is never sent by the sheet itself: with
+   * nothing in the way any more it would merge.
+   */
+  private send(ids: readonly number[], token: string | null): void {
+    const confirmed = token !== null;
     this.busy.set(true);
     this.problem.set(null);
+    this.startAgain.set(false);
     this.service
-      .mergeEntries({ entry_ids: ids }, confirmed)
+      .mergeEntries({ entry_ids: [...ids] }, token)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: result => {
@@ -185,18 +219,24 @@ export class MergeSheetComponent implements OnInit {
         },
         error: (err: unknown) => {
           this.busy.set(false);
-          if (!confirmed && isMatchesUnconfirmed(err)) {
-            const preview = parseMatchPreview(err);
-            if (preview !== null) {
-              this.preview.set(preview);
-              focusSheetField(this.host.nativeElement, '.sheet', this.injector);
-              return;
+          this.dropPreview();
+          if (isMatchesUnconfirmed(err)) {
+            const ask = parseMergePreview(err, confirmed);
+            if (ask?.kind === 'list') {
+              this.listed = ids;
+              this.preview.set(ask.preview);
+              this.previewChanged.set(confirmed);
+            } else if (ask?.kind === 'gone') {
+              this.problem.set({ text: MERGE_MATCHES_GONE_TEXT, links: [] });
+            } else {
+              this.problem.set({ text: previewFailedText('merge'), links: [] });
+              this.startAgain.set(confirmed);
             }
-            this.problem.set({ text: previewFailedText('merge'), links: [] });
-            return;
+          } else {
+            this.problem.set(groupActionProblem(err, 'merge', id => this.nameOf(id)));
+            this.startAgain.set(confirmed);
           }
-          // A refused confirm (the matches changed, a manual match, a concurrent reconcile) is shown; never sent again.
-          this.problem.set(groupActionProblem(err, 'merge', id => this.nameOf(id)));
+          focusSheetField(this.host.nativeElement, '.sheet', this.injector);
         },
       });
   }

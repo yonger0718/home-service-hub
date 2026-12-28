@@ -70,6 +70,8 @@ export interface MatchPreview {
   readsAsGroup: number;
   /** The members a release fills from the group (always empty for a merge). */
   wouldFill: FillPreview[];
+  /** The server's code of exactly this list; the confirmation sends it back unchanged, once. */
+  confirmToken: string;
 }
 
 /** A member whose blank name / merchant takes the group's value at the release. */
@@ -101,52 +103,114 @@ const isBool = (value: unknown): value is boolean => typeof value === 'boolean';
 const isCount = (value: unknown): value is number => typeof value === 'number' && Number.isInteger(value) && value >= 0;
 const isIdOrNull = (value: unknown): value is number | null => value === null || isId(value);
 
-function matchItem(value: unknown): MatchPreviewItem | null {
+/**
+ * Which call a `matches_unconfirmed` detail belongs to. The two differ in what they can carry: a merge has no group
+ * yet, so no line is matched to "the group" and nothing is filled; a release never reads a line as a new group.
+ * `groupId` is the group being released.
+ */
+type PreviewOf = { action: 'merge'; confirming: boolean } | { action: 'release'; groupId: number };
+
+/** `confirm_token`: 64 lowercase hex characters, opaque to the app. */
+const isConfirmToken = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
+
+interface ParsedItem {
+  item: MatchPreviewItem;
+  status: string;
+  /** The records the line's rows name. */
+  entryIds: number[];
+}
+
+function matchItem(value: unknown, of: PreviewOf): ParsedItem | null {
   const item = value as Record<string, unknown> | null;
   if (
     !item || typeof item !== 'object' || !isId(item['statement_id']) || !isId(item['account_id']) ||
     !isDate(item['statement_date']) || !isId(item['line_id']) || !isDate(item['line_date']) ||
     !isDecimal(item['amount']) || !isText(item['currency']) || !isBool(item['group_level']) ||
-    !isBool(item['back_to_inbox']) || !isBool(item['no_group_hint']) || (item['no_group_hint'] && !item['back_to_inbox']) ||
+    !isBool(item['back_to_inbox']) || !isBool(item['no_group_hint']) ||
     typeof item['statement_status'] !== 'string' || !STATEMENT_STATUSES.includes(item['statement_status']) ||
     !isBool(item['outside_period']) || !isBool(item['reads_as_group']) || !Array.isArray(item['rows']) || item['rows'].length === 0
   ) {
     return null;
   }
-  for (const row of item['rows'] as Record<string, unknown>[]) {
+  const rows = item['rows'] as Record<string, unknown>[];
+  const entryIds: number[] = [];
+  for (const row of rows) {
     if (!row || !isIdOrNull(row['entry_id']) || !isIdOrNull(row['group_id']) || (row['entry_id'] === null && row['group_id'] === null)) {
       return null;
     }
+    if (row['entry_id'] !== null) {
+      entryIds.push(row['entry_id']);
+    }
+  }
+  // A line goes back to the inbox only when it is matched to the released group as a whole and to two or more of
+  // its records; the missing group hint is a statement about such a line only.
+  if ((item['no_group_hint'] && !item['back_to_inbox']) || (item['back_to_inbox'] && (!item['group_level'] || rows.length < 2))) {
+    return null;
+  }
+  if (of.action === 'merge') {
+    // No group exists before a merge: no line is matched to it, so none returns to the inbox as a group line.
+    if (item['group_level'] || item['back_to_inbox'] || item['no_group_hint']) {
+      return null;
+    }
+  } else if (item['reads_as_group'] || item['group_level'] !== rows.some(row => row['group_id'] === of.groupId)) {
+    // Only a merge makes a new total a line could be read as; and `group_level` says exactly that a row of the line
+    // is the released group's.
+    return null;
   }
   return {
-    statementId: item['statement_id'], accountId: item['account_id'], statementDate: item['statement_date'],
-    lineId: item['line_id'], lineDate: item['line_date'], amount: item['amount'], currency: item['currency'],
-    groupLevel: item['group_level'], backToInbox: item['back_to_inbox'], noGroupHint: item['no_group_hint'],
-    records: item['rows'].length,
-    statementConfirmed: item['statement_status'] === 'reconciled',
-    outsidePeriod: item['outside_period'],
-    readsAsGroup: item['reads_as_group'],
+    status: item['statement_status'],
+    entryIds,
+    item: {
+      statementId: item['statement_id'], accountId: item['account_id'], statementDate: item['statement_date'],
+      lineId: item['line_id'], lineDate: item['line_date'], amount: item['amount'], currency: item['currency'],
+      groupLevel: item['group_level'], backToInbox: item['back_to_inbox'], noGroupHint: item['no_group_hint'],
+      records: rows.length,
+      statementConfirmed: item['statement_status'] === 'reconciled',
+      outsidePeriod: item['outside_period'],
+      readsAsGroup: item['reads_as_group'],
+    },
   };
 }
 
 /**
  * The detail of `matches_unconfirmed` (also the `matches` of the release preview) → the preview, or null when it does
- * not hold together. It must: list at least one match and as many as `count`; name each line once; carry every field
- * with its type; have `back_to_inbox`, `no_group_hint`, `outside_period` and `reads_as_group` equal to the number of lines so marked
- * and `confirmed_statements` equal to the number of confirmed statements among them; list the members to fill; say
- * that the next match may differ; and name `release_matches` as the confirmation, the only one this app sends.
+ * not hold together. Every rule below is one the server's body always satisfies; a body that breaks one is not
+ * shown, because a figure of it could be wrong.
+ *
+ * - at least one match, and `count` of them; each statement line once; every field present with its type;
+ * - a statement is one statement: the lines of one `statement_id` agree on its account, date, status and currency;
+ * - `back_to_inbox`, `no_group_hint`, `outside_period`, `reads_as_group` equal the number of lines so marked, and
+ *   `confirmed_statements` the number of different confirmed statements;
+ * - per line: `no_group_hint` only with `back_to_inbox`; `back_to_inbox` only on a line matched to the group as a
+ *   whole and to two or more records;
+ * - a record is matched to one line: no record is named twice in the list;
+ * - merge: no group-level line (so no line back to the inbox), and nothing to fill;
+ * - release: no line reads as a group; `group_level` exactly when a row of the line is the released group's; the
+ *   members to fill are members of the group (`memberIds`);
+ * - `rematch_may_differ` is true and the confirmation is `release_matches`, the only one this app sends;
+ * - `confirm_token` is a code of the documented shape (without it nothing can be confirmed); `changed` is true
+ *   exactly in the answer to a confirming merge, and false in a release preview and in the answer to a plain merge.
  */
-function matchesDetail(value: unknown): MatchPreview | null {
+function matchesDetail(value: unknown, of: PreviewOf, memberIds: readonly number[] | null): MatchPreview | null {
   const body = value as Record<string, unknown> | null;
   if (!body || typeof body !== 'object' || !Array.isArray(body['matches']) || body['matches'].length === 0) {
     return null;
   }
   const matches: MatchPreviewItem[] = [];
+  const statements = new Map<number, string>();
+  const records = new Set<number>();
   for (const raw of body['matches']) {
-    const item = matchItem(raw);
-    if (item === null) {
+    const parsed = matchItem(raw, of);
+    if (parsed === null || parsed.entryIds.some(id => records.has(id) || !records.add(id))) {
       return null;
     }
+    const { item, status } = parsed;
+    const facts = JSON.stringify([item.accountId, item.statementDate, status, item.currency]);
+    const known = statements.get(item.statementId);
+    if (known !== undefined && known !== facts) {
+      return null;
+    }
+    statements.set(item.statementId, facts);
     matches.push(item);
   }
   const back = matches.filter(match => match.backToInbox).length;
@@ -154,22 +218,45 @@ function matchesDetail(value: unknown): MatchPreview | null {
   const confirmed = new Set(matches.filter(match => match.statementConfirmed).map(match => match.statementId)).size;
   const outside = matches.filter(match => match.outsidePeriod).length;
   const asGroup = matches.filter(match => match.readsAsGroup).length;
-  const wouldFill = fillList(body['would_fill'], null);
+  const wouldFill = fillList(body['would_fill'], memberIds);
   if (
     body['count'] !== matches.length || new Set(matches.map(match => match.lineId)).size !== matches.length ||
     body['back_to_inbox'] !== back || body['no_group_hint'] !== noHint ||
     body['confirmed_statements'] !== confirmed || body['outside_period'] !== outside || body['reads_as_group'] !== asGroup ||
-    wouldFill === null ||
-    body['rematch_may_differ'] !== true || body['confirm'] !== 'release_matches'
+    wouldFill === null || (of.action === 'merge' && wouldFill.length > 0) ||
+    body['rematch_may_differ'] !== true || body['confirm'] !== 'release_matches' ||
+    !isConfirmToken(body['confirm_token']) || body['changed'] !== (of.action === 'merge' && of.confirming)
   ) {
     return null;
   }
   return {
     count: matches.length, matches, backToInbox: back, noGroupHint: noHint, confirmedStatements: confirmed,
-    outsidePeriod: outside, readsAsGroup: asGroup, wouldFill,
+    outsidePeriod: outside, readsAsGroup: asGroup, wouldFill, confirmToken: body['confirm_token'],
   };
 }
 
+/**
+ * The answer to a confirming merge when no match is in the way any more: `count` 0, no line, every total 0, nothing
+ * to fill, `changed` true and the code of the empty list.
+ */
+function matchesGone(value: unknown): boolean {
+  const body = value as Record<string, unknown> | null;
+  return (
+    !!body && typeof body === 'object' && body['count'] === 0 && Array.isArray(body['matches']) && body['matches'].length === 0 &&
+    body['back_to_inbox'] === 0 && body['no_group_hint'] === 0 && body['confirmed_statements'] === 0 &&
+    body['outside_period'] === 0 && body['reads_as_group'] === 0 &&
+    Array.isArray(body['would_fill']) && body['would_fill'].length === 0 &&
+    body['rematch_may_differ'] === true && body['confirm'] === 'release_matches' &&
+    isConfirmToken(body['confirm_token']) && body['changed'] === true
+  );
+}
+
+const FILL_FIELDS = Object.keys(FILL_LABELS);
+
+/**
+ * `would_fill` → the members to fill, or null. Members ascending by id, each once and (when `memberIds` is given)
+ * a member of the group; `fields` a non-empty part of `name`, `merchant`, in that order.
+ */
 function fillList(value: unknown, memberIds: readonly number[] | null): FillPreview[] | null {
   if (!Array.isArray(value)) {
     return null;
@@ -177,44 +264,47 @@ function fillList(value: unknown, memberIds: readonly number[] | null): FillPrev
   const out: FillPreview[] = [];
   for (const raw of value as Record<string, unknown>[]) {
     const fields = raw?.['fields'];
+    const last = out.at(-1);
     if (
       !raw || !isId(raw['entry_id']) || (memberIds !== null && !memberIds.includes(raw['entry_id'])) ||
-      out.some(item => item.entryId === raw['entry_id']) ||
-      !Array.isArray(fields) || fields.length === 0 || new Set(fields).size !== fields.length ||
-      fields.some(field => typeof field !== 'string' || !Object.hasOwn(FILL_LABELS, field))
+      (last !== undefined && raw['entry_id'] <= last.entryId) ||
+      !Array.isArray(fields) || fields.length === 0 ||
+      JSON.stringify(fields) !== JSON.stringify(FILL_FIELDS.filter(field => fields.includes(field)))
     ) {
       return null;
     }
-    out.push({ entryId: raw['entry_id'], fields: Object.keys(FILL_LABELS).filter(field => fields.includes(field)) });
+    out.push({ entryId: raw['entry_id'], fields: fields as string[] });
   }
   return out;
 }
 
-/** The answer of `GET /splits/{groupId}/release-preview` → the preview, or null when it does not hold together. */
+/**
+ * The answer of `GET /splits/{groupId}/release-preview` → the preview, or null when it does not hold together: the
+ * group asked for; its members ascending, each once; `remergeable` a boolean; name, merchant and description text or
+ * null; the members to fill as `fillList` reads them, each naming only a value the group has; `matches` null or a
+ * release's matches (`matchesDetail`) carrying the same members to fill.
+ */
 export function parseReleasePreview(answer: unknown, groupId: number): ReleasePreview | null {
   const body = answer as Record<string, unknown> | null;
   if (!body || typeof body !== 'object') {
     return null;
   }
   const ids = body['member_ids'];
+  const textOrNull = (value: unknown): boolean => value === null || typeof value === 'string';
   if (
     body['group_id'] !== groupId || !Array.isArray(ids) || ids.length === 0 || !ids.every(isId) ||
-    new Set(ids).size !== ids.length || !isBool(body['remergeable']) ||
-    !(body['name'] === null || typeof body['name'] === 'string') ||
-    !(body['merchant'] === null || typeof body['merchant'] === 'string')
+    ids.some((id, index) => index > 0 && id <= ids[index - 1]) || !isBool(body['remergeable']) ||
+    !textOrNull(body['name']) || !textOrNull(body['merchant']) || !textOrNull(body['description'])
   ) {
     return null;
   }
   const wouldFill = fillList(body['would_fill'], ids as number[]);
-  const matches = body['matches'] === null ? null : matchesDetail(body['matches']);
+  const matches = body['matches'] === null ? null : matchesDetail(body['matches'], { action: 'release', groupId }, ids as number[]);
   if (wouldFill === null || (body['matches'] !== null && matches === null)) {
     return null;
   }
   // The matches carry the same list of members to fill as the preview itself.
   if (matches !== null && JSON.stringify(matches.wouldFill) !== JSON.stringify(wouldFill)) {
-    return null;
-  }
-  if (!(body['description'] === null || typeof body['description'] === 'string')) {
     return null;
   }
   // A fill needs a value to take: a field the group does not have cannot be listed.
@@ -247,9 +337,21 @@ export function isMatchesUnconfirmed(err: unknown): boolean {
   return conflictCode(err)?.code === MATCHES_UNCONFIRMED_CODE;
 }
 
-/** A 409 `matches_unconfirmed` → the matches the confirmed call frees, or null (not that answer, or a body that does not hold together). */
-export function parseMatchPreview(err: unknown): MatchPreview | null {
-  return matchesDetail(codedJson(err, MATCHES_UNCONFIRMED_CODE));
+/** What a merge's 409 `matches_unconfirmed` says: the list to confirm, or (to a confirming call only) that no match is in the way any more. */
+export type MergeAsk = { kind: 'list'; preview: MatchPreview } | { kind: 'gone' };
+
+/**
+ * A merge's 409 `matches_unconfirmed` → what it asks, or null (not that answer, or a body that does not hold
+ * together as a merge's). `confirming`: the call carried the confirmation; its answer is a changed list, or an empty
+ * one. A release never reads this answer: it reads the release preview.
+ */
+export function parseMergePreview(err: unknown, confirming: boolean): MergeAsk | null {
+  const body = codedJson(err, MATCHES_UNCONFIRMED_CODE);
+  if (confirming && matchesGone(body)) {
+    return { kind: 'gone' };
+  }
+  const preview = matchesDetail(body, { action: 'merge', confirming }, null);
+  return preview ? { kind: 'list', preview } : null;
 }
 
 /** One record / group a manual match holds, from a 409 `statement_matched`. */
@@ -398,7 +500,7 @@ export function matchPreviewView(preview: MatchPreview, action: GroupAction): Ma
     );
   }
   if (preview.backToInbox > 0) {
-    notes.push(action === 'release' ? BACK_TO_INBOX_NOTE : `其中 ${preview.backToInbox} 行在取消對應後會回到收件匣。`);
+    notes.push(BACK_TO_INBOX_NOTE);
   }
   if (preview.noGroupHint > 0) {
     const which = preview.count === 1 ? '這一行' : `其中 ${preview.noGroupHint} 行`;
@@ -450,6 +552,15 @@ export function previewFailedText(action: GroupAction): string {
 export const RELEASE_PREVIEW_FAILED_TEXT = '讀不到分開的內容，現在不能分開。請稍後再試。';
 export const NOT_REMERGEABLE_TEXT = '這個群組分開後不能用「合併」還原（幣別不同、日期相差超過 7 天，或超過 50 筆），所以不會有「復原」。';
 export const PREVIEW_CHANGED_TEXT = '帳單對應剛剛有變動，還沒有寫入任何東西。請再看一次下面的內容。';
+/** Over a release preview read again after a refused release: the group is still there, so nothing was written. */
+export const PREVIEW_REREAD_TEXT = '這是重新讀取的內容，還沒有寫入任何東西。請再看一次再確認。';
+/** Under a refused release: what was listed is withdrawn; a new confirmation needs a new read. */
+export const RELEASE_REFUSED_NEXT_TEXT = '要再試，請按「重新讀取」，看過最新的內容後再確認。';
+export const REREAD_LABEL = '重新讀取';
+/** Under a refused confirmed merge: the listed matches are withdrawn; the owner starts again from the picks. */
+/** A confirmed merge found no match in the way any more: nothing was written; 合併 now merges without a confirmation. */
+export const MERGE_MATCHES_GONE_TEXT = '這些對應已經不在了，還沒有寫入任何東西。要合併，請再按一次「合併」。';
+export const MERGE_REFUSED_NEXT_TEXT = '剛才列出的對應已經不算數。要再試，請再按一次「合併」；還有要取消的對應時會重新列出。';
 
 /** `名稱「東京旅行」、商家「成田機場」`: what one member takes from the group. */
 export function fillText(fields: readonly string[], group: { name: string | null; merchant: string | null }): string {
@@ -580,7 +691,9 @@ export function groupActionProblem(
     case 'group_scheduled':
       return plain('排程產生的群組不能分開；要改請到排程。');
     case 'retry':
-      return plain(`記錄或帳單對應剛剛有變動，沒有寫入任何東西。請再按一次${verb}。`);
+      // A merge is always refused back to the rows, where 合併 is the next press; a refused release says its own
+      // next step (重新讀取), because the dialog no longer offers the confirm it refused.
+      return plain(action === 'merge' ? '記錄或帳單對應剛剛有變動，沒有寫入任何東西。請再按一次合併。' : '記錄或帳單對應剛剛有變動，沒有寫入任何東西。');
     default:
       // locked_until_cutover, import_running and the codes of other routes keep the app's wording
       return plain(writeErrorMessage(err));

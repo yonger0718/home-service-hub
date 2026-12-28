@@ -81,6 +81,16 @@
   margin: 8px 0 0;
 }
 
+.merge-again {
+  color: var(--app-text-muted);
+  font-size: var(--fs-sm);
+  margin: 6px 0 0;
+}
+
+.merge-changed {
+  margin: 0 0 8px;
+}
+
 .merge-link {
   color: var(--app-primary);
   display: inline-block;

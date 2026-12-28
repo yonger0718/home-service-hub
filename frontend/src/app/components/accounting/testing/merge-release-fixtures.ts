@@ -26,7 +26,20 @@ export function matchItemBody(overrides: Record<string, unknown> = {}): Record<s
   };
 }
 
-/** The detail of `matches_unconfirmed` (and the `matches` of the release preview); the counts follow the items. */
+/** Another line (34), matched to another record (50): a record is matched to one line only. */
+export function otherLineBody(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return matchItemBody({ line_id: 34, rows: [{ entry_id: 50, group_id: null }], ...overrides });
+}
+
+/** An invented `confirm_token` (64 lowercase hex characters); `token('b')` is another one. */
+export function token(fill = 'a'): string {
+  return `0000${fill.repeat(60)}`;
+}
+
+/**
+ * The detail of `matches_unconfirmed` (and the `matches` of the release preview); the counts follow the items. As the
+ * answer to a call without the confirmation: `changed` false.
+ */
 export function matchesBody(items: Record<string, unknown>[] = [matchItemBody()], overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     count: items.length,
@@ -39,8 +52,20 @@ export function matchesBody(items: Record<string, unknown>[] = [matchItemBody()]
     reads_as_group: items.filter(item => item['reads_as_group'] === true).length,
     would_fill: [],
     confirm: 'release_matches',
+    confirm_token: token(),
+    changed: false,
     ...overrides,
   };
+}
+
+/** What a confirming merge is answered when its code is not the code of the matches now: the new list, `changed`. */
+export function changedBody(items: Record<string, unknown>[], overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return matchesBody(items, { confirm_token: token('b'), changed: true, ...overrides });
+}
+
+/** What a confirming call is answered when no match is in the way any more. */
+export function goneBody(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return changedBody([], { confirm_token: token('c'), ...overrides });
 }
 
 /** A line matched to group 4 as a whole (two records), which goes back to the inbox when the group is released. */

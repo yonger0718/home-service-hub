@@ -84,9 +84,12 @@ function dropOptions(dropChildren: boolean): { params?: Record<string, string> }
   return dropChildren ? { params: { drop_children: 'true' } } : {};
 }
 
-/** The query of a merge / release the owner confirmed after the preview of the matches it frees; none otherwise. */
-function releaseOptions(releaseMatches: boolean): { params?: Record<string, string> } {
-  return releaseMatches ? { params: { release_matches: 'true' } } : {};
+/**
+ * The query of a merge / release the owner confirmed after the preview of the matches it frees: the confirmation
+ * and the code of the list that was on screen (the server releases that list or nothing). None otherwise.
+ */
+function releaseOptions(confirmToken: string | null): { params?: Record<string, string> } {
+  return confirmToken ? { params: { release_matches: 'true', confirm_token: confirmToken } } : {};
 }
 
 @Injectable({
@@ -407,11 +410,12 @@ export class AccountingService {
   }
 
   /**
-   * 與其他記錄合併: existing entries become one new 多類別 group (only the group link is written). `releaseMatches`
-   * is the owner's confirmation of a 409 `matches_unconfirmed` preview, never sent before the owner saw it.
+   * 與其他記錄合併: existing entries become one new 多類別 group (only the group link is written). `confirmToken`
+   * is the owner's confirmation of a 409 `matches_unconfirmed` preview: the `confirm_token` of the list the owner
+   * saw, sent with `release_matches=true`. Without it the call confirms nothing.
    */
-  mergeEntries(input: SplitMergeInput, releaseMatches = false): Observable<SplitMergeResult> {
-    return this.bump(this.http.post<SplitMergeResult>(`${this.apiUrl}/splits/merge`, input, releaseOptions(releaseMatches)));
+  mergeEntries(input: SplitMergeInput, confirmToken: string | null = null): Observable<SplitMergeResult> {
+    return this.bump(this.http.post<SplitMergeResult>(`${this.apiUrl}/splits/merge`, input, releaseOptions(confirmToken)));
   }
 
   /**
@@ -423,9 +427,12 @@ export class AccountingService {
     return this.http.get<unknown>(`${this.apiUrl}/splits/${groupId}/release-preview`);
   }
 
-  /** 分開: the group's members become separate entries and the group row goes; no entry is deleted. */
-  releaseSplit(groupId: number, releaseMatches = false): Observable<SplitReleaseResult> {
-    return this.bump(this.http.post<SplitReleaseResult>(`${this.apiUrl}/splits/${groupId}/release`, {}, releaseOptions(releaseMatches)));
+  /**
+   * 分開: the group's members become separate entries and the group row goes; no entry is deleted. `confirmToken`:
+   * the `confirm_token` of the matches the release preview listed, when it listed any (as `mergeEntries`).
+   */
+  releaseSplit(groupId: number, confirmToken: string | null = null): Observable<SplitReleaseResult> {
+    return this.bump(this.http.post<SplitReleaseResult>(`${this.apiUrl}/splits/${groupId}/release`, {}, releaseOptions(confirmToken)));
   }
 
   // ---- settings ----------------------------------------------------------

@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { LedgerEntry, SplitMergeResult } from '../../../models/accounting.model';
 import { makeEntry, makeEntryDetail } from '../testing/fixtures';
-import { CONFLICT, conflictBody, matchItemBody, matchesBody } from '../testing/merge-release-fixtures';
+import { CONFLICT, changedBody, conflictBody, goneBody, matchItemBody, matchesBody, otherLineBody, token } from '../testing/merge-release-fixtures';
 import { MergeSheetComponent } from './merge-sheet';
 
 const ANCHOR = makeEntryDetail({ id: 42, name: '午餐', amount: '-320.0000', entry_date: '2026-10-10', account_id: 1, account_name: '測試卡' });
@@ -136,7 +136,7 @@ describe('MergeSheetComponent (與其他記錄合併)', () => {
     const { fixture, merged } = render();
     pick(fixture, 0);
     press(fixture, '.sheet-merge');
-    mergeRequest().flush(conflictBody('matches_unconfirmed', matchesBody([matchItemBody(), matchItemBody({ line_id: 34, statement_status: 'reconciled' })])), CONFLICT);
+    mergeRequest().flush(conflictBody('matches_unconfirmed', matchesBody([matchItemBody(), otherLineBody({ statement_id: 8, statement_status: 'reconciled' })])), CONFLICT);
     fixture.detectChanges();
     expect(el(fixture).querySelector('.merge-rows')).toBeNull();
     expect(text(fixture, '.match-preview-title')).toBe('要先取消 2 筆帳單對應');
@@ -154,7 +154,10 @@ describe('MergeSheetComponent (與其他記錄合併)', () => {
     press(fixture, '.sheet-confirm');
     const confirmed = mergeRequest();
     expect(confirmed.request.body).toEqual({ entry_ids: [42, 50] });
+    expect(confirmed.request.params.keys().sort()).toEqual(['confirm_token', 'release_matches']);
     expect(confirmed.request.params.get('release_matches')).toBe('true');
+    // the code of the list on screen, as the server sent it
+    expect(confirmed.request.params.get('confirm_token')).toBe(token());
     confirmed.flush({ ...MERGED, released_matches: [{ entry_id: 42, group_id: null, account_id: 3, statement_id: 7, line_id: 31 }] });
     expect(merged).toHaveBeenCalledTimes(1);
   });
@@ -173,12 +176,19 @@ describe('MergeSheetComponent (與其他記錄合併)', () => {
     expect(text(fixture, '.sheet-confirm')).toBe('取消對應並合併');
   });
 
-  it('a refused confirm is shown with its link and never sent again', () => {
-    const { fixture, merged } = render();
-    pick(fixture, 0);
-    press(fixture, '.sheet-merge');
-    mergeRequest().flush(conflictBody('matches_unconfirmed', matchesBody()), CONFLICT);
-    fixture.detectChanges();
+  /** Picks 飲料, presses 合併 and is shown the matches to confirm. */
+  function listed(detail: Record<string, unknown> = matchesBody()) {
+    const opened = render();
+    pick(opened.fixture, 0);
+    press(opened.fixture, '.sheet-merge');
+    mergeRequest().flush(conflictBody('matches_unconfirmed', detail), CONFLICT);
+    opened.fixture.detectChanges();
+    return opened;
+  }
+  const AGAIN = '剛才列出的對應已經不算數。要再試，請再按一次「合併」；還有要取消的對應時會重新列出。';
+
+  it('a refused confirm withdraws the list: the sentence with its link, back on the rows, and no confirm to press again', () => {
+    const { fixture, merged } = listed();
     press(fixture, '.sheet-confirm');
     mergeRequest().flush(
       conflictBody('statement_matched', {
@@ -196,8 +206,123 @@ describe('MergeSheetComponent (與其他記錄合併)', () => {
     const link = el(fixture).querySelector<HTMLAnchorElement>('.merge-link')!;
     expect(link.textContent?.trim()).toBe('查看帳單');
     expect(link.getAttribute('href')).toBe('/accounting/accounts/3/statements/7');
+    expect(text(fixture, '.merge-again')).toBe(AGAIN);
+    // the list and its confirm are gone; the rows are back with the pick kept
+    expect(el(fixture).querySelector('app-match-preview')).toBeNull();
+    expect(el(fixture).querySelector('.sheet-confirm')).toBeNull();
+    expect(el(fixture).querySelectorAll<HTMLInputElement>('.merge-row input')[0].checked).toBe(true);
     expect(merged).not.toHaveBeenCalled();
+    // nothing is sent by the sheet itself: an unconfirmed merge would write when nothing is in the way any more
     http.expectNone(request => request.url === '/api/accounting/splits/merge');
+    // the component's own confirm is closed too, not only its button
+    fixture.componentInstance.confirm();
+    http.expectNone(request => request.url === '/api/accounting/splits/merge');
+  });
+
+  const refusals: [string, () => void][] = [
+    [
+      'settlement_matched',
+      () =>
+        mergeRequest().flush(
+          conflictBody('settlement_matched', {
+            matches: [{ entry_id: 50, group_id: null, account_id: 3, statement_id: 7, line_id: 31, reason: 'settlement_line' }],
+            how: 'x',
+          }),
+          CONFLICT,
+        ),
+    ],
+    ['retry', () => mergeRequest().flush(conflictBody('retry', 'a statement of these matches is being reconciled; try again'), CONFLICT)],
+    ['403', () => mergeRequest().flush({ message: 'scope' }, { status: 403, statusText: 'Forbidden' })],
+    ['a server error', () => mergeRequest().flush('boom', { status: 500, statusText: 'Server Error' })],
+    ['a list that does not hold together', () => mergeRequest().flush(conflictBody('matches_unconfirmed', changedBody([matchItemBody()], { count: 2 })), CONFLICT)],
+    ['a list not marked as changed', () => mergeRequest().flush(conflictBody('matches_unconfirmed', matchesBody([matchItemBody({ line_id: 34 })])), CONFLICT)],
+  ];
+  it.each(refusals)('after a confirm answered with %s, the next press is 合併 from the rows: a call without the confirmation', (_name, answer) => {
+    const { fixture, merged } = listed();
+    press(fixture, '.sheet-confirm');
+    answer();
+    fixture.detectChanges();
+    expect(el(fixture).querySelector('app-match-preview')).toBeNull();
+    expect(el(fixture).querySelector('.sheet-confirm')).toBeNull();
+    expect(text(fixture, '.merge-problem')).toBeTruthy();
+    expect(text(fixture, '.merge-again')).toBe(AGAIN);
+    http.expectNone(request => request.url === '/api/accounting/splits/merge');
+
+    press(fixture, '.sheet-merge');
+    const again = mergeRequest();
+    expect(again.request.body).toEqual({ entry_ids: [42, 50] });
+    expect(again.request.params.keys()).toEqual([]);
+    // matches still in the way: they are listed anew, with their own code
+    again.flush(conflictBody('matches_unconfirmed', matchesBody([matchItemBody({ line_id: 34 })], { confirm_token: token('d') })), CONFLICT);
+    fixture.detectChanges();
+    expect(el(fixture).querySelector('.merge-changed')).toBeNull();
+    expect(el(fixture).querySelector('.merge-again')).toBeNull();
+    press(fixture, '.sheet-confirm');
+    const confirmed = mergeRequest();
+    expect(confirmed.request.params.get('confirm_token')).toBe(token('d'));
+    confirmed.flush(MERGED);
+    expect(merged).toHaveBeenCalledTimes(1);
+  });
+
+  it('a confirm answered with a changed list: the new list is shown, marked, and needs a new press with its own code', () => {
+    const { fixture, merged } = listed();
+    press(fixture, '.sheet-confirm');
+    const first = mergeRequest();
+    expect(first.request.params.get('confirm_token')).toBe(token());
+    first.flush(conflictBody('matches_unconfirmed', changedBody([matchItemBody({ line_id: 36, amount: '-40.0000' }), otherLineBody({ line_id: 35 })])), CONFLICT);
+    fixture.detectChanges();
+    expect(text(fixture, '.merge-changed')).toBe('帳單對應剛剛有變動，還沒有寫入任何東西。請再看一次下面的內容。');
+    expect(text(fixture, '.match-preview-title')).toBe('要先取消 2 筆帳單對應');
+    expect(el(fixture).querySelector('.merge-problem')).toBeNull();
+    expect(merged).not.toHaveBeenCalled();
+    // nothing is resent for the owner
+    http.expectNone(request => request.url === '/api/accounting/splits/merge');
+
+    press(fixture, '.sheet-confirm');
+    const second = mergeRequest();
+    expect(second.request.body).toEqual({ entry_ids: [42, 50] });
+    expect(second.request.params.get('release_matches')).toBe('true');
+    expect(second.request.params.get('confirm_token')).toBe(token('b'));
+    second.flush(MERGED);
+    expect(merged).toHaveBeenCalledTimes(1);
+  });
+
+  it('a confirm answered that no match is in the way any more: says so, back on the rows; 合併 then merges without a confirmation', () => {
+    const { fixture, merged } = listed();
+    press(fixture, '.sheet-confirm');
+    mergeRequest().flush(conflictBody('matches_unconfirmed', goneBody()), CONFLICT);
+    fixture.detectChanges();
+    expect(text(fixture, '.merge-problem')).toBe('這些對應已經不在了，還沒有寫入任何東西。要合併，請再按一次「合併」。');
+    expect(el(fixture).querySelector('.merge-again')).toBeNull();
+    expect(el(fixture).querySelector('app-match-preview')).toBeNull();
+    expect(el(fixture).querySelector('.sheet-confirm')).toBeNull();
+    http.expectNone(request => request.url === '/api/accounting/splits/merge');
+
+    press(fixture, '.sheet-merge');
+    const plain = mergeRequest();
+    expect(plain.request.params.keys()).toEqual([]);
+    plain.flush(MERGED);
+    expect(merged).toHaveBeenCalledTimes(1);
+  });
+
+  it('a list without a confirmation code is not shown: no figure, no confirm', () => {
+    const { fixture } = listed(matchesBody([matchItemBody()], { confirm_token: undefined }));
+    expect(el(fixture).querySelector('app-match-preview')).toBeNull();
+    expect(el(fixture).querySelector('.sheet-confirm')).toBeNull();
+    expect(text(fixture, '.merge-problem')).toBe('讀不到要取消的帳單對應，現在不能合併。請重新載入後再試。');
+    // the first call carried no confirmation, so no list was withdrawn
+    expect(el(fixture).querySelector('.merge-again')).toBeNull();
+  });
+
+  it('先不要 forgets the list: 合併 afterwards asks again, without the old code', () => {
+    const { fixture } = listed();
+    press(fixture, '.sheet-back');
+    fixture.componentInstance.confirm();
+    http.expectNone(request => request.url === '/api/accounting/splits/merge');
+    press(fixture, '.sheet-merge');
+    const again = mergeRequest();
+    expect(again.request.params.keys()).toEqual([]);
+    again.flush(MERGED);
   });
 
   it('先不要 goes back to the rows with the picks kept; nothing was written', () => {

@@ -10,7 +10,18 @@ import { EntryDetail, EntryGroupSummary, SplitReleaseResult } from '../../../mod
 import { ToastService } from '../../../services/toast.service';
 import { GroupChangeService } from '../group-change.service';
 import { makeEntryDetail, makeGroupMember } from '../testing/fixtures';
-import { CONFLICT, conflictBody, groupLineBody, matchItemBody, matchesBody, releasePreviewBody } from '../testing/merge-release-fixtures';
+import {
+  CONFLICT,
+  changedBody,
+  conflictBody,
+  goneBody,
+  groupLineBody,
+  matchItemBody,
+  matchesBody,
+  otherLineBody,
+  releasePreviewBody,
+  token,
+} from '../testing/merge-release-fixtures';
 import { SplitGroupComponent } from './split-group';
 
 const GROUP: EntryGroupSummary = {
@@ -148,10 +159,10 @@ describe('SplitGroupComponent: 分開', () => {
     expect(navigate).toHaveBeenCalledWith(['/accounting/entries', 42], expect.objectContaining({ replaceUrl: true }));
   });
 
-  it('with matches: the server\'s list and sentences, and the confirm carries release_matches=true', () => {
+  it('with matches: the server\'s list and sentences, and the confirm carries release_matches=true with the list\'s code', () => {
     const fixture = render();
     vi.spyOn(router, 'navigate').mockResolvedValue(true);
-    openWith(fixture, releasePreviewBody({ matches: matchesBody([groupLineBody({ no_group_hint: true, statement_status: 'reconciled' }), matchItemBody()]) }));
+    openWith(fixture, releasePreviewBody({ matches: matchesBody([groupLineBody({ no_group_hint: true, statement_status: 'reconciled' }), otherLineBody({ statement_id: 8 })]) }));
     expect(text(fixture, '.match-preview-title')).toBe('要先取消 2 筆帳單對應');
     expect(text(fixture, '.match-preview-body')).toBe('這些記錄已自動對到帳單。分開後會先取消下列對應，下次對帳時會重新嘗試配對。');
     expect(Array.from(el(fixture).querySelectorAll('.match-preview-row')).map(row => row.querySelector('.match-preview-sub')?.textContent)).toEqual([
@@ -171,7 +182,9 @@ describe('SplitGroupComponent: 分開', () => {
     expect(text(fixture, '.release-cancel')).toBe('先不要');
     press(fixture, '.release-go');
     const request = http.expectOne(candidate => candidate.url === RELEASE);
+    expect(request.request.params.keys().sort()).toEqual(['confirm_token', 'release_matches']);
     expect(request.request.params.get('release_matches')).toBe('true');
+    expect(request.request.params.get('confirm_token')).toBe(token());
     request.flush({ ...RELEASED, released_matches: [{ entry_id: 42, group_id: 4, account_id: 3, statement_id: 7, line_id: 32 }] });
     http.expectOne('/api/accounting/accounts/3/statements/7/reconcile').flush({ claims: 0, cases_opened: [1], explained: 0, unmatched_entries: 2, skipped: null, policy: { applied: 0, proposed: 0 } });
     http.expectOne('/api/accounting/entries/42').flush(makeEntryDetail({ id: 42 }));
@@ -192,11 +205,26 @@ describe('SplitGroupComponent: 分開', () => {
     expect(TestBed.inject(GroupChangeService).outcome()).toBeNull();
   });
 
-  it('a refused release keeps the dialog and says how to undo the manual match, with a link to the statement', () => {
+  const NEXT = '要再試，請按「重新讀取」，看過最新的內容後再確認。';
+  const REREAD = '這是重新讀取的內容，還沒有寫入任何東西。請再看一次再確認。';
+  const release = () => http.expectOne(candidate => candidate.url === RELEASE);
+  /** Nothing of a preview is left on screen, and nothing to confirm with. */
+  function expectWithdrawn(fixture: ComponentFixture<SplitGroupComponent>): void {
+    expect(el(fixture).querySelector('.release-title')).toBeNull();
+    expect(el(fixture).querySelector('app-match-preview')).toBeNull();
+    expect(el(fixture).querySelector('.release-fill')).toBeNull();
+    expect(el(fixture).querySelector('.release-go')).toBeNull();
+    // the component's own confirm is closed too, not only its button
+    fixture.componentInstance.confirmRelease();
+    http.expectNone(candidate => candidate.url === RELEASE);
+    http.expectNone(PREVIEW);
+  }
+
+  it('a refused release drops what it listed: how to undo the manual match, the statement link, and 重新讀取 instead of a confirm', () => {
     const fixture = render();
     openWith(fixture, releasePreviewBody());
     press(fixture, '.release-go');
-    http.expectOne(RELEASE).flush(
+    release().flush(
       conflictBody('statement_matched', {
         matches: [{ entry_id: 42, group_id: 4, account_id: 3, statement_id: 7, line_id: 31, action_id: 900 }],
         also_automatic: 0,
@@ -211,8 +239,143 @@ describe('SplitGroupComponent: 分開', () => {
     const link = el(fixture).querySelector<HTMLAnchorElement>('.release-link')!;
     expect(link.textContent?.trim()).toBe('查看帳單');
     expect(link.getAttribute('href')).toBe('/accounting/accounts/3/statements/7');
-    expect(el(fixture).querySelector('.release-go')).not.toBeNull();
-    http.expectNone(RELEASE);
+    expect(text(fixture, '.release-next')).toBe(NEXT);
+    expect(text(fixture, '.release-reread')).toBe('重新讀取');
+    expect(text(fixture, '.release-cancel')).toBe('取消');
+    expectWithdrawn(fixture);
+  });
+
+  const refusals: [string, () => void, string][] = [
+    [
+      'settlement_matched',
+      () =>
+        release().flush(
+          conflictBody('settlement_matched', { matches: [{ entry_id: 42, group_id: 4, account_id: 3, statement_id: 7, line_id: 31, reason: 'settlement_line' }], how: 'x' }),
+          CONFLICT,
+        ),
+      '這些記錄對到的是證券交割或股利。分開後，系統下次對帳可能會自己再記一筆，或刪掉已記的股利，所以這裡不能分開。',
+    ],
+    ['retry', () => release().flush(conflictBody('retry', 'a statement of these matches is being reconciled; try again'), CONFLICT), '記錄或帳單對應剛剛有變動，沒有寫入任何東西。'],
+    ['403', () => release().flush({ message: 'scope' }, { status: 403, statusText: 'Forbidden' }), '目前的權限不能分開記錄。'],
+    ['a server error', () => release().flush('boom', { status: 500, statusText: 'Server Error' }), ''],
+  ];
+  it.each(refusals)('a confirmed release answered with %s: the listed matches are withdrawn; a new confirm needs a preview read now', (_name, answer, sentence) => {
+    const fixture = render();
+    vi.spyOn(router, 'navigate').mockResolvedValue(true);
+    openWith(fixture, releasePreviewBody({ matches: matchesBody([groupLineBody()]) }));
+    press(fixture, '.release-go');
+    answer();
+    fixture.detectChanges();
+    if (sentence) {
+      expect(text(fixture, '.release-refused')).toBe(sentence);
+    } else {
+      expect(text(fixture, '.release-refused')).toBeTruthy();
+    }
+    expect(text(fixture, '.release-next')).toBe(NEXT);
+    expectWithdrawn(fixture);
+    expect(TestBed.inject(GroupChangeService).outcome()).toBeNull();
+
+    // 重新讀取: the preview as it is now, said to be a new read; its own code confirms it
+    press(fixture, '.release-reread');
+    expect(el(fixture).querySelector('.release-refused')).toBeNull();
+    http.expectOne(PREVIEW).flush(releasePreviewBody({ matches: matchesBody([groupLineBody({ line_id: 36 })], { confirm_token: token('d') }) }));
+    fixture.detectChanges();
+    expect(text(fixture, '.release-changed')).toBe(REREAD);
+    expect(text(fixture, '.release-go')).toBe('取消對應並分開');
+    http.expectNone(candidate => candidate.url === RELEASE);
+    press(fixture, '.release-go');
+    const confirmed = release();
+    expect(confirmed.request.params.get('release_matches')).toBe('true');
+    expect(confirmed.request.params.get('confirm_token')).toBe(token('d'));
+    confirmed.flush(RELEASED);
+    http.expectOne('/api/accounting/entries/42').flush(makeEntryDetail({ id: 42 }));
+  });
+
+  it('a confirmed release answered with a changed list: not sent again; the preview is read again, marked as changed, and needs a new press with its own code', () => {
+    const fixture = render();
+    vi.spyOn(router, 'navigate').mockResolvedValue(true);
+    openWith(fixture, releasePreviewBody({ matches: matchesBody([groupLineBody()]) }));
+    press(fixture, '.release-go');
+    const first = release();
+    expect(first.request.params.get('confirm_token')).toBe(token());
+    first.flush(conflictBody('matches_unconfirmed', changedBody([groupLineBody({ line_id: 36 })])), CONFLICT);
+    fixture.detectChanges();
+    // while the preview is read again there is no list and no confirm
+    expect(el(fixture).querySelector('.release-go')).toBeNull();
+    expect(el(fixture).querySelector('app-match-preview')).toBeNull();
+    http.expectNone(candidate => candidate.url === RELEASE);
+    http.expectOne(PREVIEW).flush(releasePreviewBody({ matches: matchesBody([groupLineBody({ line_id: 36 }), otherLineBody({ line_id: 37 })], { confirm_token: token('b') }) }));
+    fixture.detectChanges();
+    expect(text(fixture, '.release-changed')).toBe('帳單對應剛剛有變動，還沒有寫入任何東西。請再看一次下面的內容。');
+    expect(text(fixture, '.match-preview-title')).toBe('要先取消 2 筆帳單對應');
+    http.expectNone(candidate => candidate.url === RELEASE);
+    expect(TestBed.inject(GroupChangeService).outcome()).toBeNull();
+
+    press(fixture, '.release-go');
+    const second = release();
+    expect(second.request.params.get('confirm_token')).toBe(token('b'));
+    second.flush(RELEASED);
+    http.expectOne('/api/accounting/entries/42').flush(makeEntryDetail({ id: 42 }));
+  });
+
+  it('a confirmed release answered that no match is in the way any more: the preview read again lists none; 分開 then goes without a confirmation', () => {
+    const fixture = render();
+    vi.spyOn(router, 'navigate').mockResolvedValue(true);
+    openWith(fixture, releasePreviewBody({ matches: matchesBody([groupLineBody()]) }));
+    press(fixture, '.release-go');
+    release().flush(conflictBody('matches_unconfirmed', goneBody()), CONFLICT);
+    fixture.detectChanges();
+    http.expectOne(PREVIEW).flush(releasePreviewBody());
+    fixture.detectChanges();
+    expect(text(fixture, '.release-changed')).toBe('帳單對應剛剛有變動，還沒有寫入任何東西。請再看一次下面的內容。');
+    expect(el(fixture).querySelector('app-match-preview')).toBeNull();
+    expect(text(fixture, '.release-go')).toBe('分開');
+    press(fixture, '.release-go');
+    const plain = release();
+    expect(plain.request.params.keys()).toEqual([]);
+    plain.flush(RELEASED);
+    http.expectOne('/api/accounting/entries/42').flush(makeEntryDetail({ id: 42 }));
+  });
+
+  it('a preview whose matches carry no confirmation code is not shown: no figure, no confirm', () => {
+    const fixture = render();
+    openWith(fixture, releasePreviewBody({ matches: matchesBody([groupLineBody()], { confirm_token: undefined }) }));
+    expect(text(fixture, '.release-failed')).toBe('讀不到分開的內容，現在不能分開。請稍後再試。');
+    expect(el(fixture).querySelector('app-match-preview')).toBeNull();
+    expect(el(fixture).querySelector('.release-go')).toBeNull();
+  });
+
+  it('a preview that is a merge\'s (a line read as a group) or names one statement two ways is not shown', () => {
+    const fixture = render();
+    openWith(fixture, releasePreviewBody({ matches: matchesBody([matchItemBody({ reads_as_group: true })]) }));
+    expect(text(fixture, '.release-failed')).toBe('讀不到分開的內容，現在不能分開。請稍後再試。');
+    expect(el(fixture).querySelector('.release-go')).toBeNull();
+    press(fixture, '.release-retry');
+    http.expectOne(PREVIEW).flush(
+      releasePreviewBody({ matches: matchesBody([groupLineBody(), otherLineBody({ statement_status: 'reconciled' })], { confirmed_statements: 1 }) }),
+    );
+    fixture.detectChanges();
+    expect(text(fixture, '.release-failed')).toBe('讀不到分開的內容，現在不能分開。請稍後再試。');
+    expect(el(fixture).querySelector('app-match-preview')).toBeNull();
+    expect(el(fixture).querySelector('.release-go')).toBeNull();
+  });
+
+  it('重新讀取 that cannot be read: no confirm; 重試 reads again and the preview is still said to be a new read', () => {
+    const fixture = render();
+    openWith(fixture, releasePreviewBody());
+    press(fixture, '.release-go');
+    release().flush(conflictBody('retry', 'split 4 changed concurrently; read it again'), CONFLICT);
+    fixture.detectChanges();
+    press(fixture, '.release-reread');
+    http.expectOne(PREVIEW).flush('x', { status: 500, statusText: 'Server Error' });
+    fixture.detectChanges();
+    expect(text(fixture, '.release-failed')).toBe('讀不到分開的內容，現在不能分開。請稍後再試。');
+    expect(el(fixture).querySelector('.release-go')).toBeNull();
+    press(fixture, '.release-retry');
+    http.expectOne(PREVIEW).flush(releasePreviewBody());
+    fixture.detectChanges();
+    expect(text(fixture, '.release-changed')).toBe(REREAD);
+    expect(text(fixture, '.release-go')).toBe('分開');
   });
 
   it('a preview the server refuses: the reason, no confirm and no 重試', () => {
@@ -261,6 +424,7 @@ describe('SplitGroupComponent: 分開', () => {
     http.expectOne(RELEASE).flush({ message: 'scope' }, { status: 403, statusText: 'Forbidden' });
     fixture.detectChanges();
     expect(text(fixture, '.release-refused')).toBe('目前的權限不能分開記錄。');
+    expect(el(fixture).querySelector('.release-go')).toBeNull();
   });
 
   it('取消 and Esc close the dialog without a write; a preview answered afterwards is dropped', () => {

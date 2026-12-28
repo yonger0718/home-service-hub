@@ -11,6 +11,10 @@
 - [x] Record page: 合併 for a record the server would take, merge sheet (candidates within 7 days, 1 to 49 picks, span warning), confirmation from the 409 body, refusals with links
 - [x] `GroupChangeService` and the notice: heading, released and filled lines, reconcile once per statement without retry, 復原 only where the reverse can work, pages read again after 復原
 - [x] Unit tests: parsers with malformed bodies, every sentence, service calls, dialog and sheet states, notice, 復原 paths, 403
+- [x] Review fix: any refusal withdraws the confirmation (release: `refused` state with 重新讀取; merge: back to the picks, 合併 pressed again); a changed list is shown marked and needs a new press
+- [x] Review fix: the parser takes the operation; one statement agrees with itself; merge-only and release-only fields are refused on the other operation
+- [x] Confirmation code: `confirm_token` read with the list, required, sent with that list's confirm and never afterwards; `changed` required on the answer to a confirming merge
+- [x] Unit tests: a second confirm after a refusal (both screens, the component's method included), the counter-examples of the parser rules, a changed list, matches gone, no code → no confirm, 復原 without flag or code
 - [x] Rendered check at 390 and 1440, light and dark, with invented data
 
 ## 3. After merge (operations, not in this change)

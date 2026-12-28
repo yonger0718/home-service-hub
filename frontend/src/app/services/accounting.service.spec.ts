@@ -335,8 +335,6 @@ describe('AccountingService', () => {
     ['updateSplit', (s: AccountingService, on?: boolean) => s.updateSplit(4, SPLIT_INPUT, on), `${API}/splits/4`, 'drop_children'],
     ['convertEntryToSplit', (s: AccountingService, on?: boolean) => s.convertEntryToSplit(7, SPLIT_INPUT, on), `${API}/entries/7/split`, 'drop_children'],
     ['deleteEntry', (s: AccountingService, on?: boolean) => s.deleteEntry(9, on), `${API}/entries/9`, 'cascade'],
-    ['mergeEntries', (s: AccountingService, on?: boolean) => s.mergeEntries({ entry_ids: [7, 8] }, on), `${API}/splits/merge`, 'release_matches'],
-    ['releaseSplit', (s: AccountingService, on?: boolean) => s.releaseSplit(4, on), `${API}/splits/4/release`, 'release_matches'],
   ] as const)('%s sends its confirming parameter only when asked', (_name, call, url, key) => {
     for (const [asked, keys] of [[undefined, []], [false, []], [true, [key]]] as const) {
       call(service, asked).subscribe();
@@ -347,6 +345,26 @@ describe('AccountingService', () => {
       }
       req.flush(null);
     }
+  });
+
+  // 合併 / 分開: the confirmation and the code of the list it confirms go out together, or neither does.
+  it.each([
+    ['mergeEntries', (s: AccountingService, code?: string | null) => s.mergeEntries({ entry_ids: [7, 8] }, code), `${API}/splits/merge`],
+    ['releaseSplit', (s: AccountingService, code?: string | null) => s.releaseSplit(4, code), `${API}/splits/4/release`],
+  ] as const)('%s sends release_matches only with the confirmation code of the list', (_name, call, url) => {
+    const code = `0000${'a'.repeat(60)}`;
+    for (const asked of [undefined, null, ''] as const) {
+      call(service, asked).subscribe();
+      const plain = httpMock.expectOne(r => r.url === url);
+      expect(plain.request.params.keys()).toEqual([]);
+      plain.flush(null);
+    }
+    call(service, code).subscribe();
+    const confirmed = httpMock.expectOne(r => r.url === url);
+    expect(confirmed.request.params.keys().sort()).toEqual(['confirm_token', 'release_matches']);
+    expect(confirmed.request.params.get('release_matches')).toBe('true');
+    expect(confirmed.request.params.get('confirm_token')).toBe(code);
+    confirmed.flush(null);
   });
 
   // #509: the delete of a MOZE-era reward row is two calls; only the second one deletes.
