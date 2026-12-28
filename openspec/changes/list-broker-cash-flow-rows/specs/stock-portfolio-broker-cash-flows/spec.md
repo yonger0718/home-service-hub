@@ -14,6 +14,11 @@ The service SHALL expose `GET /api/portfolio/broker-cash-flows/rows`, answering 
 - **WHEN** the row is listed
 - **THEN** its `amount` SHALL be the string `-3.7000` and the item SHALL have neither the fingerprint nor the rate
 
+#### Scenario: An item's symbol
+- **GIVEN** one stored row with the symbol `ZZZT` and one without a symbol
+- **WHEN** the rows are listed
+- **THEN** the first item's `symbol` SHALL be `ZZZT` and the second's SHALL be null
+
 #### Scenario: Total counts the filter, not the page
 - **GIVEN** seven stored rows
 - **WHEN** a client calls the route with `limit=3&offset=6`

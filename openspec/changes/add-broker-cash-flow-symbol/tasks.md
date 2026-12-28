@@ -12,6 +12,7 @@
 - [x] 2.7 After two reviews: naming a row by its fields alone is dropped; a row not under the line's fingerprint is left for a fill by hand
 - [x] 2.4 IB Flex cash rows stored with the statement's symbol
 - [x] 2.5 Manual entry accepts an optional symbol for a foreign broker
+- [x] 2.8 The rows list (`GET /broker-cash-flows/rows`) returns `symbol`
 
 ## 3. Verification
 

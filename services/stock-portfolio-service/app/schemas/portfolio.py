@@ -352,6 +352,7 @@ class BrokerCashFlowRow(BaseModel):
     amount: Decimal
     currency: str
     note: Optional[str] = None
+    symbol: Optional[str] = None  # the security the row is about, as stored; null when the row has none
     created_at: datetime
 
     model_config = ConfigDict(from_attributes=True)
