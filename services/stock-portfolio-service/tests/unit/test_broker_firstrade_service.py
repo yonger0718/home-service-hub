@@ -1090,6 +1090,25 @@ def test_a_lending_rebate_without_tax_is_the_interest_row_it_always_was(tax) -> 
     (paid,) = parsed.rows
     assert (paid.payload["cash_flow_type"], paid.payload["amount"]) == ("interest", Decimal("0.20"))
     assert paid.fingerprint == _interest_fingerprint(note=lending_note(tax))
+    # A stated tax that is nothing as stored is kept on the row as the file states it, for the check's warning.
+    assert paid.payload.get("tax_rounds_to_zero") == tax
+
+
+def test_a_rebate_with_a_tax_row_or_no_stated_tax_carries_no_zero_tax_mark() -> None:
+    parsed = broker_firstrade_service.parse(csv(lending_rebate(), lending_rebate("2026/3/4", tax=None), dividend("2026/3/5")))
+
+    assert parsed.errors == []
+    assert all("tax_rounds_to_zero" not in row.payload for row in parsed.rows)
+
+
+@pytest.mark.parametrize("tax", ["0.06000", "0.00001", None], ids=["with tax", "tax of nothing", "no tax"])
+def test_a_lending_rebate_gets_no_symbol_whatever_the_line_has_in_its_symbol_column(tax) -> None:
+    plain = broker_firstrade_service.parse(csv(lending_rebate(tax=tax)))
+    named = broker_firstrade_service.parse(csv(lending_rebate(tax=tax, symbol="ZZZT")))
+
+    assert named.errors == [] and len(named.rows) == (2 if tax == "0.06000" else 1)
+    assert all("symbol" not in row.payload for row in plain.rows + named.rows)
+    assert [row.fingerprint for row in named.rows] == [row.fingerprint for row in plain.rows]
 
 
 def test_a_lending_rebate_is_known_by_the_start_of_its_description_in_any_case() -> None:

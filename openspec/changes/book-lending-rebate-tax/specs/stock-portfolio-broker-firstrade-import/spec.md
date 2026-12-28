@@ -10,8 +10,8 @@ A row in the interest category whose description starts with `FULLYPAID LENDING 
 - **THEN** the interest row SHALL be `duplicate`
 
 #### Scenario: Nothing withheld
-- **WHEN** a lending rebate's description states no tax and holds no dollar sign, or states an amount that is nothing as stored
-- **THEN** the line SHALL give the interest row only
+- **WHEN** a lending rebate's description states no tax and holds no dollar sign
+- **THEN** the line SHALL give the interest row only and no warning
 
 #### Scenario: Not at the start, or another category
 - **WHEN** the words stand elsewhere in the description, or the row is in another category, and the description speaks of tax
@@ -19,7 +19,7 @@ A row in the interest category whose description starts with `FULLYPAID LENDING 
 
 ### Requirement: The tax withheld from a lending rebate is a row of its own
 
-When the description of a lending rebate ends with `NON-RES TAX WITHHELD DUE mm/dd/yyyy r $x`, with x above zero as stored and below the rebate, the line SHALL also give a cash row of type `fee` with the amount −x, the rebate's day, and the note `TAX WITHHELD ON: ` followed by that description. The tax row SHALL have its own fingerprint and outcome, SHALL be marked `withholding`, and neither row SHALL get a symbol.
+When the description of a lending rebate ends with `NON-RES TAX WITHHELD DUE mm/dd/yyyy r $x`, with x above zero as stored and below the rebate, the line SHALL also give a cash row of type `fee` with the amount −x, the rebate's day, and the note `TAX WITHHELD ON: ` followed by that description. The tax row SHALL have its own fingerprint and outcome and SHALL be marked `withholding`. Neither row SHALL get a symbol, whatever the line's 代號 holds.
 
 #### Scenario: New rebate with tax
 - **GIVEN** a file with one lending rebate of 0.20 whose description states 0.06 withheld, not recent and not in the ledger
@@ -35,6 +35,29 @@ When the description of a lending rebate ends with `NON-RES TAX WITHHELD DUE mm/
 #### Scenario: The same line twice
 - **WHEN** a file holds two lending rebate lines of one day alike in amount and description
 - **THEN** the second SHALL be the duplicate of the first, as two interest lines alike always were, and SHALL bring no second tax row
+
+### Requirement: A lending tax of nothing as stored is warned
+
+When a lending rebate that is not held states a tax that is zero at the four decimals a row is stored with, the line SHALL give the interest row only, and `import_check.warnings` SHALL hold an entry with code `tax_rounds_to_zero`, `row_index`, `date`, `stated_tax` (the amount as the file states it) and a `message` that says no tax row is written. The entry SHALL be in the answer of a dry run and of an import, SHALL stop neither, and SHALL NOT be part of the confirmation value.
+
+#### Scenario: A tax below what is stored
+- **GIVEN** a file whose line 2, dated 2026-03-03, is a lending rebate of 0.20 that states a tax of 0.00001
+- **WHEN** it is posted with `dry_run=true`
+- **THEN** `warnings` SHALL hold one entry with code `tax_rounds_to_zero`, row_index 2, date `2026-03-03` and stated_tax `0.00001`
+- **AND** an import with that value SHALL write the interest row of 0.20 and no `fee` row, and its answer SHALL hold the same entry
+
+#### Scenario: The file again
+- **GIVEN** that import was made
+- **WHEN** the same file is posted again
+- **THEN** the line SHALL be `duplicate`, the entry SHALL be there again, and an import SHALL write nothing
+
+#### Scenario: Files without such a line
+- **WHEN** no lending rebate of a file states a tax of nothing as stored
+- **THEN** no entry with that code SHALL be there, and the file's confirmation value SHALL be the one it had without this rule
+
+#### Scenario: A held line
+- **WHEN** such a rebate is dated on a held day
+- **THEN** it SHALL be `held` and SHALL NOT be warned about
 
 ### Requirement: Lending tax that cannot be used flags the line
 

@@ -61,6 +61,8 @@ _LENDING_REBATE = re.compile(r"FULLYPAID LENDING REBATE\b", re.IGNORECASE)
 _LENDING_TAX = re.compile(
     r"NON-RES TAX WITHHELD\s+DUE\s+\d{2}/\d{2}/\d{4}\s+\d+(?:\.\d+)?\s+\$\s*(\S+)$", re.IGNORECASE
 )
+# On the interest row of a rebate whose stated tax is nothing as stored: the amount as the description states it.
+ZERO_TAX_KEY = "tax_rounds_to_zero"
 _ERROR_CODES = ((UnsupportedRow, UNSUPPORTED_ROW), (TaxRefundRow, TAX_REFUND), (TaxUnreadable, TAX_UNREADABLE))
 
 
@@ -123,9 +125,10 @@ def _is_lending_rebate(action: str, note: str | None) -> bool:
     return action == "利息收入" and bool(_LENDING_REBATE.match(note or ""))
 
 
-def _lending_tax(note: str | None, amount: Decimal) -> Decimal | None:
-    """The tax withheld from a lending rebate, as its description states it; ``None`` when it states none, or an
-    amount that is nothing as stored.
+def _lending_tax(note: str | None, amount: Decimal) -> tuple[Decimal | None, str | None]:
+    """(tax, stated): the tax withheld from a lending rebate and the amount as its description states it. Both are
+    ``None`` when it states none. The tax alone is ``None`` when the stated amount is nothing as stored: the
+    interest is booked without a tax row, and the check of the file says so (``ZERO_TAX_KEY``).
 
     One statement is read, at the end of the description: ``NON-RES TAX WITHHELD DUE mm/dd/yyyy <rate> $x``, x being
     one whole plain number. Raises ``TaxUnreadable`` when anything else in the description speaks of tax or carries
@@ -138,15 +141,16 @@ def _lending_tax(note: str | None, amount: Decimal) -> Decimal | None:
     if _TAX_WORDS.search(rest) or _TAKEN_WORDS.search(rest) or "$" in rest:
         raise TaxUnreadable("the description mentions an amount or a tax that cannot be read")
     if not stated:
-        return None
-    if not _TAX_AMOUNT.fullmatch(stated.group(1)):
+        return None, None
+    token = stated.group(1)
+    if not _TAX_AMOUNT.fullmatch(token):
         raise TaxUnreadable("the description mentions an amount or a tax that cannot be read")
-    tax = _as_stored(Decimal(stated.group(1).replace(",", "")))
+    tax = _as_stored(Decimal(token.replace(",", "")))
     if tax == 0:
-        return None
+        return None, token
     if amount <= 0 or tax >= amount:
         raise TaxUnreadable("the withheld tax in the description does not fit the rebate")
-    return tax
+    return tax, token
 
 
 def _is_tax_row(action: str, text: str) -> bool:
@@ -327,9 +331,14 @@ def parse(raw_bytes: bytes) -> ParseResult:
             cash_flow_type, amount = mapped
             is_dividend = cash_flow_type == models.BrokerCashFlowType.DIVIDEND_CASH.value
             is_rebate = _is_lending_rebate(action, note)
-            tax = _withheld_tax(note, amount) if is_dividend else _lending_tax(note, amount) if is_rebate else None
+            tax, stated_tax = None, None
+            if is_dividend:
+                tax = _withheld_tax(note, amount)
+            elif is_rebate:
+                tax, stated_tax = _lending_tax(note, amount)
             # The file names the security of a dividend in 代號. Only that is taken: the description is not read for
-            # a name, and a row without a usable symbol is booked without one.
+            # a name, and a row without a usable symbol is booked without one. A lending rebate is paid for the
+            # account, not for one security, and its line has no 代號; whatever stands there is not taken.
             symbol = cash_flow_symbol(raw.get("代號")) if is_dividend else None
             # Two dividends of one day with the same amount and description are two payments. From the second on
             # the fingerprint carries its place among them (``_place``), as for identical fills; the first keeps
@@ -340,6 +349,8 @@ def parse(raw_bytes: bytes) -> ParseResult:
                 symbol=symbol,
             )
             rows.append(paid)
+            if is_rebate and tax is None and stated_tax is not None:
+                paid.payload[ZERO_TAX_KEY] = stated_tax
             if is_rebate:
                 # A rebate keeps the fingerprint interest rows always had, without a place: a second line alike in
                 # everything is the same row to the ledger, and so brings no second tax row either.

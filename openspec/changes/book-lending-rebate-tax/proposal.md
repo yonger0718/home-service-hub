@@ -8,7 +8,8 @@ The owner's ruling (2026-12-28): a lending rebate is booked like a dividend, the
 
 - **Recognised**: a row in the interest category (利息收入) whose description starts with `FULLYPAID LENDING REBATE`, in any case. Such a row is never `tax_refund`.
 - **Interest row**: as before the tax rule: type `interest`, the file's amount, the description unchanged, the fingerprint interest rows always had. A rebate the ledger already has is a duplicate.
-- **Tax row**: when the description ends with `NON-RES TAX WITHHELD DUE mm/dd/yyyy <rate> $x`, a second row: type `fee`, amount −x, the rebate's day, the note `TAX WITHHELD ON: ` followed by the description, marked `withholding`, with a fingerprint of its own. Neither row gets a symbol.
+- **Tax row**: when the description ends with `NON-RES TAX WITHHELD DUE mm/dd/yyyy <rate> $x`, a second row: type `fee`, amount −x, the rebate's day, the note `TAX WITHHELD ON: ` followed by the description, marked `withholding`, with a fingerprint of its own. Neither row gets a symbol: the export has no 代號 on such a line, and whatever stands there is not taken.
+- **Tax of nothing as stored**: a stated tax that is zero at four decimals gives the interest row only (owner's ruling 2026-12-28), and the check says so: `import_check.warnings` gets an entry `tax_rounds_to_zero` with the line's number, day and stated tax. It stops nothing and is no part of the confirmation value.
 - **Never guessed**: anything else in the description that speaks of tax or carries a dollar sign, an x that is no plain number, or a tax that does not fit the rebate, flags the line (`tax_unreadable`) and nothing of it is written.
 - Everything that holds for a dividend's tax row holds for this one: it is counted in `import_check.withholding`, held with its rebate on a recent day, and an import that writes it sets the cash of the stored snapshots again from its day.
 
@@ -20,6 +21,7 @@ The owner's ruling (2026-12-28): a lending rebate is booked like a dividend, the
 
 ## Impact
 
-- **API**: `app/services/broker_firstrade_service.py`, tests. No migration, no change to the answer's shape.
+- **API**: `app/services/broker_firstrade_service.py`, `app/services/firstrade_import_check.py`, tests. No migration. The answer's shape is unchanged; `import_check.warnings` can hold a new kind of entry.
+- **Readers of the answer**: the import page reads `coverage_gap` only and shows nothing for the new entry yet; a caller that relays every entry of `warnings` relays it.
 - **Specs**: `stock-portfolio-broker-firstrade-import`.
 - **After deploy**: importing a file that holds an already stored rebate with tax writes one `fee` row per such rebate and lowers the ledger's cash by it.

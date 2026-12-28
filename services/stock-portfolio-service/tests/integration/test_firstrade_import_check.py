@@ -877,3 +877,66 @@ def test_a_lending_rebate_line_repeated_in_a_file_is_written_once_with_one_tax(c
 
     assert _interest(db_session) == [("2026-03-03", Decimal("0.2000"))]
     assert _fees(db_session) == [("2026-03-03", Decimal("-0.0600"))]
+
+
+def _zero_tax_warning(row_index, day, stated):
+    return {
+        "code": "tax_rounds_to_zero", "row_index": row_index, "date": day, "stated_tax": stated,
+        "message": (
+            f"row {row_index} ({day}): the stated tax {stated} is zero at four decimals; "
+            "the interest is booked and no tax row is written"
+        ),
+    }
+
+
+@pytest.mark.parametrize("stated", ["0.00001", "0.00000"], ids=["rounds to zero", "zero"])
+def test_a_rebate_whose_tax_is_nothing_as_stored_is_interest_only_and_the_check_says_so(client, db_session, rates, stated):
+    lines = deposit("2026/3/2"), lending_rebate(tax=stated), lending_rebate("2026/3/4")
+    warning = _zero_tax_warning(2, "2026-03-03", stated)
+
+    dry = _dry(client, *lines)
+    check = dry["import_check"]
+    assert check["counts"] == _counts(new=4)  # three lines; only the last has a tax row
+    assert check["withholding"] == {"rows": 1, "new": 1, "new_amount": "0.06", "currency": "USD"}
+    assert check["warnings"] == [warning]
+    assert dry["errors"] == []
+    assert _ledger(db_session) == (0, 0)
+
+    body = import_file(client, csv(*lines)).json()
+    assert body["created"] == 4 and body["errors"] == []
+    assert body["import_check"]["warnings"] == [warning]  # the import's answer says it too
+    assert _interest(db_session) == [("2026-03-03", Decimal("0.2000")), ("2026-03-04", Decimal("0.2000"))]
+    assert _fees(db_session) == [("2026-03-04", Decimal("-0.0600"))]  # none of the 3rd
+
+    again = _dry(client, *lines)["import_check"]
+    assert again["counts"] == _counts(duplicate=4)
+    assert again["warnings"] == [warning]  # the line is still booked without a tax row
+    assert import_file(client, csv(*lines)).json()["created"] == 0
+    assert (len(_interest(db_session)), len(_fees(db_session))) == (2, 1)
+
+
+def test_the_zero_tax_warning_is_no_part_of_the_confirmation_value(client, db_session, rates, monkeypatch):
+    lines = lending_rebate(tax="0.00001"), deposit()
+    with_warning = _dry(client, *lines)["import_check"]
+    assert [w["code"] for w in with_warning["warnings"]] == ["tax_rounds_to_zero"]
+
+    monkeypatch.setattr(firstrade_import_check, "_zero_tax_notices", lambda rows: [])
+    without = _dry(client, *lines)["import_check"]
+
+    assert without["warnings"] == []
+    assert without["confirmation"] == with_warning["confirmation"]
+
+
+def test_files_without_such_a_line_get_no_zero_tax_warning(client, db_session, rates):
+    lines = buy(), lending_rebate(), lending_rebate("2026/3/4", tax=None), dividend("2026/3/5"), dividend("2026/3/6", tax="0")
+
+    assert _dry(client, *lines)["import_check"]["warnings"] == []
+
+
+def test_a_held_rebate_is_not_warned_about_and_each_line_is_named(client, db_session, rates):
+    lines = lending_rebate(tax="0.00001"), lending_rebate("2026/3/5", tax="0"), lending_rebate("2026/3/10", tax="0.00001")
+
+    check = _dry(client, *lines)["import_check"]
+
+    assert check["counts"] == _counts(new=2, held=1)
+    assert check["warnings"] == [_zero_tax_warning(1, "2026-03-03", "0.00001"), _zero_tax_warning(2, "2026-03-05", "0")]

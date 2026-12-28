@@ -36,9 +36,10 @@ def lending_note(tax="0.06000", month="Feb2026"):
     return f"{note} DUE 12/31/2040 0.000" if tax is None else f"{note} NON-RES TAX WITHHELD DUE 12/31/2040 0.000 ${tax}"
 
 
-def lending_rebate(day="2026/3/3", amount="0.20", tax="0.06000", note=None, action="利息收入"):
-    """A lending rebate before tax, in the interest category; the withheld tax is in the description only."""
-    return f'"{day}","{action}","0","{lending_note(tax) if note is None else note}","","現金","0.00","{amount}"'
+def lending_rebate(day="2026/3/3", amount="0.20", tax="0.06000", note=None, action="利息收入", symbol=""):
+    """A lending rebate before tax, in the interest category; the withheld tax is in the description only. The
+    broker's export has no 代號 on such a line."""
+    return f'"{day}","{action}","0","{lending_note(tax) if note is None else note}","{symbol}","現金","0.00","{amount}"'
 
 
 def csv(*lines) -> bytes:

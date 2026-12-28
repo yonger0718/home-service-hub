@@ -3,6 +3,7 @@
 - [x] 1.1 A lending rebate (interest category, description starts with `FULLYPAID LENDING REBATE`) is booked as interest with the fingerprint it always had, never `tax_refund`
 - [x] 1.2 Its tax is read from the one form `NON-RES TAX WITHHELD DUE mm/dd/yyyy <rate> $x` at the end of the description; a `fee` row on the rebate's day, marked `withholding`, own fingerprint, no symbol
 - [x] 1.3 Anything else about tax or a dollar sign, or a tax that does not fit, is `tax_unreadable`; a line repeated in a file brings one tax row
+- [x] 1.4 A stated tax of nothing as stored: interest only, and `import_check.warnings` names the line (`tax_rounds_to_zero`); not in the confirmation value
 
 ## 2. Verification
 
