@@ -363,7 +363,14 @@
             </span>
             <span class="stock-value">{{ marketValueDisplay(stock) }}</span>
             <span class="stock-pnl" [class.up]="holdingEstimateSign(stock) > 0" [class.down]="holdingEstimateSign(stock) < 0">
-              <span class="pnl-amt">{{ money(holdingEstimate(stock), holdingCurrency(stock), 'change') }}</span>
+              @let pnlFull = money(holdingEstimate(stock), holdingCurrency(stock), 'change');
+              @let pnlShort = phonePnl(stock);
+              @if (isPhone() && pnlShort !== pnlFull) {
+                <span class="pnl-amt" aria-hidden="true">{{ pnlShort }}</span>
+                <span class="visually-hidden">{{ pnlFull }}</span>
+              } @else {
+                <span class="pnl-amt">{{ pnlFull }}</span>
+              }
               @if (holdingEstimatePercent(stock) != null) {
                 <span class="pnl-pct">({{ pct(holdingEstimatePercent(stock), 'change') }})</span>
               } @else { <span class="pnl-pct" aria-label="預估含息損益率無法計算">—</span> }

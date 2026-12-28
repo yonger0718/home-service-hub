@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { NativeAmountPipe, formatNativeAmountShort } from './native-amount.pipe';
+import { NativeAmountPipe, formatMoneyShort, formatNativeAmountShort } from './native-amount.pipe';
 
 describe('NativeAmountPipe', () => {
   const pipe = new NativeAmountPipe();
@@ -55,5 +55,39 @@ describe('formatNativeAmountShort (a narrow row: the symbol, no ISO code)', () =
     }
     expect(formatNativeAmountShort(-0.001, 'USD')).toBe('US$0.00');
     expect(formatNativeAmountShort(-0.00001, 'GBp')).toBe('0.0000p');
+  });
+});
+
+describe('formatMoneyShort (a narrow row: formatMoney with the symbol, no ISO code)', () => {
+  it('puts the sign, then the symbol, then the grouped number', () => {
+    expect(formatMoneyShort(-3318, { currency: 'USD', sign: 'change' })).toBe('−US$3,318.00');
+    expect(formatMoneyShort(1234.5, { currency: 'USD', sign: 'change' })).toBe('+US$1,234.50');
+    expect(formatMoneyShort(1234.5, { currency: 'USD' })).toBe('US$1,234.50');
+    expect(formatMoneyShort(-88.1, { currency: 'HKD' })).toBe('−HK$88.10');
+    expect(formatMoneyShort(-3318, { currency: 'JPY', sign: 'change' })).toBe('−¥3,318');
+  });
+
+  it('writes pence as the number and p, with the decimals formatMoney gives', () => {
+    expect(formatMoneyShort(6000, { currency: 'GBp', sign: 'change' })).toBe('+6,000.00p');
+    expect(formatMoneyShort(-250.5, { currency: 'GBp', sign: 'change' })).toBe('−250.50p');
+  });
+
+  it('keeps the code of a currency that has no symbol', () => {
+    expect(formatMoneyShort(12, { currency: 'CHF', sign: 'change' })).toBe('+12.00 CHF');
+    expect(formatMoneyShort(-12, { currency: 'CHF', sign: 'change' })).toBe('−12.00 CHF');
+  });
+
+  it('leaves a home-currency amount as formatMoney prints it', () => {
+    expect(formatMoneyShort(12345, { currency: 'TWD', sign: 'change' })).toBe('+$12,345');
+    expect(formatMoneyShort(-12345, { currency: null, sign: 'change' })).toBe('−$12,345');
+    expect(formatMoneyShort(12345)).toBe('$12,345');
+  });
+
+  it('returns a dash for a missing value and no sign for a rounded zero', () => {
+    for (const value of [null, undefined, '']) {
+      expect(formatMoneyShort(value, { currency: 'USD', sign: 'change' })).toBe('—');
+    }
+    expect(formatMoneyShort(-0.001, { currency: 'USD', sign: 'change' })).toBe('US$0.00');
+    expect(formatMoneyShort(0.001, { currency: 'GBp', sign: 'change' })).toBe('0.00p');
   });
 });
