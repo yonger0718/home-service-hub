@@ -31,8 +31,10 @@ from .entry_write_service import (
     dissolve_group,
     get_entry,
     insert_prepared,
+    kept_rules_checked,
     lock_group,
     locked_entry,
+    omitted_keepable,
     prepare_entry,
     remember_all_defaults,
     resolve_default_rules,
@@ -140,6 +142,25 @@ class _Member:
     stored: MemberSignature | None = None
     change: str | None = None
     prepared: PreparedEntry | None = None
+    kept: frozenset[str] = frozenset()  # "full" only: the fields the body left out, filled from the stored row
+
+
+def _full_member(db: Session, payload: SplitIn, index: int, item: SplitMemberIn, entry: LedgerEntry,
+                 keep_omitted: bool, **fields) -> _Member:
+    """An existing member sent in the full form. With `keep_omitted` (the HTTP routes) the `reward_rule_ids` and
+    `tags` its body left out are the stored row's, not `[]` and the group's tags: the member then compares equal
+    to its row on them. They are read here, before the locks; `_assert_kept` answers 409 retry when they are no
+    longer the row's inside the locks (`_revalidate` for PUT /splits, the anchor's lock for a convert)."""
+    entry_payload = member_payload(payload, item)
+    kept = omitted_keepable(item) if keep_omitted else frozenset()
+    stored = {}
+    if "tags" in kept:
+        stored["tags"] = list(entry.tags or [])
+    if "reward_rule_ids" in kept:
+        stored["reward_rule_ids"] = sorted(attached_rule_ids(db, entry.id))
+    if stored:
+        entry_payload = entry_payload.model_copy(update=stored)
+    return _Member(index, item, item.id, "full", payload=entry_payload, kept=kept, **fields)
 
 
 def _prepare(db: Session, members: list[_Member], http_get) -> None:
@@ -151,7 +172,8 @@ def _prepare(db: Session, members: list[_Member], http_get) -> None:
         try:
             if member.action == "new" or member.change == "financial":
                 attached = attached_rule_ids(db, member.entry_id) if member.entry_id is not None else ()
-                member.prepared = prepare_entry(db, member.payload, http_get=http_get, attached_rules=attached)
+                with kept_rules_checked(member.kept):  # kept links the rewrite does not fit: 422, nothing written
+                    member.prepared = prepare_entry(db, member.payload, http_get=http_get, attached_rules=attached)
             elif member.action == "full" and member.change == "meta":
                 check_project(db, member.payload.project_id)
             elif member.action == "keep" and "project_id" in member.item.model_fields_set:
@@ -175,6 +197,16 @@ def _lock_reward_windows(db: Session, members: list[_Member], entry_ids: list[in
     for payload in prepared:
         planned |= reward_engine.planned_windows(db, payload.reward_rule_ids, payload.entry_date)
     reward_engine.lock_entry_windows(db, entry_ids, planned)
+
+
+def _assert_kept(db: Session, entry: LedgerEntry, member: _Member) -> None:
+    """Inside the locks, `entry` being the member's locked row: the tags and rule links the member kept
+    (`_full_member`, read before the locks) are still the row's; else 409 retry, as for anything else that moved
+    since phase 1. Without it a link written by another request in between would be put back to the older set."""
+    if "tags" in member.kept and list(entry.tags or []) != member.payload.tags:
+        raise CodedConflictError(RETRY, f"member {entry.id} changed concurrently")
+    if "reward_rule_ids" in member.kept and attached_rule_ids(db, entry.id) != set(member.payload.reward_rule_ids):
+        raise CodedConflictError(RETRY, f"member {entry.id} changed concurrently")
 
 
 def _check_create_cardinality(payload: SplitIn) -> None:
@@ -310,18 +342,19 @@ def _check_put_cardinality(payload: SplitIn, current_count: int) -> None:
         raise ValidationError("members.0.id", "a split edited down to one member keeps one of its members")
 
 
-def _plan_members(payload: SplitIn, current: list[LedgerEntry]) -> list[_Member]:
+def _plan_members(db: Session, payload: SplitIn, current: list[LedgerEntry], keep_omitted: bool) -> list[_Member]:
     """keep_full / keep_meta / new per payload member; 404 member_not_found for an id outside the group."""
-    known = {entry.id for entry in current}
+    known = {entry.id: entry for entry in current}
     members = []
     for index, item in enumerate(payload.members):
         if item.id is not None and item.id not in known:
             raise NotFoundError(f"{MEMBER_NOT_FOUND}: entry {item.id} is not a member of this split")
         if isinstance(item, SplitKeepIn):
             members.append(_Member(index, item, item.id, "keep"))
+        elif item.id is None:
+            members.append(_Member(index, item, None, "new", payload=member_payload(payload, item)))
         else:
-            action = "new" if item.id is None else "full"
-            members.append(_Member(index, item, item.id, action, payload=member_payload(payload, item)))
+            members.append(_full_member(db, payload, index, item, known[item.id], keep_omitted))
     return members
 
 
@@ -372,6 +405,8 @@ def _revalidate(
     for member in members:
         if member.action == "full" and stored_signature(db, by_id[member.entry_id]) != member.stored:
             raise CodedConflictError(RETRY, f"member {member.entry_id} changed concurrently")
+        if member.kept:
+            _assert_kept(db, by_id[member.entry_id], member)
 
 
 def _apply_meta(db: Session, entry: LedgerEntry, payload: EntryIn) -> None:
@@ -397,7 +432,7 @@ def _apply_keep(db: Session, entry: LedgerEntry, item: SplitKeepIn) -> None:
 
 
 def update_split(db: Session, group_id: int, payload: SplitIn, *, http_get=None,
-                 drop_children: bool = False) -> SplitResult:
+                 drop_children: bool = False, keep_omitted: bool = False) -> SplitResult:
     """PUT /splits/{group_id}: upsert by member id (§1.5). keep_full members are rewritten in place (financially
     changed), get a metadata-only update (financially unchanged) or are skipped (fully unchanged); keep_meta
     members get the sent metadata; new members are inserted; current members absent from the payload are deleted.
@@ -407,12 +442,17 @@ def update_split(db: Session, group_id: int, payload: SplitIn, *, http_get=None,
     _refuse_locked, _prepare, _revalidate. `drop_children` (#396): a kept member's stored fee / discount child that
     its payload does not carry is dropped only with it; else `children_unconfirmed` from the write phase, after
     earlier members were written and absent ones deleted (the caller's rollback takes those back). A member left
-    out of the payload goes with its children as before."""
+    out of the payload goes with its children as before.
+
+    `keep_omitted` (the HTTP route): an existing full member keeps its stored `reward_rule_ids` and `tags` when its
+    body leaves them out (`_full_member`); a new member is as before (the group's tags, the card's basic rule).
+    Kept links a rewrite does not fit (the member moved to another account) answer 422
+    `members.{i}.reward_rule_ids` in phase 2, before any lock or write."""
     # 1. preliminary read and classification: no lock, no FX
     _readable_split(db, group_id)
     current = _current_members(db, group_id)
     _check_put_cardinality(payload, len(current))
-    members = _plan_members(payload, current)
+    members = _plan_members(db, payload, current, keep_omitted)
     kept = {member.entry_id for member in members if member.entry_id is not None}
     drop_ids = sorted(entry.id for entry in current if entry.id not in kept)
     protected = protected_reasons(db, current)
@@ -491,21 +531,23 @@ def _refuse_anchor(db: Session, anchor: LedgerEntry) -> None:
 
 
 def convert_to_split(db: Session, entry_id: int, payload: SplitIn, *, http_get=None,
-                     source: str = "manual", drop_children: bool = False) -> SplitResult:
+                     source: str = "manual", drop_children: bool = False,
+                     keep_omitted: bool = False) -> SplitResult:
     """PUT /entries/{entry_id}/split (§1.6): the anchor joins a new split group and is rewritten in place (its id
     is stable); the other members are inserted with `source` (the reconciliation `split_entry` action passes
     'statement'). Phases as update_split; the only row lock is the anchor (it belongs to no group, and the new group
     row is invisible to other transactions until commit). A concurrent convert of the same entry waits on that lock
     and then answers already_grouped. `drop_children` (#396): as on `update_entry`, for the anchor's stored fee /
-    discount child."""
+    discount child. `keep_omitted` (the HTTP route; the reconciliation action sends what it means): the anchor
+    keeps its stored `reward_rule_ids` and `tags` when its member leaves them out, as on `update_split`."""
     # 1. cardinality, 404, refusals on the unlocked read
     _check_convert_cardinality(entry_id, payload)
-    _refuse_anchor(db, get_entry(db, entry_id))
+    unlocked = get_entry(db, entry_id)
+    _refuse_anchor(db, unlocked)
     members = [
-        _Member(
-            index, item, item.id, "new" if item.id is None else "full", payload=member_payload(payload, item),
-            change=None if item.id is None else "financial",  # the anchor is always prepared, with its rule links
-        )
+        _Member(index, item, None, "new", payload=member_payload(payload, item)) if item.id is None
+        # the anchor is always prepared, with its rule links
+        else _full_member(db, payload, index, item, unlocked, keep_omitted, change="financial")
         for index, item in enumerate(payload.members)
     ]
     # 2. prepare (FX may commit), before any lock
@@ -516,6 +558,9 @@ def convert_to_split(db: Session, entry_id: int, payload: SplitIn, *, http_get=N
     except NotFoundError as exc:
         raise CodedConflictError(RETRY, f"entry {entry_id} was deleted concurrently") from exc
     _refuse_anchor(db, anchor)
+    for member in members:
+        if member.kept:
+            _assert_kept(db, anchor, member)
     _lock_reward_windows(db, members, [entry_id])
     # 5. write
     group = EntryGroup(kind="split", name=payload.name, merchant=payload.merchant, description=payload.description)

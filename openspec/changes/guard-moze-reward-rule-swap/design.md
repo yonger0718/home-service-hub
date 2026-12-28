@@ -25,7 +25,7 @@
 | Case | Answer |
 |---|---|
 | Update keeps the booked rule | saved |
-| Update removes the booked rule (swap, clear, omitted list, account change, split or transfer leg) | 409 `moze_reward_booked`, nothing written |
+| Update removes the booked rule (swap, explicit clear, account change, split or transfer leg) | 409 `moze_reward_booked`, nothing written |
 | Update adds a rule beside the booked one | saved; the new rule is priced, the booked one stays skipped |
 | Purchase with an engine-booked reward only | not affected |
 | `GET …/moze-reward-delete-preview` on a deletable MOZE-era row | 200 with the preview; nothing written |
@@ -42,5 +42,5 @@
 ## Risks
 
 - The delete cannot be undone. Mitigation: preview and confirmation, `admin` only, and a full database backup before the first use in production (operations, not code).
-- A caller that relied on an omitted `reward_rule_ids` clearing the links of such a purchase is now refused. The assistant's notes get one line (shown to the owner before it is applied).
+- A caller that clears the links of such a purchase with an empty `reward_rule_ids` is now refused. An omitted `reward_rule_ids` keeps the links since the change `keep-omitted-rules-and-tags-on-update` (it was refused as a clear in the first version of this change). The assistant's notes get one line (shown to the owner before it is applied).
 - One more read per rule-link write and two per entry detail.

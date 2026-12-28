@@ -234,7 +234,7 @@ def test_post_entry_receivable_attaches_basic_rule_while_income_and_payable_do_n
     assert _accruals(db_session, payable.json()["id"]) == []
 
 
-def test_put_entry_omitting_reward_rule_ids_clears_links(client, seed, db_session):
+def test_put_entry_omitting_reward_rule_ids_keeps_links_and_an_empty_list_clears(client, seed, db_session):
     card = seed.account("測試卡", is_credit=True, closing_day=15)
     basic = seed.rule(card, "基本回饋", is_basic=True)
     db_session.commit()
@@ -247,10 +247,15 @@ def test_put_entry_omitting_reward_rule_ids_clears_links(client, seed, db_sessio
     entry_id = created.json()["id"]
     assert _links(db_session, entry_id) == {basic.id}
 
-    updated = client.put(
-        f"/entries/{entry_id}",
-        json={"account_id": card.id, "kind": "expense", "amount": "1000", "entry_date": DAY.isoformat()},
-    )
+    body = {"account_id": card.id, "kind": "expense", "amount": "1000", "entry_date": DAY.isoformat()}
+    kept = client.put(f"/entries/{entry_id}", json=body)
+
+    assert kept.status_code == 200, kept.text
+    assert [rule["id"] for rule in kept.json()["rules"]] == [basic.id]
+    assert _links(db_session, entry_id) == {basic.id}
+    assert [a.rule_id for a in _accruals(db_session, entry_id)] == [basic.id]
+
+    updated = client.put(f"/entries/{entry_id}", json={**body, "reward_rule_ids": []})
 
     assert updated.status_code == 200, updated.text
     assert updated.json()["rules"] == []
@@ -296,7 +301,7 @@ def test_post_split_defaults_new_members_and_preserves_group_inheritance(client,
     assert (row0.entry_date, row0.project_id, row0.tags) == (DAY, project.id, ["共攤"])
 
 
-def test_put_split_existing_member_clears_and_new_member_gets_basic_rule(client, seed, db_session):
+def test_put_split_existing_member_keeps_or_clears_and_new_member_gets_basic_rule(client, seed, db_session):
     card = seed.account("測試卡", is_credit=True, closing_day=15)
     basic = seed.rule(card, "基本回饋", is_basic=True)
     db_session.commit()
@@ -322,8 +327,8 @@ def test_put_split_existing_member_clears_and_new_member_gets_basic_rule(client,
         json={
             "entry_date": DAY.isoformat(),
             "members": [
-                {"id": m0, "account_id": card.id, "kind": "expense", "amount": "600"},
-                {"id": m1, "account_id": card.id, "kind": "expense", "amount": "400", "reward_rule_ids": [basic.id]},
+                {"id": m0, "account_id": card.id, "kind": "expense", "amount": "600", "reward_rule_ids": []},
+                {"id": m1, "account_id": card.id, "kind": "expense", "amount": "400"},
                 {"account_id": card.id, "kind": "expense", "amount": "300"},
             ],
         },
@@ -332,13 +337,13 @@ def test_put_split_existing_member_clears_and_new_member_gets_basic_rule(client,
     assert updated.status_code == 200, updated.text
     u0, u1, u2 = updated.json()["member_ids"]
     assert (u0, u1) == (m0, m1)
-    assert _links(db_session, u0) == set()
-    assert _links(db_session, u1) == {basic.id}
+    assert _links(db_session, u0) == set()  # an empty list clears
+    assert _links(db_session, u1) == {basic.id}  # an existing member that does not send the field keeps its links
     assert _links(db_session, u2) == {basic.id}
     assert [a.rule_id for a in _accruals(db_session, u2)] == [basic.id]
 
 
-def test_put_entry_split_anchor_clears_and_new_member_gets_basic_rule(client, seed, db_session):
+def test_put_entry_split_anchor_keeps_its_links_and_new_member_gets_basic_rule(client, seed, db_session):
     card = seed.account("測試卡", is_credit=True, closing_day=15)
     basic = seed.rule(card, "基本回饋", is_basic=True)
     db_session.commit()
@@ -365,7 +370,7 @@ def test_put_entry_split_anchor_clears_and_new_member_gets_basic_rule(client, se
     assert converted.status_code == 200, converted.text
     c_anchor, c_new = converted.json()["member_ids"]
     assert c_anchor == anchor_id
-    assert _links(db_session, c_anchor) == set()
+    assert _links(db_session, c_anchor) == {basic.id}  # the converted entry did not send the field: links kept
     assert _links(db_session, c_new) == {basic.id}
     assert [a.rule_id for a in _accruals(db_session, c_new)] == [basic.id]
 
