@@ -37,9 +37,11 @@ export class ReportsService {
    * The routes whose latest answer was the sample (a missing backend route): each fallback sets its key, each answer
    * from the backend clears it, so a later 200 (重試 once the routes exist) takes the banner down again.
    */
-  private readonly sampled = signal<ReadonlySet<SampleKey>>(new Set());
+  private readonly sampled = signal<ReadonlySet<SampleFamily>>(new Set());
   /** Some report call is on the sample: the figures on screen are (partly) the sample data, not the ledger. */
   readonly sample = computed(() => this.sampled().size > 0);
+  /** The route families on the sample, in the fixed order of `SAMPLE_FAMILIES`, so the page can name them (#258). */
+  readonly sampleFamilies = computed<readonly SampleFamily[]>(() => SAMPLE_FAMILIES.filter(key => this.sampled().has(key)));
 
   getBreakdown(query: BreakdownQuery): Observable<BreakdownResponse> {
     return this.http
@@ -94,7 +96,7 @@ export class ReportsService {
     return this.http.delete<void>(`${this.apiUrl}/saved/${id}`);
   }
 
-  private sampleOn404<T>(key: SampleKey, make: () => T): OperatorFunction<T, T> {
+  private sampleOn404<T>(key: SampleFamily, make: () => T): OperatorFunction<T, T> {
     return source =>
       source.pipe(
         tap(() => this.mark(key, false)),
@@ -108,7 +110,7 @@ export class ReportsService {
       );
   }
 
-  private mark(key: SampleKey, on: boolean): void {
+  private mark(key: SampleFamily, on: boolean): void {
     if (this.sampled().has(key) === on) return;
     this.sampled.update(keys => {
       const next = new Set(keys);
@@ -120,7 +122,8 @@ export class ReportsService {
 }
 
 /** One key per route family: a read and the create on the same route share it (the route exists, or it does not). */
-type SampleKey = 'breakdown' | 'trend' | 'budgets' | 'saved';
+export const SAMPLE_FAMILIES = ['breakdown', 'trend', 'budgets', 'saved'] as const;
+export type SampleFamily = (typeof SAMPLE_FAMILIES)[number];
 
 /** The app's own error body (shared_lib `{code, message, trace_id}`): the route exists, so the 404 is a real answer. */
 function isAppEnvelope(body: unknown): boolean {
