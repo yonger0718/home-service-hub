@@ -49,6 +49,7 @@
 - [x] Scopes checked ahead of the request body on the two write routes (`OwnerRoute`, design 17); tests with a body that is cut off, empty, absent, not JSON, of the wrong shape or not text, for the agent, a reader, the worker and a token with `admin` but no `write`: 403 and no statement; the owner is told 422 / 400
 - [x] Scope inventory: the two write routes proven owner-only against a token that holds `write` (with a control that the token does write elsewhere); the release preview listed as a read
 - [x] README, route docs
+- [x] Contract files: `tests/integration/test_merge_release_contract.py` records the routes' real answers for 15 scenarios in `contracts/merge-release/` and fails when one drifts; the app's spec reads the same files
 
 ## 7. After merge
 

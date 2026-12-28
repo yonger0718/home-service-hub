@@ -1,0 +1,45 @@
+{
+  "scenario": "merge-201",
+  "about": "The same merge confirmed with the code of that list: the new group and the matches it released.",
+  "request": {
+    "method": "POST",
+    "path": "/splits/merge",
+    "query": {
+      "release_matches": "true",
+      "confirm_token": "954eb98acc6276071c6d7960a1bb2dee4c453e97fead41c7b6e4819b69c6b86f"
+    },
+    "json": {
+      "entry_ids": [
+        1,
+        2
+      ]
+    }
+  },
+  "status": 201,
+  "body": {
+    "group_id": 1,
+    "member_ids": [
+      1,
+      2
+    ],
+    "name": "測試家電",
+    "merchant": "測試電器行",
+    "description": null,
+    "released_matches": [
+      {
+        "entry_id": 1,
+        "group_id": null,
+        "account_id": 1,
+        "statement_id": 1,
+        "line_id": 1
+      },
+      {
+        "entry_id": 2,
+        "group_id": null,
+        "account_id": 2,
+        "statement_id": 2,
+        "line_id": 2
+      }
+    ]
+  }
+}

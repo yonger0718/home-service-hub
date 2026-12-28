@@ -1,0 +1,19 @@
+{
+  "scenarios": [
+    "merge-201",
+    "merge-409-confirm-changed",
+    "merge-409-confirm-gone",
+    "merge-409-matches-unconfirmed",
+    "merge-409-settlement-dividend-line",
+    "merge-409-settlement-dividend-twin",
+    "merge-409-statement-matched-owner",
+    "release-200",
+    "release-409-matches-unconfirmed",
+    "release-409-statement-matched-action",
+    "release-preview-200-confirmed-outside-period",
+    "release-preview-200-fill",
+    "release-preview-200-group-line",
+    "release-preview-200-no-group-hint",
+    "release-preview-409-settlement-line"
+  ]
+}

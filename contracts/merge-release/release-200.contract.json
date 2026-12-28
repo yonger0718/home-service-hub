@@ -1,0 +1,55 @@
+{
+  "scenario": "release-200",
+  "about": "The release confirmed with the preview's code: what was filled, what was released, and that a merge can build the group again.",
+  "request": {
+    "method": "POST",
+    "path": "/splits/1/release",
+    "query": {
+      "release_matches": "true",
+      "confirm_token": "699bee191336c5933208dbfb3652f98b27ce2bb9f291df55a3c9178abb20fd98"
+    },
+    "json": null
+  },
+  "status": 200,
+  "body": {
+    "group_id": 1,
+    "member_ids": [
+      1,
+      2
+    ],
+    "name": "測試聚餐",
+    "merchant": "測試餐廳",
+    "description": null,
+    "remergeable": true,
+    "filled": [
+      {
+        "entry_id": 1,
+        "fields": [
+          "name"
+        ]
+      },
+      {
+        "entry_id": 2,
+        "fields": [
+          "merchant"
+        ]
+      }
+    ],
+    "released_matches": [
+      {
+        "entry_id": 1,
+        "group_id": 1,
+        "account_id": 1,
+        "statement_id": 1,
+        "line_id": 1
+      },
+      {
+        "entry_id": 2,
+        "group_id": 1,
+        "account_id": 1,
+        "statement_id": 1,
+        "line_id": 1
+      }
+    ]
+  }
+}

@@ -1,0 +1,36 @@
+{
+  "scenario": "merge-409-statement-matched-owner",
+  "about": "A merge of a record the owner matched by hand (no action row to revert) with one the run matched: the owner's match, and the count of automatic ones.",
+  "request": {
+    "method": "POST",
+    "path": "/splits/merge",
+    "query": {},
+    "json": {
+      "entry_ids": [
+        1,
+        2
+      ]
+    }
+  },
+  "status": 409,
+  "body": {
+    "code": 409,
+    "message": "statement_matched: {\"matches\": [{\"entry_id\": 2, \"group_id\": null, \"account_id\": 2, \"statement_id\": 2, \"line_id\": 2, \"action_id\": null}], \"also_automatic\": 1, \"how\": \"A statement line is matched to these records by the owner or the policy; release the match first. A match of that kind whose action cannot be found (action_id is null) has no release route and no screen today.\"}",
+    "trace_id": null
+  },
+  "code": "statement_matched",
+  "detail": {
+    "matches": [
+      {
+        "entry_id": 2,
+        "group_id": null,
+        "account_id": 2,
+        "statement_id": 2,
+        "line_id": 2,
+        "action_id": null
+      }
+    ],
+    "also_automatic": 1,
+    "how": "A statement line is matched to these records by the owner or the policy; release the match first. A match of that kind whose action cannot be found (action_id is null) has no release route and no screen today."
+  }
+}

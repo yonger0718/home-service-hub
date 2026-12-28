@@ -95,10 +95,13 @@ export function releasePreviewBody(overrides: Record<string, unknown> = {}): Rec
   };
 }
 
-/** shared_lib's 409 body: `message` is `<code>` or `<code>: <detail>` (a JSON detail is serialised). */
-export function conflictBody(code: string, detail?: unknown): { code: string; message: string } {
+/**
+ * shared_lib's 409 body, as the recorded answers under `contracts/merge-release` have it: `message` is `<code>` or
+ * `<code>: <detail>` (a JSON detail is serialised).
+ */
+export function conflictBody(code: string, detail?: unknown): { code: number; message: string; trace_id: null } {
   const text = detail === undefined ? code : `${code}: ${typeof detail === 'string' ? detail : JSON.stringify(detail)}`;
-  return { code: 'conflict', message: text };
+  return { code: 409, message: text, trace_id: null };
 }
 
 export function conflictError(code: string, detail?: unknown): HttpErrorResponse {

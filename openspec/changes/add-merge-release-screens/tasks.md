@@ -15,6 +15,7 @@
 - [x] Review fix: the parser takes the operation; one statement agrees with itself; merge-only and release-only fields are refused on the other operation
 - [x] Confirmation code: `confirm_token` read with the list, required, sent with that list's confirm and never afterwards; `changed` required on the answer to a confirming merge
 - [x] Unit tests: a second confirm after a refusal (both screens, the component's method included), the counter-examples of the parser rules, a changed list, matches gone, no code → no confirm, 復原 without flag or code
+- [x] Contract files `contracts/merge-release/*.contract.json`: the service's real answers (15 scenarios), guarded by `test_merge_release_contract.py`; `merge-release-contract.spec.ts` requires that the parsers and sentences take every one
 - [x] Rendered check at 390 and 1440, light and dark, with invented data
 
 ## 3. After merge (operations, not in this change)
