@@ -21,7 +21,7 @@ At ≥ 1280 px, when no entry or account is selected, the accounting right pane 
 
 ### Requirement: Overview dues count a schedule's due periods once
 
-In the overview's due items, a schedule's pending periods due today or earlier SHALL make one item, grouped by the same function the 通知 page builds its schedule tasks from. With more than one such period the item SHALL read 「名稱 · N 期未入帳」 with their sum and the oldest due date. A pending period due later SHALL stay an item of its own. A partly posted period SHALL make no item.
+In the overview's due items, a schedule's pending periods due today or earlier SHALL make one item, grouped by the same function the 通知 page builds its schedule tasks from. With more than one such period the item SHALL read 「名稱 · N 期未入帳」 with the oldest due date and the sum in the first currency met from the oldest period on. A pending period due later SHALL stay its own item. A partly posted period SHALL make no item. Periods SHALL be merged before the earliest items are picked.
 
 #### Scenario: Three overdue periods
 - **GIVEN** 測試月費 has unposted periods due 8/20, 9/20 and 10/20, a card bill due 10/28 and 測試房租 due 11/01, today 10/24
