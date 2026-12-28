@@ -673,11 +673,15 @@ export class EntryFormComponent implements OnInit, OnDestroy, DirtyAware {
     if (!child || !child.loaded || booked.length === 0) {
       return null;
     }
-    const missing = booked.filter(item => !child.ruleIds.includes(item.ref.rule_id));
+    // as the API counts it: a link the stored entry has and the draft no longer carries. A reward MOZE booked
+    // under a rule the entry is not linked to (any more) holds nothing.
+    const stored = child.loaded.attachedRuleIds;
+    const missing = booked.filter(item => stored.includes(item.ref.rule_id) && !child.ruleIds.includes(item.ref.rule_id));
     if (missing.length > 0) {
       return { kind: 'blocked', text: this.mozeLine(mozeHeldText, missing.map(item => item.ref), child) };
     }
-    const added = child.ruleIds.some(id => !child.loaded!.attachedRuleIds.includes(id));
+    // a rule MOZE booked under earns nothing more when ticked again: the engine keeps skipping it
+    const added = child.ruleIds.some(id => !stored.includes(id) && !booked.some(item => item.ref.rule_id === id));
     return added ? { kind: 'beside', text: MOZE_ADD_BESIDE_HINT } : null;
   });
 

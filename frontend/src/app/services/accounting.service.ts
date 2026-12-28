@@ -315,20 +315,19 @@ export class AccountingService {
   }
 
   /**
-   * #509: what deleting the MOZE-era reward row `id` would remove, as the server reads it. The API answers the
-   * unconfirmed `DELETE /entries/{id}` of such a row with 409 `moze_reward_unconfirmed` and the preview, writing
-   * nothing; that answer is this call's value. Anything else is an error: another refusal, a failed read, and
-   * also a 2xx (a row the API deleted outright was no MOZE-era row; callers ask only for rows the entry detail
-   * marks `moze_reward`). Only `deleteMozeReward` deletes.
+   * #509: what deleting the MOZE-era reward row `id` would remove, as the server reads it
+   * (`GET /entries/{id}/moze-reward-delete-preview`). The route only reads: it cannot delete, whatever the row
+   * is. A refusal (a row that is no deletable MOZE-era reward, the cutover lock) and an answer that does not hold
+   * together are errors; only `deleteMozeReward` deletes.
    */
   previewMozeRewardDelete(id: number): Observable<MozeDeletePreview> {
-    return this.bump(this.http.delete<unknown>(`${this.apiUrl}/entries/${id}`)).pipe(
-      map((): MozeDeletePreview => {
-        throw new Error('moze reward preview: the row was deleted without a confirmation');
-      }),
-      catchError((err: unknown) => {
-        const preview = parseMozeDeletePreview(err, id);
-        return preview === null ? throwError(() => err) : of(preview);
+    return this.http.get<unknown>(`${this.apiUrl}/entries/${id}/moze-reward-delete-preview`).pipe(
+      map(answer => {
+        const preview = parseMozeDeletePreview(answer, id);
+        if (preview === null) {
+          throw new Error('moze reward delete preview: the answer does not hold together');
+        }
+        return preview;
       }),
     );
   }

@@ -9,6 +9,8 @@ until the owner confirms with `?moze_reward=true` (admin scope). Fixtures are fi
 
 import json
 import logging
+import re
+import uuid
 from datetime import date
 from decimal import Decimal
 
@@ -25,6 +27,7 @@ BOOKED = date(2026, 4, 1)
 ADMIN = {"Authorization": "Bearer adm-token"}
 WRITE = {"Authorization": "Bearer wr-token"}
 SPA = {"Authorization": "Bearer spa-token"}
+READ = {"Authorization": "Bearer rd-token"}
 
 
 @pytest.fixture(autouse=True)
@@ -35,8 +38,8 @@ def after_cutover(monkeypatch):
 
 @pytest.fixture
 def scoped(monkeypatch):
-    monkeypatch.setenv(auth.TOKENS_ENV, "adm:adm-token,wr:wr-token,spa:spa-token")
-    monkeypatch.setenv(auth.SCOPES_ENV, "adm=read,write,admin; wr=read,write; spa=legacy")
+    monkeypatch.setenv(auth.TOKENS_ENV, "adm:adm-token,wr:wr-token,spa:spa-token,rd:rd-token")
+    monkeypatch.setenv(auth.SCOPES_ENV, "adm=read,write,admin; wr=read,write; spa=legacy; rd=read")
 
 
 class Case:
@@ -105,6 +108,27 @@ def preview(response) -> dict:
 def reward_ids(db) -> list[int]:
     db.expire_all()
     return list(db.scalars(select(LedgerEntry.id).where(LedgerEntry.kind == "reward").order_by(LedgerEntry.id)))
+
+
+PREVIEW = "/entries/{}/moze-reward-delete-preview"
+STATE_TABLES = {"ledger_entry": "id", "entry_reward_rule": "entry_id, rule_id", "entry_group": "id",
+                "reward_accrual": "id", "statement_coverage": "id"}
+
+
+def stored(db) -> dict[str, list[str]]:
+    """Every row of the tables a reward delete can touch, as text: equal before and after = nothing was written
+    (rows, rule links, groups, review and `reward_posted` flags, accrual states and windows)."""
+    db.expire_all()
+    return {table: list(db.scalars(text(f"SELECT t::text FROM {table} t ORDER BY {order}")))
+            for table, order in STATE_TABLES.items()}
+
+
+def refused_alone(response, *named: int) -> None:
+    """409 `reward_not_alone` whose detail names the other rows."""
+    assert response.status_code == 409, response.text
+    code, _, detail = response.json()["message"].partition(": ")
+    assert code == "reward_not_alone", response.text
+    assert set(map(str, named)) <= set(re.findall(r"\d+", detail)), detail
 
 
 # --- (a) a write that would remove the booked rule's link is refused, on every path that writes links ------------
@@ -471,6 +495,8 @@ def test_a_row_a_statement_line_is_matched_to_stays_refused(client, seed, db_ses
         refused = client.delete(f"/entries/{reward_id}", params=params)
         assert refused.status_code == 409, refused.text
         assert refused.json()["message"].startswith("reward_not_deletable: a statement line is matched")
+    shown = client.get(PREVIEW.format(reward_id))  # the read-only preview refuses the same way
+    assert shown.status_code == 409 and shown.json()["message"].startswith("reward_not_deletable: a statement line")
     assert reward_id in reward_ids(db_session)
 
 
@@ -649,3 +675,138 @@ def test_delete_entry_keeps_refusing_without_the_confirmation(seed, db_session):
         entry_write_service.delete_entry(db_session, reward_id)
 
     assert refused.value.code == "moze_reward_unconfirmed"
+
+
+# --- review of #509: a reward row never goes with another row's delete, and the preview has its own read-only route
+
+
+def test_a_moze_reward_that_shares_a_transfer_with_another_reward_is_refused_and_nothing_is_written(
+        client, seed, db_session):
+    """Two MOZE-era reward rows of different purchases under one `transfer_group_id` (the backup import pairs the
+    two records of a MOZE transfer without looking at their kind): deleting one would take the other with it,
+    unchecked and with its rule link left behind."""
+    case = Case(seed, db_session)
+    _, reward_id, _, new = case.ids
+    other = seed.entry(case.card, "-900", day=DAY, source="moze_backup", moze_id="0000-P2", name="測試消費二")
+    db_session.add(EntryRewardRule(entry_id=other.id, rule_id=new))
+    second = moze_reward(seed, case.points, other, case.new, "9", "0000-R2")
+    case.reward.transfer_group_id = second.transfer_group_id = uuid.uuid4()
+    db_session.commit()
+    second_id = second.id
+    before = stored(db_session)
+
+    refused_alone(client.delete(f"/entries/{reward_id}"), second_id)  # no preview that under-reports
+    refused_alone(client.delete(f"/entries/{reward_id}", params={"moze_reward": "true"}), second_id)
+    refused_alone(client.delete(f"/entries/{reward_id}", params={"moze_reward": "true", "cascade": "true"}), second_id)
+    refused_alone(client.get(PREVIEW.format(reward_id)), second_id)
+    refused_alone(client.delete(f"/entries/{second_id}", params={"moze_reward": "true"}), reward_id)
+
+    assert stored(db_session) == before
+
+
+@pytest.mark.parametrize("shape", ["transfer_leg", "child"])
+def test_a_delete_that_would_take_a_moze_reward_along_is_refused_and_nothing_is_written(
+        client, seed, db_session, shape):
+    """The reverse: the row asked for is an ordinary one, and a no-accrual reward row is among the rows that would
+    go with it (the other leg of its transfer, or its child). That row would skip the preview and the admin
+    confirmation, and its purchase would keep a link the engine no longer skips."""
+    case = Case(seed, db_session)
+    _, reward_id, _, _ = case.ids
+    plain = seed.entry(case.card, "-50", day=BOOKED, name="測試轉出")
+    if shape == "transfer_leg":
+        plain.transfer_group_id = case.reward.transfer_group_id = uuid.uuid4()
+    else:
+        case.reward.parent_entry_id = plain.id
+    db_session.commit()
+    plain_id = plain.id
+    before = stored(db_session)
+
+    for params in ({}, {"cascade": "true"}, {"moze_reward": "true", "cascade": "true"}):
+        refused_alone(client.delete(f"/entries/{plain_id}", params=params), reward_id)
+
+    assert stored(db_session) == before
+
+
+def test_a_delete_that_would_take_an_engine_reward_along_is_refused_and_its_accrual_stays_posted(
+        client, seed, db_session):
+    """The same hole on the engine side: an engine reward row deleted as another row's transfer leg would lose its
+    ledger row while its accrual stays `posted` (never forfeited, the purchase's flag never cleared)."""
+    card = seed.account("測試卡", is_credit=True, closing_day=15)
+    rule = seed.rule(card, "規則甲")
+    db_session.commit()
+    entry_id = client.post("/entries", json=body(card.id, rule.id)).json()["id"]
+    accrual = db_session.scalar(select(RewardAccrual).where(RewardAccrual.source_entry_id == entry_id))
+    assert reward_posting.post_accrual(db_session, accrual.id, on=BOOKED) == "posted"
+    reward_id = accrual.ledger_entry_id
+    plain = seed.entry(card, "-50", day=BOOKED, name="測試轉出")
+    plain.transfer_group_id = db_session.get(LedgerEntry, reward_id).transfer_group_id = uuid.uuid4()
+    db_session.commit()
+    plain_id = plain.id
+    before = stored(db_session)
+
+    refused_alone(client.delete(f"/entries/{plain_id}"), reward_id)
+
+    assert stored(db_session) == before
+    assert accruals(db_session, entry_id) == [(rule.id, "posted", Decimal("30.0000"))]
+
+
+def test_the_preview_route_answers_the_body_of_the_unconfirmed_delete_and_writes_nothing(
+        client, seed, db_session, scoped):
+    case = Case(seed, db_session)
+    purchase_id, reward_id, old, _ = case.ids
+    fee = seed.entry(case.card, "-1", kind="fee", day=BOOKED, parent_entry_id=reward_id, source="moze_backup",
+                     moze_id="0000-F1")
+    db_session.commit()
+    fee_id = fee.id
+    before = stored(db_session)
+
+    shown = client.get(PREVIEW.format(reward_id), headers=READ)  # the read scope is enough
+
+    assert shown.status_code == 200, shown.text
+    assert shown.json() == preview(client.delete(f"/entries/{reward_id}", headers=WRITE))
+    assert (shown.json()["count"], shown.json()["cascade"], shown.json()["unlink"]) == (2, True, True)
+    assert [(row["id"], row["role"], row["kind"], row["amount"]) for row in shown.json()["rows"]] == [
+        (reward_id, "entry", "reward", "200.0000"), (fee_id, "child", "fee", "-1.0000")]
+    assert shown.json()["purchase"]["id"] == purchase_id and shown.json()["rule"] == {"id": old, "name": "規則甲"}
+    assert stored(db_session) == before
+
+
+@pytest.mark.parametrize("row", ["engine_reward", "expense", "no_rule", "manual_reward"])
+def test_the_preview_route_never_deletes_whatever_the_row_is(client, seed, db_session, row):
+    """The app's dialog reads this route, not a bare DELETE: on a row that is no deletable MOZE-era reward row it
+    answers a coded 409 and the row stays, also where the bare DELETE would delete it (an engine reward row, an
+    ordinary entry)."""
+    case = Case(seed, db_session)
+    purchase_id, _, _, _ = case.ids
+    code = "reward_not_deletable"
+    if row == "engine_reward":
+        made = client.post("/entries", json=body(case.card.id, case.new.id)).json()["id"]
+        accrual = db_session.scalar(select(RewardAccrual).where(RewardAccrual.source_entry_id == made))
+        assert reward_posting.post_accrual(db_session, accrual.id, on=BOOKED) == "posted"
+        target, code = accrual.ledger_entry_id, "not_moze_reward"
+    elif row == "expense":
+        target, code = seed.entry(case.card, "-50", day=BOOKED, name="測試支出").id, "not_moze_reward"
+    elif row == "no_rule":
+        target = seed.entry(case.points, "30", kind="reward", day=BOOKED, source="moze_backup", moze_id="0000-R5",
+                            reward_source_entry_id=purchase_id).id
+    else:
+        target = seed.entry(case.points, "30", kind="reward", day=BOOKED, source="manual").id
+    db_session.commit()
+    before = stored(db_session)
+
+    refused = client.get(PREVIEW.format(target))
+
+    assert refused.status_code == 409, refused.text
+    assert refused.json()["message"].startswith(f"{code}: "), refused.text
+    assert stored(db_session) == before
+
+
+def test_the_preview_route_keeps_the_cutover_lock_and_the_404(client, seed, db_session, monkeypatch):
+    case = Case(seed, db_session)
+    _, reward_id, _, _ = case.ids
+
+    assert client.get(PREVIEW.format(reward_id + 1000)).status_code == 404
+    monkeypatch.delenv("ACCOUNTING_IMPORT_LOCKED")
+    locked = client.get(PREVIEW.format(reward_id))
+    assert locked.status_code == 409 and locked.json()["message"] == "locked_until_cutover"
+    assert reward_ids(db_session) == [reward_id]

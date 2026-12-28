@@ -48,41 +48,52 @@ describe('parseMozeBooked', () => {
 });
 
 describe('parseMozeDeletePreview', () => {
+  const child = { ...PREVIEW.rows[0], id: 72, role: 'child', kind: 'fee', name: null, amount: '-1.0000', account_id: 3, account_name: '測試卡' };
+
   it('reads a complete preview for the row asked about', () => {
-    expect(parseMozeDeletePreview(unconfirmed(PREVIEW), 71)).toEqual(PREVIEW);
+    expect(parseMozeDeletePreview(PREVIEW, 71)).toEqual(PREVIEW);
   });
 
   it('keeps the group and the children of a larger preview', () => {
     const body = {
       ...PREVIEW, count: 2, cascade: true, unlink: false, others_remaining: 1,
-      group: { id: 5, kind: 'reward_claim', members_left: 3 },
-      rows: [...PREVIEW.rows, { ...PREVIEW.rows[0], id: 72, role: 'child', kind: 'fee', name: null, amount: '-1.0000', account_id: 3, account_name: '測試卡' }],
+      group: { id: 5, kind: 'reward_claim', members_left: 3 }, rows: [...PREVIEW.rows, child],
     };
-    expect(parseMozeDeletePreview(unconfirmed(body), 71)).toEqual(body);
+    expect(parseMozeDeletePreview(body, 71)).toEqual(body);
   });
 
-  it('is null when the answer does not hold together, so no dialog shows its figures', () => {
-    const broken: unknown[] = [
-      { ...PREVIEW, count: 2 },                                             // count and rows disagree
-      { ...PREVIEW, rows: [] },
-      { ...PREVIEW, rows: [{ ...PREVIEW.rows[0], amount: 'NaN' }] },
-      { ...PREVIEW, rows: [{ ...PREVIEW.rows[0], amount: 200 }] },
-      { ...PREVIEW, rows: [{ ...PREVIEW.rows[0], role: 'child' }] },        // the first row is not the row itself
-      { ...PREVIEW, purchase: null },
-      { ...PREVIEW, rule: { id: 101 } },
-      { ...PREVIEW, unlink: 'yes' },
-      { ...PREVIEW, others_remaining: -1 },
-      { ...PREVIEW, group: undefined },
-      { ...PREVIEW, group: { id: 5 } },
-      { ...PREVIEW, cascade: undefined },
-    ];
-    for (const body of broken) {
-      expect(parseMozeDeletePreview(unconfirmed(body), 71), JSON.stringify(body)).toBeNull();
-    }
-    expect(parseMozeDeletePreview(unconfirmed(PREVIEW), 99)).toBeNull();   // a preview of another row
-    expect(parseMozeDeletePreview(conflict('reward_not_deletable: no rule'), 71)).toBeNull();
-    expect(parseMozeDeletePreview(conflict('moze_reward_unconfirmed: {'), 71)).toBeNull();
-    expect(parseMozeDeletePreview(new HttpErrorResponse({ status: 500 }), 71)).toBeNull();
+  it.each([
+    ['count and rows disagree', { ...PREVIEW, count: 2 }],
+    ['no rows', { ...PREVIEW, count: 0, rows: [] }],
+    ['an amount that is no number', { ...PREVIEW, rows: [{ ...PREVIEW.rows[0], amount: 'NaN' }] }],
+    ['an amount that is no text', { ...PREVIEW, rows: [{ ...PREVIEW.rows[0], amount: 200 }] }],
+    ['an amount with more than four decimals', { ...PREVIEW, rows: [{ ...PREVIEW.rows[0], amount: '7.12345' }] }],
+    ['an amount with padding', { ...PREVIEW, rows: [{ ...PREVIEW.rows[0], amount: ' 200.0000' }] }],
+    ['a child amount with more than four decimals', { ...PREVIEW, count: 2, rows: [...PREVIEW.rows, { ...child, amount: '-1.00001' }] }],
+    ['a first row that is not the row itself', { ...PREVIEW, rows: [{ ...PREVIEW.rows[0], role: 'child' }] }],
+    ['a first row that is no reward', { ...PREVIEW, rows: [{ ...PREVIEW.rows[0], kind: 'expense' }] }],
+    ['a first row that is no reward, with a long amount', { ...PREVIEW, rows: [{ ...PREVIEW.rows[0], kind: 'expense', amount: '7.12345' }] }],
+    ['a later row that is another top-level row', { ...PREVIEW, count: 2, rows: [...PREVIEW.rows, { ...child, role: 'transfer_leg' }] }],
+    ['a later row that is a second entry row', { ...PREVIEW, count: 2, rows: [...PREVIEW.rows, { ...child, role: 'entry' }] }],
+    ['the row itself listed twice', { ...PREVIEW, count: 2, rows: [...PREVIEW.rows, { ...child, id: 71 }] }],
+    ['a date that is no date', { ...PREVIEW, rows: [{ ...PREVIEW.rows[0], entry_date: 'soon' }] }],
+    ['no purchase', { ...PREVIEW, purchase: null }],
+    ['a rule without a name', { ...PREVIEW, rule: { id: 101 } }],
+    ['unlink that is no boolean', { ...PREVIEW, unlink: 'yes' }],
+    ['a negative others_remaining', { ...PREVIEW, others_remaining: -1 }],
+    ['no group key', { ...PREVIEW, group: undefined }],
+    ['a group without its fields', { ...PREVIEW, group: { id: 5 } }],
+    ['a group with a fractional members_left', { ...PREVIEW, group: { id: 5, kind: 'reward_claim', members_left: 1.5 } }],
+    ['no cascade', { ...PREVIEW, cascade: undefined }],
+    ['null', null],
+    ['a text', 'ok'],
+    ['an error answer', conflict('reward_not_deletable: no rule')],
+  ] as [string, unknown][])('rejects %s, so no dialog shows its figures', (_name, body) => {
+    expect(parseMozeDeletePreview(body, 71)).toBeNull();
+  });
+
+  it('rejects a preview of another row', () => {
+    expect(parseMozeDeletePreview(PREVIEW, 99)).toBeNull();
   });
 });
 
@@ -93,6 +104,12 @@ describe('sumDecimals', () => {
     expect(sumDecimals(['9007199254740993.0001', '1.0001'])).toBe('9007199254740994.0002');
     expect(sumDecimals(['-5.5', '2'])).toBe('-3.5000');
     expect(sumDecimals([])).toBe('0.0000');
+  });
+
+  it('gives no sum at all when one value cannot be added', () => {
+    expect(sumDecimals(['200.0000', '7.12345'])).toBeNull();
+    expect(sumDecimals(['200.0000', 'x'])).toBeNull();
+    expect(sumDecimals(['200.0000', ' 5'])).toBeNull();
   });
 });
 
@@ -110,6 +127,10 @@ describe('rewardFigure and countAndTotal', () => {
     expect(countAndTotal([reward(71, '200.0000')], figure)).toBe('1 筆，共 200 測試點數');
     expect(countAndTotal([reward(71, '200.0000'), reward(72, '150.0000')], figure)).toBe('2 筆，共 350 測試點數');
     expect(countAndTotal([reward(71, '200.0000'), reward(72, '30.0000', 3, '測試卡')], figure)).toBe('2 筆，共 200 測試點數、$30');
+  });
+
+  it('gives the count alone, never a partial total, when an amount cannot be added', () => {
+    expect(countAndTotal([reward(71, '200.0000'), reward(72, '7.12345')], figure)).toBe('2 筆');
   });
 });
 
@@ -156,6 +177,8 @@ describe('the 409 codes of #509 in the generic write error line', () => {
     expect(conflictReason('moze_reward_booked')).toContain('先到這筆消費的明細');
     expect(conflictReason('moze_reward_unconfirmed')).toContain('MOZE 匯入的回饋記錄');
     expect(conflictReason('reward_not_deletable')).toContain('不能刪除');
+    expect(conflictReason('reward_not_alone')).toContain('綁在一起');
+    expect(conflictReason('not_moze_reward')).toContain('不是 MOZE 匯入的回饋記錄');
     expect(writeErrorMessage(conflict('moze_reward_booked: {"rewards": [{"entry_id": 71, "rule_id": 101}]}')))
       .toBe(conflictReason('moze_reward_booked'));
     expect(writeErrorMessage(unconfirmed(PREVIEW))).not.toContain('{');

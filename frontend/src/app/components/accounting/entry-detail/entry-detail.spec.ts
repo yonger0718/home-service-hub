@@ -476,6 +476,9 @@ describe('EntryDetailComponent', () => {
       unlink: true, linked: true, others_remaining: 0, group: null, cascade: false,
     };
     const DELETE = (r: { method: string; url: string }) => r.method === 'DELETE' && r.url === '/api/accounting/entries/42';
+    /** The read-only preview route: the only call the dialog makes before the owner confirms. */
+    const READ = (r: { method: string; url: string }) =>
+      r.method === 'GET' && r.url === '/api/accounting/entries/42/moze-reward-delete-preview';
     const conflict = (message: string) => [{ code: 409, message, trace_id: 't-1' }, { status: 409, statusText: 'Conflict' }] as const;
     const dialog = (fixture: ComponentFixture<EntryDetailComponent>) => el(fixture).querySelector<HTMLElement>('.moze-delete')!;
     const lines = (fixture: ComponentFixture<EntryDetailComponent>) =>
@@ -488,10 +491,9 @@ describe('EntryDetailComponent', () => {
       // while the preview is read: nothing to confirm
       expect(dialog(fixture).querySelector('.moze-delete-loading')).not.toBeNull();
       expect(dialog(fixture).querySelector('.delete-entry')).toBeNull();
+      http.expectNone(r => r.method === 'DELETE');   // asking for the preview never sends a DELETE
       if (body !== null) {   // null: the caller answers the pending preview call itself
-        const req = http.expectOne(DELETE);
-        expect(req.request.params.keys()).toEqual([]);
-        req.flush(...conflict(`moze_reward_unconfirmed: ${JSON.stringify(body)}`));
+        http.expectOne(READ).flush(body as object);
         fixture.detectChanges();
       }
       return fixture;
@@ -558,18 +560,28 @@ describe('EntryDetailComponent', () => {
       expect(dialog(fixture).querySelector('.moze-delete-group')!.textContent).toBe('這是所屬回饋入帳群組的最後一筆，群組會一併移除。');
     });
 
+    const UNREAD = '讀不到這筆回饋的刪除內容，現在不能刪除。請稍後再試。';
+    const ok = (body: unknown) => [body, { status: 200, statusText: 'OK' }] as const;
+
     it.each([
-      ['an answer that is no preview', () => conflict('unknown_code: something else'), '讀不到這筆回饋的刪除內容，現在不能刪除。請稍後再試。'],
+      ['a refusal the app has no words for', () => conflict('unknown_code: something else'), UNREAD],
+      ['a preview whose count and rows disagree', () => ok({ ...PREVIEW, count: 4 }), UNREAD],
+      ['a preview whose first row is no reward', () => ok({ ...PREVIEW, rows: [{ ...PREVIEW.rows[0], kind: 'expense', amount: '7.12345' }] }), UNREAD],
+      ['a preview that lists another top-level row', () => ok({
+        ...PREVIEW, count: 2, rows: [...PREVIEW.rows, { ...PREVIEW.rows[0], id: 43, role: 'transfer_leg' }],
+      }), UNREAD],
+      ['a server error', () => [null, { status: 500, statusText: 'Server Error' }] as const, UNREAD],
       ['a row that changed meanwhile', () => conflict('retry: entry 42 changed'), '記錄剛被更新，請重新載入後再試'],
-      ['a preview that does not hold together', () => conflict(`moze_reward_unconfirmed: ${JSON.stringify({ ...PREVIEW, count: 4 })}`),
-        '讀不到這筆回饋的刪除內容，現在不能刪除。請稍後再試。'],
-      ['a server error', () => [null, { status: 500, statusText: 'Server Error' }] as const, '讀不到這筆回饋的刪除內容，現在不能刪除。請稍後再試。'],
-      ['a refusal the app has words for', () => conflict('reward_not_deletable: a statement line is matched to reward 42'),
+      ['a row that cannot be deleted', () => conflict('reward_not_deletable: a statement line is matched to reward 42'),
         '這筆回饋記錄不能刪除（沒有對應的消費或規則，或帳單已對到它；已對帳的請先在對帳取消對應）'],
+      ['a row tied to another row', () => conflict('reward_not_alone: reward entry 42 has no accrual and shares a transfer with entry 43'),
+        '這筆記錄和一筆回饋記錄綁在一起（同一組轉帳，或是它的子項），一起刪除會跳過回饋的檢查，所以不能刪除'],
+      ['a row that is no MOZE reward after all', () => conflict('not_moze_reward: entry 42 is not a reward entry without an accrual'),
+        '這筆不是 MOZE 匯入的回饋記錄；請重新載入這一頁再試'],
     ])('offers no 刪除 after %s', (_name, answer, text) => {
       const fixture = open(null);
       const [body, options] = answer();
-      http.expectOne(DELETE).flush(body, options);
+      http.expectOne(READ).flush(body as object | null, options);
       fixture.detectChanges();
 
       expect(dialog(fixture).querySelector('.moze-delete-failed')!.textContent).toBe(text);
@@ -578,17 +590,17 @@ describe('EntryDetailComponent', () => {
       expect(dialog(fixture).querySelector('.delete-cancel')).not.toBeNull();
       // a confirm that reaches the component anyway sends nothing
       fixture.componentInstance.confirmDelete('entry');
-      http.expectNone(DELETE);
+      http.expectNone(r => r.method === 'DELETE');
     });
 
     it('重試 reads the preview again', () => {
       const fixture = open(null);
-      http.expectOne(DELETE).flush(null, { status: 500, statusText: 'Server Error' });
+      http.expectOne(READ).flush(null, { status: 500, statusText: 'Server Error' });
       fixture.detectChanges();
       dialog(fixture).querySelector<HTMLButtonElement>('.moze-delete-retry')!.click();
       fixture.detectChanges();
       expect(dialog(fixture).querySelector('.moze-delete-failed')).toBeNull();
-      http.expectOne(DELETE).flush(...conflict(`moze_reward_unconfirmed: ${JSON.stringify(PREVIEW)}`));
+      http.expectOne(READ).flush(PREVIEW);
       fixture.detectChanges();
       expect(dialog(fixture).querySelector('.delete-entry')).not.toBeNull();
       expect(dialog(fixture).querySelector('.moze-delete-retry')).toBeNull();
@@ -596,17 +608,17 @@ describe('EntryDetailComponent', () => {
 
     it('取消 drops the preview: a late answer opens nothing, and reopening reads it again', () => {
       const fixture = open(null);
-      const late = http.expectOne(DELETE);
+      const late = http.expectOne(READ);
       dialog(fixture).querySelector<HTMLButtonElement>('.delete-cancel')!.click();
       fixture.detectChanges();
-      late.flush(...conflict(`moze_reward_unconfirmed: ${JSON.stringify(PREVIEW)}`));
+      late.flush(PREVIEW);
       fixture.detectChanges();
       expect(el(fixture).querySelector('.moze-delete')).toBeNull();
       expect(fixture.componentInstance.mozeDelete()).toBeNull();
 
       el(fixture).querySelector<HTMLButtonElement>('.action-delete')!.click();
       fixture.detectChanges();
-      http.expectOne(DELETE).flush(...conflict(`moze_reward_unconfirmed: ${JSON.stringify(PREVIEW)}`));
+      http.expectOne(READ).flush(PREVIEW);
       fixture.detectChanges();
       expect(dialog(fixture).querySelector('.delete-entry')).not.toBeNull();
     });
@@ -624,6 +636,7 @@ describe('EntryDetailComponent', () => {
       const fixture = render(detail({ id: 42, kind: 'reward', amount: '200.0000', name: '測試回饋', account_id: 8, account_name: '測試點數' }), POINTS);
       el(fixture).querySelector<HTMLButtonElement>('.action-delete')!.click();
       fixture.detectChanges();
+      http.expectNone(READ);
       http.expectNone(DELETE);
       expect(el(fixture).querySelector('.moze-delete')).toBeNull();
       expect(el(fixture).querySelector('.delete-confirm .delete-entry')).not.toBeNull();

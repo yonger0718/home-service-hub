@@ -67,14 +67,14 @@ A `reward` entry without an accrual SHALL be deletable only when it is MOZE-sour
 - **WHEN** `DELETE /entries/{id}` is called on a reward row that has an accrual
 - **THEN** the row SHALL be deleted as before, without a preview
 
-### Requirement: MOZE-era reward delete preview
+### Requirement: MOZE-era reward delete preview route
 
-`DELETE /entries/{id}` without `moze_reward=true` on a deletable MOZE-era reward row SHALL write nothing and SHALL answer 409 `moze_reward_unconfirmed` with a JSON preview read under the locks of the delete: `count`, `rows` (every row the delete would remove, the reward row first, each with id, role, kind, name, amount, currency, account and date), `purchase`, `rule`, `unlink`, `linked`, `others_remaining`, `group` and `cascade`.
+`GET /entries/{id}/moze-reward-delete-preview` SHALL answer, for a deletable MOZE-era reward row, the preview of its delete: `count`, `rows` (every row the delete would remove, the reward row first as `entry`, then its children, each with id, role, kind, name, amount, currency, account and date), `purchase`, `rule`, `unlink`, `linked`, `others_remaining`, `group` and `cascade`. It SHALL require the `read` scope, SHALL take no row lock and SHALL write nothing.
 
 #### Scenario: Preview
 - **GIVEN** a deletable MOZE-era reward row of 200 on a points account
-- **WHEN** `DELETE /entries/{id}` is called without parameters
-- **THEN** the answer SHALL be 409 `moze_reward_unconfirmed` with `count = 1`, that row with its amount and account, the purchase, the rule and `unlink = true`
+- **WHEN** its preview is read with a token that holds only `read`
+- **THEN** the answer SHALL be 200 with `count = 1`, that row with its amount and account, the purchase, the rule and `unlink = true`
 - **AND** the row and the purchase's link SHALL still exist
 
 #### Scenario: Member of a reward group
@@ -82,6 +82,54 @@ A `reward` entry without an accrual SHALL be deletable only when it is MOZE-sour
 - **WHEN** its preview is read
 - **THEN** `group.members_left` SHALL be 1
 - **AND** deleting both members with the confirmation SHALL remove the group
+
+### Requirement: The preview route never deletes
+
+For a row that is not a deletable MOZE-era reward row the preview route SHALL answer a coded HTTP 409 and SHALL leave every row as it was, also where `DELETE /entries/{id}` would delete the row: `not_moze_reward` for an entry that is no reward row or a reward row with an accrual, `reward_not_deletable`, `locked_until_cutover` and `reward_not_alone` as the delete answers them. An unknown id SHALL answer 404.
+
+#### Scenario: Engine reward row
+- **WHEN** the preview of a reward row that has an accrual is read
+- **THEN** the answer SHALL be 409 `not_moze_reward`
+- **AND** the row and its accrual SHALL be unchanged
+
+#### Scenario: Ordinary entry
+- **WHEN** the preview of an expense entry is read
+- **THEN** the answer SHALL be 409 `not_moze_reward` and the entry SHALL still exist
+
+#### Scenario: Not deletable
+- **WHEN** the preview of a no-accrual reward row that is manual, has no rule, or is matched to a statement line is read
+- **THEN** the answer SHALL be 409 `reward_not_deletable`
+
+### Requirement: Unconfirmed MOZE-era reward delete
+
+`DELETE /entries/{id}` without `moze_reward=true` on a deletable MOZE-era reward row SHALL write nothing and SHALL answer 409 `moze_reward_unconfirmed` whose JSON body equals the answer of the preview route for that row.
+
+#### Scenario: Same body
+- **GIVEN** a deletable MOZE-era reward row with a fee child on another account
+- **WHEN** the preview route is read and `DELETE /entries/{id}` is called without parameters
+- **THEN** the delete SHALL answer 409 `moze_reward_unconfirmed` with the body the route answered, `count = 2` and `cascade = true`
+- **AND** both rows SHALL still exist
+
+### Requirement: A reward row is deleted only by its own id
+
+`DELETE /entries/{id}` SHALL answer 409 `reward_not_alone`, naming the other rows, and SHALL write nothing when the row asked for is a reward row without an accrual and another row of its transfer would be deleted with it, or when any other row the delete would remove (a transfer leg or a child) is a reward row, with or without an accrual. No parameter SHALL lift the refusal, and the preview route SHALL answer the same.
+
+#### Scenario: Two reward rows in one transfer
+- **GIVEN** two MOZE-era reward rows of different purchases that share a transfer group
+- **WHEN** the preview of one is read, or its delete is called with or without `moze_reward=true`
+- **THEN** each answer SHALL be 409 `reward_not_alone` naming the other row
+- **AND** both rows, both purchases' rule links and every accrual SHALL be unchanged
+
+#### Scenario: Reward row as the other leg or a child
+- **GIVEN** an ordinary entry whose transfer group, or whose children, hold a reward row without an accrual
+- **WHEN** `DELETE /entries/{id}` is called on the ordinary entry, with or without `cascade=true`
+- **THEN** the answer SHALL be 409 `reward_not_alone` naming the reward row and nothing SHALL be deleted
+
+#### Scenario: Engine reward row as the other leg
+- **GIVEN** an ordinary entry whose transfer group holds a reward row with a `posted` accrual
+- **WHEN** `DELETE /entries/{id}` is called on the ordinary entry
+- **THEN** the answer SHALL be 409 `reward_not_alone`
+- **AND** the accrual SHALL stay `posted` with its ledger row
 
 ### Requirement: MOZE-era reward delete confirmation
 

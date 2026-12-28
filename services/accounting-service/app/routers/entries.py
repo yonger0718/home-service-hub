@@ -7,7 +7,9 @@ from sqlalchemy.orm import Session
 
 from ..auth import holds_admin, method_scope, require_admin_to_confirm
 from ..database import get_db
-from ..schemas.ledger import DailySummaryOut, EntryDeleteOut, EntryDetailOut, EntryKind, EntryPage, MonthSummaryOut
+from ..schemas.ledger import (
+    DailySummaryOut, EntryDeleteOut, EntryDetailOut, EntryKind, EntryPage, MonthSummaryOut, MozeRewardDeletePreviewOut,
+)
 from ..schemas.writes import (
     EntryIn, EntryUpdateIn, EntryWriteOut, RefundIn, RewardRepriceIn, RewardRepriceOut, RewardRulesIn, SettleIn, SplitIn,
     SplitOut,
@@ -75,6 +77,16 @@ def get_entry(entry_id: int, db: Session = Depends(get_db)):
     if detail is None:
         raise HTTPException(status_code=404, detail="entry not found")
     return detail
+
+
+@router.get("/{entry_id}/moze-reward-delete-preview", response_model=MozeRewardDeletePreviewOut)
+def moze_reward_delete_preview(entry_id: int, db: Session = Depends(get_db)):
+    """#509: what `DELETE /entries/{entry_id}?moze_reward=true` would remove (the rows with their amounts, the
+    purchase, the rule link that goes with it). Read scope, plain reads, no lock, and it never deletes: a row that
+    is not a deletable MOZE-era reward row answers a coded 409 (`not_moze_reward`, `reward_not_deletable`,
+    `locked_until_cutover`, `reward_not_alone`). The app's delete dialog reads this before it offers 刪除."""
+    with service_errors():
+        return entry_write_service.moze_reward_delete_preview(db, entry_id)
 
 
 def _written(db: Session, entry_id: int, *, default_rule_skipped: dict | None = None) -> dict:

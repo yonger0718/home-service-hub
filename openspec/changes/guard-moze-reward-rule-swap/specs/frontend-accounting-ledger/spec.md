@@ -16,7 +16,7 @@ When a save is refused with 409 `moze_reward_booked`, the entry form SHALL show 
 
 ### Requirement: Rules area lines for a purchase with MOZE-era rewards
 
-For a stored entry whose detail carries `moze_rewards`, the rules area of the entry form SHALL name the held rules with the count and total of their rewards, and say the save will be refused, as soon as the draft no longer carries one of those rules, and SHALL show a reminder that a rule added beside them earns a second reward once a rule that was not stored is ticked. With the stored rules, and for an entry without `moze_rewards`, it SHALL show neither.
+For a stored entry whose detail carries `moze_rewards`, the rules area of the entry form SHALL name the held rules with the count and total of their rewards, and say the save will be refused, as soon as the draft no longer carries a booked rule that the stored entry is linked to. It SHALL show a reminder that a rule added beside them earns a second reward once a rule is ticked that was neither stored nor booked.
 
 #### Scenario: Reminder for a rule added beside
 - **GIVEN** a purchase with a MOZE-era reward under 規則甲 in the form
@@ -29,9 +29,27 @@ For a stored entry whose detail carries `moze_rewards`, the rules area of the en
 - **THEN** the rules area SHALL show a line containing 「規則甲」 and 「1 筆，共 200」
 - **AND** ticking it again SHALL remove the line
 
+### Requirement: Rules area follows the stored links
+
+The rules area SHALL show neither line while the draft carries the stored rules, and for an entry without `moze_rewards`. A reward booked under a rule the stored entry is not linked to SHALL hold nothing: the form SHALL open without a line, unticking another rule SHALL show none, and ticking the booked rule again SHALL show no reminder.
+
+#### Scenario: Linked to another rule than the booked one
+- **GIVEN** a purchase linked only to 規則乙 whose MOZE-era reward was booked under 規則甲
+- **WHEN** the form opens and nothing is changed
+- **THEN** the rules area SHALL show no line
+
+#### Scenario: Booked rule ticked again
+- **GIVEN** the same purchase
+- **WHEN** 規則甲 is ticked
+- **THEN** the rules area SHALL show no reminder
+
 ### Requirement: MOZE-era reward delete reads a preview first
 
-On the detail page of an entry whose detail carries `moze_reward = true`, 刪除 SHALL open a dialog that reads the server's preview (the unconfirmed delete) before offering anything to confirm; while it is read the dialog SHALL NOT offer 刪除. The preview call SHALL be sent only for an entry marked `moze_reward`; every other entry SHALL keep the existing delete dialog. Closing the dialog SHALL drop the preview, and opening it again SHALL read a new one.
+On the detail page of an entry whose detail carries `moze_reward = true`, 刪除 SHALL open a dialog that reads `GET /entries/{id}/moze-reward-delete-preview` before offering anything to confirm; while it is read the dialog SHALL NOT offer 刪除. The dialog SHALL NOT send a `DELETE` to obtain the preview. Every other entry SHALL keep the existing delete dialog. Closing the dialog SHALL drop the preview, and opening it again SHALL read a new one.
+
+#### Scenario: No delete to ask
+- **WHEN** 刪除 is pressed on a MOZE-era reward row and the preview is read
+- **THEN** one `GET` of the preview route SHALL be sent and no `DELETE`
 
 #### Scenario: Other entries
 - **WHEN** 刪除 is pressed on an entry without `moze_reward`
@@ -44,16 +62,32 @@ On the detail page of an entry whose detail carries `moze_reward = true`, 刪除
 
 ### Requirement: Unreadable preview offers no delete
 
-A preview SHALL count as unreadable when the answer is not 409 `moze_reward_unconfirmed`, when a field is missing or mistyped, when `count` differs from the number of rows, or when its first row is not the entry on the page. The dialog then SHALL show a line saying so (the app's wording for a known refusal, else a generic line), 取消 and 重試, and SHALL NOT offer 刪除 or show any figure.
+A preview SHALL count as unreadable when the route answers an error, or when its answer does not hold together: a field is missing or mistyped, `count` differs from the number of rows, the first row is not the entry on the page with role `entry` and kind `reward`, a later row is not a `child`, or an amount has more than four decimals. The dialog then SHALL show a line saying so (the app's wording for a known refusal, else a generic line), 取消 and 重試, and SHALL NOT offer 刪除 or show any figure.
 
 #### Scenario: Preview cannot be read
 - **WHEN** the preview call fails or its answer does not hold together
 - **THEN** the dialog SHALL show an error line, 取消 and 重試, and no 刪除
 
+#### Scenario: First row is no reward
+- **WHEN** the answer's first row has the entry's id and role `entry` but kind `expense` and an amount with five decimals
+- **THEN** the dialog SHALL show the generic error line, no total and no 刪除
+
+#### Scenario: Another top-level row listed
+- **WHEN** the answer lists a second row whose role is not `child`
+- **THEN** the dialog SHALL show the generic error line and no 刪除
+
 #### Scenario: Retry
 - **GIVEN** a dialog whose preview could not be read
 - **WHEN** 重試 is pressed and the preview arrives
 - **THEN** the dialog SHALL show the preview and offer 刪除
+
+### Requirement: Totals never leave a row out
+
+A count-and-total line SHALL add amounts exactly as decimals. When one amount of the rows cannot be added, the line SHALL give the count alone and no total.
+
+#### Scenario: Amount that cannot be added
+- **GIVEN** two reward rows of which one carries an amount with five decimals
+- **THEN** the line SHALL read 「2 筆」 without a total
 
 ### Requirement: MOZE-era reward delete dialog content
 
@@ -70,7 +104,7 @@ With a preview the dialog SHALL show the count and amount of the reward row in i
 
 ### Requirement: MOZE-era reward delete confirmation call
 
-刪除 in the dialog SHALL send the confirmed delete with `moze_reward=true`, and `cascade=true` only when the preview says so. Without a readable preview for the entry on the page no confirmed delete SHALL be sent. A refused confirmation SHALL keep the dialog open and say why.
+刪除 in the dialog SHALL send the confirmed delete with `moze_reward=true`, and `cascade=true` only when the preview says so. Without a readable preview for the entry on the page no delete SHALL be sent, and the dialog SHALL never send a `DELETE` without `moze_reward=true`. A refused confirmation SHALL keep the dialog open and say why.
 
 #### Scenario: Confirm
 - **GIVEN** a dialog showing a preview

@@ -2156,6 +2156,24 @@ describe('EntryFormComponent', () => {
       expect(text(notice(el))).toContain('「規則甲」在 MOZE 已經入帳回饋（1 筆）');
     });
 
+    it('holds nothing for a reward booked under a rule the entry is no longer linked to', async () => {
+      // legal state: the purchase is linked only to 規則乙, the MOZE reward was booked under 規則甲
+      const { el, form } = await openPurchase({ rules: [rules[1]] });
+      expect(form.ruleIds()).toEqual([12]);
+      expect(notice(el)).toBeNull();           // opened unchanged: the API's removed set is empty
+      tap(el, '.rule-chip', '規則乙');           // unticking the stored rule removes no booked link either
+      expect(notice(el)).toBeNull();
+      tap(el, '.rule-chip', '規則乙');
+      expect(notice(el)).toBeNull();
+    });
+
+    it('does not promise a second reward for ticking the rule MOZE booked under', async () => {
+      const { el, form } = await openPurchase({ rules: [rules[1]] });
+      tap(el, '.rule-chip', '規則甲');           // the engine keeps skipping 規則甲 for this purchase
+      expect(form.ruleIds()).toEqual([12, 11]);
+      expect(notice(el)).toBeNull();
+    });
+
     it('a purchase without a MOZE-era reward gets neither line', async () => {
       const { el } = await openPurchase({ moze_rewards: [], rewards: [] });
       tap(el, '.rule-chip', '規則乙');

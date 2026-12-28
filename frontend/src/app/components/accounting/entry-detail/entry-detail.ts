@@ -29,7 +29,7 @@ import { AccountingService } from '../../../services/accounting.service';
 import { LayoutModeService } from '../../../services/layout-mode.service';
 import { injectToasts } from '../../../services/toast.service';
 import { knownWriteReason, scheduleActionError } from '../http-errors';
-import { MOZE_PREVIEW_FAILED_TEXT, MozeDeletePreview, countAndTotal, isMozeUnconfirmed, rewardFigure } from '../moze-reward';
+import { MOZE_PREVIEW_FAILED_TEXT, MozeDeletePreview, countAndTotal, rewardFigure } from '../moze-reward';
 import { NO_ENTER_SAVE_TAGS, textOn, colorOf, fxConversionLine, iconOf, isHandledKey } from '../accounting-ui';
 import {
   amountString,
@@ -793,7 +793,8 @@ export class EntryDetailComponent implements OnInit {
     afterNextRender(() => this.host.nativeElement.querySelector<HTMLElement>(selector)?.focus(), { injector: this.injector });
   }
 
-  /** #509: reads the server's preview for the MOZE-era reward row `id`; a newer read or a closed dialog drops it. */
+  /** #509: reads the server's preview for the MOZE-era reward row `id` (a GET; nothing is deleted by asking); a
+   *  newer read or a closed dialog drops it. */
   private loadMozePreview(id: number): void {
     const request = ++this.mozePreviewRequest;
     this.mozeDelete.set({ state: 'loading' });
@@ -809,9 +810,8 @@ export class EntryDetailComponent implements OnInit {
         error: (err: unknown) => {
           if (request === this.mozePreviewRequest && this.stillShowing(id)) {
             // a refusal the app has words for (not deletable, the cutover lock) says why; anything else, an
-            // unreadable preview included, is unread
-            const reason = isMozeUnconfirmed(err) ? null : knownWriteReason(err);
-            this.mozeDelete.set({ state: 'failed', text: reason ?? MOZE_PREVIEW_FAILED_TEXT });
+            // answer that does not hold together included, is unread
+            this.mozeDelete.set({ state: 'failed', text: knownWriteReason(err) ?? MOZE_PREVIEW_FAILED_TEXT });
           }
         },
       });
@@ -1005,7 +1005,7 @@ export class EntryDetailComponent implements OnInit {
     this.mozePreviewRequest++;
     this.mozeDelete.set(null);
     if (panel === 'delete' && detail.moze_reward) {
-      this.loadMozePreview(detail.id); // #509: the dialog shows the server's preview, never client state
+      this.loadMozePreview(detail.id); // #509: the dialog shows the server's preview (a read), never client state
     }
     if (panel === 'delete' && this.drawer()) {
       // In the drawer the confirm renders at the end of the scrolling body: bring it into view, ⏎ lands on 取消.

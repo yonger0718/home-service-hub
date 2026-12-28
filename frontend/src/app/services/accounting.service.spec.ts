@@ -358,41 +358,36 @@ describe('AccountingService', () => {
     };
     const refuse = (message: string) => [{ code: 409, message, trace_id: 't-1' }, { status: 409, statusText: 'Conflict' }] as const;
 
-    it('reads the preview from the refusal of the unconfirmed delete, sending no confirming parameter', () => {
+    const PREVIEW_URL = `${API}/entries/71/moze-reward-delete-preview`;
+
+    it('reads the preview with a GET: asking deletes nothing', () => {
       const before = service.entriesChanged();
       let preview: unknown = null;
       service.previewMozeRewardDelete(71).subscribe(value => (preview = value));
-      const req = httpMock.expectOne(r => r.method === 'DELETE' && r.url === `${API}/entries/71`);
-      expect(req.request.params.keys()).toEqual([]);
-      req.flush(...refuse(`moze_reward_unconfirmed: ${JSON.stringify(PREVIEW)}`));
+      const req = httpMock.expectOne(PREVIEW_URL);
+      expect(req.request.method).toBe('GET');
+      req.flush(PREVIEW);
       expect(preview).toEqual(PREVIEW);
       expect(service.entriesChanged()).toBe(before);   // nothing was written
+      httpMock.expectNone(r => r.method === 'DELETE');
     });
 
     it.each([
-      ['another refusal', () => refuse('reward_not_deletable: reward 71 has no rule')],
-      ['a preview of another row', () => refuse(`moze_reward_unconfirmed: ${JSON.stringify({ ...PREVIEW, rows: [{ ...PREVIEW.rows[0], id: 72 }] })}`)],
-      ['a preview whose count and rows disagree', () => refuse(`moze_reward_unconfirmed: ${JSON.stringify({ ...PREVIEW, count: 3 })}`)],
+      ['a refusal', () => refuse('reward_not_deletable: reward 71 has no rule')],
+      ['a row that is no MOZE reward', () => refuse('not_moze_reward: entry 71 is not a reward entry without an accrual')],
+      ['a preview of another row', () => [{ ...PREVIEW, rows: [{ ...PREVIEW.rows[0], id: 72 }] }, { status: 200, statusText: 'OK' }] as const],
+      ['a preview whose count and rows disagree', () => [{ ...PREVIEW, count: 3 }, { status: 200, statusText: 'OK' }] as const],
+      ['a preview whose first row is no reward', () => [{ ...PREVIEW, rows: [{ ...PREVIEW.rows[0], kind: 'expense' }] }, { status: 200, statusText: 'OK' }] as const],
       ['a server error', () => [null, { status: 500, statusText: 'Server Error' }] as const],
     ])('fails on %s instead of giving a preview', (_name, answer) => {
       let preview: unknown = 'none';
       let failed = false;
       service.previewMozeRewardDelete(71).subscribe({ next: value => (preview = value), error: () => (failed = true) });
       const [body, options] = answer();
-      httpMock.expectOne(`${API}/entries/71`).flush(body, options);
+      httpMock.expectOne(PREVIEW_URL).flush(body, options);
       expect(preview).toBe('none');
       expect(failed).toBe(true);
-    });
-
-    it('fails, and reloads the lists, when the API deleted the row outright', () => {
-      const before = service.entriesChanged();
-      let preview: unknown = 'none';
-      let failed = false;
-      service.previewMozeRewardDelete(71).subscribe({ next: value => (preview = value), error: () => (failed = true) });
-      httpMock.expectOne(`${API}/entries/71`).flush({ deleted: [{ id: 71 }] });
-      expect(preview).toBe('none');
-      expect(failed).toBe(true);
-      expect(service.entriesChanged()).toBe(before + 1);
+      httpMock.expectNone(r => r.method === 'DELETE');
     });
 
     it('confirms with moze_reward=true, and cascade=true only when the preview asked for it', () => {

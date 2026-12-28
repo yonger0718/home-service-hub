@@ -4,7 +4,8 @@ import { formatMoney, formatNumber } from './format';
 /**
  * #509: a MOZE-era reward row is a `reward` entry MOZE booked for a purchase under a rule (no accrual). The API
  * never removes a purchase's link to such a rule while the row exists (409 `moze_reward_booked`), and deletes the
- * row only after the owner saw the server's preview (409 `moze_reward_unconfirmed`) and confirmed.
+ * row only after the owner saw the server's preview (`GET /entries/{id}/moze-reward-delete-preview`, a route that
+ * cannot delete) and confirmed with `DELETE /entries/{id}?moze_reward=true`.
  */
 
 /** `EntryDetailOut.moze_rewards` and the items of a 409 `moze_reward_booked`: the reward row and its rule. */
@@ -26,7 +27,7 @@ export interface MozeDeleteRow {
   entry_date: string;
 }
 
-/** The body of a 409 `moze_reward_unconfirmed`, read by the server under the delete's own locks. */
+/** The body of `GET /entries/{id}/moze-reward-delete-preview`: what the confirmed delete removes, as the server reads it. */
 export interface MozeDeletePreview {
   count: number;
   rows: MozeDeleteRow[];
@@ -47,7 +48,6 @@ export interface MozeDeletePreview {
 export type RewardFigure = (value: string, accountId: number, accountName: string, currency: string) => string;
 
 export const MOZE_BOOKED_CODE = 'moze_reward_booked';
-export const MOZE_UNCONFIRMED_CODE = 'moze_reward_unconfirmed';
 
 /** The rules area's line once a rule is added beside a rule MOZE already booked (the add is allowed). */
 export const MOZE_ADD_BESIDE_HINT = '這筆消費已有 MOZE 入帳的回饋，新加的規則會另外再算一筆。';
@@ -72,15 +72,11 @@ function codedJson(err: unknown, code: string): unknown {
   }
 }
 
-/** The answer carries the `moze_reward_unconfirmed` code, readable as a preview or not. */
-export function isMozeUnconfirmed(err: unknown): boolean {
-  const e = err as { status?: number; error?: { message?: unknown; detail?: unknown } | null } | null;
-  const text = e?.error?.message ?? e?.error?.detail;
-  return e?.status === 409 && typeof text === 'string' && text.startsWith(MOZE_UNCONFIRMED_CODE);
-}
-
+/** A server decimal: digits with at most four decimals (the ledger's scale), no padding, sign optional. */
+const DECIMAL = /^(-?)(\d+)(?:\.(\d{1,4}))?$/;
 const isId = (value: unknown): value is number => typeof value === 'number' && Number.isInteger(value) && value > 0;
-const isDecimal = (value: unknown): value is string => typeof value === 'string' && /^-?\d+(\.\d+)?$/.test(value);
+const isDecimal = (value: unknown): value is string => typeof value === 'string' && DECIMAL.test(value);
+const isDate = (value: unknown): value is string => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value);
 const isText = (value: unknown): value is string => typeof value === 'string' && value !== '';
 const isNullableText = (value: unknown): value is string | null => value === null || typeof value === 'string';
 
@@ -106,7 +102,7 @@ function deleteRow(value: unknown): MozeDeleteRow | null {
   if (
     !row || !isId(row.id) || !isText(row.role) || !isText(row.kind) || !isNullableText(row.name) ||
     !isDecimal(row.amount) || !isText(row.currency) || !isId(row.account_id) || !isText(row.account_name) ||
-    !isText(row.entry_date)
+    !isDate(row.entry_date)
   ) {
     return null;
   }
@@ -117,13 +113,15 @@ function deleteRow(value: unknown): MozeDeleteRow | null {
 }
 
 /**
- * A 409 `moze_reward_unconfirmed: {…}` for the reward row `rewardId` → the preview, or null when the answer is
- * anything else or does not hold together: every field present and typed, `count` equal to the number of rows,
- * and the first row the reward row asked about. A dialog never shows figures from a preview that fails this.
+ * The answer of the preview route for the reward row `rewardId` → the preview, or null when it does not hold
+ * together. It must: carry every field with its type; have `count` equal to the number of rows; start with the
+ * row asked about, as `role` `entry` and `kind` `reward`; list only `child` rows after it (another top-level row
+ * is never deleted with a MOZE-era reward); and carry amounts of at most four decimals, so that every row's
+ * amount enters the total the dialog shows. A dialog never shows figures from a preview that fails this.
  */
-export function parseMozeDeletePreview(err: unknown, rewardId: number): MozeDeletePreview | null {
-  const body = codedJson(err, MOZE_UNCONFIRMED_CODE) as Partial<Record<keyof MozeDeletePreview, unknown>> | null;
-  if (!body || !Array.isArray(body.rows)) {
+export function parseMozeDeletePreview(answer: unknown, rewardId: number): MozeDeletePreview | null {
+  const body = answer as Partial<Record<keyof MozeDeletePreview, unknown>> | null;
+  if (!body || typeof body !== 'object' || !Array.isArray(body.rows)) {
     return null;
   }
   const rows: MozeDeleteRow[] = [];
@@ -138,14 +136,18 @@ export function parseMozeDeletePreview(err: unknown, rewardId: number): MozeDele
   const rule = body.rule as Partial<MozeDeletePreview['rule']> | null | undefined;
   const group = body.group as Partial<NonNullable<MozeDeletePreview['group']>> | null | undefined;
   if (
-    rows.length === 0 || body.count !== rows.length || rows[0].id !== rewardId || rows[0].role !== 'entry' ||
+    rows.length === 0 || body.count !== rows.length ||
+    rows[0].id !== rewardId || rows[0].role !== 'entry' || rows[0].kind !== 'reward' ||
+    rows.slice(1).some(row => row.role !== 'child' || row.id === rewardId) ||
+    sumDecimals(rows.map(row => row.amount)) === null ||
     !purchase || !isId(purchase.id) || !isNullableText(purchase.name) || !isNullableText(purchase.merchant) ||
-    !isDecimal(purchase.amount) || !isText(purchase.currency) || !isText(purchase.entry_date) ||
+    !isDecimal(purchase.amount) || !isText(purchase.currency) || !isDate(purchase.entry_date) ||
     !rule || !isId(rule.id) || !isText(rule.name) ||
     typeof body.unlink !== 'boolean' || typeof body.linked !== 'boolean' || typeof body.cascade !== 'boolean' ||
     typeof body.others_remaining !== 'number' || !Number.isInteger(body.others_remaining) || body.others_remaining < 0 ||
     group === undefined ||
-    (group !== null && (!isId(group.id) || !isText(group.kind) || typeof group.members_left !== 'number'))
+    (group !== null && (!isId(group.id) || !isText(group.kind) ||
+      typeof group.members_left !== 'number' || !Number.isInteger(group.members_left) || group.members_left < 0))
   ) {
     return null;
   }
@@ -165,13 +167,16 @@ export function parseMozeDeletePreview(err: unknown, rewardId: number): MozeDele
   };
 }
 
-/** Exact sum of server decimals (up to four places) as a decimal text; no `Number` round-trip. */
-export function sumDecimals(values: readonly string[]): string {
+/**
+ * Exact sum of server decimals (up to four places) as a decimal text; no `Number` round-trip. Null when a value
+ * is no such decimal: a total that left a row out is never shown.
+ */
+export function sumDecimals(values: readonly string[]): string | null {
   let total = 0n;
   for (const value of values) {
-    const match = /^(-?)(\d+)(?:\.(\d{1,4}))?$/.exec(value.trim());
+    const match = DECIMAL.exec(value);
     if (!match) {
-      continue;
+      return null;
     }
     const units = BigInt(match[2]) * 10000n + BigInt((match[3] ?? '').padEnd(4, '0'));
     total += match[1] === '-' ? -units : units;
@@ -196,7 +201,10 @@ export function rewardFigure(accounts: readonly LedgerAccount[]): RewardFigure {
   };
 }
 
-/** `2 筆，共 350 測試點數`; one total per reward account, joined by `、` (figures in different units never add up). */
+/**
+ * `2 筆，共 350 測試點數`; one total per reward account, joined by `、` (figures in different units never add up).
+ * The count alone when an amount is no server decimal.
+ */
 export function countAndTotal(
   rows: readonly Pick<LedgerEntry, 'amount' | 'currency' | 'account_id' | 'account_name'>[],
   figure: RewardFigure,
@@ -207,7 +215,14 @@ export function countAndTotal(
     slot.amounts.push(row.amount);
     byAccount.set(row.account_id, slot);
   }
-  const totals = [...byAccount.entries()].map(([id, slot]) => figure(sumDecimals(slot.amounts), id, slot.name, slot.currency));
+  const totals: string[] = [];
+  for (const [id, slot] of byAccount) {
+    const sum = sumDecimals(slot.amounts);
+    if (sum === null) {
+      return `${rows.length} 筆`;  // an amount that cannot be added: the count alone, never a partial total
+    }
+    totals.push(figure(sum, id, slot.name, slot.currency));
+  }
   return `${rows.length} 筆，共 ${totals.join('、')}`;
 }
 
