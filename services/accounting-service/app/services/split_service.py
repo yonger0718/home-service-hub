@@ -10,6 +10,7 @@ all (FX cache rows excepted).
 
 from dataclasses import dataclass
 from datetime import date
+from typing import Collection
 
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
@@ -150,7 +151,8 @@ def _full_member(db: Session, payload: SplitIn, index: int, item: SplitMemberIn,
     """An existing member sent in the full form. With `keep_omitted` (the HTTP routes) the `reward_rule_ids` and
     `tags` its body left out are the stored row's, not `[]` and the group's tags: the member then compares equal
     to its row on them. They are read here, before the locks; `_assert_kept` answers 409 retry when they are no
-    longer the row's inside the locks (`_revalidate` for PUT /splits, the anchor's lock for a convert)."""
+    longer the row's inside the locks (`_revalidate` for PUT /splits, the anchor's lock for a convert). The kept
+    links are also what `_prepare` checks the rewrite against as "already attached" (`_attached`): one read."""
     entry_payload = member_payload(payload, item)
     kept = omitted_keepable(item) if keep_omitted else frozenset()
     stored = {}
@@ -163,17 +165,30 @@ def _full_member(db: Session, payload: SplitIn, index: int, item: SplitMemberIn,
     return _Member(index, item, item.id, "full", payload=entry_payload, kept=kept, **fields)
 
 
+def _attached(db: Session, member: _Member) -> Collection[int]:
+    """The rule links `check_rules` treats as already attached for this member (they pass a disabled or expired
+    rule). Kept links are attached by definition, and are judged on the read they came from (`_full_member`), not
+    on a second one: a link another request removed in between would then fail as "not enabled" with a 422 that
+    asks the caller to change a body that is fine, where the locked re-check (`_assert_kept`) answers 409 retry.
+    The account check of `check_rules` is not affected: a kept link of another account is still a 422."""
+    if member.entry_id is None:
+        return ()
+    if "reward_rule_ids" in member.kept:
+        return frozenset(member.payload.reward_rule_ids)
+    return attached_rule_ids(db, member.entry_id)
+
+
 def _prepare(db: Session, members: list[_Member], http_get) -> None:
     """Phase 2: prepare_entry for new members and financially changed full ones (a full member passes its current
-    rule links as `attached`, so a rule disabled or expired after import still round-trips); a metadata-only
-    member only has its project checked. Never called with a lock held: FX resolution may commit the session.
-    Errors are renamed members.{i}.{field}."""
+    rule links as `attached`, so a rule disabled or expired after import still round-trips; `_attached`); a
+    metadata-only member only has its project checked. Never called with a lock held: FX resolution may commit
+    the session. Errors are renamed members.{i}.{field}."""
     for member in members:
         try:
             if member.action == "new" or member.change == "financial":
-                attached = attached_rule_ids(db, member.entry_id) if member.entry_id is not None else ()
                 with kept_rules_checked(member.kept):  # kept links the rewrite does not fit: 422, nothing written
-                    member.prepared = prepare_entry(db, member.payload, http_get=http_get, attached_rules=attached)
+                    member.prepared = prepare_entry(db, member.payload, http_get=http_get,
+                                                    attached_rules=_attached(db, member))
             elif member.action == "full" and member.change == "meta":
                 check_project(db, member.payload.project_id)
             elif member.action == "keep" and "project_id" in member.item.model_fields_set:

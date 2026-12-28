@@ -51,7 +51,7 @@ Kept rule links SHALL be checked against the account of the update. A kept link 
 
 ### Requirement: Kept values are the ones the write replaces
 
-The kept values SHALL be those of the rows the update holds locked. For an entry and a transfer they SHALL be read after the row locks are taken. For a split and a conversion, where they are read before the locks, the server SHALL check inside the locks that they are still the row's and SHALL answer HTTP 409 `retry` without writing when they are not.
+The kept values SHALL be those of the rows the update holds locked. For an entry and a transfer they SHALL be read after the row locks are taken. For a split and a conversion they are read before the locks: the server SHALL check inside the locks that they are still the row's and SHALL answer HTTP 409 `retry` without writing when they are not.
 
 #### Scenario: Changed just before the lock
 - **GIVEN** an entry linked to rule A
@@ -62,6 +62,26 @@ The kept values SHALL be those of the rows the update holds locked. For an entry
 - **GIVEN** a split member linked to rule A
 - **WHEN** another request changes its link while a split update without that member's `reward_rule_ids` is between its read and its locks
 - **THEN** the split update SHALL answer 409 `retry` and write nothing
+
+### Requirement: Kept links are judged on one read
+
+Kept links SHALL count as already attached in the rule check, judged on the same read the kept links came from and not on a later one. A kept link whose rule is disabled or expired and that another request removes while the update runs SHALL therefore never be refused with HTTP 422. A split update or a conversion SHALL answer 409 `retry` and write nothing; an entry or transfer update SHALL succeed and keep the links the locked row has. A kept link of another account SHALL still answer 422.
+
+#### Scenario: Lapsed link removed during a split update
+- **GIVEN** a split member linked to rule A, which is disabled or expired
+- **WHEN** another request removes that link after a split update without the member's `reward_rule_ids` has read it and before its locks
+- **THEN** the split update SHALL answer 409 `retry`, not 422
+- **AND** no row, link or accrual SHALL have been written by it
+
+#### Scenario: Lapsed link removed during a conversion
+- **GIVEN** an entry linked to rule A, which is disabled or expired
+- **WHEN** another request removes that link after a conversion without the entry's `reward_rule_ids` has read it and before its lock
+- **THEN** the conversion SHALL answer 409 `retry`, not 422, and no group SHALL exist
+
+#### Scenario: Lapsed link removed before an entry update locks
+- **GIVEN** an entry linked to rule A, which is disabled or expired
+- **WHEN** another request removes that link before an update without `reward_rule_ids` locks the entry
+- **THEN** the update SHALL succeed and the entry SHALL have no rule link
 
 ### Requirement: Only request bodies keep
 

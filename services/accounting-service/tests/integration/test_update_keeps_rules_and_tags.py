@@ -130,6 +130,46 @@ def elsewhere(pg_engine):
     return run
 
 
+@pytest.fixture
+def committed(pg_engine):
+    """`state` as another connection sees it: the committed rows only, read without touching the test's session."""
+    factory = sessionmaker(bind=pg_engine, autoflush=False)
+
+    def read() -> tuple:
+        with factory() as other:
+            return state(other)
+
+    return read
+
+
+# A link survives an edit after its rule was disabled or expired (the already-attached exemption of `check_rules`).
+# A kept link is such a link: these make 規則甲 one that only an attached entry may still name.
+LAPSED = {
+    "disabled": "UPDATE reward_rule SET is_enabled = false WHERE id = :id",
+    "expired": "UPDATE reward_rule SET ends_on = DATE '2026-08-31' WHERE id = :id",
+}
+
+
+def lapse(db, how, rule_id) -> None:
+    db.execute(text(LAPSED[how]), {"id": rule_id})
+    db.commit()
+
+
+def unlink_elsewhere(elsewhere, committed, entry_id, seen: list):
+    """What a concurrent `PUT /entries/{id}/reward-rules` with `[]` commits; `seen` gets the rows right after it."""
+    def change():
+        elsewhere(("DELETE FROM entry_reward_rule WHERE entry_id = :id", {"id": entry_id}))
+        seen.append(committed())
+
+    return change
+
+
+def retried(response, entry_id) -> None:
+    """409 `retry`: the answer a caller sends again. Never 422, which would ask it to change its body."""
+    assert response.status_code == 409, response.text
+    assert response.json()["message"] == f"retry: member {entry_id} changed concurrently"
+
+
 # --- PUT /entries/{id} -----------------------------------------------------------------------------------------
 
 
@@ -236,6 +276,24 @@ def test_put_entry_keeps_what_the_locked_row_has(client, db_session, world, monk
     assert (row(db_session, entry_id).tags, row(db_session, entry_id).name) == (["改過"], "測試午餐")
 
 
+@pytest.mark.parametrize("how", sorted(LAPSED))
+def test_put_entry_whose_lapsed_link_was_removed_before_the_lock_keeps_nothing(client, db_session, world, monkeypatch,
+                                                                              elsewhere, committed, how):
+    """The kept links and the exemption they pass under are one read of the locked row: a lapsed link another
+    request removed meanwhile is simply not kept, and nothing is refused."""
+    card, _, _ = world.ids
+    rule, _, _ = world.rules
+    entry_id = purchase(client, world)
+    lapse(db_session, how, rule)
+    before_lock(monkeypatch, entry_write_service, "locked_entry",
+                unlink_elsewhere(elsewhere, committed, entry_id, []))
+
+    ok(client.put(f"/entries/{entry_id}", json=entry_body(card, amount="1500")))
+
+    assert links(db_session, entry_id) == set()
+    assert str(row(db_session, entry_id).amount) == "-1500.0000"
+
+
 # --- PUT /transfers/{group_id} ---------------------------------------------------------------------------------
 
 
@@ -307,6 +365,22 @@ def test_put_transfer_keeps_what_the_locked_legs_have(client, db_session, world,
 
     assert links(db_session, out_id) == {second}
     assert (row(db_session, out_id).tags, row(db_session, in_id).tags) == (["改過"], ["入帳"])
+
+
+@pytest.mark.parametrize("how", sorted(LAPSED))
+def test_put_transfer_whose_lapsed_link_was_removed_before_the_lock_keeps_nothing(client, db_session, world,
+                                                                                 monkeypatch, elsewhere, committed,
+                                                                                 how):
+    card, _, wallet = world.ids
+    rule, _, _ = world.rules
+    group, out_id, _ = transfer(client, db_session, world)
+    lapse(db_session, how, rule)
+    before_lock(monkeypatch, transfer_service, "_locked_legs", unlink_elsewhere(elsewhere, committed, out_id, []))
+
+    ok(client.put(f"/transfers/{group}", json=transfer_body(card, wallet, out_amount="950")))
+
+    assert links(db_session, out_id) == set()
+    assert str(row(db_session, out_id).amount) == "-950.0000"
 
 
 # --- PUT /splits/{group_id} and PUT /entries/{id}/split ----------------------------------------------------------
@@ -434,6 +508,45 @@ def test_put_split_retries_when_a_kept_link_moved_between_its_two_unlocked_reads
     assert links(db_session, first) == {second_rule}
 
 
+@pytest.mark.parametrize("phase", ["_classify_full", "_prepare", "lock_group"])
+@pytest.mark.parametrize("how", sorted(LAPSED))
+def test_put_split_retries_when_a_lapsed_kept_link_was_removed_meanwhile(client, db_session, world, monkeypatch,
+                                                                         elsewhere, committed, how, phase):
+    """規則甲 is disabled or expired, so only an entry that links it may name it. The member keeps that link (read
+    with the plan) and another request removes it before `phase`. The check of the rewrite must judge "already
+    attached" on the read the kept link came from, not on a later one: a later read no longer has the link, and
+    would refuse the kept rule with a 422 that asks the caller to change a body that is fine. The answer is 409
+    `retry` from inside the locks, and nothing is written."""
+    card, _, _ = world.ids
+    rule, _, _ = world.rules
+    group, first, second = split(client, world)
+    lapse(db_session, how, rule)
+    seen: list = []
+    before_lock(monkeypatch, split_service, phase, unlink_elsewhere(elsewhere, committed, first, seen))
+
+    answer = client.put(f"/splits/{group}", json=split_body(
+        member(card, "800", id=first, name="測試住宿"), member(card, "300", id=second, name="測試早餐"),
+        name="測試旅程"))
+
+    retried(answer, first)
+    assert committed() == seen[0]
+
+
+@pytest.mark.parametrize("how", sorted(LAPSED))
+def test_put_split_keeps_a_lapsed_link_that_nobody_touched(client, db_session, world, how):
+    card, _, _ = world.ids
+    rule, _, _ = world.rules
+    group, first, second = split(client, world)
+    lapse(db_session, how, rule)
+
+    ok(client.put(f"/splits/{group}", json=split_body(
+        member(card, "800", id=first, name="測試住宿"), member(card, "300", id=second, name="測試早餐"),
+        name="測試旅程")))
+
+    assert links(db_session, first) == {rule}
+    assert str(row(db_session, first).amount) == "-800.0000"
+
+
 def test_convert_keeps_the_entrys_rules_and_tags_and_a_new_member_takes_the_groups(client, db_session, world):
     card, _, _ = world.ids
     rule, _, _ = world.rules
@@ -491,6 +604,42 @@ def test_convert_retries_when_a_kept_tag_moved_before_the_lock(client, db_sessio
     assert refused.json()["message"].startswith("retry: ")
     stored = row(db_session, entry_id)
     assert (stored.tags, stored.group_id, str(stored.amount)) == (["改過"], None, "-1200.0000")
+
+
+@pytest.mark.parametrize("phase", ["_prepare", "locked_entry"])
+@pytest.mark.parametrize("how", sorted(LAPSED))
+def test_convert_retries_when_a_lapsed_kept_link_was_removed_meanwhile(client, db_session, world, monkeypatch,
+                                                                       elsewhere, committed, how, phase):
+    """As for the split update: the converted entry keeps a link whose rule lapsed, another request removes the
+    link before `phase`, and the answer is 409 `retry`, not a 422 about the rule. No group is created."""
+    card, _, _ = world.ids
+    rule, _, _ = world.rules
+    entry_id = purchase(client, world)
+    lapse(db_session, how, rule)
+    seen: list = []
+    before_lock(monkeypatch, split_service, phase, unlink_elsewhere(elsewhere, committed, entry_id, seen))
+
+    answer = client.put(f"/entries/{entry_id}/split", json=split_body(
+        member(card, "900", id=entry_id, name="測試晚餐"), member(card, "300", name="測試飲料", reward_rule_ids=[]),
+        name="測試聚餐"))
+
+    retried(answer, entry_id)
+    assert committed() == seen[0]
+    assert row(db_session, entry_id).group_id is None
+
+
+@pytest.mark.parametrize("how", sorted(LAPSED))
+def test_convert_keeps_a_lapsed_link_that_nobody_touched(client, db_session, world, how):
+    card, _, _ = world.ids
+    rule, _, _ = world.rules
+    entry_id = purchase(client, world)
+    lapse(db_session, how, rule)
+
+    ok(client.put(f"/entries/{entry_id}/split", json=split_body(
+        member(card, "900", id=entry_id, name="測試晚餐"), member(card, "300", name="測試飲料", reward_rule_ids=[]),
+        name="測試聚餐")))
+
+    assert links(db_session, entry_id) == {rule}
 
 
 # --- callers inside the service keep their meaning ---------------------------------------------------------------
