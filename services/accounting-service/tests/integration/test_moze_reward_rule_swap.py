@@ -185,17 +185,25 @@ def test_put_entry_with_the_links_unchanged_saves_and_prices_nothing_again(clien
     assert reward_ids(db_session) == [reward_id]
 
 
-def test_put_entry_without_the_rule_field_is_refused_not_silently_unlinked(client, seed, db_session):
-    """An assistant that omits `reward_rule_ids` sends an empty list (the field's default): the same refusal."""
+def test_put_entry_without_the_rule_field_keeps_the_link_and_an_empty_list_is_refused(client, seed, db_session):
+    """An update that does not send `reward_rule_ids` keeps the stored links, so it removes none and is no rule
+    change. An empty list (or another rule) that the caller did send is one, and is refused as before."""
     case = Case(seed, db_session)
-    purchase_id, reward_id, old, _ = case.ids
-    payload = body(case.card.id)
+    purchase_id, reward_id, old, new = case.ids
+    payload = body(case.card.id, name="改過的名稱", amount="3200")
     del payload["reward_rule_ids"]
 
-    refused = client.put(f"/entries/{purchase_id}", json=payload)
+    saved = client.put(f"/entries/{purchase_id}", json=payload)
 
-    assert booked(refused) == [{"entry_id": reward_id, "rule_id": old}]
+    assert saved.status_code == 200, saved.text
     assert links(db_session, purchase_id) == {old}
+    assert accruals(db_session, purchase_id) == []  # the engine still skips 規則甲: MOZE booked it
+    assert reward_ids(db_session) == [reward_id]
+
+    for sent in ([], [new]):
+        refused = client.put(f"/entries/{purchase_id}", json={**payload, "reward_rule_ids": sent})
+        assert booked(refused) == [{"entry_id": reward_id, "rule_id": old}]
+        assert links(db_session, purchase_id) == {old}
 
 
 def test_moving_the_purchase_to_another_card_is_the_same_refusal(client, seed, db_session):
@@ -320,6 +328,32 @@ def test_convert_to_split_dropping_the_booked_rule_is_refused(client, seed, db_s
     assert links(db_session, purchase_id) == {old} and accruals(db_session, purchase_id) == []
 
 
+def test_split_member_that_does_not_send_the_field_keeps_the_booked_rule(client, seed, db_session):
+    """Not sending `reward_rule_ids` keeps the links, so it removes none: the update saves; `[]` is refused."""
+    group_id, first, second, reward_id, old, _, member = _split_case(client, seed, db_session)
+    put = lambda **f: client.put(f"/splits/{group_id}", json={"entry_date": DAY.isoformat(), "members": [  # noqa: E731
+        member("70", id=first, **f), member("40", id=second)]})
+
+    saved = put()
+    assert saved.status_code == 200, saved.text
+    assert db_session.get(LedgerEntry, first).amount == Decimal("-70.0000")
+    assert links(db_session, first) == {old} and accruals(db_session, first) == []
+    assert booked(put(reward_rule_ids=[])) == [{"entry_id": reward_id, "rule_id": old}]
+
+
+def test_converted_entry_that_does_not_send_the_field_keeps_the_booked_rule(client, seed, db_session):
+    case = Case(seed, db_session)
+    purchase_id, case_reward, case_old, _ = case.ids
+    own = lambda amount, **f: {"account_id": case.card.id, "kind": "expense", "amount": amount, **f}  # noqa: E731
+    convert = lambda **f: client.put(f"/entries/{purchase_id}/split", json={  # noqa: E731
+        "entry_date": DAY.isoformat(), "members": [own("2000", id=purchase_id, **f), own("1000", reward_rule_ids=[])]})
+
+    assert booked(convert(reward_rule_ids=[])) == [{"entry_id": case_reward, "rule_id": case_old}]
+    converted = convert()
+    assert converted.status_code == 200, converted.text
+    assert links(db_session, purchase_id) == {case_old} and accruals(db_session, purchase_id) == []
+
+
 def test_transfer_update_dropping_the_booked_rule_of_its_out_leg_is_refused(client, seed, db_session):
     card = seed.account("測試卡", is_credit=True, closing_day=15)
     wallet, points = seed.account("測試錢包"), seed.account("測試點數")
@@ -342,6 +376,11 @@ def test_transfer_update_dropping_the_booked_rule_of_its_out_leg_is_refused(clie
     assert db_session.get(LedgerEntry, out_id).amount == Decimal("-3000.0000")
     kept = client.put(f"/transfers/{group}", json={**payload, "out_amount": "2500", "reward_rule_ids": [old.id]})
     assert kept.status_code == 200, kept.text
+    omitted = client.put(f"/transfers/{group}", json={**payload, "out_amount": "2400"})  # not sent: the link stays
+    assert omitted.status_code == 200, omitted.text
+    assert links(db_session, out_id) == {old.id}
+    cleared = client.put(f"/transfers/{group}", json={**payload, "out_amount": "2400", "reward_rule_ids": []})
+    assert booked(cleared) == [{"entry_id": reward_id, "rule_id": old.id}]
     assert links(db_session, out_id) == {old.id} and accruals(db_session, out_id) == []
 
 

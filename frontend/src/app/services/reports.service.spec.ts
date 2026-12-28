@@ -82,6 +82,22 @@ describe('ReportsService 404 handling', () => {
     expect(service.sample()).toBe(false);
   });
 
+  it('lists the families on the sample in a fixed order, whatever order they fell back in (#258)', () => {
+    const missing = { status: 404, statusText: 'Not Found' };
+    expect(service.sampleFamilies()).toEqual([]);
+    service.listSaved().subscribe();
+    http.expectOne('/api/accounting/reports/saved').flush(MISSING, missing);
+    service.getBudgetStatus('2026-10').subscribe();
+    http.expectOne((r) => r.url === '/api/accounting/reports/budgets/status').flush(MISSING, missing);
+    service.getBreakdown(QUERY).subscribe();
+    http.expectOne((r) => r.url === '/api/accounting/reports/breakdown').flush(MISSING, missing);
+    expect(service.sampleFamilies()).toEqual(['breakdown', 'budgets', 'saved']);
+    // A route answering for itself leaves the list; the others keep their place.
+    service.getBudgetStatus('2026-10').subscribe();
+    http.expectOne((r) => r.url === '/api/accounting/reports/budgets/status').flush({ month: '2026-10', budgets: [] });
+    expect(service.sampleFamilies()).toEqual(['breakdown', 'saved']);
+  });
+
   it('propagates a non-404 error', () => {
     let error: unknown;
     service.getBreakdown(QUERY).subscribe({ error: (e) => (error = e) });

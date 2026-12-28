@@ -22,11 +22,16 @@ A MOZE-era reward row is a `reward` entry with `reward_source_entry_id` and `rew
 
 ### Requirement: Writes covered by the held rule link
 
-The refusal SHALL apply to every route that rewrites an entry's rule links: the entry update, the link-only update, the split update, the conversion to a split and the transfer update. An update that omits `reward_rule_ids`, and one that moves the purchase to another account, SHALL count as removing the link. Adding another rule beside the held one SHALL be allowed.
+The refusal SHALL apply to every route that rewrites an entry's rule links: the entry update, the link-only update, the split update, the conversion to a split and the transfer update. A sent `reward_rule_ids` without the held rule, `[]` included, SHALL count as removing the link. A body that does not send the field keeps the links and SHALL NOT be refused. Adding another rule beside the held one SHALL be allowed.
 
-#### Scenario: Omitted list refused
+#### Scenario: Omitted list keeps the link
 - **GIVEN** a purchase linked to rule A with a MOZE-era reward row for rule A
 - **WHEN** it is updated with a body that carries no `reward_rule_ids`
+- **THEN** the update SHALL succeed and the purchase SHALL still be linked to rule A
+
+#### Scenario: Empty list refused
+- **GIVEN** the same purchase
+- **WHEN** it is updated with `reward_rule_ids: []`
 - **THEN** the answer SHALL be 409 `moze_reward_booked`
 
 #### Scenario: Split member refused

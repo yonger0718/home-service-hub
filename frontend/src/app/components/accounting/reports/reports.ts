@@ -43,6 +43,7 @@ import {
 import { ReportTrendComponent } from './trend-tab';
 import { BannerComponent } from '../../ui/banner/banner';
 import { focusPageIfLost, focusRetryIfLost } from '../retry-focus';
+import { sampleNotice } from './sample-notice';
 
 export type ReportTab = 'overview' | 'trend' | 'rank' | 'plan';
 
@@ -163,8 +164,8 @@ export class AccountingReportsComponent {
   readonly savedReports = signal<SavedReport[]>([]);
   readonly pinnedReports = computed(() => this.savedReports().filter(report => report.pinned));
   readonly isPhone = computed(() => this.layoutMode.mode() === 'phone');
-  /** The figures are the handoff's sample month (no report API yet). */
-  readonly sample = this.reports.sample;
+  /** The banner's sentence: which blocks show the handoff's sample month instead of the ledger (#258); null while none does. */
+  protected readonly sampleNotice = computed(() => sampleNotice(this.reports.sampleFamilies()));
 
   readonly currency = computed(() => this.expense()?.currency ?? 'TWD');
   readonly labels = computed(() => compareLabels(this.period()));

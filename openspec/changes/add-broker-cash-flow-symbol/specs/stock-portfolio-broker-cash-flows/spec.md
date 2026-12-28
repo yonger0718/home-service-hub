@@ -51,3 +51,12 @@ A cash row written by the IB Flex import SHALL carry the symbol the statement gi
 #### Scenario: Refused
 - **WHEN** a row is posted with symbol `ZZ$T`
 - **THEN** the answer SHALL be `422` and no row SHALL be written
+
+### Requirement: The rows list carries the symbol
+
+An item of `GET /api/portfolio/broker-cash-flows/rows` SHALL also carry `symbol`: the stored symbol of the row, or null for a row without one. Nothing else of the route SHALL change.
+
+#### Scenario: With and without a symbol
+- **GIVEN** a stored tax row with the symbol `ZZZT` and a stored deposit without a symbol
+- **WHEN** the rows are listed
+- **THEN** the tax row's item SHALL have `symbol` `ZZZT` and the deposit's item SHALL have `symbol` null
