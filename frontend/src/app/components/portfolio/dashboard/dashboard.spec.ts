@@ -1083,6 +1083,174 @@ describe('PortfolioDashboardComponent', () => {
       expect(grouped.classList.contains('down')).toBe(true);
     });
 
+    describe('the price and the PnL a phone shows: the currency symbol, no ISO code (#162)', () => {
+      const flat = (text: string | null | undefined) => (text ?? '').replace(/\s+/g, ' ').trim();
+      /**
+       * The collapsed row of one holding as rendered in the given layout: a detached copy, because the live row
+       * follows the layout mode and would re-render when the mode is put back.
+       */
+      const rowOf = (overrides: Partial<StockHolding>, mode: 'phone' | null) => {
+        TestBed.inject(LayoutModeService).set(mode);
+        try {
+          const root = open({ symbol: '9998', name: '測試股', ...overrides });
+          return (root.querySelector('.stock-row') as HTMLElement).cloneNode(true) as HTMLElement;
+        } finally {
+          TestBed.inject(LayoutModeService).set(null);
+        }
+      };
+      /** What the price shows: its text without the visually hidden part. */
+      const shown = (row: HTMLElement) => {
+        const price = row.querySelector('.stock-price')!.cloneNode(true) as HTMLElement;
+        price.querySelectorAll('.visually-hidden').forEach(e => e.remove());
+        return flat(price.textContent);
+      };
+      /** The name the `role="button"` row takes from its content: its text without the aria-hidden parts. */
+      const name = (row: HTMLElement) => {
+        const copy = row.cloneNode(true) as HTMLElement;
+        copy.querySelectorAll('[aria-hidden="true"]').forEach(e => e.remove());
+        return flat(copy.textContent);
+      };
+      const price = (overrides: Partial<StockHolding>, mode: 'phone' | null) => shown(rowOf(overrides, mode));
+      const us: Partial<StockHolding> = { market: 'US', native_currency: 'USD', native_close: 412.35 };
+      const pence: Partial<StockHolding> = { market: 'LSE', native_currency: 'GBp', native_close: 8050 };
+      const home: Partial<StockHolding> = { market: 'TW', native_currency: 'TWD', current_price: 1085 };
+
+      it('drops the code and keeps the symbol on a phone', () => {
+        expect(price(us, 'phone')).toBe('US$412.35');
+        expect(price(pence, 'phone')).toBe('8050.0000p');
+      });
+
+      it('keeps the code of a currency without a symbol on a phone', () => {
+        expect(price({ market: 'LSE', native_currency: 'CHF', native_close: 12 }, 'phone')).toBe('12.00 CHF');
+      });
+
+      it('leaves a home-currency price as it is, on a phone and on a wide screen', () => {
+        expect(price(home, 'phone')).toBe('1,085.00');
+        expect(price(home, null)).toBe('1,085.00');
+      });
+
+      it('leaves the wide-screen price as it is: the number and the code', () => {
+        expect(price(us, null)).toBe('412.35 USD');
+        expect(price(pence, null)).toBe('8050.0000 GBp');
+      });
+
+      it('keeps the row\'s name: the short price is hidden from it and the full price stays in hidden text', () => {
+        for (const [holding, full] of [[us, '412.35 USD'], [pence, '8050.0000 GBp'], [home, '1,085.00']] as const) {
+          const phone = rowOf(holding, 'phone');
+          const wide = rowOf(holding, null);
+          expect(name(wide)).toContain(full);
+          expect(name(phone)).toBe(name(wide));
+        }
+        expect(name(rowOf(us, 'phone'))).not.toContain('US$');
+        expect(name(rowOf(pence, 'phone'))).not.toContain('8050.0000p');
+        const price = rowOf(us, 'phone').querySelector('.stock-price')!;
+        expect(Array.from(price.children).map(c => [c.getAttribute('aria-hidden'), c.className, flat(c.textContent)])).toEqual([
+          ['true', '', 'US$412.35'],
+          [null, 'visually-hidden', '412.35 USD'],
+        ]);
+      });
+
+      it('adds no hidden copy where the price already carries the code: a wide screen and a home-currency price', () => {
+        for (const row of [rowOf(us, null), rowOf(pence, null), rowOf(home, null), rowOf(home, 'phone')]) {
+          const price = row.querySelector('.stock-price')!;
+          expect(price.children.length).toBe(0);
+          expect(row.querySelectorAll('.stock-meta .visually-hidden').length).toBe(0);
+        }
+        expect(flat(rowOf(us, null).querySelector('.stock-meta')!.textContent).split('412.35 USD').length - 1).toBe(1);
+      });
+
+      describe('the PnL on the right of the row', () => {
+        /** What the PnL shows: the amount without its visually hidden copy, and the percent. */
+        const pnl = (overrides: Partial<StockHolding>, mode: 'phone' | null) => {
+          const cell = rowOf(overrides, mode).querySelector('.stock-pnl')!;
+          return [flat(cell.querySelector('.pnl-amt')?.textContent), flat(cell.querySelector('.pnl-pct')?.textContent)];
+        };
+        const usLoss: Partial<StockHolding> = { ...us, estimated_pnl_with_dividends_native: -3318, estimated_pnl_percent_native: -6.3 };
+        const penceGain: Partial<StockHolding> = { ...pence, estimated_pnl_with_dividends_native: 6000, estimated_pnl_percent_native: 1.9 };
+        const francGain: Partial<StockHolding> = {
+          market: 'LSE', native_currency: 'CHF', native_close: 12, estimated_pnl_with_dividends_native: 1234.5, estimated_pnl_percent_native: 2,
+        };
+        const homeGain: Partial<StockHolding> = { ...home, estimated_pnl_with_dividends: 12345, estimated_pnl_percent: 4.2 };
+
+        it('drops the code and keeps the symbol on a phone; sign, grouping, decimals and the percent stay', () => {
+          expect(pnl(usLoss, 'phone')).toEqual(['−US$3,318.00', '(−6.3%)']);
+          expect(pnl(penceGain, 'phone')).toEqual(['+6,000.00p', '(+1.9%)']);
+        });
+
+        it('keeps the code of a currency without a symbol, and a home-currency amount, as they are', () => {
+          expect(pnl(francGain, 'phone')).toEqual(['+1,234.50 CHF', '(+2.0%)']);
+          expect(pnl(homeGain, 'phone')).toEqual(['+$12,345', '(+4.2%)']);
+          expect(pnl(homeGain, null)).toEqual(['+$12,345', '(+4.2%)']);
+        });
+
+        it('leaves the wide-screen row as it is: the number and the code', () => {
+          expect(pnl(usLoss, null)).toEqual(['−3,318.00 USD', '(−6.3%)']);
+          expect(pnl(penceGain, null)).toEqual(['+6,000.00 GBp', '(+1.9%)']);
+          expect(pnl(francGain, null)).toEqual(['+1,234.50 CHF', '(+2.0%)']);
+        });
+
+        it('keeps the trend colour of the amount', () => {
+          for (const mode of ['phone', null] as const) {
+            expect(rowOf(usLoss, mode).querySelector('.stock-pnl')!.classList.contains('down')).toBe(true);
+            expect(rowOf(penceGain, mode).querySelector('.stock-pnl')!.classList.contains('up')).toBe(true);
+          }
+        });
+
+        it('keeps the row\'s name: the short amount is hidden from it and the full amount stays in hidden text', () => {
+          for (const [holding, full] of [
+            [usLoss, '−3,318.00 USD'], [penceGain, '+6,000.00 GBp'], [francGain, '+1,234.50 CHF'], [homeGain, '+$12,345'],
+          ] as const) {
+            const phone = rowOf(holding, 'phone');
+            const wide = rowOf(holding, null);
+            expect(name(wide)).toContain(full);
+            expect(name(phone)).toBe(name(wide));
+            // The text itself, not only its whitespace-flattened form: nothing is added around the amount.
+            const text = (row: HTMLElement) => {
+              const copy = row.querySelector('.stock-pnl')!.cloneNode(true) as HTMLElement;
+              copy.querySelectorAll('[aria-hidden="true"]').forEach(e => e.remove());
+              return copy.textContent;
+            };
+            expect(text(phone)).toBe(text(wide));
+          }
+          expect(name(rowOf(usLoss, 'phone'))).not.toContain('US$');
+          expect(name(rowOf(penceGain, 'phone'))).not.toContain('6,000.00p');
+          const cell = rowOf(usLoss, 'phone').querySelector('.stock-pnl')!;
+          expect(Array.from(cell.children).map(c => [c.getAttribute('aria-hidden'), c.className, c.textContent])).toEqual([
+            ['true', 'pnl-amt', '−US$3,318.00'],
+            [null, 'visually-hidden', '−3,318.00 USD'],
+            [null, 'pnl-pct', '(−6.3%)'],
+          ]);
+        });
+
+        it('adds no hidden copy where the amount already reads in full', () => {
+          for (const row of [rowOf(usLoss, null), rowOf(penceGain, null), rowOf(francGain, 'phone'), rowOf(homeGain, 'phone'), rowOf(homeGain, null)]) {
+            const cell = row.querySelector('.stock-pnl')!;
+            expect(cell.querySelectorAll('.visually-hidden').length).toBe(0);
+            expect(cell.querySelectorAll('[aria-hidden]').length).toBe(0);
+            expect(cell.querySelectorAll('.pnl-amt').length).toBe(1);
+          }
+        });
+
+        it('shows a missing amount as the dash on a phone, with no hidden copy', () => {
+          const cell = rowOf(us, 'phone').querySelector('.stock-pnl')!;
+          expect(flat(cell.querySelector('.pnl-amt')?.textContent)).toBe('—');
+          expect(cell.querySelectorAll('.visually-hidden').length).toBe(0);
+        });
+      });
+
+      it('does not touch the detail panel, which keeps the code on a phone', () => {
+        TestBed.inject(LayoutModeService).set('phone');
+        try {
+          const root = open({ symbol: '9998', name: '測試股', ...us, market_value_native: 4948.2 });
+          expect(detail(root, '市值').textContent?.trim()).toBe('4948.20 USD');
+          const loss = open({ symbol: '9998', name: '測試股', ...us, estimated_pnl_with_dividends_native: -3318 });
+          expect(detail(loss, '預估含息損益').textContent?.trim()).toBe('−3,318.00 USD');
+        } finally {
+          TestBed.inject(LayoutModeService).set(null);
+        }
+      });
+    });
+
     describe('the day change a phone shows (#162)', () => {
       const parts = (overrides: Partial<StockHolding>) => {
         const day = open({ symbol: '9998', name: '測試股', ...overrides }).querySelector('.stock-day') as HTMLElement;
