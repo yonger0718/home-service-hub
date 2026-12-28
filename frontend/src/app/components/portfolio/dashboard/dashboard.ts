@@ -577,9 +577,19 @@ export class PortfolioDashboardComponent implements OnInit {
   }
 
   /** Printed value and trend sign of a holding's per-share day change (a printed 0.00 is unsigned and uncoloured). */
-  protected holdingDayChange(holding: StockHolding): { text: string; sign: -1 | 0 | 1 } {
+  /**
+   * The day change of a holdings row: the per-share amount and the percent, each with the sign of what it prints.
+   * Wide screens show both in the amount's colour; phones show the percent alone, in its own colour (#162).
+   */
+  protected holdingDayChange(holding: StockHolding): { text: string; sign: -1 | 0 | 1; pct: string; pctSign: -1 | 0 | 1 } {
     const text = formatNumber(holding.day_change_amount, { sign: 'change' });
-    return { text, sign: displayedSign(holding.day_change_amount, text) };
+    const pct = formatPct(holding.day_change_percent, { sign: 'change' });
+    return {
+      text,
+      sign: displayedSign(holding.day_change_amount, text),
+      pct,
+      pctSign: displayedSign(holding.day_change_percent, pct),
+    };
   }
 
   /** Market-filtered totals stay in the market's native currency and carry an ISO code: they get the lower clamp. */

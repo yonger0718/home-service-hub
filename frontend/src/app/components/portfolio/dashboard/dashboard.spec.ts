@@ -1082,6 +1082,60 @@ describe('PortfolioDashboardComponent', () => {
       expect(text(grouped)).not.toContain('-');
       expect(grouped.classList.contains('down')).toBe(true);
     });
+
+    describe('the day change a phone shows (#162)', () => {
+      const parts = (overrides: Partial<StockHolding>) => {
+        const day = open({ symbol: '9998', name: '測試股', ...overrides }).querySelector('.stock-day') as HTMLElement;
+        const pct = day.querySelector('.day-pct') as HTMLElement;
+        return {
+          day,
+          amount: day.querySelector('.day-amt')?.textContent?.trim(),
+          pct,
+          // What is left of the percent when the brackets are hidden, as the phone stylesheet does.
+          pctAlone: Array.from(pct.childNodes).filter(n => n.nodeType === Node.TEXT_NODE).map(n => n.textContent).join('').trim(),
+          brackets: Array.from(pct.querySelectorAll('.day-paren')).map(e => e.textContent),
+          signs: ['pct-up', 'pct-down', 'pct-flat'].filter(c => pct.classList.contains(c)),
+        };
+      };
+
+      it('keeps the amount, the brackets and the percent in parts of their own', () => {
+        const row = parts({ day_change_amount: -1250, day_change_percent: -2.5 });
+        expect(row.amount).toBe('−1,250.00');
+        expect(row.pctAlone).toBe('−2.5%');
+        expect(row.brackets).toEqual(['(', ')']);
+        expect(Array.from(row.day.children).map(c => c.className.split(' ')[0])).toEqual(['day-amt', 'day-pct']);
+      });
+
+      it('marks the percent with the sign of what it prints', () => {
+        expect(parts({ day_change_amount: 5, day_change_percent: 0.77 }).signs).toEqual(['pct-up']);
+        expect(parts({ day_change_amount: -5, day_change_percent: -0.77 }).signs).toEqual(['pct-down']);
+        expect(parts({ day_change_amount: 0, day_change_percent: 0 }).signs).toEqual(['pct-flat']);
+      });
+
+      it('does not borrow the amount\'s sign: a percent that prints 0.0% is flat, one that prints is coloured', () => {
+        const tinyPercent = parts({ day_change_amount: 0.03, day_change_percent: 0.02 });
+        expect(tinyPercent.amount).toBe('+0.03');
+        expect(tinyPercent.pctAlone).toBe('0.0%');
+        expect(tinyPercent.day.classList.contains('up')).toBe(true);
+        expect(tinyPercent.signs).toEqual(['pct-flat']);
+
+        const tinyAmount = parts({ day_change_amount: -0.004, day_change_percent: -0.4 });
+        expect(tinyAmount.amount).toBe('0.00');
+        expect(tinyAmount.pctAlone).toBe('−0.4%');
+        neutral(tinyAmount.day);
+        expect(tinyAmount.signs).toEqual(['pct-down']);
+      });
+
+      it('shows the placeholder, flat, when there is no percent to show', () => {
+        const missing: unknown[] = [null, undefined, '', Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY];
+        for (const value of missing) {
+          const row = parts({ day_change_amount: 5, day_change_percent: value as number });
+          expect(row.pctAlone).toBe('—');
+          expect(row.signs).toEqual(['pct-flat']);
+          expect(row.day.textContent).not.toMatch(/NaN|Infinity|undefined|null/);
+        }
+      });
+    });
   });
 
   describe('KPI row', () => {
@@ -1981,11 +2035,18 @@ describe('PortfolioDashboardComponent', () => {
       expect(flat).toContain("grid-template-areas: 'abbr sym value' 'abbr meta pnl'");
       expect(flat).toMatch(/\.stock-main \{ display: contents; \}/);
       expect(flat).toMatch(/\.stock-pnl \{[^}]*flex-direction: row/);
-      expect(flat).toMatch(/\.day-pct \{ display: none; \}/);
+      // #162: the day change is the percent alone. The amount and the brackets go, the percent stays.
+      expect(flat).toMatch(/\.day-amt, \.day-paren \{ display: none; \}/);
+      expect(flat).not.toMatch(/\.day-pct[^{]*\{[^}]*display: none/);
+      expect(flat).toMatch(/\.day-pct\.pct-up \{ color: var\(--app-trend-positive\); \}/);
+      expect(flat).toMatch(/\.day-pct\.pct-down \{ color: var\(--app-trend-negative\); \}/);
+      expect(flat).toMatch(/\.day-pct\.pct-flat \{ color: var\(--app-text-muted\); \}/);
       expect(flat).not.toMatch(/\.pnl-pct[^{]*\{[^}]*display: none/);
       expect(flat).toMatch(/\.stock-meta \{[^}]*display: flex/);
       expect(flat).toMatch(/\.stock-qty::after \{ content: ' 股'; \}/);
-      expect(flat).toMatch(/\.stock-price::before, \.stock-day::before \{ content: '· '; \}/);
+      // The separator before the day change sits on the percent, so both take one colour.
+      expect(flat).toMatch(/\.stock-price::before, \.day-pct::before \{ content: '· '; \}/);
+      expect(flat).not.toMatch(/\.stock-day::before/);
       expect(phone).not.toContain('股數 ');
       // `.stock-day` keeps its .up / .down trend colour: no colour rule may name it on phones.
       for (const block of flat.match(/[^{}]*\{[^}]*\}/g) ?? []) {
@@ -1994,6 +2055,7 @@ describe('PortfolioDashboardComponent', () => {
       expect(flat).toMatch(/\.stock-sym \{[^}]*flex-direction: row/);
       const outside = css.slice(0, start).replace(/\s+/g, ' ');
       expect(outside).toMatch(/\.stock-meta \{ display: contents;/);
+      expect(outside).not.toMatch(/\.day-(?:amt|pct|paren)/);
     });
 
     it('keeps TW row data and the US native branch unchanged', () => {
