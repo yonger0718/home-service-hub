@@ -681,7 +681,36 @@ describe('state marks do not take the market colours', () => {
   const DIRECT: Record<string, string> = {
     'src/app/components/accounting/accounting-layout/accounting-layout.scss': 'defines --tone-* from the pair',
     'src/app/components/accounting/category-picker/category-picker.scss': 'the amount on the chosen-category row',
+    'src/app/components/accounting/entry-form/entry-form.scss': 'the 手續費 chip: the suggested fee and the added fee, both a negative amount',
+    'src/app/components/ui/timeline/timeline.scss': 'the income amount variant of a portfolio timeline row',
   };
+
+  /**
+   * Places whose text is (or carries) a formatted amount but that sit beside state marks in the same stylesheet: each
+   * keeps the amount colour it had before the semantic tokens came in. `rule` captures the body of the rule.
+   */
+  const AMOUNTS: { what: string; file: string; rule: RegExp; expected: Record<string, string> }[] = [
+    {
+      what: 'entry form 手續費 chip (suggestion button and added fee)',
+      file: 'src/app/components/accounting/entry-form/entry-form.scss',
+      rule: /&\.fee\s*\{([^}]*)\}/,
+      expected: { background: 'var(--c-red-soft)', color: 'var(--c-red-pill-ink)' },
+    },
+    {
+      what: 'portfolio timeline income amount',
+      file: 'src/app/components/ui/timeline/timeline.scss',
+      rule: /^\.income\s*\{([^}]*)\}/m,
+      expected: { color: 'var(--c-green)' },
+    },
+    {
+      what: "category picker chosen row's amount",
+      file: 'src/app/components/accounting/category-picker/category-picker.scss',
+      rule: /\.sel small\s*\{([^}]*)\}/,
+      expected: { color: 'var(--c-red)' },
+    },
+  ];
+  const declarations = (body: string): Record<string, string> =>
+    Object.fromEntries([...body.matchAll(/([\w-]+)\s*:\s*([^;]+);/g)].map((m) => [m[1], m[2].trim()]));
 
   it('no component names the market red / green directly, except as the fallback of an amount tone', () => {
     const offenders = files
@@ -690,6 +719,16 @@ describe('state marks do not take the market colours', () => {
       .sort();
     expect(offenders).toEqual(Object.keys(DIRECT).sort());
   });
+
+  for (const { what, file, rule, expected } of AMOUNTS) {
+    it(`an amount keeps the market colour, not a state colour: ${what}`, () => {
+      const body = rule.exec(stripComments(src(file)))?.[1];
+      expect(body, `rule not found in ${file}`).toBeDefined();
+      const found = declarations(body!);
+      for (const [property, value] of Object.entries(expected)) expect(found[property]).toBe(value);
+      expect(body).not.toMatch(/--app-(danger|success|warning|state-)/);
+    });
+  }
 
   it('no component puts an amount-tone pill ink on a state soft fill (the red pill ink is under 4.5:1 on the amber fill)', () => {
     const offenders = files.filter(({ text }) => /--tone-(neg|pos)-pill-ink/.test(text) && /--app-state-\w+-bg/.test(text)).map(({ path }) => path);

@@ -291,9 +291,11 @@
     color: var(--app-text-muted);
   }
 
+  // 手續費 carries an amount (the suggestion 「＋ 國外交易手續費 −$17」 and the added fee 「手續費 −$30」): it keeps the amount
+  // red, not a state colour.
   &.fee {
-    background: var(--app-state-danger-bg);
-    color: var(--app-danger);
+    background: var(--c-red-soft);
+    color: var(--c-red-pill-ink);
   }
 }
 

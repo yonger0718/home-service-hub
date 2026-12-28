@@ -5,7 +5,7 @@
 
 ## 2. Usage
 
-- [x] State marks that named the market red / green use the semantic tokens (45 places in 20 files); the amount on the category picker's chosen row stays an amount colour
+- [x] State marks that named the market red / green use the semantic tokens (42 places in 19 files); amounts stay on the market pair: the category picker's chosen row, the entry form's 手續費 chip, the portfolio timeline's income amount
 - [x] Status pills that used the amount tone on the warning fill use danger (overdue, expired) or warning (需檢查) on their own fill
 - [x] Text on solid danger fills uses `--app-on-state`
 - [x] Asset bar segments, 持股配置 series and the calendar 發票 mark use chart / slate colours
