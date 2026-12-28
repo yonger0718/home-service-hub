@@ -305,11 +305,48 @@ describe('cathay pending dates fold beyond three (#421)', () => {
       expect(wakes(entry, fold(pending([day({ trade_date: '2026-06-30' }), ...run50(0, 49)], 74)), later)).toBe(true);
     });
 
-    it('KNOWN BLIND SPOT: an UNLISTED date is handled and a new unlisted date arrives → same listed dates, same total, stays snoozed until the snooze runs out', () => {
+    it('cut list: two unlisted dates handled and a date OLDER than the listed ones added → wakes (it would have been listed)', () => {
+      // 07/01–08/19 of 73 snoozed. Now 06/30 and 07/01–08/18 of 72: the total fell by one and one date left the list.
+      const entry = snoozed(pending(run50(0), 73));
+      expect(wakes(entry, fold(pending([day({ trade_date: '2026-06-30' }), ...run50(0, 49)], 72)), later)).toBe(true);
+    });
+
+    it('cut list: a new date BETWEEN the listed ones wakes, whatever the total did', () => {
+      const then = run50(0, 51).filter((_, i) => i !== 10);   // 50 listed, the 11th day of the run not pending
+      const entry = snoozed(pending(then, 73));
+      expect(wakes(entry, fold(pending(run50(0), 72)), later)).toBe(true);
+      expect(wakes(entry, fold(pending(run50(0), 60)), later)).toBe(true);
+    });
+
+    it('cut list then, full list now: more later dates than were unlisted → wakes; as many → stays snoozed', () => {
+      const entry = snoozed(pending(run50(0), 52));           // 2 unlisted
+      expect(wakes(entry, fold(pending([...run50(4, 46), ...run50(60, 3)])), later)).toBe(true);
+      expect(wakes(entry, fold(pending([...run50(4, 46), ...run50(60, 2)])), later)).toBe(false);
+    });
+
+    it('full list then, cut list now → wakes', () => {
+      const entry = snoozed(pending(run50(0, 48)));
+      expect(wakes(entry, fold(pending(run50(0), 53)), later)).toBe(true);
+    });
+
+    it('KNOWN BLIND SPOT: an UNLISTED date is handled and a new date LATER than the listed ones arrives → same listed dates, same total, stays snoozed until the snooze runs out', () => {
       const entry = snoozed(pending(run50(0), 73));
       // Day 73 handled, day 74 new: the answer is byte for byte the one the task was snoozed on.
       expect(wakes(entry, fold(pending(run50(0), 73)), later)).toBe(false);
       expect(wakes(entry, fold(pending(run50(0), 73)), until)).toBe(true);
+      // The same with a listed date handled as well: the date listed in its place may be the new one or an old one.
+      expect(wakes(entry, fold(pending(run50(1), 72)), later)).toBe(false);
+    });
+
+    it('the folded task never writes a snapshot the reader would refuse: whole numbers, total ≥ listed, also for an odd server total', () => {
+      for (const total of [73, 73.5, 1e999, 49, -3]) {
+        const listed = fold({ items: run50(0), total, truncated: true }).wake.listed!;
+        expect(Number.isInteger(listed.total)).toBe(true);
+        expect(listed.total).toBeGreaterThanOrEqual(Object.keys(listed.items).length);
+        const entry = snoozeEntry(fold({ items: run50(0), total, truncated: true }), until);
+        expect(parseSnoozes(JSON.stringify({ 'cathay:pending': entry }), later)).toEqual({ 'cathay:pending': entry });
+      }
+      expect(fold({ items: run50(0), total: 73.5, truncated: true }).title).toBe('國泰對帳單 · 73 天待處理');
     });
 
     it('a stored snooze without the listed dates (an older format) wakes the folded task: when in doubt, show it', () => {
@@ -326,7 +363,7 @@ describe('cathay pending dates fold beyond three (#421)', () => {
       expect(stored).toEqual({ 'cathay:pending': entry });
       expect(wakes(stored['cathay:pending'], fold(pending(run50(1), 72)), later)).toBe(false);
       expect(wakes(stored['cathay:pending'], fold(pending(run50(1), 73)), later)).toBe(true);
-      for (const listed of [{ total: '73', items: {} }, { total: 73 }, { total: 73, items: ['2026-07-01'] }, { total: 73, items: { '2026-07-01': 1 } }, 'x', null]) {
+      for (const listed of [{ total: '73', items: {} }, { total: 73 }, { total: 73, items: ['2026-07-01'] }, { total: 73, items: { '2026-07-01': 1 } }, { total: 73, items: {} }, 'x', null]) {
         expect(parseSnoozes(JSON.stringify({ 'cathay:pending': { ...entry, wake: { listed } } }), later)).toEqual({});
       }
     });

@@ -63,10 +63,10 @@ export interface NotifTask {
  * or the debit balance warning's shortfall (`sources/debit.ts`).
  *
  * `listed` is for a task that stands for a list the server may cut (the folded 國泰 dates, #421): the server's total
- * and the listed items, id → state. It wakes when an item is new since the snooze (counted: the total's growth plus
- * the items listed then and gone now is above zero) or an item listed then and now changed its state; an item only
- * listed in place of a handled one does not wake. A task with `listed` snoozed without it (an older stored snooze)
- * wakes.
+ * and the listed items, id → state, where the server lists the first items in id order. It wakes when an item is
+ * provably new since the snooze or an item listed then and now changed its state (`snooze.ts` `listedWakes`); an item
+ * only listed in place of a handled one does not wake. A task with `listed` snoozed without it (an older stored
+ * snooze) wakes.
  */
 export interface NotifWake {
   readonly count?: number;
@@ -77,6 +77,7 @@ export interface NotifWake {
   readonly listed?: NotifListed;
 }
 
+/** `items` is never empty and `total` is a whole number ≥ the items listed (a stored value that is not is dropped). */
 export interface NotifListed {
   readonly total: number;
   readonly items: Readonly<Record<string, string>>;

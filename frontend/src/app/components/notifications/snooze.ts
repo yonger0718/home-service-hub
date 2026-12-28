@@ -76,16 +76,31 @@ export function snoozeEntry(task: NotifTask, until: Date): SnoozeEntry {
 }
 
 /**
- * A list the server may cut (`NotifWake.listed`): an item is new since the snooze, or an item listed then and now
- * changed its state. "New" is counted, since a cut list cannot name it: `gone` items were listed then and are not
- * now (each was handled, or pushed off the list by an older new item), and the total moved by `is.total − was.total`,
- * so at least `growth + gone` items are new. An item merely listed in place of a handled one (gone 1, total −1) is not.
- * Blind spot: an unlisted item handled while another unlisted one arrives changes neither number.
+ * A list the server may cut (`NotifWake.listed`): whether an item is provably new since the snooze, or an item listed
+ * then and now changed its state. The server lists the FIRST items in id order (the 國泰 dates: the oldest), so:
+ *
+ * 1. an item listed now and not then, which sorts before the last item listed then, is new: had it been pending it
+ *    would have been listed (when the snapshot was the whole list, any item not in it is new);
+ * 2. `growth + gone > 0` means at least one new item, where `gone` items were listed then and are not now (each was
+ *    handled, or pushed off the list by an earlier new item) and `growth` is `is.total − was.total`;
+ * 3. an item listed then and now with another state.
+ *
+ * An item merely listed in place of a handled one (after the old last item; gone 1, growth −1) is none of these.
+ * Still invisible: unlisted items handled and at least as many new items after the old last item.
  */
 function listedWakes(was: NotifListed, is: NotifListed): boolean {
   const then = Object.keys(was.items);
+  // No stored value reaches here empty (`isListed`), and no task writes one; when in doubt, show the task.
+  if (then.length === 0) return true;
+  const whole = was.total <= then.length;
+  const last = then.reduce((a, b) => (a > b ? a : b));
+  const listedNew = Object.keys(is.items).some((id) => !Object.hasOwn(was.items, id) && (whole || id < last));
   const gone = then.filter((id) => !Object.hasOwn(is.items, id)).length;
-  return is.total - was.total + gone > 0 || then.some((id) => Object.hasOwn(is.items, id) && is.items[id] !== was.items[id]);
+  return (
+    listedNew ||
+    is.total - was.total + gone > 0 ||
+    then.some((id) => Object.hasOwn(is.items, id) && is.items[id] !== was.items[id])
+  );
 }
 
 /**
@@ -116,13 +131,15 @@ export function wakes(entry: SnoozeEntry, task: NotifTask, now: Date): boolean {
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
+/** A snapshot a task can have written: at least one item, a whole total that is not below the items listed. */
 function isListed(v: unknown): v is NotifListed {
+  if (!isRecord(v) || !isRecord(v['items'])) return false;
+  const states = Object.values(v['items']);
   return (
-    isRecord(v) &&
-    typeof v['total'] === 'number' &&
-    Number.isFinite(v['total']) &&
-    isRecord(v['items']) &&
-    Object.values(v['items']).every((state) => typeof state === 'string')
+    states.length > 0 &&
+    states.every((state) => typeof state === 'string') &&
+    Number.isInteger(v['total']) &&
+    (v['total'] as number) >= states.length
   );
 }
 

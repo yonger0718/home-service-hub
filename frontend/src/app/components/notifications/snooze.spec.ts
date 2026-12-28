@@ -139,6 +139,43 @@ describe('wakes', () => {
       expect(woken(was, is)).toBe(expected);
     });
 
+    it.each([
+      // Cut snapshot b–d of 9. `a` sorts before the last item listed then, so it would have been listed: it is new.
+      ['two unlisted handled, one new before the old cutoff (gone 1, total −1)', L(9, 'b', 'c', 'd'), L(8, 'a', 'b', 'c'), true],
+      ['a new item between the items listed then, total the same or lower', L(9, 'a', 'c', 'd'), L(8, 'a', 'b', 'c'), true],
+      // `e` sorts after the old cutoff: it may have been pending and unlisted all along.
+      ['a listed one handled, a later one listed in its place', L(9, 'b', 'c', 'd'), L(8, 'c', 'd', 'e'), false],
+      // Full snapshot (total = listed): every pending item was listed, so any other item is new, whatever its place.
+      ['full then, one handled and a later one new', L(3, 'a', 'b', 'c'), L(3, 'b', 'c', 'd'), true],
+      ['full then, cut now', L(3, 'a', 'b', 'c'), L(5, 'a', 'b', 'c'), true],
+      // Cut then (2 unlisted), full now: 3 later items cannot all be the 2 unlisted ones; 2 can.
+      ['cut then, full now, more later items than were unlisted', L(5, 'a', 'b', 'c'), L(4, 'c', 'd', 'e', 'f'), true],
+      ['cut then, full now, as many later items as were unlisted', L(5, 'a', 'b', 'c'), L(3, 'c', 'd', 'e'), false],
+    ] as const)('%s → %s', (_name, was, is, expected) => {
+      expect(woken(was, is)).toBe(expected);
+    });
+
+    it('an empty snapshot in memory wakes (no task writes one)', () => {
+      expect(woken({ listed: { total: 9, items: {} } }, L(9, 'a', 'b', 'c'))).toBe(true);
+    });
+
+    it('a stored listed that cannot be a real snapshot is dropped, so the task shows', () => {
+      const good = { until: at(2026, 10, 25, 9).toISOString(), tier: 'system', from: 'cathay', wake: L(9, 'a', 'b', 'c') };
+      const stored = (listed: unknown) => parseSnoozes(JSON.stringify({ x: { ...good, wake: { listed } } }), now);
+      expect(stored(good.wake.listed)).toEqual({ x: good });
+      expect(stored({ total: 3, items: { a: 's', b: 's', c: 's' } })).toEqual({ x: { ...good, wake: L(3, 'a', 'b', 'c') } });
+      for (const bad of [
+        { total: 73, items: {} },                        // nothing listed
+        { total: 0, items: {} },
+        { total: 2, items: { a: 's', b: 's', c: 's' } }, // fewer in all than listed
+        { total: 3.5, items: { a: 's', b: 's', c: 's' } },
+        { total: -1, items: { a: 's' } },
+        { total: 1e999, items: { a: 's' } },
+      ]) {
+        expect(stored(bad)).toEqual({});
+      }
+    });
+
     it('a state change wakes only for an item listed then and now', () => {
       const was = { listed: { total: 9, items: { a: 's', b: 's' } } };
       expect(woken(was, { listed: { total: 9, items: { a: 's', b: 't' } } })).toBe(true);

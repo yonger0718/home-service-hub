@@ -248,12 +248,14 @@ const FOLD_KINDS: readonly (readonly [CathayPendingDay['status'], string])[] = [
  * dates of each kind, in a fixed order (not when the list was cut: the unlisted dates' kinds are unknown). It has no
  * 已處理 of its own (one press cannot answer several dates): 查看 leads to the import page card, where each date keeps
  * its own. Snooze (`NotifWake.listed`): it comes back when a date is new since the snooze or a date listed then and
- * now changed; a handled date, and a date only listed in its place, do not bring it back.
+ * now changed; a handled date, and a date only listed in its place, do not bring it back. The snapshot's total is a
+ * whole number that is never below the dates listed, whatever number the server sent (`snooze.ts` refuses another).
  */
 function foldedTask(days: readonly CathayPendingDay[], more: number): NotifTask {
   const first = days[0].trade_date;
   const last = days[days.length - 1].trade_date;
-  const total = days.length + more;
+  const items = Object.fromEntries(days.map(d => [d.trade_date, `${d.status}|${d.reason ?? ''}`]));
+  const total = days.length + (Number.isFinite(more) ? Math.floor(more) : 0);
   const kinds = FOLD_KINDS
     .map(([status, label]) => [label, days.filter(d => d.status === status).length] as const)
     .filter(([, n]) => n > 0)
@@ -272,7 +274,7 @@ function foldedTask(days: readonly CathayPendingDay[], more: number): NotifTask 
     primary: LOOK,
     secondary: [],
     sortKey: first,
-    wake: { listed: { total, items: Object.fromEntries(days.map(d => [d.trade_date, `${d.status}|${d.reason ?? ''}`])) } },
+    wake: { listed: { total, items } },
   };
 }
 

@@ -20,7 +20,7 @@ With more than three pending 國泰 dates listed, the page SHALL show one 系統
 
 ### Requirement: Folded 國泰 task snooze
 
-A snoozed folded 國泰 task SHALL come back early when a date is new since the snooze (the growth of the server's total plus the dates listed at the snooze and no longer listed is above zero), or when a date listed then and now changed its status or reason. A handled date, and a date only listed in place of a handled one, SHALL NOT bring it back. A change among unlisted dates that leaves the total equal cannot be seen and SHALL NOT wake it. A snooze stored without these values SHALL wake.
+A snoozed folded 國泰 task SHALL come back early when (1) a date listed now and not at the snooze is earlier than the latest date listed then, or the list then was whole; (2) the growth of the server's total plus the dates listed then and no longer listed is above zero; or (3) a date listed then and now changed its status or reason. A handled date, and a later date only listed in place of a handled one, SHALL NOT bring it back.
 
 #### Scenario: A date handled on a full list
 - **GIVEN** the folded task for five dates is snoozed until tomorrow
@@ -47,16 +47,29 @@ A snoozed folded 國泰 task SHALL come back early when a date is new since the 
 - **WHEN** `pending` returns the same 50 dates of 74
 - **THEN** the task SHALL come back at once
 
+#### Scenario: An older date is new while the total fell
+- **GIVEN** the folded task for the 50 oldest of 73 dates, 2026-07-01 to 2026-08-19, is snoozed
+- **WHEN** two unlisted dates are handled and 2026-06-30 becomes pending, so `pending` returns 2026-06-30 to 2026-08-18 of 72
+- **THEN** the task SHALL come back at once, because 2026-06-30 would have been listed at the snooze
+
 #### Scenario: A listed date changed
 - **GIVEN** the folded task is snoozed and 2026-10-21 was `held`
 - **WHEN** 2026-10-21 is still listed and is now `conflict`
 - **THEN** the task SHALL come back at once
 
+### Requirement: Folded 國泰 task snooze limits
+
+A change the answer cannot show SHALL NOT wake a snoozed folded 國泰 task: unlisted dates handled while at least as many dates later than the latest date listed at the snooze become pending. It SHALL then stay snoozed until the snooze runs out. A stored snooze of the folded task without the total and the listed dates, with no listed date, or with a total that is not a whole number at least the number of listed dates, SHALL be ignored, so the task shows.
+
 #### Scenario: An unlisted swap is not visible
 - **GIVEN** the folded task for the 50 oldest of 73 dates is snoozed
-- **WHEN** an unlisted date is handled and another date becomes pending, so `pending` returns the same 50 dates of 73
+- **WHEN** an unlisted date is handled and a date later than all listed ones becomes pending, so `pending` returns the same 50 dates of 73
 - **THEN** the task SHALL stay snoozed until the snooze runs out
 
 #### Scenario: A snooze stored by an older build
 - **GIVEN** a stored snooze of the folded task without the total and the listed dates
 - **THEN** the task SHALL show
+
+#### Scenario: An impossible stored snapshot
+- **GIVEN** a stored snooze of the folded task with no listed date and a total of 73
+- **THEN** the stored snooze SHALL be dropped and the task SHALL show
