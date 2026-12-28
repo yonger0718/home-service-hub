@@ -79,3 +79,39 @@
     outline-offset: 1px;
   }
 }
+
+/* 分開: the confirm dialog (on the detail's .delete-confirm). */
+.release-confirm {
+  p { margin: 0; }
+  &:focus { outline: none; }
+}
+
+.release-keep { color: var(--app-text-muted); font-size: var(--fs-sm); }
+
+.release-fill {
+  font-size: var(--fs-sm);
+  margin: 0;
+  overflow-wrap: anywhere;
+  padding-left: 1.2em;
+}
+
+/* Warning lines carry an icon and their words: warning ink, never colour alone. */
+.release-changed,
+.release-no-undo {
+  align-items: flex-start;
+  color: var(--app-warning);
+  display: flex;
+  font-size: var(--fs-sm);
+  font-weight: 700;
+  gap: 6px;
+  line-height: 1.5;
+
+  i { flex: none; line-height: 1.5; }
+}
+
+.release-link {
+  align-self: flex-start;
+  color: var(--app-primary);
+  font-size: var(--fs-sm);
+  font-weight: 700;
+}

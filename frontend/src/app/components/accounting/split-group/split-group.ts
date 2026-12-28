@@ -1,4 +1,5 @@
 import { Location } from '@angular/common';
+import { HttpErrorResponse } from '@angular/common/http';
 import {
   ChangeDetectionStrategy,
   Component,
@@ -8,6 +9,7 @@ import {
   OnInit,
   afterNextRender,
   computed,
+  effect,
   inject,
   signal,
 } from '@angular/core';
@@ -19,7 +21,27 @@ import { ENTRY_KIND_LABELS, EntryDetail } from '../../../models/accounting.model
 import { AccountingService } from '../../../services/accounting.service';
 import { LayoutModeService } from '../../../services/layout-mode.service';
 import { injectToasts } from '../../../services/toast.service';
+import { GroupChangeNoticeComponent } from '../group-change/group-change-notice';
+import { MatchPreviewComponent } from '../group-change/match-preview';
+import { GroupChangeService } from '../group-change.service';
 import { scheduleActionError } from '../http-errors';
+import {
+  CANCEL_LABEL,
+  GroupActionProblem,
+  NOT_REMERGEABLE_TEXT,
+  PREVIEW_CHANGED_TEXT,
+  PREVIEW_REREAD_TEXT,
+  RELEASE_REFUSED_NEXT_TEXT,
+  REREAD_LABEL,
+  RELEASE_PREVIEW_FAILED_TEXT,
+  ReleasePreview,
+  confirmLabel,
+  fillHead,
+  fillText,
+  groupActionProblem,
+  isMatchesUnconfirmed,
+  parseReleasePreview,
+} from '../merge-release';
 import { colorOf, iconOf, isHandledKey } from '../accounting-ui';
 import { slashDate } from '../dates';
 import { storedGroupNet } from '../entry-detail/split-card';
@@ -40,6 +62,21 @@ import { HeaderBellComponent } from '../../shell/header-bell/header-bell';
 import { BannerComponent } from '../../ui/banner/banner';
 import { focusPageIfLost, focusRetryIfLost } from '../retry-focus';
 
+/** Why the preview on screen is not the first one: the matches changed under a confirm, or a refused release was read again. */
+type ReleaseNote = 'changed' | 'reread' | null;
+
+/**
+ * The 分開 dialog. `ready` is the only state with a confirm button, and it always shows a preview the server just
+ * answered: a release that is refused leaves `ready` (`refused`: the sentence, and 重新讀取), so nothing that was
+ * listed before a refusal can be confirmed afterwards. `failed`: the preview is not readable (`retry`: reading it
+ * again may help) or the server refuses the release already in the preview.
+ */
+type ReleaseDialog =
+  | { state: 'loading' }
+  | { state: 'failed'; problem: GroupActionProblem; retry: boolean }
+  | { state: 'refused'; problem: GroupActionProblem }
+  | { state: 'ready'; preview: ReleasePreview; note: ReleaseNote };
+
 /**
  * The 多類別 group view (PR-9): the split as one record, MOZE style. Routed by one of its members
  * (`entries/:id/group`, or `accounts/:id/entries/:eid/group` from a passbook) because the API reads a split through a
@@ -49,7 +86,10 @@ import { focusPageIfLost, focusRetryIfLost } from '../retry-focus';
 @Component({
   selector: 'app-split-group',
   standalone: true,
-  imports: [BannerComponent, HeaderBellComponent, RouterLink, LockBannerComponent, SplitFolderComponent],
+  imports: [
+    BannerComponent, GroupChangeNoticeComponent, HeaderBellComponent, LockBannerComponent, MatchPreviewComponent, RouterLink,
+    SplitFolderComponent,
+  ],
   templateUrl: './split-group.html',
   styleUrls: ['../entry-detail/entry-detail.scss', './split-group.scss'],
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -72,6 +112,7 @@ export class SplitGroupComponent implements OnInit {
   private host = inject<ElementRef<HTMLElement>>(ElementRef);
   private injector = inject(Injector);
   private readonly toasts = injectToasts();
+  private readonly changes = inject(GroupChangeService);
 
   /** The member the route names (`:eid` under a passbook, else `:id`). */
   readonly routeEntryId = signal<number | null>(null);
@@ -83,6 +124,11 @@ export class SplitGroupComponent implements OnInit {
   readonly deleting = signal(false);
   readonly busy = signal(false);
   readonly formError = signal<string | null>(null);
+  /** 分開: open while not null. Nothing is written before the owner confirms what the server's preview lists. */
+  readonly release = signal<ReleaseDialog | null>(null);
+  private releaseSeq = 0;
+  /** The note of the preview being read (kept for 重試 of that read). */
+  private releaseNote: ReleaseNote = null;
   private readonly navState = signal<GroupNavState>({});
   private panelOpener: HTMLElement | null = null;
   private loadSeq = 0;
@@ -107,10 +153,53 @@ export class SplitGroupComponent implements OnInit {
   readonly canEdit = computed(() => !!this.detail() && !this.locked() && !this.detail()?.schedule);
   /** 刪除整組 as the member detail offers it: not for a scheduled period's group. */
   readonly canDeleteGroup = computed(() => !!this.detail()?.group && !this.detail()?.schedule);
+  /** 分開 as 刪除整組: not for a scheduled period's group (the API answers 409 `group_scheduled`), nor a locked one. */
+  readonly canRelease = computed(() => this.canDeleteGroup() && !this.locked());
+  /** The members that take the group's name / merchant at the release, as the preview lists them. */
+  readonly releaseFills = computed(() => {
+    const dialog = this.release();
+    if (dialog?.state !== 'ready') {
+      return [];
+    }
+    const preview = dialog.preview;
+    return preview.wouldFill.map(item => ({ id: item.entryId, label: this.memberLabel(item.entryId), text: fillText(item.fields, preview) }));
+  });
+  readonly releaseFillHead = computed(() => fillHead(this.releaseFills().length));
+  readonly releaseGoLabel = computed(() => {
+    const dialog = this.release();
+    return confirmLabel('release', dialog?.state === 'ready' && dialog.preview.matches !== null);
+  });
+  readonly releaseCancelLabel = computed(() => {
+    const dialog = this.release();
+    return dialog?.state === 'ready' && dialog.preview.matches !== null ? CANCEL_LABEL : '取消';
+  });
+  readonly notRemergeableText = NOT_REMERGEABLE_TEXT;
+  readonly releaseNoteText = computed(() => {
+    const dialog = this.release();
+    const note = dialog?.state === 'ready' ? dialog.note : null;
+    return note === 'changed' ? PREVIEW_CHANGED_TEXT : note === 'reread' ? PREVIEW_REREAD_TEXT : null;
+  });
+  readonly releaseRefusedNextText = RELEASE_REFUSED_NEXT_TEXT;
+  readonly rereadLabel = REREAD_LABEL;
   /** A child opened from here sits one history entry above this view. */
   readonly childState = computed<GroupNavState>(() => childState(this.navState()));
   /** This view took a child's place (「← 多類別」): its children take its place in turn, nothing stacks. */
   readonly childReplacesUrl = computed(() => this.navState().viaGroup === true);
+
+  constructor() {
+    // A 復原 of a merge took this group apart (or one of a release built a new one): read the member again.
+    let seen = this.changes.undone();
+    effect(() => {
+      const count = this.changes.undone();
+      if (count !== seen) {
+        seen = count;
+        const id = this.routeEntryId();
+        if (id !== null) {
+          this.load(id);
+        }
+      }
+    });
+  }
 
   ngOnInit(): void {
     this.route.paramMap.pipe(takeUntilDestroyed(this.destroyRef)).subscribe(params => {
@@ -122,6 +211,8 @@ export class SplitGroupComponent implements OnInit {
       this.deleting.set(false);
       this.busy.set(false);
       this.formError.set(null);
+      this.release.set(null);
+      this.releaseSeq++;
       this.panelOpener = null;
       if (this.detail()?.id !== id) {
         this.detail.set(null);
@@ -238,6 +329,8 @@ export class SplitGroupComponent implements OnInit {
 
   closePanel(): void {
     this.deleting.set(false);
+    this.release.set(null);
+    this.releaseSeq++;
     const opener = this.panelOpener;
     this.panelOpener = null;
     if (opener?.isConnected) {
@@ -245,9 +338,153 @@ export class SplitGroupComponent implements OnInit {
     }
   }
 
+  /** `機票 −$1,200`: a member as the dialogs and the notice name it. */
+  private memberLabel(entryId: number): string {
+    const member = this.members().find(candidate => candidate.id === entryId);
+    return member ? `${this.memberTitle(member)} ${formatMoney(member.amount, member.currency, { sign: true })}` : `記錄 #${entryId}`;
+  }
+
+  private memberName(entryId: number): string | null {
+    const member = this.members().find(candidate => candidate.id === entryId);
+    return member ? this.memberTitle(member) : null;
+  }
+
+  /**
+   * 分開: opens the dialog and reads the server's preview (a route that writes nothing). The dialog offers the
+   * confirm only for a preview that holds together.
+   */
+  openRelease(): void {
+    const group = this.detail()?.group;
+    if (!group || !this.canRelease() || this.busy()) {
+      return;
+    }
+    const active = this.host.nativeElement.ownerDocument.activeElement;
+    this.panelOpener = active instanceof HTMLElement && this.host.nativeElement.contains(active) ? active : null;
+    this.deleting.set(false);
+    this.formError.set(null);
+    this.readReleasePreview(group.id, null);
+  }
+
+  /** 重試 on a preview that could not be read. */
+  retryReleasePreview(): void {
+    const group = this.detail()?.group;
+    if (group && this.release()?.state === 'failed') {
+      this.readReleasePreview(group.id, this.releaseNote);
+    }
+  }
+
+  /** 重新讀取 after a refused release: the only way back to a confirm button is a preview read now. */
+  rereadReleasePreview(): void {
+    const group = this.detail()?.group;
+    if (group && this.release()?.state === 'refused' && !this.busy()) {
+      this.readReleasePreview(group.id, 'reread');
+    }
+  }
+
+  /** The dialog changes what it shows under the button that was pressed: focus stays in it (Esc and Tab keep working). */
+  private keepReleaseFocus(): void {
+    afterNextRender(
+      () => {
+        const dialog = this.host.nativeElement.querySelector<HTMLElement>('.release-confirm');
+        if (dialog && !dialog.contains(this.host.nativeElement.ownerDocument.activeElement)) {
+          dialog.focus();
+        }
+      },
+      { injector: this.injector },
+    );
+  }
+
+  private readReleasePreview(groupId: number, note: ReleaseNote): void {
+    const seq = ++this.releaseSeq;
+    this.releaseNote = note;
+    this.release.set({ state: 'loading' });
+    this.keepReleaseFocus();
+    this.service
+      .getReleasePreview(groupId)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: answer => {
+          if (seq !== this.releaseSeq) {
+            return;
+          }
+          const preview = parseReleasePreview(answer, groupId);
+          this.release.set(
+            preview
+              ? { state: 'ready', preview, note }
+              : { state: 'failed', problem: { text: RELEASE_PREVIEW_FAILED_TEXT, links: [] }, retry: true },
+          );
+          this.keepReleaseFocus();
+        },
+        error: (error: unknown) => {
+          if (seq !== this.releaseSeq) {
+            return;
+          }
+          // A refusal the server words (409 / 404) is final until something changes; anything else may be retried.
+          const refused = error instanceof HttpErrorResponse && (error.status === 409 || error.status === 404 || error.status === 403);
+          this.release.set({
+            state: 'failed',
+            problem: refused ? groupActionProblem(error, 'release', id => this.memberName(id)) : { text: RELEASE_PREVIEW_FAILED_TEXT, links: [] },
+            retry: !refused,
+          });
+          this.keepReleaseFocus();
+        },
+      });
+  }
+
+  /**
+   * The dialog's confirm, once per preview. `release_matches` and the list's `confirm_token` are sent only when the
+   * preview the owner is looking at listed matches; the server then releases exactly that list or nothing. Whatever
+   * the server answers but success ends that preview's right to confirm:
+   * - `matches_unconfirmed` (the matches are not the ones listed): nothing is resent; the preview is read again and
+   *   shown, marked as changed, and waits for a new press;
+   * - any other refusal: the dialog drops what it listed and shows the sentence; 重新讀取 reads the preview again.
+   * The server releases only the list whose code it is sent; the dialog, for its part, never offers a confirm for
+   * a list the owner saw before a refusal.
+   */
+  confirmRelease(): void {
+    const detail = this.detail();
+    const group = detail?.group;
+    const dialog = this.release();
+    if (!detail || !group || dialog?.state !== 'ready' || this.busy() || !this.canRelease()) {
+      return;
+    }
+    const id = detail.id;
+    const labels = new Map(dialog.preview.memberIds.map(entryId => [entryId, this.memberLabel(entryId)]));
+    this.busy.set(true);
+    this.service
+      .releaseSplit(group.id, dialog.preview.matches?.confirmToken ?? null)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: result => {
+          this.changes.released(result, entryId => labels.get(entryId) ?? `記錄 #${entryId}`);
+          if (this.detail()?.id !== id) {
+            return;
+          }
+          this.busy.set(false);
+          this.release.set(null);
+          this.panelOpener = null;
+          // The group is gone: the read hands this history entry to the member's own page.
+          this.load(id);
+        },
+        error: (error: unknown) => {
+          if (this.detail()?.id !== id) {
+            return;
+          }
+          this.busy.set(false);
+          if (isMatchesUnconfirmed(error)) {
+            this.readReleasePreview(group.id, 'changed');
+            return;
+          }
+          this.releaseSeq++;
+          this.release.set({ state: 'refused', problem: groupActionProblem(error, 'release', entryId => this.memberName(entryId)) });
+          this.keepReleaseFocus();
+        },
+      });
+  }
+
   /** Esc with the delete confirmation open closes it first and is marked handled (the sheet stays open). */
   onKeydown(event: KeyboardEvent): void {
-    if (isHandledKey(event) || !this.deleting() || event.key !== 'Escape') {
+    if (isHandledKey(event) || (!this.deleting() && this.release() === null) || event.key !== 'Escape') {
       return;
     }
     event.preventDefault();

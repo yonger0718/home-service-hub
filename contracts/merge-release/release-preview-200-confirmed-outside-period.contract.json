@@ -1,0 +1,80 @@
+{
+  "scenario": "release-preview-200-confirmed-outside-period",
+  "about": "The preview of a group whose two members are each matched alone, on a statement the owner confirmed; one record is posted after the statement's period.",
+  "request": {
+    "method": "GET",
+    "path": "/splits/1/release-preview",
+    "query": {},
+    "json": null
+  },
+  "status": 200,
+  "body": {
+    "group_id": 1,
+    "member_ids": [
+      1,
+      2
+    ],
+    "name": "測試聚餐",
+    "merchant": "測試飲料店",
+    "description": null,
+    "remergeable": true,
+    "would_fill": [],
+    "matches": {
+      "count": 2,
+      "matches": [
+        {
+          "statement_id": 1,
+          "account_id": 1,
+          "statement_date": "2026-09-30",
+          "statement_status": "reconciled",
+          "line_id": 1,
+          "line_date": "2026-09-28",
+          "amount": "-120.0000",
+          "currency": "TWD",
+          "group_level": false,
+          "back_to_inbox": false,
+          "no_group_hint": false,
+          "outside_period": false,
+          "reads_as_group": false,
+          "rows": [
+            {
+              "entry_id": 1,
+              "group_id": null
+            }
+          ]
+        },
+        {
+          "statement_id": 1,
+          "account_id": 1,
+          "statement_date": "2026-09-30",
+          "statement_status": "reconciled",
+          "line_id": 2,
+          "line_date": "2026-09-30",
+          "amount": "-300.0000",
+          "currency": "TWD",
+          "group_level": false,
+          "back_to_inbox": false,
+          "no_group_hint": false,
+          "outside_period": true,
+          "reads_as_group": false,
+          "rows": [
+            {
+              "entry_id": 2,
+              "group_id": null
+            }
+          ]
+        }
+      ],
+      "rematch_may_differ": true,
+      "back_to_inbox": 0,
+      "no_group_hint": 0,
+      "confirmed_statements": 1,
+      "outside_period": 1,
+      "reads_as_group": 0,
+      "would_fill": [],
+      "confirm": "release_matches",
+      "confirm_token": "8feb6272073d6c70678f878a86e2287745e7f4ff9ffaf3a901456bfb5ec98e7c",
+      "changed": false
+    }
+  }
+}

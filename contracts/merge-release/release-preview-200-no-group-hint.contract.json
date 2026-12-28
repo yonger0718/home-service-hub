@@ -1,0 +1,67 @@
+{
+  "scenario": "release-preview-200-no-group-hint",
+  "about": "The preview of a group printed as one line that the inbox cannot offer to put together again (a member has a fee child, which the line covers too).",
+  "request": {
+    "method": "GET",
+    "path": "/splits/1/release-preview",
+    "query": {},
+    "json": null
+  },
+  "status": 200,
+  "body": {
+    "group_id": 1,
+    "member_ids": [
+      1,
+      2
+    ],
+    "name": "測試聚餐",
+    "merchant": null,
+    "description": null,
+    "remergeable": true,
+    "would_fill": [],
+    "matches": {
+      "count": 1,
+      "matches": [
+        {
+          "statement_id": 1,
+          "account_id": 1,
+          "statement_date": "2026-09-30",
+          "statement_status": "open",
+          "line_id": 1,
+          "line_date": "2026-09-05",
+          "amount": "-589.0000",
+          "currency": "TWD",
+          "group_level": true,
+          "back_to_inbox": true,
+          "no_group_hint": true,
+          "outside_period": false,
+          "reads_as_group": false,
+          "rows": [
+            {
+              "entry_id": 1,
+              "group_id": 1
+            },
+            {
+              "entry_id": 2,
+              "group_id": 1
+            },
+            {
+              "entry_id": 3,
+              "group_id": 1
+            }
+          ]
+        }
+      ],
+      "rematch_may_differ": true,
+      "back_to_inbox": 1,
+      "no_group_hint": 1,
+      "confirmed_statements": 0,
+      "outside_period": 0,
+      "reads_as_group": 0,
+      "would_fill": [],
+      "confirm": "release_matches",
+      "confirm_token": "55a75f89bbb407fa315aa7bf8014612e9d9c7f9e78addce2d736714143021253",
+      "changed": false
+    }
+  }
+}

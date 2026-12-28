@@ -2,17 +2,55 @@ import logging
 from dataclasses import asdict
 
 from fastapi import APIRouter, Depends, Request, Response
+from fastapi.routing import APIRoute
 from sqlalchemy.orm import Session
 
-from ..auth import method_scope, require_admin_to_confirm
+from ..auth import method_scope, require, require_admin_to_confirm
 from ..database import get_db
-from ..schemas.writes import SplitIn, SplitMergeIn, SplitMergeOut, SplitOut, SplitReleaseOut
+from ..schemas.writes import (
+    SplitIn, SplitMergeIn, SplitMergeOut, SplitOut, SplitReleaseOut, SplitReleasePreviewOut,
+)
 from ..services import entry_grouping, entry_write_service, split_service
 from .errors import service_errors
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/splits", tags=["Splits"], dependencies=[Depends(method_scope())])
+
+# Merge and release are the owner's in this first version: `admin` (or `legacy`, the app's token) on top of the
+# router's `write`, with or without `?release_matches=true`. If these are ever opened to an agent token, open the
+# plain merge / release that touches no statement match first.
+OWNER = [Depends(require("admin"))]
+
+
+class OwnerRoute(APIRoute):
+    """A route whose scopes are checked before anything of the request is looked at. FastAPI reads and decodes the
+    body before it runs a route's dependencies, so a dependency alone answers a truncated body with 422 where the
+    token should get 403. Here the router's own scope (`method_scope`) and `admin` are checked first, on the
+    headers only: a token without them is answered 403 whatever its body or content type is, before the body is
+    read, before a session is opened and before any row is read or locked. The same dependencies stay on the route
+    (`OWNER`, the router's), so the scopes still show in the route's signature and the inventory test."""
+
+    def get_route_handler(self):
+        handler = super().get_route_handler()
+        checks = (method_scope(), require("admin"))
+
+        async def scopes_first(request: Request) -> Response:
+            for check in checks:
+                check(request)
+            return await handler(request)
+
+        return scopes_first
+
+
+def owner_post(path: str, **options):
+    """`router.post` for an owner-only route: `OwnerRoute` and the `OWNER` dependency."""
+    def register(endpoint):
+        router.add_api_route(path, endpoint, methods=["POST"], dependencies=OWNER,
+                             route_class_override=OwnerRoute, **options)
+        return endpoint
+
+    return register
 
 
 @router.post("", response_model=SplitOut, status_code=201)
@@ -35,31 +73,53 @@ def _log_released(route: str, released: list[dict], request: Request) -> None:
                     getattr(request.state, "client_label", None))
 
 
-@router.post("/merge", response_model=SplitMergeOut, status_code=201)
+@owner_post("/merge", response_model=SplitMergeOut, status_code=201)
 def merge_entries(payload: SplitMergeIn, request: Request, release_matches: bool = False,
-                  db: Session = Depends(get_db)):
-    """Put existing entries into one new split group (`write`). Only the group link is written: no amount, date,
-    account, category, rule link, e-invoice link or child row changes. 409 `already_grouped`, `not_mergeable`,
-    `statement_matched`, `locked_until_cutover`, `retry`. An entry the reconciliation run matched by itself answers
-    409 `matches_unconfirmed` with a preview of the matches that would be released; `?release_matches=true` is the
-    owner's confirmation (`write`): those matches are released and the group written in one transaction."""
+                  confirm_token: str | None = None, db: Session = Depends(get_db)):
+    """Put existing entries into one new split group (`admin`, or the app's `legacy`; 403 otherwise, before
+    the body or anything else is read). Only the group link is written: no amount, date, account, category, rule
+    link, e-invoice link or child row changes. 409 `already_grouped`, `not_mergeable`, `statement_matched`,
+    `settlement_matched`, `locked_until_cutover`, `retry`. An entry the reconciliation run matched by itself
+    answers 409 `matches_unconfirmed` with a preview of the matches that would be released and its
+    `confirm_token`. `?release_matches=true&confirm_token=<that code>` is the owner's confirmation: exactly those
+    matches are released and the group written in one transaction. A confirmation whose code is missing or is not
+    the code of what would be released now writes nothing and answers `matches_unconfirmed` again, with the list
+    as it is now, its code and `changed` true."""
     with service_errors():
         fields = payload.model_dump(include=payload.model_fields_set & {"name", "merchant", "description"})
-        merged = entry_grouping.merge_entries(db, payload.entry_ids, fields=fields, release_matches=release_matches)
+        merged = entry_grouping.merge_entries(db, payload.entry_ids, fields=fields, release_matches=release_matches,
+                                              confirm_token=confirm_token)
     db.commit()
     _log_released("merge", merged.released_matches, request)
     return asdict(merged)
 
 
-@router.post("/{group_id}/release", response_model=SplitReleaseOut)
-def release_split(group_id: int, request: Request, release_matches: bool = False, db: Session = Depends(get_db)):
-    """Take every member out of a split group and delete the group row (`write`); no entry is deleted. On a member
-    it writes `group_id`, and the group's name / merchant where the member's own is blank (`filled` lists those).
-    The answer is what `POST /splits/merge` needs to undo it. 409 `group_scheduled`, `not_releasable`,
-    `statement_matched`, `invoice_linked`, `locked_until_cutover`, `retry`; 409 `matches_unconfirmed` and
-    `?release_matches=true` as on the merge."""
+@router.get("/{group_id}/release-preview", response_model=SplitReleasePreviewOut)
+def release_preview(group_id: int, db: Session = Depends(get_db)):
+    """What `POST /splits/{group_id}/release` would do (`read`: any reader, also one the release itself
+    refuses with 403), for the confirm dialog: no lock is taken and nothing is written. Read in one snapshot: the
+    answer is the group, its members and their matches at one moment. `would_fill` lists the members whose blank
+    name / merchant the release would fill; `matches` is None, or the body the release's 409 `matches_unconfirmed`
+    carries, `confirm_token` included (the release then needs `?release_matches=true&confirm_token=<that code>`).
+    The release's other refusals answer here with the same codes: 404, 409 `group_scheduled`, `not_releasable`,
+    `invoice_linked`, `statement_matched`, `settlement_matched`, `locked_until_cutover`."""
     with service_errors():
-        released = entry_grouping.release_group(db, group_id, release_matches=release_matches)
+        return entry_grouping.preview_release(db, group_id)
+
+
+@owner_post("/{group_id}/release", response_model=SplitReleaseOut)
+def release_split(group_id: int, request: Request, release_matches: bool = False,
+                  confirm_token: str | None = None, db: Session = Depends(get_db)):
+    """Take every member out of a split group and delete the group row (`admin`, or the app's `legacy`; 403
+    otherwise, before anything is read); no entry is deleted. On a member it writes `group_id`, and the group's
+    name / merchant where the member's own is blank (`filled` lists those; `GET …/release-preview` lists them
+    beforehand). The answer is what `POST /splits/merge` needs to undo it. 409 `group_scheduled`, `not_releasable`,
+    `statement_matched`, `settlement_matched`, `invoice_linked`, `locked_until_cutover`, `retry`; 409
+    `matches_unconfirmed`, `?release_matches=true` and `confirm_token` as on the merge (the code of a release
+    also covers the members it would fill)."""
+    with service_errors():
+        released = entry_grouping.release_group(db, group_id, release_matches=release_matches,
+                                                confirm_token=confirm_token)
     db.commit()
     _log_released("release", released.released_matches, request)
     return asdict(released)

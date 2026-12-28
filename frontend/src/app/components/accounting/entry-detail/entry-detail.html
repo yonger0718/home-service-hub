@@ -39,6 +39,7 @@
 <ng-template #main>
   @if (detail(); as d) {
     <app-lock-banner [locked]="d.locked" />
+    <app-group-change-notice [entryId]="d.id" />
 
     @if (groupLink(); as link) {
       <a class="group-back" [routerLink]="link" [queryParams]="calendarQuery()" [replaceUrl]="true" [state]="groupBackState()">
@@ -365,6 +366,9 @@
     <nav class="actions" aria-label="記錄動作">
       <button type="button" class="action-edit" [disabled]="!canEdit()" (click)="edit()"><i class="ico pi pi-pencil" aria-hidden="true"></i>編輯</button>
       <button type="button" class="action-copy" (click)="copy()"><i class="ico pi pi-copy" aria-hidden="true"></i>複製</button>
+      @if (canMerge()) {
+        <button type="button" class="action-merge" aria-label="與其他記錄合併" title="與其他記錄合併成一組（多類別），每一筆都保留" (click)="openMerge()"><i class="ico pi pi-objects-column" aria-hidden="true"></i>合併</button>
+      }
       @if (refundKind()) {
         <button type="button" class="action-refund" [disabled]="!canRefund()" (click)="openPanel('refund')"><i class="ico pi pi-undo" aria-hidden="true"></i>退款</button>
       }
@@ -373,5 +377,8 @@
       }
       <button type="button" class="danger action-delete" [disabled]="locked()" (click)="openPanel('delete')"><i class="ico pi pi-trash" aria-hidden="true"></i>刪除</button>
     </nav>
+    @if (merging()) {
+      <app-merge-sheet [entry]="d" (merged)="onMerged($event)" (closed)="merging.set(false)" />
+    }
   }
 </ng-template>

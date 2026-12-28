@@ -1,0 +1,79 @@
+{
+  "scenario": "merge-409-matches-unconfirmed",
+  "about": "A plain merge of two records, each matched automatically on its own statement. One line reads as the merged group (`reads_as_group`), the other does not.",
+  "request": {
+    "method": "POST",
+    "path": "/splits/merge",
+    "query": {},
+    "json": {
+      "entry_ids": [
+        1,
+        2
+      ]
+    }
+  },
+  "status": 409,
+  "body": {
+    "code": 409,
+    "message": "matches_unconfirmed: {\"count\": 2, \"matches\": [{\"statement_id\": 1, \"account_id\": 1, \"statement_date\": \"2026-09-30\", \"statement_status\": \"open\", \"line_id\": 1, \"line_date\": \"2026-09-05\", \"amount\": \"-990.0000\", \"currency\": \"TWD\", \"group_level\": false, \"back_to_inbox\": false, \"no_group_hint\": false, \"outside_period\": false, \"reads_as_group\": true, \"rows\": [{\"entry_id\": 1, \"group_id\": null}]}, {\"statement_id\": 2, \"account_id\": 2, \"statement_date\": \"2026-09-30\", \"statement_status\": \"open\", \"line_id\": 2, \"line_date\": \"2026-09-05\", \"amount\": \"-40.0000\", \"currency\": \"TWD\", \"group_level\": false, \"back_to_inbox\": false, \"no_group_hint\": false, \"outside_period\": false, \"reads_as_group\": false, \"rows\": [{\"entry_id\": 2, \"group_id\": null}]}], \"rematch_may_differ\": true, \"back_to_inbox\": 0, \"no_group_hint\": 0, \"confirmed_statements\": 0, \"outside_period\": 0, \"reads_as_group\": 1, \"would_fill\": [], \"confirm\": \"release_matches\", \"confirm_token\": \"954eb98acc6276071c6d7960a1bb2dee4c453e97fead41c7b6e4819b69c6b86f\", \"changed\": false}",
+    "trace_id": null
+  },
+  "code": "matches_unconfirmed",
+  "detail": {
+    "count": 2,
+    "matches": [
+      {
+        "statement_id": 1,
+        "account_id": 1,
+        "statement_date": "2026-09-30",
+        "statement_status": "open",
+        "line_id": 1,
+        "line_date": "2026-09-05",
+        "amount": "-990.0000",
+        "currency": "TWD",
+        "group_level": false,
+        "back_to_inbox": false,
+        "no_group_hint": false,
+        "outside_period": false,
+        "reads_as_group": true,
+        "rows": [
+          {
+            "entry_id": 1,
+            "group_id": null
+          }
+        ]
+      },
+      {
+        "statement_id": 2,
+        "account_id": 2,
+        "statement_date": "2026-09-30",
+        "statement_status": "open",
+        "line_id": 2,
+        "line_date": "2026-09-05",
+        "amount": "-40.0000",
+        "currency": "TWD",
+        "group_level": false,
+        "back_to_inbox": false,
+        "no_group_hint": false,
+        "outside_period": false,
+        "reads_as_group": false,
+        "rows": [
+          {
+            "entry_id": 2,
+            "group_id": null
+          }
+        ]
+      }
+    ],
+    "rematch_may_differ": true,
+    "back_to_inbox": 0,
+    "no_group_hint": 0,
+    "confirmed_statements": 0,
+    "outside_period": 0,
+    "reads_as_group": 1,
+    "would_fill": [],
+    "confirm": "release_matches",
+    "confirm_token": "954eb98acc6276071c6d7960a1bb2dee4c453e97fead41c7b6e4819b69c6b86f",
+    "changed": false
+  }
+}

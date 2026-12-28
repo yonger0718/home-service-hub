@@ -1,0 +1,105 @@
+@use '../inbox/target-rows';
+
+.merge-anchor {
+  align-items: baseline;
+  column-gap: 10px;
+  display: grid;
+  font-variant-numeric: tabular-nums;
+  grid-template-columns: minmax(0, 1fr) auto;
+  margin: 0 0 6px;
+  overflow-wrap: anywhere;
+}
+
+.merge-anchor-name,
+.merge-anchor-amount {
+  font-weight: 700;
+}
+
+.merge-anchor-sub {
+  color: var(--app-text-muted);
+  font-size: var(--fs-sm);
+  grid-column: 1 / -1;
+}
+
+.merge-hint,
+.muted {
+  color: var(--app-text-muted);
+  font-size: var(--fs-sm);
+  margin: 8px 0;
+}
+
+.merge-row {
+  input {
+    flex: 0 0 auto;
+    height: 18px;
+    width: 18px;
+  }
+
+  // The ring belongs to keyboard focus on the checkbox; a tap or a click on the row shows none.
+  &:has(input:focus-visible) {
+    outline: 2px solid var(--app-primary);
+    outline-offset: 2px;
+  }
+}
+
+.merge-row--off {
+  cursor: default;
+  opacity: 0.5;
+}
+
+.merge-retry {
+  background: none;
+  border: 1px dashed var(--app-border);
+  border-radius: var(--radius-md);
+  color: var(--app-primary);
+  cursor: pointer;
+  font: inherit;
+  min-height: 44px;
+  width: 100%;
+}
+
+/* Warning and refusal lines carry their words (and an icon): never colour alone. */
+.merge-warning {
+  align-items: flex-start;
+  color: var(--app-warning);
+  display: flex;
+  font-size: var(--fs-sm);
+  font-weight: 700;
+  gap: 6px;
+  line-height: 1.5;
+  margin: 8px 0 0;
+
+  i {
+    flex: none;
+    line-height: 1.5;
+  }
+}
+
+.merge-problem {
+  color: var(--app-danger);
+  font-size: var(--fs-sm);
+  margin: 8px 0 0;
+}
+
+.merge-again {
+  color: var(--app-text-muted);
+  font-size: var(--fs-sm);
+  margin: 6px 0 0;
+}
+
+.merge-changed {
+  margin: 0 0 8px;
+}
+
+.merge-link {
+  color: var(--app-primary);
+  display: inline-block;
+  font-size: var(--fs-sm);
+  font-weight: 700;
+  margin: 4px 12px 0 0;
+}
+
+.btnrow button:disabled {
+  cursor: default;
+  opacity: 0.5;
+}

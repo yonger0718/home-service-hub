@@ -14,6 +14,7 @@
 
   @if (detail(); as d) {
     <app-lock-banner [locked]="d.locked" />
+    <app-group-change-notice [entryId]="d.id" />
 
     <div class="dhead group-head">
       @if (!inSheet()) {
@@ -89,9 +90,64 @@
       </div>
     }
 
+    @if (release(); as r) {
+      <div class="delete-confirm release-confirm" role="alertdialog" aria-label="分開這組記錄" tabindex="-1">
+        @if (r.state === 'loading') {
+          <p class="release-loading" role="status">正在讀取分開的內容…</p>
+        }
+        @if (r.state === 'failed') {
+          <p class="form-error release-failed" role="alert">{{ r.problem.text }}</p>
+          @for (link of r.problem.links; track link.label) {
+            <a class="release-link" [routerLink]="link.commands">{{ link.label }}</a>
+          }
+        }
+        @if (r.state === 'ready') {
+          <p><b class="release-title">把「{{ title() }}」分開成 {{ r.preview.memberIds.length }} 筆獨立的記錄？</b></p>
+          <p class="release-keep">每一筆都會保留，金額、帳戶、日期和分類都不變；只會移除群組。</p>
+          @if (releaseNoteText(); as note) {
+            <p class="release-changed" role="status"><i class="pi pi-exclamation-triangle" aria-hidden="true"></i><span>{{ note }}</span></p>
+          }
+          @if (releaseFills().length) {
+            <p class="release-fill-head">{{ releaseFillHead() }}</p>
+            <ul class="release-fill">
+              @for (fill of releaseFills(); track fill.id) {
+                <li>{{ fill.label }}：{{ fill.text }}</li>
+              }
+            </ul>
+          }
+          @if (r.preview.matches; as matches) {
+            <app-match-preview class="release-matches" [preview]="matches" action="release" />
+          }
+          @if (!r.preview.remergeable) {
+            <p class="release-no-undo"><i class="pi pi-exclamation-triangle" aria-hidden="true"></i><span>{{ notRemergeableText }}</span></p>
+          }
+        }
+        @if (r.state === 'refused') {
+          <p class="form-error release-refused" role="alert">{{ r.problem.text }}</p>
+          @for (link of r.problem.links; track link.label) {
+            <a class="release-link" [routerLink]="link.commands">{{ link.label }}</a>
+          }
+          <p class="release-keep release-next">{{ releaseRefusedNextText }}</p>
+        }
+        <div class="btnrow">
+          <button type="button" class="release-cancel" (click)="closePanel()">{{ releaseCancelLabel() }}</button>
+          @if (r.state === 'failed' && r.retry) {
+            <button type="button" class="release-retry" (click)="retryReleasePreview()">重試</button>
+          }
+          @if (r.state === 'refused') {
+            <button type="button" class="release-reread" (click)="rereadReleasePreview()">{{ rereadLabel }}</button>
+          }
+          @if (r.state === 'ready') {
+            <button type="button" class="pri release-go" [disabled]="busy()" (click)="confirmRelease()">{{ releaseGoLabel() }}</button>
+          }
+        </div>
+      </div>
+    }
+
     <nav class="actions" aria-label="多類別動作">
       <button type="button" class="action-edit" [disabled]="!canEdit()" (click)="edit()"><i class="ico pi pi-pencil" aria-hidden="true"></i>編輯</button>
       @if (canDeleteGroup()) {
+        <button type="button" class="action-release" aria-label="分開" title="分開：每一筆變回獨立的記錄，不刪除任何一筆" [disabled]="!canRelease()" (click)="openRelease()"><i class="ico pi pi-arrows-h" aria-hidden="true"></i>分開</button>
         <button type="button" class="danger action-delete" [disabled]="locked()" (click)="openDelete()"><i class="ico pi pi-trash" aria-hidden="true"></i>刪除整組</button>
       }
     </nav>

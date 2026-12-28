@@ -1,0 +1,35 @@
+{
+  "scenario": "merge-409-settlement-dividend-line",
+  "about": "A merge of a record the run matched to a dividend line of an account with a settlement source.",
+  "request": {
+    "method": "POST",
+    "path": "/splits/merge",
+    "query": {},
+    "json": {
+      "entry_ids": [
+        1,
+        2
+      ]
+    }
+  },
+  "status": 409,
+  "body": {
+    "code": 409,
+    "message": "settlement_matched: {\"matches\": [{\"entry_id\": 1, \"group_id\": null, \"account_id\": 1, \"statement_id\": 1, \"line_id\": 1, \"reason\": \"dividend_line\"}], \"how\": \"These matches belong to the securities settlements and dividends the system books from the portfolio feed. reason settlement_line / dividend_line: without its match the next reconciliation run reads the feed for that line and may book it by itself, beside the records it was matched to. reason dividend_twin: without its match the record would be taken for the owner's own record of a dividend the system booked, and that booking would be deleted. Neither route releases such a match.\"}",
+    "trace_id": null
+  },
+  "code": "settlement_matched",
+  "detail": {
+    "matches": [
+      {
+        "entry_id": 1,
+        "group_id": null,
+        "account_id": 1,
+        "statement_id": 1,
+        "line_id": 1,
+        "reason": "dividend_line"
+      }
+    ],
+    "how": "These matches belong to the securities settlements and dividends the system books from the portfolio feed. reason settlement_line / dividend_line: without its match the next reconciliation run reads the feed for that line and may book it by itself, beside the records it was matched to. reason dividend_twin: without its match the record would be taken for the owner's own record of a dividend the system booked, and that booking would be deleted. Neither route releases such a match."
+  }
+}

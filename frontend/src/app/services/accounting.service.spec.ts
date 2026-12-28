@@ -163,6 +163,9 @@ const CASES: Case[] = [
     method: 'PUT', url: `${API}/entries/7/split`, body: SPLIT_INPUT,
   },
   { name: 'deleteSplit', call: s => s.deleteSplit(4), method: 'DELETE', url: `${API}/splits/4` },
+  { name: 'mergeEntries', call: s => s.mergeEntries({ entry_ids: [7, 8] }), method: 'POST', url: `${API}/splits/merge`, body: { entry_ids: [7, 8] } },
+  { name: 'releaseSplit', call: s => s.releaseSplit(4), method: 'POST', url: `${API}/splits/4/release`, body: {} },
+  { name: 'getReleasePreview', call: s => s.getReleasePreview(4), method: 'GET', url: `${API}/splits/4/release-preview` },
   { name: 'settleEntry', call: s => s.settleEntry(9, SETTLE_INPUT), method: 'POST', url: `${API}/entries/9/settle`, body: SETTLE_INPUT },
   { name: 'refundEntry', call: s => s.refundEntry(9, REFUND_INPUT), method: 'POST', url: `${API}/entries/9/refund`, body: REFUND_INPUT },
   { name: 'reopenDebt', call: s => s.reopenDebt(9), method: 'POST', url: `${API}/entries/9/reopen`, body: {} },
@@ -342,6 +345,26 @@ describe('AccountingService', () => {
       }
       req.flush(null);
     }
+  });
+
+  // 合併 / 分開: the confirmation and the code of the list it confirms go out together, or neither does.
+  it.each([
+    ['mergeEntries', (s: AccountingService, code?: string | null) => s.mergeEntries({ entry_ids: [7, 8] }, code), `${API}/splits/merge`],
+    ['releaseSplit', (s: AccountingService, code?: string | null) => s.releaseSplit(4, code), `${API}/splits/4/release`],
+  ] as const)('%s sends release_matches only with the confirmation code of the list', (_name, call, url) => {
+    const code = `0000${'a'.repeat(60)}`;
+    for (const asked of [undefined, null, ''] as const) {
+      call(service, asked).subscribe();
+      const plain = httpMock.expectOne(r => r.url === url);
+      expect(plain.request.params.keys()).toEqual([]);
+      plain.flush(null);
+    }
+    call(service, code).subscribe();
+    const confirmed = httpMock.expectOne(r => r.url === url);
+    expect(confirmed.request.params.keys().sort()).toEqual(['confirm_token', 'release_matches']);
+    expect(confirmed.request.params.get('release_matches')).toBe('true');
+    expect(confirmed.request.params.get('confirm_token')).toBe(code);
+    confirmed.flush(null);
   });
 
   // #509: the delete of a MOZE-era reward row is two calls; only the second one deletes.

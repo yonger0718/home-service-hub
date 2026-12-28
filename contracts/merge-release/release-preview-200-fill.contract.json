@@ -1,0 +1,46 @@
+{
+  "scenario": "release-preview-200-fill",
+  "about": "The preview of a group of four records with no statement match: three members take the group's name and / or merchant. The records were created newest first and merged in another order; the lists are by ascending id.",
+  "request": {
+    "method": "GET",
+    "path": "/splits/1/release-preview",
+    "query": {},
+    "json": null
+  },
+  "status": 200,
+  "body": {
+    "group_id": 1,
+    "member_ids": [
+      1,
+      2,
+      3,
+      4
+    ],
+    "name": "測試聚餐",
+    "merchant": "測試餐廳",
+    "description": "測試說明",
+    "remergeable": true,
+    "would_fill": [
+      {
+        "entry_id": 1,
+        "fields": [
+          "name",
+          "merchant"
+        ]
+      },
+      {
+        "entry_id": 3,
+        "fields": [
+          "merchant"
+        ]
+      },
+      {
+        "entry_id": 4,
+        "fields": [
+          "name"
+        ]
+      }
+    ],
+    "matches": null
+  }
+}

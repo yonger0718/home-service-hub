@@ -46,6 +46,9 @@ import {
   ScheduleStatus,
   SettleInput,
   SplitInput,
+  SplitMergeInput,
+  SplitMergeResult,
+  SplitReleaseResult,
   SplitResult,
   TransferInput,
   DebtsSummary,
@@ -79,6 +82,14 @@ export function toParams(query: object): HttpParams {
 /** The query of an update that confirms dropping a stored fee / discount (#396); none when not asked. */
 function dropOptions(dropChildren: boolean): { params?: Record<string, string> } {
   return dropChildren ? { params: { drop_children: 'true' } } : {};
+}
+
+/**
+ * The query of a merge / release the owner confirmed after the preview of the matches it frees: the confirmation
+ * and the code of the list that was on screen (the server releases that list or nothing). None otherwise.
+ */
+function releaseOptions(confirmToken: string | null): { params?: Record<string, string> } {
+  return confirmToken ? { params: { release_matches: 'true', confirm_token: confirmToken } } : {};
 }
 
 @Injectable({
@@ -396,6 +407,32 @@ export class AccountingService {
 
   deleteSplit(groupId: number): Observable<void> {
     return this.bump(this.http.delete<void>(`${this.apiUrl}/splits/${groupId}`));
+  }
+
+  /**
+   * 與其他記錄合併: existing entries become one new 多類別 group (only the group link is written). `confirmToken`
+   * is the owner's confirmation of a 409 `matches_unconfirmed` preview: the `confirm_token` of the list the owner
+   * saw, sent with `release_matches=true`. Without it the call confirms nothing.
+   */
+  mergeEntries(input: SplitMergeInput, confirmToken: string | null = null): Observable<SplitMergeResult> {
+    return this.bump(this.http.post<SplitMergeResult>(`${this.apiUrl}/splits/merge`, input, releaseOptions(confirmToken)));
+  }
+
+  /**
+   * What 分開 would do, read before the owner confirms (`GET /splits/{id}/release-preview`, a route that writes
+   * nothing): the members that take the group's name / merchant, the statement matches it frees, whether a merge
+   * can undo it. Parsed by `parseReleasePreview`.
+   */
+  getReleasePreview(groupId: number): Observable<unknown> {
+    return this.http.get<unknown>(`${this.apiUrl}/splits/${groupId}/release-preview`);
+  }
+
+  /**
+   * 分開: the group's members become separate entries and the group row goes; no entry is deleted. `confirmToken`:
+   * the `confirm_token` of the matches the release preview listed, when it listed any (as `mergeEntries`).
+   */
+  releaseSplit(groupId: number, confirmToken: string | null = null): Observable<SplitReleaseResult> {
+    return this.bump(this.http.post<SplitReleaseResult>(`${this.apiUrl}/splits/${groupId}/release`, {}, releaseOptions(confirmToken)));
   }
 
   // ---- settings ----------------------------------------------------------

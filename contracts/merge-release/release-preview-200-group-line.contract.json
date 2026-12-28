@@ -1,0 +1,89 @@
+{
+  "scenario": "release-preview-200-group-line",
+  "about": "The preview of a group printed as one statement line (matched to the group as a whole): the line goes back to the inbox, the inbox can offer the group again, two members are filled.",
+  "request": {
+    "method": "GET",
+    "path": "/splits/1/release-preview",
+    "query": {},
+    "json": null
+  },
+  "status": 200,
+  "body": {
+    "group_id": 1,
+    "member_ids": [
+      1,
+      2
+    ],
+    "name": "測試聚餐",
+    "merchant": "測試餐廳",
+    "description": null,
+    "remergeable": true,
+    "would_fill": [
+      {
+        "entry_id": 1,
+        "fields": [
+          "name"
+        ]
+      },
+      {
+        "entry_id": 2,
+        "fields": [
+          "merchant"
+        ]
+      }
+    ],
+    "matches": {
+      "count": 1,
+      "matches": [
+        {
+          "statement_id": 1,
+          "account_id": 1,
+          "statement_date": "2026-09-30",
+          "statement_status": "open",
+          "line_id": 1,
+          "line_date": "2026-09-05",
+          "amount": "-580.0000",
+          "currency": "TWD",
+          "group_level": true,
+          "back_to_inbox": true,
+          "no_group_hint": false,
+          "outside_period": false,
+          "reads_as_group": false,
+          "rows": [
+            {
+              "entry_id": 1,
+              "group_id": 1
+            },
+            {
+              "entry_id": 2,
+              "group_id": 1
+            }
+          ]
+        }
+      ],
+      "rematch_may_differ": true,
+      "back_to_inbox": 1,
+      "no_group_hint": 0,
+      "confirmed_statements": 0,
+      "outside_period": 0,
+      "reads_as_group": 0,
+      "would_fill": [
+        {
+          "entry_id": 1,
+          "fields": [
+            "name"
+          ]
+        },
+        {
+          "entry_id": 2,
+          "fields": [
+            "merchant"
+          ]
+        }
+      ],
+      "confirm": "release_matches",
+      "confirm_token": "699bee191336c5933208dbfb3652f98b27ce2bb9f291df55a3c9178abb20fd98",
+      "changed": false
+    }
+  }
+}

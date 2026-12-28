@@ -10,6 +10,7 @@ A match the reconciliation run made by itself is previewed (409 `matches_unconfi
 `?release_matches=true`, released in the same transaction as the group write; the next run matches again.
 Fixtures are fictional."""
 
+import hashlib
 import json
 import logging
 import uuid
@@ -36,7 +37,8 @@ from tests.helpers import race
 from tests.integration.statement_fixtures import OCT, _active, _card, _cases, _line, _submit, run  # noqa: F401
 
 DAY = date(2026, 9, 5)
-WRITE = {"Authorization": "Bearer wr-token"}
+OWNER = {"Authorization": "Bearer ow-token"}  # read, write, admin
+WRITE = {"Authorization": "Bearer wr-token"}  # read, write: what an agent token holds at most
 READ = {"Authorization": "Bearer rd-token"}
 # every table a merge or a release could touch besides ledger_entry and entry_group
 SIDE_TABLES = {"entry_reward_rule": "entry_id, rule_id", "reward_accrual": "id", "einvoice_link": "invoice_id",
@@ -68,8 +70,8 @@ def written(pg_engine):
 
 @pytest.fixture
 def scoped(monkeypatch):
-    monkeypatch.setenv(auth.TOKENS_ENV, "wr:wr-token,rd:rd-token")
-    monkeypatch.setenv(auth.SCOPES_ENV, "wr=read,write; rd=read")
+    monkeypatch.setenv(auth.TOKENS_ENV, "ow:ow-token,wr:wr-token,rd:rd-token")
+    monkeypatch.setenv(auth.SCOPES_ENV, "ow=read,write,admin; wr=read,write; rd=read")
 
 
 def entries(db) -> list[dict]:
@@ -108,12 +110,45 @@ def state(db) -> dict[str, list[str]]:
             for table, order in STATE_TABLES.items()}
 
 
+ANY_CODE = "0" * 64  # shaped like a confirmation code, the code of nothing
+
+
+def code(op: str, target, rows=(), fill=()) -> str:
+    """The confirmation code as the spec words it, computed here and not by the service: SHA-256 of the compact,
+    key-sorted JSON of the operation, its target, the sorted `[statement, line, entry, group]` rows (0 for an
+    absent id) and the sorted `[entry, fields]` of a release's `would_fill`."""
+    canonical = json.dumps({"v": 1, "op": op, "target": target, "rows": sorted(list(row) for row in rows),
+                            "fill": sorted([entry_id, sorted(fields)] for entry_id, fields in fill)},
+                           separators=(",", ":"), sort_keys=True)
+    return hashlib.sha256(canonical.encode()).hexdigest()
+
+
+def confirming(code: str | None) -> dict:
+    """The query of a confirming call that carries `code` (None: the parameter is left out)."""
+    return CONFIRM if code is None else {**CONFIRM, "confirm_token": code}
+
+
+def confirmed_call(client, url, **request):
+    """What the app does: ask; when the answer is the preview, confirm it with the preview's code. When the plain
+    call already went through there was nothing to confirm, and its answer is returned. Any other answer is asked
+    again as a confirming call (with a code of nothing), so a refusal is shown to hold for the confirmation too."""
+    asked = client.post(url, **request)
+    if asked.status_code < 300:
+        return asked
+    code = ANY_CODE
+    if asked.status_code == 409 and asked.json()["message"].startswith("matches_unconfirmed: "):
+        code = json.loads(asked.json()["message"].partition(": ")[2])["confirm_token"]
+    return client.post(url, params=confirming(code), **request)
+
+
 def merge(client, *ids, confirmed=False, **fields):
-    return client.post("/splits/merge", json={"entry_ids": list(ids), **fields}, params=CONFIRM if confirmed else None)
+    request = {"json": {"entry_ids": list(ids), **fields}}
+    return confirmed_call(client, "/splits/merge", **request) if confirmed else client.post("/splits/merge", **request)
 
 
 def release(client, group_id, confirmed=False):
-    return client.post(f"/splits/{group_id}/release", params=CONFIRM if confirmed else None)
+    url = f"/splits/{group_id}/release"
+    return confirmed_call(client, url) if confirmed else client.post(url)
 
 
 def refused(response, code: str) -> str:
@@ -677,10 +712,15 @@ def test_merge_of_an_automatically_matched_entry_asks_first(client, db_session, 
     assert unconfirmed(response) == {
         "count": 1,
         "matches": [{"statement_id": s["statement"], "account_id": s["card"], "statement_date": "2026-09-30",
+                     "statement_status": "open",
                      "line_id": s["line"], "line_date": DAY.isoformat(), "amount": "-90.0000", "currency": "TWD",
-                     "group_level": False, "back_to_inbox": False, "no_group_hint": False,
+                     "group_level": False, "back_to_inbox": False, "no_group_hint": False, "outside_period": False,
+                     "reads_as_group": False,
                      "rows": [{"entry_id": s["other"], "group_id": None}]}],
-        "rematch_may_differ": True, "back_to_inbox": 0, "no_group_hint": 0, "confirm": "release_matches"}
+        "rematch_may_differ": True, "back_to_inbox": 0, "no_group_hint": 0, "confirmed_statements": 0,
+        "outside_period": 0, "reads_as_group": 0, "would_fill": [], "confirm": "release_matches",
+        "confirm_token": code("merge", sorted([s["a"], s["other"]]), [(s["statement"], s["line"], s["other"], 0)]),
+        "changed": False}
     assert sent == [] and state(db_session) == before
 
 
@@ -752,10 +792,14 @@ def test_release_after_a_member_got_a_statement_match(client, seed, db_session, 
     assert preview == {
         "count": 1,
         "matches": [{"statement_id": stmt.id, "account_id": card_id, "statement_date": "2026-09-30",
+                     "statement_status": "open",
                      "line_id": line.id, "line_date": DAY.isoformat(), "amount": "-300.0000", "currency": "TWD",
-                     "group_level": False, "back_to_inbox": False, "no_group_hint": False,
+                     "group_level": False, "back_to_inbox": False, "no_group_hint": False, "outside_period": False,
+                     "reads_as_group": False,
                      "rows": [{"entry_id": a, "group_id": None}]}],
-        "rematch_may_differ": True, "back_to_inbox": 0, "no_group_hint": 0, "confirm": "release_matches"}
+        "rematch_may_differ": True, "back_to_inbox": 0, "no_group_hint": 0, "confirmed_statements": 0,
+        "outside_period": 0, "reads_as_group": 0, "would_fill": [], "confirm": "release_matches",
+        "confirm_token": code("release", group_id, [(stmt.id, line.id, a, 0)]), "changed": False}
     assert sent == [] and state(db_session) == before
 
     response = release(client, group_id, confirmed=True)
@@ -795,11 +839,17 @@ def test_release_of_a_group_printed_as_one_line_asks_first(client, db_session, p
     assert unconfirmed(response) == {
         "count": 1,
         "matches": [{"statement_id": s["statement"], "account_id": s["card"], "statement_date": "2026-09-30",
+                     "statement_status": "open",
                      "line_id": s["line"], "line_date": DAY.isoformat(), "amount": "-580.0000", "currency": "TWD",
-                     "group_level": True, "back_to_inbox": True, "no_group_hint": False,
+                     "group_level": True, "back_to_inbox": True, "no_group_hint": False, "outside_period": False,
+                     "reads_as_group": False,
                      "rows": [{"entry_id": s["a"], "group_id": s["group"]},
                               {"entry_id": s["b"], "group_id": s["group"]}]}],
-        "rematch_may_differ": True, "back_to_inbox": 1, "no_group_hint": 0, "confirm": "release_matches"}
+        "rematch_may_differ": True, "back_to_inbox": 1, "no_group_hint": 0, "confirmed_statements": 0,
+        "outside_period": 0, "reads_as_group": 0, "would_fill": [], "confirm": "release_matches",
+        "confirm_token": code("release", s["group"], [(s["statement"], s["line"], s["a"], s["group"]),
+                                                      (s["statement"], s["line"], s["b"], s["group"])]),
+        "changed": False}
     assert sent == [] and state(db_session) == before
 
 
@@ -1056,24 +1106,28 @@ def test_every_released_match_is_logged_with_ids_and_the_caller_label(client, db
     monkeypatch.setattr(splits_router.logger, "disabled", False)  # alembic's fileConfig disables earlier loggers
 
     with caplog.at_level(logging.INFO, logger="app.routers.splits"):
-        assert client.post(f"/splits/{s['group']}/release", headers=WRITE).status_code == 409  # preview: no line
-        response = client.post(f"/splits/{s['group']}/release", params=CONFIRM, headers=WRITE)
+        asked = client.post(f"/splits/{s['group']}/release", headers=OWNER)  # the preview: no log line
+        response = client.post(f"/splits/{s['group']}/release", headers=OWNER,
+                               params=confirming(unconfirmed(asked)["confirm_token"]))
 
     assert response.status_code == 200, response.text
     lines = [record.getMessage() for record in caplog.records if record.name == "app.routers.splits"]
     assert lines == [
         f"statement match released: by=release entry={entry_id} group={s['group']} statement={s['statement']} "
-        f"line={s['line']} label=wr" for entry_id in (s["a"], s["b"])]
+        f"line={s['line']} label=ow" for entry_id in (s["a"], s["b"])]
     assert not any("580" in line for line in lines)  # ids only: no amount, no name
 
 
-def test_the_confirmation_needs_no_more_than_the_write_scope(scoped, client, db_session, matched_alone):
+def test_the_confirmation_needs_no_more_than_the_route_itself(scoped, client, db_session, matched_alone):
+    """The route is the owner's as a whole, so the confirming parameter asks for nothing further."""
     s = matched_alone
     body = {"entry_ids": [s["a"], s["other"]]}
 
-    denied = client.post("/splits/merge", json=body, params=CONFIRM, headers=READ)
-    assert (denied.status_code, denied.json()["message"]) == (403, "scope")
-    assert client.post("/splits/merge", json=body, params=CONFIRM, headers=WRITE).status_code == 201
+    token = unconfirmed(client.post("/splits/merge", json=body, headers=OWNER))["confirm_token"]
+    for headers in (READ, WRITE):
+        denied = client.post("/splits/merge", json=body, params=confirming(token), headers=headers)
+        assert (denied.status_code, denied.json()["message"]) == (403, "scope")
+    assert client.post("/splits/merge", json=body, params=confirming(token), headers=OWNER).status_code == 201
 
 
 def test_a_group_match_on_a_historical_statement_does_not_go_to_the_inbox(client, seed, db_session, run):
@@ -1132,20 +1186,22 @@ def test_a_moze_reward_row_is_neither_merged_nor_released(client, seed, db_sessi
 
 # --- scopes ---------------------------------------------------------------------------------------------------------
 
-def test_both_routes_need_the_write_scope(scoped, client, seed, db_session):
+def test_both_routes_need_the_admin_scope(scoped, client, seed, db_session):
     _, a, b = two(seed, db_session)
     body = {"entry_ids": [a, b]}
 
     assert client.post("/splits/merge", json=body).status_code == 401
-    denied = client.post("/splits/merge", json=body, headers=READ)
-    assert (denied.status_code, denied.json()["message"]) == (403, "scope")
-    merged = client.post("/splits/merge", json=body, headers=WRITE)
+    for headers in (READ, WRITE):
+        denied = client.post("/splits/merge", json=body, headers=headers)
+        assert (denied.status_code, denied.json()["message"]) == (403, "scope")
+    merged = client.post("/splits/merge", json=body, headers=OWNER)
     assert merged.status_code == 201, merged.text
     group_id = merged.json()["group_id"]
-    denied = client.post(f"/splits/{group_id}/release", headers=READ)
-    assert (denied.status_code, denied.json()["message"]) == (403, "scope")
+    for headers in (READ, WRITE):
+        denied = client.post(f"/splits/{group_id}/release", headers=headers)
+        assert (denied.status_code, denied.json()["message"]) == (403, "scope")
     assert len(groups(db_session)) == 1
-    assert client.post(f"/splits/{group_id}/release", headers=WRITE).status_code == 200
+    assert client.post(f"/splits/{group_id}/release", headers=OWNER).status_code == 200
     assert groups(db_session) == []
 
 
@@ -1193,11 +1249,11 @@ def test_merge_sees_a_match_that_commits_while_it_waits(pg_engine, seed, db_sess
     assert groups(db_session) == [] and group_of(db_session, a) is None
 
 
-def test_a_confirmed_merge_retries_when_a_match_on_another_statement_lands_while_it_waits(pg_engine, seed,
-                                                                                          db_session, run):
+def test_a_confirmed_merge_asks_again_when_a_match_on_another_statement_lands_while_it_waits(pg_engine, seed,
+                                                                                            db_session, run):
     """The confirmed call takes the statement rows of the matches it read before any entry lock. A match on a
-    statement it does not hold, committed while it waited for an entry, is not released under a lock it never
-    took: 409 `retry`, nothing written."""
+    statement it does not hold, committed while it waited for an entry, is not in the list the owner confirmed:
+    409 `matches_unconfirmed` with both matches, a new code and `changed`, nothing written or released."""
     card, a, b = two(seed, db_session)
     other_card = _card(seed, db_session, "測試卡乙")
     seed.entry(other_card, "-90", day=DAY)
@@ -1206,16 +1262,23 @@ def test_a_confirmed_merge_retries_when_a_match_on_another_statement_lands_while
     second, _, _ = _submit(db_session, run, other_card, [_line(1, DAY, "測試商店", 90)])
     assert [c.entry_id for c in _active(db_session, first.id)] == [a]
     (claim,) = _active(db_session, second.id)
-    claim_id = claim.id
+    claim_id, other_line = claim.id, claim.line_id
+    (seen,) = _active(db_session, first.id)
+    previewed = code("merge", [a, b], [(first.id, seen.line_id, a, 0)])
     before = state(db_session)
 
     def claim_b(db):
         db.execute(select(LedgerEntry.id).where(LedgerEntry.id == b).with_for_update())
         db.execute(update(StatementCoverage).where(StatementCoverage.id == claim_id).values(entry_id=b))
 
-    result = race(pg_engine, claim_b, lambda db: entry_grouping.merge_entries(db, [a, b], release_matches=True))
+    result = race(pg_engine, claim_b, lambda db: entry_grouping.merge_entries(
+        db, [a, b], release_matches=True, confirm_token=previewed))
 
-    assert isinstance(result, CodedConflictError) and result.code == RETRY
+    assert isinstance(result, CodedConflictError) and result.code == "matches_unconfirmed"
+    preview = json.loads(str(result)[len("matches_unconfirmed: "):])
+    assert (preview["changed"], preview["count"]) == (True, 2)
+    assert preview["confirm_token"] == code("merge", [a, b], [(first.id, seen.line_id, a, 0),
+                                                              (second.id, other_line, b, 0)]) != previewed
     after = state(db_session)
     assert {k: v for k, v in after.items() if k != "statement_coverage"} == \
         {k: v for k, v in before.items() if k != "statement_coverage"}  # only the other transaction's claim moved
@@ -1289,14 +1352,20 @@ def late(seed, db, run, route: str, target: str, held: bool) -> dict:
                 entry_id=target_id, match_kind=match_kind, role="child" if target == "child" else "principal"))
         return run_claim
 
-    def call(confirmed):
+    def call(confirmed, token=None):
+        asked = {"release_matches": confirmed, "confirm_token": token}
         if route == "release":
-            return lambda other: entry_grouping.release_group(other, group_id, release_matches=confirmed)
-        return lambda other: entry_grouping.merge_entries(other, ids, release_matches=confirmed)
+            return lambda other: entry_grouping.release_group(other, group_id, **asked)
+        return lambda other: entry_grouping.merge_entries(other, ids, **asked)
+
+    def code_of(*matched):
+        """The code of this merge / release for the `(entry, line)` matches given."""
+        rows = [(statement_id, line_id, entry_id, 0) for entry_id, line_id in matched]
+        return code("release", group_id, rows) if route == "release" else code("merge", ids, rows)
 
     return {"ids": ids, "group": group_id, "target": target_id, "statement": statement_id, "card": card_id,
             "line": line_ids[0], "earlier": [(entry_id, line_id) for line_id, entry_id, _, _ in earlier],
-            "claim": claim, "call": call}
+            "claim": claim, "call": call, "code": code_of}
 
 
 def grouped(db, s) -> bool:
@@ -1326,36 +1395,46 @@ def test_an_unconfirmed_call_previews_a_match_that_lands_while_it_waits(pg_engin
 
 
 @pytest.mark.parametrize("route,target", ROUTES_AND_TARGETS)
-def test_a_confirmed_call_retries_on_a_late_match_of_a_statement_it_does_not_hold(pg_engine, seed, db_session, run,
-                                                                                 route, target):
-    """Nothing was matched when the call read first, so it holds no statement: the match that landed meanwhile is
-    not released under a lock the call never took, and the call does not succeed past it either."""
+def test_a_confirmed_call_asks_again_on_a_late_match_of_a_statement_it_does_not_hold(pg_engine, seed, db_session,
+                                                                                    run, route, target):
+    """Nothing was matched when the call read first (it confirms the empty list), so it holds no statement: the
+    match that landed meanwhile is not the list it confirmed. It is listed with a new code and `changed`, not
+    released, and the call does not succeed past it either."""
     s = late(seed, db_session, run, route, target, held=False)
 
-    result = race(pg_engine, s["claim"](), s["call"](True))
+    result = race(pg_engine, s["claim"](), s["call"](True, s["code"]()))
 
-    assert isinstance(result, CodedConflictError) and result.code == RETRY
+    assert isinstance(result, CodedConflictError) and result.code == "matches_unconfirmed"
+    preview = json.loads(str(result)[len("matches_unconfirmed: "):])
+    assert (preview["changed"], preview["confirm_token"]) == (True, s["code"]((s["target"], s["line"])))
+    assert [match["rows"] for match in preview["matches"]] == [[{"entry_id": s["target"], "group_id": None}]]
     assert not grouped(db_session, s)
     assert [(c.entry_id, c.status) for c in db_session.scalars(select(StatementCoverage))] == \
         [(s["target"], "active")]
 
 
 @pytest.mark.parametrize("route,target", ROUTES_AND_TARGETS)
-def test_a_confirmed_call_releases_and_names_a_late_match_of_a_statement_it_holds(pg_engine, seed, db_session, run,
-                                                                                 route, target):
-    """The late match is on the statement the call already holds for the matches it read: it is released with
-    them, and the answer (which the route logs line by line) names it. No active match is left on a member or a
-    child."""
+def test_a_confirmed_call_releases_nothing_when_a_late_match_joins_the_list(pg_engine, seed, db_session, run,
+                                                                           route, target):
+    """The late match is on the statement the call already holds for the matches it read, so the call could
+    release it. It was not in the list the owner confirmed: nothing is released, also not the match that was
+    previewed, and the answer is the list as it is now with its code. Confirming that list releases both and the
+    answer (which the route logs line by line) names both. No active match is left on a member or a child."""
     s = late(seed, db_session, run, route, target, held=True)
-    answers = []
+    before = {k: v for k, v in state(db_session).items() if k != "statement_coverage"}
 
-    def call(other):
-        answers.append(s["call"](True)(other))
+    result = race(pg_engine, s["claim"](), s["call"](True, s["code"](*s["earlier"])))
 
-    result = race(pg_engine, s["claim"](), call)
+    assert isinstance(result, CodedConflictError) and result.code == "matches_unconfirmed"
+    preview = json.loads(str(result)[len("matches_unconfirmed: "):])
+    assert (preview["changed"], preview["count"]) == (True, 2)
+    assert preview["confirm_token"] == s["code"]((s["target"], s["line"]), *s["earlier"])
+    assert {k: v for k, v in state(db_session).items() if k != "statement_coverage"} == before
+    assert len(_active(db_session, s["statement"])) == 2 and not grouped(db_session, s)
 
-    assert result == "committed"
-    (answer,) = answers
+    answer = s["call"](True, preview["confirm_token"])(db_session)
+    db_session.commit()
+
     named = sorted((match["entry_id"], match["line_id"]) for match in answer.released_matches)
     assert named == sorted([(s["target"], s["line"]), *s["earlier"]])
     assert {match["statement_id"] for match in answer.released_matches} == {s["statement"]}
@@ -1369,7 +1448,7 @@ def test_a_late_owner_match_refuses_the_confirmed_call(pg_engine, seed, db_sessi
     """The match that landed is the owner's: nothing is released, also not the automatic matches read before."""
     s = late(seed, db_session, run, route, target, held=True)
 
-    result = race(pg_engine, s["claim"]("manual"), s["call"](True))
+    result = race(pg_engine, s["claim"]("manual"), s["call"](True, s["code"](*s["earlier"])))
 
     assert isinstance(result, CodedConflictError) and result.code == "statement_matched"
     detail = json.loads(str(result)[len("statement_matched: "):])
@@ -1402,24 +1481,30 @@ def carried(seed, db_session, run):
             "line_p": line_p.id, "line_fee": line_fee.id}
 
 
-def test_a_confirmed_merge_retries_when_reconcile_claims_a_child_while_it_waits(pg_engine, db_session, carried):
+def test_a_confirmed_merge_asks_again_when_reconcile_claims_a_child_while_it_waits(pg_engine, db_session, carried):
     """The interleaving of the review, with the real reconcile: the later statement claims the fee child under
     the child's lock alone and has not committed when the merge reads the matches. The merge waits for the child,
-    then finds a match on a statement it does not hold: 409 `retry`, nothing written. The call made again
-    releases both matches and names both."""
+    then finds a match that is not in the list it confirmed: 409 `matches_unconfirmed` with both, nothing
+    written. Confirming that list releases both matches and names both."""
     s = carried
+    ids = sorted([s["p"], s["q"]])
+    previewed = code("merge", ids, [(s["first"], s["line_p"], s["p"], 0)])
+    both = code("merge", ids, [(s["first"], s["line_p"], s["p"], 0), (s["later"], s["line_fee"], s["child"], 0)])
     before = state(db_session)
 
     result = race(pg_engine, lambda db: rec.reconcile(db, s["later"]),
-                  lambda db: entry_grouping.merge_entries(db, [s["p"], s["q"]], release_matches=True))
+                  lambda db: entry_grouping.merge_entries(db, [s["p"], s["q"]], release_matches=True,
+                                                          confirm_token=previewed))
 
-    assert isinstance(result, CodedConflictError) and result.code == RETRY
+    assert isinstance(result, CodedConflictError) and result.code == "matches_unconfirmed"
+    preview = json.loads(str(result)[len("matches_unconfirmed: "):])
+    assert (preview["changed"], preview["count"], preview["confirm_token"]) == (True, 2, both)
     after = state(db_session)
     assert (after["ledger_entry"], after["entry_group"]) == (before["ledger_entry"], before["entry_group"])
     assert [c.entry_id for c in _active(db_session, s["first"])] == [s["p"]]
     assert [c.entry_id for c in _active(db_session, s["later"])] == [s["child"]]
 
-    again = entry_grouping.merge_entries(db_session, [s["p"], s["q"]], release_matches=True)
+    again = entry_grouping.merge_entries(db_session, [s["p"], s["q"]], release_matches=True, confirm_token=both)
     db_session.commit()
 
     assert again.released_matches == [
@@ -1438,7 +1523,8 @@ def test_reconcile_yields_while_a_merge_holds_the_child(pg_engine, db_session, c
     factory = sessionmaker(bind=pg_engine, autoflush=False)
     merging, reconciling = factory(), factory()
     try:
-        entry_grouping.merge_entries(merging, [s["p"], s["q"]], release_matches=True)
+        entry_grouping.merge_entries(merging, [s["p"], s["q"]], release_matches=True, confirm_token=code(
+            "merge", sorted([s["p"], s["q"]]), [(s["first"], s["line_p"], s["p"], 0)]))
         with pytest.raises(CodedConflictError) as busy:
             rec.reconcile(reconciling, s["later"])
         reconciling.rollback()

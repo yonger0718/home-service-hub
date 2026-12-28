@@ -1,0 +1,39 @@
+{
+  "scenario": "release-409-statement-matched-action",
+  "about": "A release of a group the owner's reconciliation action matched to a line: the action to revert, no automatic match beside it.",
+  "request": {
+    "method": "POST",
+    "path": "/splits/1/release",
+    "query": {},
+    "json": null
+  },
+  "status": 409,
+  "body": {
+    "code": 409,
+    "message": "statement_matched: {\"matches\": [{\"entry_id\": 1, \"group_id\": 1, \"account_id\": 1, \"statement_id\": 1, \"line_id\": 1, \"action_id\": 1}, {\"entry_id\": 2, \"group_id\": 1, \"account_id\": 1, \"statement_id\": 1, \"line_id\": 1, \"action_id\": 1}], \"also_automatic\": 0, \"how\": \"A statement line is matched to these records by the owner or the policy; release the match first. A match held by a reconciliation action (action_id is set) is released by reverting that action: POST /reconciliation/actions/{action_id}/revert (in the app: 提醒中心 › 待處理 › 已處理 › 撤銷, which lists the last 50 actions).\"}",
+    "trace_id": null
+  },
+  "code": "statement_matched",
+  "detail": {
+    "matches": [
+      {
+        "entry_id": 1,
+        "group_id": 1,
+        "account_id": 1,
+        "statement_id": 1,
+        "line_id": 1,
+        "action_id": 1
+      },
+      {
+        "entry_id": 2,
+        "group_id": 1,
+        "account_id": 1,
+        "statement_id": 1,
+        "line_id": 1,
+        "action_id": 1
+      }
+    ],
+    "also_automatic": 0,
+    "how": "A statement line is matched to these records by the owner or the policy; release the match first. A match held by a reconciliation action (action_id is set) is released by reverting that action: POST /reconciliation/actions/{action_id}/revert (in the app: 提醒中心 › 待處理 › 已處理 › 撤銷, which lists the last 50 actions)."
+  }
+}

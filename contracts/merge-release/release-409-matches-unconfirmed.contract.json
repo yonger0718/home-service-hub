@@ -1,0 +1,70 @@
+{
+  "scenario": "release-409-matches-unconfirmed",
+  "about": "The plain release of that group: the same list as the preview's `matches`, with the same code.",
+  "request": {
+    "method": "POST",
+    "path": "/splits/1/release",
+    "query": {},
+    "json": null
+  },
+  "status": 409,
+  "body": {
+    "code": 409,
+    "message": "matches_unconfirmed: {\"count\": 1, \"matches\": [{\"statement_id\": 1, \"account_id\": 1, \"statement_date\": \"2026-09-30\", \"statement_status\": \"open\", \"line_id\": 1, \"line_date\": \"2026-09-05\", \"amount\": \"-580.0000\", \"currency\": \"TWD\", \"group_level\": true, \"back_to_inbox\": true, \"no_group_hint\": false, \"outside_period\": false, \"reads_as_group\": false, \"rows\": [{\"entry_id\": 1, \"group_id\": 1}, {\"entry_id\": 2, \"group_id\": 1}]}], \"rematch_may_differ\": true, \"back_to_inbox\": 1, \"no_group_hint\": 0, \"confirmed_statements\": 0, \"outside_period\": 0, \"reads_as_group\": 0, \"would_fill\": [{\"entry_id\": 1, \"fields\": [\"name\"]}, {\"entry_id\": 2, \"fields\": [\"merchant\"]}], \"confirm\": \"release_matches\", \"confirm_token\": \"699bee191336c5933208dbfb3652f98b27ce2bb9f291df55a3c9178abb20fd98\", \"changed\": false}",
+    "trace_id": null
+  },
+  "code": "matches_unconfirmed",
+  "detail": {
+    "count": 1,
+    "matches": [
+      {
+        "statement_id": 1,
+        "account_id": 1,
+        "statement_date": "2026-09-30",
+        "statement_status": "open",
+        "line_id": 1,
+        "line_date": "2026-09-05",
+        "amount": "-580.0000",
+        "currency": "TWD",
+        "group_level": true,
+        "back_to_inbox": true,
+        "no_group_hint": false,
+        "outside_period": false,
+        "reads_as_group": false,
+        "rows": [
+          {
+            "entry_id": 1,
+            "group_id": 1
+          },
+          {
+            "entry_id": 2,
+            "group_id": 1
+          }
+        ]
+      }
+    ],
+    "rematch_may_differ": true,
+    "back_to_inbox": 1,
+    "no_group_hint": 0,
+    "confirmed_statements": 0,
+    "outside_period": 0,
+    "reads_as_group": 0,
+    "would_fill": [
+      {
+        "entry_id": 1,
+        "fields": [
+          "name"
+        ]
+      },
+      {
+        "entry_id": 2,
+        "fields": [
+          "merchant"
+        ]
+      }
+    ],
+    "confirm": "release_matches",
+    "confirm_token": "699bee191336c5933208dbfb3652f98b27ce2bb9f291df55a3c9178abb20fd98",
+    "changed": false
+  }
+}
