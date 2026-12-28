@@ -236,7 +236,8 @@ def list_rows(
     """One page of ``broker_cash_flows`` rows and the number of rows the filters match.
 
     Reads only: one count and one page query. The dates are inclusive. The order is fixed (date, then id, both
-    descending), so two pages never overlap or skip a row. The Cathay TWD cash lives in the legacy
+    descending), so while no row is added or removed between two calls the pages neither overlap nor skip a row;
+    a row written in between shifts the later pages by one. The Cathay TWD cash lives in the legacy
     ``cash_transaction`` ledger and has no rows here.
     """
     query = db.query(models.BrokerCashFlow)
