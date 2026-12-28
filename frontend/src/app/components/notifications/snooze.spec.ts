@@ -134,7 +134,9 @@ describe('wakes', () => {
       ['the total grew', L(9, 'a', 'b', 'c'), L(10, 'a', 'b', 'c'), true],
       ['one listed handled, one new (gone 1, total the same)', L(9, 'a', 'b', 'c'), L(9, 'b', 'c', 'd'), true],
       ['two handled, one new (gone 2, total −1)', L(9, 'a', 'b', 'c'), L(8, 'c', 'd', 'e'), true],
-      ['an unlisted one handled and an unlisted one new: not visible', L(9, 'a', 'b', 'c'), L(9, 'a', 'b', 'c'), false],
+      ['an unlisted one handled and a later one new: not visible', L(9, 'a', 'b', 'c'), L(9, 'a', 'b', 'c'), false],
+      ['two unlisted handled and one later one new: not visible', L(9, 'a', 'b', 'c'), L(8, 'a', 'b', 'c'), false],
+      ['one unlisted handled and two later ones new: the total grew', L(9, 'a', 'b', 'c'), L(10, 'a', 'b', 'c'), true],
     ] as const)('%s → %s', (_name, was, is, expected) => {
       expect(woken(was, is)).toBe(expected);
     });

@@ -86,7 +86,8 @@ export function snoozeEntry(task: NotifTask, until: Date): SnoozeEntry {
  * 3. an item listed then and now with another state.
  *
  * An item merely listed in place of a handled one (after the old last item; gone 1, growth −1) is none of these.
- * Still invisible: unlisted items handled and at least as many new items after the old last item.
+ * Still invisible: items after the old last item become pending while at least as many unlisted items are handled,
+ * and no other condition holds (more new ones than handled ones wake through 2).
  */
 function listedWakes(was: NotifListed, is: NotifListed): boolean {
   const then = Object.keys(was.items);

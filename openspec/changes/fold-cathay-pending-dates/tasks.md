@@ -11,6 +11,7 @@
 - [x] 2.1 Source: 3, 4 and many dates, mixed kinds in any order, year end, cut list, run task after the folded task
 - [x] 2.4 Snooze: full list (handled, new, handled and new, changed), cut list (backfill stays snoozed, handled and new wakes, total growth wakes, an older new date wakes), the unlisted swap that cannot be seen, an older stored snooze, storage round trip and malformed values
 - [x] 2.5 Snooze: an older new date while the total fell, a new date between the listed ones, cut then full and full then cut, impossible stored snapshots, the writer's snapshot for an odd server total
+- [x] 2.6 Snooze: later new dates against handled unlisted dates, both unequal cases (1 handled and 2 new wakes; 2 handled and 1 new stays snoozed)
 - [x] 2.2 Service: the count for 3 against 4 dates, the 匯入 dot and the card view unchanged, the note for a cut list
 - [x] 2.3 Page: one row with 查看 to `/portfolio/import#cathay`, counted once, no note
 

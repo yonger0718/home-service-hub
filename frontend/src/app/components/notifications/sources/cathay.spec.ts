@@ -329,13 +329,20 @@ describe('cathay pending dates fold beyond three (#421)', () => {
       expect(wakes(entry, fold(pending(run50(0), 53)), later)).toBe(true);
     });
 
-    it('KNOWN BLIND SPOT: an UNLISTED date is handled and a new date LATER than the listed ones arrives → same listed dates, same total, stays snoozed until the snooze runs out', () => {
+    it('KNOWN BLIND SPOT: dates LATER than the listed ones become pending while at least as many UNLISTED dates are handled → stays snoozed until the snooze runs out', () => {
       const entry = snoozed(pending(run50(0), 73));
       // Day 73 handled, day 74 new: the answer is byte for byte the one the task was snoozed on.
       expect(wakes(entry, fold(pending(run50(0), 73)), later)).toBe(false);
       expect(wakes(entry, fold(pending(run50(0), 73)), until)).toBe(true);
       // The same with a listed date handled as well: the date listed in its place may be the new one or an old one.
       expect(wakes(entry, fold(pending(run50(1), 72)), later)).toBe(false);
+      // Two unlisted dates handled, one later date new: the same 50 dates of 72.
+      expect(wakes(entry, fold(pending(run50(0), 72)), later)).toBe(false);
+    });
+
+    it('not a blind spot: MORE later dates new than unlisted dates handled (1 handled, 2 new → the same 50 of 74) wakes, the total grew', () => {
+      const entry = snoozed(pending(run50(0), 73));
+      expect(wakes(entry, fold(pending(run50(0), 74)), later)).toBe(true);
     });
 
     it('the folded task never writes a snapshot the reader would refuse: whole numbers, total ≥ listed, also for an odd server total', () => {

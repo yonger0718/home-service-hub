@@ -59,12 +59,22 @@ A snoozed folded 國泰 task SHALL come back early when (1) a date listed now an
 
 ### Requirement: Folded 國泰 task snooze limits
 
-A change the answer cannot show SHALL NOT wake a snoozed folded 國泰 task: unlisted dates handled while at least as many dates later than the latest date listed at the snooze become pending. It SHALL then stay snoozed until the snooze runs out. A stored snooze of the folded task without the total and the listed dates, with no listed date, or with a total that is not a whole number at least the number of listed dates, SHALL be ignored, so the task shows.
+A change the answer cannot show SHALL NOT wake a snoozed folded 國泰 task: dates later than the latest date listed at the snooze become pending while at least as many unlisted dates are handled, and no other wake condition holds. It SHALL then stay snoozed until the snooze runs out. A stored snooze of the folded task without the total and the listed dates, with no listed date, or with a total that is not a whole number at least the number of listed dates, SHALL be ignored, so the task shows.
 
 #### Scenario: An unlisted swap is not visible
 - **GIVEN** the folded task for the 50 oldest of 73 dates is snoozed
 - **WHEN** an unlisted date is handled and a date later than all listed ones becomes pending, so `pending` returns the same 50 dates of 73
 - **THEN** the task SHALL stay snoozed until the snooze runs out
+
+#### Scenario: More unlisted dates handled than later dates new
+- **GIVEN** the folded task for the 50 oldest of 73 dates is snoozed
+- **WHEN** two unlisted dates are handled and one date later than all listed ones becomes pending, so `pending` returns the same 50 dates of 72
+- **THEN** the task SHALL stay snoozed until the snooze runs out
+
+#### Scenario: More later dates new than unlisted dates handled
+- **GIVEN** the folded task for the 50 oldest of 73 dates is snoozed
+- **WHEN** one unlisted date is handled and two dates later than all listed ones become pending, so `pending` returns the same 50 dates of 74
+- **THEN** the task SHALL come back at once, because the total grew
 
 #### Scenario: A snooze stored by an older build
 - **GIVEN** a stored snooze of the folded task without the total and the listed dates
