@@ -295,6 +295,106 @@ describe('CustomReportComponent', () => {
     expect(el.querySelector('.cr-table-card .cr-overlap')?.textContent?.trim()).toBe('一筆可有多個標籤，合計會大於支出');
   });
 
+  // #256: under overlapping tag rows the ring is one circle of the rows added up, the centre stays the period's 合計
+  describe('圓環 with overlapping tag rows (#256)', () => {
+    const tagRow = (key: string, amount: string, count: number) => ({
+      key, label: key, color: null, amount, refund: '0', count, avg: '300', median: null, min: null, max: null,
+      first_date: null, last_date: null, avg_interval_days: null, compare_amount: null, splits: [],
+    });
+    const circumference = 2 * Math.PI * 74;
+    const arcLengths = (el: HTMLElement) =>
+      Array.from(el.querySelectorAll('.cr-donut circle[stroke-dasharray]')).map(circle => Number(circle.getAttribute('stroke-dasharray')!.split(' ')[0]) + 2);
+
+    /** Report 2 as a donut grouped by 標籤; `flush` answers the tag breakdown. */
+    async function openTagDonut(rows: ReturnType<typeof tagRow>[], totals: { expense: string; count: number }, overlapping = true) {
+      const { harness, el } = await open('/accounting/reports/custom/2');
+      answerPreview(2);
+      harness.detectChanges();
+      Array.from(el.querySelectorAll<HTMLButtonElement>('.cr-chart-seg button'))[2].click();
+      harness.detectChanges();
+      // before the tag grouping: rows that add up to the period carry no base line
+      expect(el.querySelector('.cr-donut')).not.toBeNull();
+      expect(el.querySelector('.cr-ring-base')).toBeNull();
+      expect(el.querySelector('.cr-donut-side')).toBeNull();
+      expect(el.querySelector('.cr-donut')!.hasAttribute('aria-describedby')).toBe(false);
+      expect(el.querySelector('.cr-donut-wrap > .cr-hint')?.textContent?.trim()).toBe('圓環只在單一分組、沒有細分時可用。');
+
+      const group = el.querySelector<HTMLSelectElement>('.cr-group-by')!;
+      group.value = 'tag';
+      group.dispatchEvent(new Event('change'));
+      harness.detectChanges();
+      const requests = http.match(r => r.url === BREAKDOWN);
+      expect(requests.length).toBeGreaterThan(0);
+      for (const request of requests) {
+        expect(queryOf(request).group_by).toBe('tag');
+        request.flush({
+          currency: 'TWD', date_from: '2026-05-01', date_to: '2026-10-31',
+          totals: { expense: totals.expense, income: '0', net: `-${totals.expense}`, count: totals.count, refund: '0' },
+          rows, overlapping, missing_rates: [],
+        });
+      }
+      harness.detectChanges();
+      return { harness, el };
+    }
+
+    it('fills one circle from the rows, keeps the period total in the centre and names the ring\'s base', async () => {
+      // One 600 entry tagged 家用 and 朋友 counts in both rows: the rows add up to 1,500, the period is 900.
+      const { el } = await openTagDonut([tagRow('家用', '900', 2), tagRow('朋友', '600', 1)], { expense: '900', count: 2 });
+
+      expect(el.querySelector('.cr-donut')).not.toBeNull();
+      const lengths = arcLengths(el);
+      expect(lengths).toHaveLength(2);
+      expect(lengths[0] + lengths[1]).toBeCloseTo(circumference, 0);
+      expect(lengths[0]).toBeCloseTo(circumference * 0.6, 0);
+      // the centre is `totals` (each entry once), not the rows added up
+      expect(el.querySelector('.cr-donut-label')?.textContent?.trim()).toBe('合計');
+      expect(el.querySelector('.cr-donut-total')?.textContent?.trim()).toBe('$900');
+      // the legend shares use the same base as the arcs
+      expect(texts(el, '.cr-legend > span')).toEqual(['家用 60.0%', '朋友 40.0%']);
+      // the line beside the ring says what the ring adds up to, and the donut names it as its description
+      const base = el.querySelector<HTMLElement>('.cr-donut-side .cr-ring-base')!;
+      expect(base.textContent?.trim()).toBe('合計依標籤計 $1,500');
+      expect(base.id).toMatch(/^cr-ring-base-\d+$/);
+      expect(el.querySelector('.cr-donut')!.getAttribute('aria-describedby')).toBe(base.id);
+      expect(el.querySelector('.cr-donut-side .cr-hint')?.textContent?.trim()).toBe('圓環只在單一分組、沒有細分時可用。');
+      expect(el.querySelectorAll('.cr-donut-wrap .cr-hint')).toHaveLength(1);
+      // the table's own note stays where it was, once
+      expect(texts(el, '.cr-overlap')).toEqual(['一筆可有多個標籤，合計會大於支出']);
+    });
+
+    it('shows no base line for tag rows that do not overlap', async () => {
+      const { el } = await openTagDonut([tagRow('家用', '600', 2), tagRow('朋友', '300', 1)], { expense: '900', count: 3 }, false);
+
+      expect(el.querySelector('.cr-donut')).not.toBeNull();
+      expect(el.querySelector('.cr-ring-base')).toBeNull();
+      expect(el.querySelector('.cr-donut-side')).toBeNull();
+      expect(el.querySelector('.cr-donut')!.hasAttribute('aria-describedby')).toBe(false);
+      expect(el.querySelector('.cr-donut-total')?.textContent?.trim()).toBe('$900');
+      expect(texts(el, '.cr-legend > span')).toEqual(['家用 66.7%', '朋友 33.3%']);
+    });
+
+    it('draws an empty ring without NaN when the overlapping rows add up to zero', async () => {
+      const { el } = await openTagDonut([tagRow('家用', '0', 1), tagRow('朋友', '0', 1)], { expense: '0', count: 1 });
+
+      expect(el.querySelector('.cr-donut')).not.toBeNull();
+      expect(arcLengths(el)).toEqual([]);
+      expect(el.querySelector('.cr-ring-base')?.textContent?.trim()).toBe('合計依標籤計 $0');
+      expect(el.querySelector('.cr-donut-total')?.textContent?.trim()).toBe('$0');
+      expect(texts(el, '.cr-legend > span')).toEqual(['家用 —', '朋友 —']);
+      expect(el.querySelector('.cr-chart-card')!.innerHTML).not.toContain('NaN');
+    });
+
+    it('gives a negative overlapping row no arc and still closes the circle', async () => {
+      const { el } = await openTagDonut([tagRow('家用', '800', 2), tagRow('退款', '-200', 1), tagRow('朋友', '200', 1)], { expense: '600', count: 3 });
+
+      const lengths = arcLengths(el);
+      expect(lengths).toHaveLength(3);
+      expect(lengths[0] + lengths[2]).toBeCloseTo(circumference, 0);
+      expect(el.querySelector('.cr-ring-base')?.textContent?.trim()).toBe('合計依標籤計 $800');
+      expect(el.querySelector('.cr-chart-card')!.innerHTML).not.toContain('NaN');
+    });
+  });
+
   it('says which saved conditions no longer exist', async () => {
     const list = new SampleSavedReportStore().list();
     list[0].stale_refs = ['category:41'];

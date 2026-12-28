@@ -602,6 +602,20 @@
   width: 220px;
 }
 
+/* #256: the ring's base under overlapping tag rows, above the hint */
+.cr-donut-side {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.cr-ring-base {
+  color: var(--app-text);
+  font-size: var(--fs-md);
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+}
+
 .cr-donut-label { fill: var(--app-text-muted); font-size: var(--fs-label); font-weight: 700; }
 .cr-donut-total { fill: var(--app-text); font-size: 22px; font-variant-numeric: tabular-nums; font-weight: 800; }
 

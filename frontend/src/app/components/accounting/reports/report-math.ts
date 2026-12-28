@@ -432,7 +432,12 @@ export interface DonutArc {
 export const DONUT_RADIUS = 74;
 const DONUT_GAP = 2;
 
-/** Stroke arcs for a 200×200 donut (`r` = 74); each arc is `value / Σ` of the circumference minus a 2 px gap. */
+/**
+ * Stroke arcs for a 200×200 donut (`r` = 74); each arc is `value / Σ` of the circumference minus a 2 px gap. `Σ` is
+ * the values themselves added up (a zero or negative value takes no share), so the arcs always make exactly one
+ * circle: also for overlapping tag rows, which add up to more than the period's own total (#256). No arcs when `Σ`
+ * is not above zero.
+ */
 export function donutArcs(values: readonly { value: number; color: string }[]): DonutArc[] {
   const total = values.reduce((sum, v) => sum + Math.max(v.value, 0), 0);
   const circumference = 2 * Math.PI * DONUT_RADIUS;

@@ -246,7 +246,7 @@
         </div>
         @if (chart() === 'donut') {
           <div class="cr-donut-wrap">
-            <svg class="cr-donut" viewBox="0 0 200 200" role="img" [attr.aria-label]="chartAria()">
+            <svg class="cr-donut" viewBox="0 0 200 200" role="img" [attr.aria-label]="chartAria()" [attr.aria-describedby]="ringBase() ? ringBaseId : null">
               <circle cx="100" cy="100" r="74" fill="none" stroke="var(--app-surface-soft)" stroke-width="30"></circle>
               @for (arc of arcs(); track $index) {
                 <circle cx="100" cy="100" r="74" fill="none" [attr.stroke]="arc.color" stroke-width="30" [attr.stroke-dasharray]="arc.dasharray" [attr.stroke-dashoffset]="arc.dashoffset" transform="rotate(-90 100 100)"></circle>
@@ -254,7 +254,15 @@
               <text class="cr-donut-label" x="100" y="96" text-anchor="middle">合計</text>
               <text class="cr-donut-total" x="100" y="120" text-anchor="middle">{{ figures()[0].value }}</text>
             </svg>
-            <span class="cr-hint">圓環只在單一分組、沒有細分時可用。</span>
+            @if (ringBase(); as base) {
+              <!-- #256: tag rows overlap, so the ring's 100 % is the rows added up, not the centre's 合計 -->
+              <div class="cr-donut-side">
+                <span class="cr-ring-base" [id]="ringBaseId">{{ base }}</span>
+                <span class="cr-hint">圓環只在單一分組、沒有細分時可用。</span>
+              </div>
+            } @else {
+              <span class="cr-hint">圓環只在單一分組、沒有細分時可用。</span>
+            }
           </div>
         } @else {
           <div class="cr-plot">

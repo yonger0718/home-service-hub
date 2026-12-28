@@ -248,6 +248,9 @@ export class CustomReportComponent {
 
   // ---- the draft -----------------------------------------------------------------------------------------------
 
+  private static ringBaseIds = 0;
+  /** The id of the ring's base line (`ringBase`), which the donut names as its description. */
+  protected readonly ringBaseId = `cr-ring-base-${CustomReportComponent.ringBaseIds++}`;
   readonly name = signal('');
   readonly config = signal<ReportConfig>(emptyConfig());
   readonly chart = signal<ReportChart>('bar');
@@ -606,6 +609,16 @@ export class CustomReportComponent {
     return points.join(' ');
   });
   readonly arcs = computed(() => donutArcs(this.rows().map((row, index) => ({ value: num(row.amount), color: seriesColor(index) }))));
+  /**
+   * #256: what the ring adds up to when tag rows overlap. The arcs and the legend shares are each row over the rows
+   * added up (`metricTotal`: an entry counts once per tag), so the ring is one full circle; the centre keeps 合計 from
+   * `totals` (each entry once), which is smaller. The line names the ring's base next to it; null without overlap.
+   */
+  readonly ringBase = computed(() => {
+    if (this.chart() !== 'donut' || !this.overlapping() || !this.rows().length) return null;
+    const total = this.metricTotal();
+    return `合計依標籤計 ${this.config().metric === 'count' ? n0(total) : dollars(total)}`;
+  });
   readonly chartAria = computed(() => {
     const forecast = this.chart() === 'bar' ? this.forecast() : null;
     const value = (row: BreakdownRow) => (forecast && this.isRunningRow(row) ? `${n0(row.amount)}，預估 ${n0(forecast.value)}` : n0(row.amount));
