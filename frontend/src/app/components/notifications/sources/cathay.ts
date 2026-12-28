@@ -220,10 +220,68 @@ export function sinceMeta(since: string | null): string | null {
   return `${pad(t.getUTCMonth() + 1)}/${pad(t.getUTCDate())} 起待處理`;
 }
 
-/** One task per pending date (sorted by trade_date), then `cathay:run` unless the state is 'ok'. */
+/** More listed pending dates than this fold into one task (owner ruling 2026-12-27, #421). */
+export const CATHAY_FOLD_ABOVE = 3;
+
+/** The pending dates show as ONE task (`cathay:pending`): more than `CATHAY_FOLD_ABOVE` dates are listed. */
+export function cathayFolds(pending: CathayPending): boolean {
+  return pending.items.length > CATHAY_FOLD_ABOVE;
+}
+
+/**
+ * The dates the 通知 page leaves out with a note of their own: the unlisted rest while each date is its own row, 0
+ * once the dates are folded (the folded task's number is the server's total, so nothing is left to mention).
+ */
+export function cathayNoteMore(pending: CathayPending): number {
+  return cathayFolds(pending) ? 0 : cathayMore(pending);
+}
+
+const FOLD_KINDS: readonly (readonly [CathayPendingDay['status'], string])[] = [
+  ['held', '保留'],
+  ['mismatch', '對不上 CSV'],
+  ['conflict', '內容不同'],
+];
+
+/**
+ * The one task for more than three pending dates. Title: the number of dates (the server's total when it cut the
+ * list). Line 2: the range, earliest to latest, or `MM/DD 起` when the server listed only the oldest; then how many
+ * dates of each kind, in a fixed order (not when the list was cut: the unlisted dates' kinds are unknown). It has no
+ * 已處理 of its own (one press cannot answer several dates): 查看 leads to the import page card, where each date keeps
+ * its own. Snooze: it comes back when the number grows or a date is new or changed, never when a date is handled.
+ */
+function foldedTask(days: readonly CathayPendingDay[], more: number): NotifTask {
+  const first = days[0].trade_date;
+  const last = days[days.length - 1].trade_date;
+  const total = days.length + more;
+  const kinds = FOLD_KINDS
+    .map(([status, label]) => [label, days.filter(d => d.status === status).length] as const)
+    .filter(([, n]) => n > 0)
+    .map(([label, n]) => `${label} ${n} 天`);
+  return {
+    id: 'cathay:pending',
+    source: 'portfolio',
+    from: 'cathay',
+    tier: 'system',
+    icon: 'pi-file',
+    title: `國泰對帳單 · ${total} 天待處理`,
+    when: more > 0 ? `${shortDate(first)} 起` : `${shortDate(first)} – ${shortDate(last)}`,
+    meta: more > 0 || kinds.length === 0 ? null : kinds.join('、'),
+    amount: null,
+    progress: null,
+    primary: LOOK,
+    secondary: [],
+    sortKey: first,
+    wake: { count: total, members: days.map(d => `${d.trade_date}|${d.status}|${d.reason ?? ''}`) },
+  };
+}
+
+/**
+ * One task per pending date (sorted by trade_date), or ONE task for all of them when more than `CATHAY_FOLD_ABOVE`
+ * are listed; then `cathay:run` unless the state is 'ok'.
+ */
 export function cathayTasks(pending: CathayPending, runs: CathayRuns, now: Date): NotifTask[] {
   const days = [...pending.items].sort((a, b) => a.trade_date.localeCompare(b.trade_date));
-  const tasks: NotifTask[] = days.map(d => ({
+  const tasks: NotifTask[] = cathayFolds(pending) ? [foldedTask(days, cathayMore(pending))] : days.map(d => ({
     id: `cathay:${d.trade_date}`,
     source: 'portfolio',
     from: 'cathay',

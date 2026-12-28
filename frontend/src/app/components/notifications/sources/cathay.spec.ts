@@ -1,5 +1,7 @@
 import { CathayPending, CathayRun, CathayRuns } from '../../../models/portfolio.model';
-import { cathayMore, cathayRunState, cathayTasks, cathayView, dayStatusText, lastScheduledRun, runCodeText, runStamp } from './cathay';
+import { cathayFolds, cathayMore, cathayNoteMore, cathayRunState, cathayTasks, cathayView, dayStatusText, lastScheduledRun, runCodeText, runStamp } from './cathay';
+import { NotifTask, summarize } from '../notif-task';
+import { snoozeEntry, wakes } from '../snooze';
 
 const at = (s: string) => new Date(s);
 const run = (o: Partial<CathayRun> = {}): CathayRun => ({ run_at: '2026-10-28T06:41:00+08:00', result: 'ok', code: null, files_seen: 1, posted: 1, ...o });
@@ -174,6 +176,90 @@ describe('cathay pending dates', () => {
     expect(cathayMore({ items, total: 50, truncated: true })).toBe(0);
     expect(cathayMore({ items, total: 73, truncated: false })).toBe(0);
     expect(cathayMore({ items, total: 40, truncated: true })).toBe(0);
+  });
+});
+
+describe('cathay pending dates fold beyond three (#421)', () => {
+  const dates = (n: number, o: Partial<CathayPending['items'][number]> = {}) =>
+    Array.from({ length: n }, (_, i) => day({ trade_date: `2026-10-${String(20 + i).padStart(2, '0')}`, ...o }));
+  const pending = (items: CathayPending['items'], total = items.length): CathayPending => ({ items, total, truncated: total > items.length });
+  const tasks = (p: CathayPending, runs: CathayRuns = okRuns) => cathayTasks(p, runs, now);
+
+  it('3 dates: one task per date, as before (each with its own 已處理)', () => {
+    const three = tasks(pending(dates(3)));
+    expect(three.map(t => t.id)).toEqual(['cathay:2026-10-20', 'cathay:2026-10-21', 'cathay:2026-10-22']);
+    expect(three.map(t => t.title)).toEqual(['國泰對帳單 10/20', '國泰對帳單 10/21', '國泰對帳單 10/22']);
+    expect(three.every(t => 'command' in t.primary)).toBe(true);
+    expect(cathayFolds(pending(dates(3)))).toBe(false);
+    expect(summarize(three).total).toBe(3);
+  });
+
+  it('4 dates: ONE task that says how many and the range, 查看 to the import page card, no 已處理', () => {
+    const four = tasks(pending(dates(4)));
+    expect(four).toEqual([{
+      id: 'cathay:pending', source: 'portfolio', from: 'cathay', tier: 'system', icon: 'pi-file',
+      title: '國泰對帳單 · 4 天待處理', when: '10/20 – 10/23', meta: '保留 4 天', amount: null, progress: null,
+      primary: { label: '查看', route: '/portfolio/import', fragment: 'cathay' }, secondary: [], sortKey: '2026-10-20',
+      wake: { count: 4, members: ['2026-10-20|held|', '2026-10-21|held|', '2026-10-22|held|', '2026-10-23|held|'] },
+    }]);
+    expect(cathayFolds(pending(dates(4)))).toBe(true);
+    expect(summarize(four)).toMatchObject({ total: 1, tone: 'red', label: '通知，1 件要處理' });
+  });
+
+  it('many dates of several kinds: the kinds come in a fixed order whatever the order of the answer', () => {
+    const items = [
+      day({ trade_date: '2026-10-27', status: 'conflict' }),
+      day({ trade_date: '2026-10-21', status: 'mismatch' }),
+      day({ trade_date: '2026-10-24', reason: 'unsupported_category' }),
+      day({ trade_date: '2026-10-20' }),
+      day({ trade_date: '2026-10-23', status: 'mismatch' }),
+      day({ trade_date: '2026-10-22', reason: 'unresolved_symbol:測試股票' }),
+    ];
+    const [t, ...rest] = tasks(pending(items));
+    expect(rest).toEqual([]);
+    expect(t).toMatchObject({ title: '國泰對帳單 · 6 天待處理', when: '10/20 – 10/27', meta: '保留 3 天、對不上 CSV 2 天、內容不同 1 天', sortKey: '2026-10-20' });
+    expect(tasks(pending([...items].reverse()))).toEqual([t]);
+  });
+
+  it('a range across the year end reads oldest to newest', () => {
+    const items = [day({ trade_date: '2027-01-04' }), day({ trade_date: '2026-12-30' }), day({ trade_date: '2026-12-31' }), day({ trade_date: '2027-01-05' })];
+    expect(tasks(pending(items))[0]).toMatchObject({ when: '12/30 – 01/05', sortKey: '2026-12-30' });
+  });
+
+  it('a cut list (50 of 73): the title says the total, line 2 the oldest date 起, no kinds; no unlisted note is left', () => {
+    const items = Array.from({ length: 50 }, (_, i) => day({ trade_date: new Date(Date.UTC(2026, 6, 1 + i)).toISOString().slice(0, 10) }));
+    const p = pending(items, 73);
+    expect(tasks(p)).toEqual([expect.objectContaining({ id: 'cathay:pending', title: '國泰對帳單 · 73 天待處理', when: '07/01 起', meta: null })]);
+    expect(tasks(p)[0].wake.count).toBe(73);
+    expect(cathayNoteMore(p)).toBe(0);
+    expect(cathayMore(p)).toBe(23);
+  });
+
+  it('3 listed of a cut list stay 3 rows and keep the unlisted note', () => {
+    const p = pending(dates(3), 26);
+    expect(tasks(p).map(t => t.id)).toEqual(['cathay:2026-10-20', 'cathay:2026-10-21', 'cathay:2026-10-22']);
+    expect(cathayNoteMore(p)).toBe(23);
+  });
+
+  it('the run task still follows the folded task and is counted on its own', () => {
+    const runs = { latest: run({ result: 'failed' }), latest_ok: null };
+    const both = tasks(pending(dates(5)), runs);
+    expect(both.map(t => t.id)).toEqual(['cathay:pending', 'cathay:run']);
+    expect(summarize(both).total).toBe(2);
+  });
+
+  it('snoozed: a new date or a changed date brings the folded task back; a handled date does not', () => {
+    const fold = (items: CathayPending['items']): NotifTask => tasks(pending(items))[0];
+    const five = dates(5);
+    const later = new Date(now.getTime() + 3_600_000);
+    const entry = snoozeEntry(fold(five), new Date(now.getTime() + 86_400_000));
+    expect(wakes(entry, fold(five), later)).toBe(false);
+    expect(wakes(entry, fold(five.slice(1)), later)).toBe(false);
+    expect(wakes(entry, fold([...five, day({ trade_date: '2026-10-25' })]), later)).toBe(true);
+    // One handled and one new: the number is the same, the new date still wakes it.
+    expect(wakes(entry, fold([...five.slice(1), day({ trade_date: '2026-10-25' })]), later)).toBe(true);
+    expect(wakes(entry, fold([{ ...five[0], status: 'mismatch' }, ...five.slice(1)]), later)).toBe(true);
+    expect(wakes(entry, fold(five.map(d => ({ ...d, last_at: '2026-10-30T06:41:00+08:00' }))), later)).toBe(false);
   });
 });
 
