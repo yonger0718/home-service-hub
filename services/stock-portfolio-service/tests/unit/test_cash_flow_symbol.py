@@ -87,6 +87,38 @@ def test_a_dividend_and_its_tax_carry_the_symbol_and_no_other_cash_row_does() ->
     assert all("symbol" not in row.payload for row in parsed.rows[2:])
 
 
+def _own(type_, amount, note):
+    return cash_flow_fingerprint(
+        broker="FIRSTRADE", date_=date(2026, 3, 3), type_=type_, amount=Decimal(amount), currency="USD", note=note,
+    )
+
+
+def test_a_refused_cash_line_says_under_which_fingerprint_an_earlier_release_booked_it() -> None:
+    """Before tax in a description was read, a line was booked whole by its category. The ledger may hold that row
+    although the line is refused today; the error names it, and makes no row."""
+    unreadable = "DIV NON-RES TAX WITHHELD $1.2.3"
+    given_back = "INTEREST NON-RES TAX WITHHELD $1.00"
+    parsed = broker_firstrade_service.parse(csv(
+        dividend(symbol="AAAT", note=unreadable),
+        f'"2026/3/3","利息收入","0","{given_back}","","現金","0.00","0.50"',
+        f'"2026/3/3","提款","0","{given_back}","","現金","0.00","25.00"',
+        '"2026/3/3","其他","0","INVENTED CATEGORY","","現金","0.00","-3.00"',  # no release booked this category
+        '"2026/3/3","股息","0","DIV","AAAT","現金","0.00","not a number"',
+        '"2026/3/3","買進","4","Zeta Test Corp","","現金","11.00","-44.00"',  # a trade without a symbol
+        dividend(),
+    ))
+
+    assert [(error.row_index, error.code, error.fingerprint) for error in parsed.errors] == [
+        (1, import_service.TAX_UNREADABLE, _own("dividend_cash", "10.00", unreadable)),
+        (2, import_service.TAX_REFUND, _own("interest", "0.50", given_back)),
+        (3, import_service.TAX_REFUND, _own("withdrawal", "-25.00", given_back)),
+        (4, import_service.UNSUPPORTED_ROW, None),
+        (5, import_service.PARSE_ERROR, None),
+        (6, import_service.PARSE_ERROR, None),
+    ]
+    assert [row.row_index for row in parsed.rows] == [7, 7]  # the fine line is not touched by the lines before it
+
+
 def test_the_row_by_row_write_stores_the_symbol_too(db_session) -> None:
     """The path other callers of the parser use (no confirmation value): same rows, same symbols."""
     db_session.add(FXRate(currency="USD", date=date(2026, 3, 3), rate_to_twd=Decimal("30"), source="test"))

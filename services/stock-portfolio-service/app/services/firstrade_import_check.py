@@ -133,20 +133,39 @@ def _confirmation(file_sha256: str, held_from: date, rows: list[tuple], fills: l
 
 @dataclass(frozen=True)
 class StoredRow:
-    """A stored cash row as the check read it: what names it, and what it would be filled into."""
+    """A stored cash row of the broker, every value exactly as the database gave it: nothing is trimmed, put in
+    upper case or emptied. The confirmation value and the fill carry these values (``named``). Only ``fields`` and
+    ``stated_symbol``, which say whether the row is a line's and whether it has a symbol, read them loosely."""
 
     row_id: int
-    fingerprint: str | None  # as stored; an older import may have computed another than the present one, or none
+    fingerprint: str | None
     day: date
     type: str
     amount: Decimal
-    currency: str
+    currency: str | None
     note: str | None
-    symbol: str
+    symbol: str | None
 
     @property
     def fields(self) -> tuple:
-        return (self.day, self.type, self.amount, self.currency, self.note)
+        """Day, type, amount, currency and description, as ``_fields`` gives them for a row of the file."""
+        return (
+            self.day, self.type, import_service._as_stored(self.amount), (self.currency or "").upper(),
+            self.note or None,
+        )
+
+    @property
+    def stated_symbol(self) -> str:
+        """The symbol the row has; empty when it has none."""
+        return (self.symbol or "").strip()
+
+    @property
+    def named(self) -> tuple:
+        """The row as read, for the confirmation value: an absent value stays absent, an empty one empty."""
+        return (
+            self.row_id, self.fingerprint, self.day.isoformat(), self.type, str(self.amount), self.currency,
+            self.note, self.symbol,
+        )
 
 
 @dataclass(frozen=True)
@@ -160,11 +179,7 @@ class SymbolFill:
     @property
     def named(self) -> tuple:
         """What the confirmation value carries of the fill: the stored row as read, the file's row, the symbol."""
-        row = self.stored
-        return (
-            row.row_id, row.fingerprint, row.day.isoformat(), row.type, f"{row.amount:.4f}", row.currency, row.note,
-            self.fingerprint, self.symbol,
-        )
+        return (*self.stored.named, self.fingerprint, self.symbol)
 
 
 def _fields(payload: dict) -> tuple:
@@ -186,18 +201,15 @@ def _stored_rows(db: Session, days: set[date], fingerprints: set[str]) -> list[S
         BrokerCashFlow.broker == BROKER,
         or_(BrokerCashFlow.date.in_(sorted(days)), BrokerCashFlow.import_fingerprint.in_(sorted(fingerprints))),
     )
-    return [
-        StoredRow(
-            row_id, fingerprint, day, type_, import_service._as_stored(amount), (currency or "").upper(),
-            note or None, (symbol or "").strip(),
-        )
-        for row_id, fingerprint, day, type_, amount, currency, note, symbol in query.order_by(BrokerCashFlow.id)
-    ]
+    return [StoredRow(*row) for row in query.order_by(BrokerCashFlow.id)]
 
 
-def _symbol_fills(db: Session, rows: list[import_service.ParsedRow]) -> tuple[list[SymbolFill], int, int]:
+def _symbol_fills(
+    db: Session, rows: list[import_service.ParsedRow], of_the_file: set[str],
+) -> tuple[list[SymbolFill], int, int]:
     """(fills, differ, not_identified) for the cash rows of the file the ledger already has and the file states a
-    symbol for. ``rows`` are the rows of the file that are not held. Reads only.
+    symbol for. ``rows`` are the rows of the file that are not held; ``of_the_file`` are the fingerprints of every
+    line of the file, whatever became of the line. Reads only.
 
     A line names a stored row only by what both really are: day, type, amount, currency and description.
 
@@ -205,7 +217,8 @@ def _symbol_fills(db: Session, rows: list[import_service.ParsedRow]) -> tuple[li
       them comes first in an export is not known.
     - Otherwise the line names the stored row that carries its fingerprint, if that row has the line's five fields.
     - When no stored row carries the fingerprint, it names the stored row with its five fields if there is exactly
-      one; rows another line owns are counted too.
+      one. Every such row is counted; the one that is left is then refused if it carries the fingerprint of another
+      line of the file, because that row is the other line's or nobody's, whether or not that line took it.
     - A stored row two lines name is named by neither.
 
     A line that names no row is counted in ``not_identified`` and nothing is written for it. A named row whose
@@ -238,8 +251,9 @@ def _symbol_fills(db: Session, rows: list[import_service.ParsedRow]) -> tuple[li
             if line.fingerprint in by_fingerprint:
                 owner = by_fingerprint[line.fingerprint]
                 target = owner if owner.fields == fields else None
-            elif len(by_fields.get(fields, ())) == 1:
-                target = by_fields[fields][0]
+            elif len(by_fields.get(fields, ())) == 1:  # counted first, with the rows other lines own
+                alike = by_fields[fields][0]
+                target = None if alike.fingerprint in of_the_file else alike
         if target is None:
             not_identified += 1
         else:
@@ -252,9 +266,9 @@ def _symbol_fills(db: Session, rows: list[import_service.ParsedRow]) -> tuple[li
             continue
         line, target = named[row_id][0]
         symbol = line.payload["symbol"]
-        if not target.symbol:
+        if not target.stated_symbol:
             fills.append(SymbolFill(target, line.fingerprint, symbol))
-        elif target.symbol != symbol:
+        elif target.stated_symbol != symbol:
             differ += 1  # the row keeps the symbol it has
     return fills, differ, not_identified
 
@@ -300,7 +314,11 @@ def check(db: Session, raw: bytes, *, held_from: date) -> Checked:
             "code": "coverage_gap", "previous_end": previous_end.isoformat(), "first_day": first_day.isoformat(),
         })
     file_sha256 = sha256(raw).hexdigest()
-    fills, differ, not_identified = _symbol_fills(db, rest.rows)
+    # Held lines and lines the parser refused are lines of the file too: the stored row of one is not another's.
+    of_the_file = {row.fingerprint for row in parsed.rows} | {
+        error.fingerprint for error in parsed.errors if error.fingerprint
+    }
+    fills, differ, not_identified = _symbol_fills(db, rest.rows, of_the_file)
     return Checked(
         parsed=import_service.ParseResult(rows=parsed.rows, errors=open_errors),
         result=result,
@@ -402,9 +420,10 @@ def _whole_or_nothing(db: Session) -> Iterator[None]:
 def _fill_symbols(db: Session, fills: list[SymbolFill]) -> None:
     """Give each named row its symbol, and change nothing else of it. The caller holds the ledger lock and commits.
 
-    The statement itself only touches the row the check read: that id, still under that fingerprint, with that day,
-    type, amount, currency and description, and still without a symbol. A row that is anything else by now, or is
-    gone, refuses the whole import.
+    The statement itself only touches the row the check read: that id, with every value the check read of it, to
+    the letter. Nothing is compared loosely here: a currency in another case, or a description that went from
+    nothing to an empty text, is another row. A row that is anything else by now, or is gone, refuses the whole
+    import.
     """
     for fill in fills:
         row = fill.stored
@@ -417,9 +436,9 @@ def _fill_symbols(db: Session, fills: list[SymbolFill]) -> None:
                 BrokerCashFlow.date == row.day,
                 BrokerCashFlow.type == row.type,
                 BrokerCashFlow.amount == row.amount,
-                func.upper(BrokerCashFlow.currency) == row.currency,
-                func.coalesce(BrokerCashFlow.note, "") == (row.note or ""),
-                func.coalesce(func.trim(BrokerCashFlow.symbol), "") == "",
+                BrokerCashFlow.currency.is_not_distinct_from(row.currency),
+                BrokerCashFlow.note.is_not_distinct_from(row.note),
+                BrokerCashFlow.symbol.is_not_distinct_from(row.symbol),
             )
             .update({BrokerCashFlow.symbol: fill.symbol}, synchronize_session=False)
         )

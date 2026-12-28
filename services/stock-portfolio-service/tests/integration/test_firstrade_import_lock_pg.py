@@ -168,6 +168,8 @@ def test_an_import_fills_an_empty_symbol_and_nothing_else_of_the_row(engine, mon
             for other in (
                 {"note": "another description"}, {"amount": fill.stored.amount + 1}, {"day": date(2026, 3, 4)},
                 {"type": "interest"}, {"currency": "EUR"}, {"fingerprint": "0000" + "c" * 60},
+                # to the letter: another case, nothing for a description, an empty text for no symbol
+                {"currency": "usd"}, {"note": None}, {"symbol": ""},
             ):
                 with pytest.raises(firstrade_import_check.ImportRefused):
                     firstrade_import_check._fill_symbols(db, [replace(fill, stored=replace(fill.stored, **other))])

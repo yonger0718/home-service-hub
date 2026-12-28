@@ -457,6 +457,127 @@ def test_a_line_whose_fingerprint_a_changed_row_carries_takes_no_other_row_by_it
     assert _symbols(db_session) == {moved: None, older: None}
 
 
+# --- a row another line of the file owns ------------------------------------------------------------------------
+
+MARCH_3 = dividend("2026/3/3", tax=None, symbol="AAAT", note="DIV")
+MARCH_4 = dividend("2026/3/4", tax=None, symbol="BBBT", note="DIV")
+
+
+def _moved_to_march_4(db, note="DIV", *, type_="dividend_cash", day=DAY, fingerprint=OWN):
+    """A row stored for a line of ``day``, then moved by hand to the 4th: it now has the fields of the line of the
+    4th, and still carries the fingerprint of its own line."""
+    row_id = _stored(db, type_, note=note, day=day, fingerprint=fingerprint)
+    _change(db, row_id, date=date(2026, 3, 4), type="dividend_cash", note="DIV")
+    return row_id
+
+
+@pytest.mark.parametrize("lines", [(MARCH_3, MARCH_4), (MARCH_4, MARCH_3)], ids=["as dated", "the other way round"])
+def test_a_row_another_line_owns_is_not_given_to_the_line_whose_fields_it_has(client, db_session, lines):
+    moved = _moved_to_march_4(db_session)
+    before = _tables(db_session)
+
+    check = _check(client, *lines)
+    assert check["counts"]["duplicate"] == 2
+    assert check["symbol_fill"] == {"fill": 0, "differ": 0, "not_identified": 2}
+    body = import_file(client, csv(*lines)).json()
+
+    assert body["import_check"]["symbol_fill"]["filled"] == 0
+    assert _tables(db_session) == before and _symbols(db_session) == {moved: None}
+
+
+def test_a_row_a_held_line_owns_is_not_given_to_another_line(client, db_session):
+    held = dividend("2026/3/10", tax=None, symbol="AAAT", note="DIV")
+    moved = _moved_to_march_4(db_session, day=date(2026, 3, 10))
+
+    check = _check(client, held, MARCH_4)
+
+    assert (check["counts"]["held"], check["counts"]["duplicate"]) == (1, 1)
+    assert check["symbol_fill"] == {"fill": 0, "differ": 0, "not_identified": 1}
+    import_file(client, csv(held, MARCH_4))
+    assert _symbols(db_session) == {moved: None}
+
+
+def test_a_row_a_line_without_a_symbol_owns_is_not_given_to_another_line(client, db_session):
+    plain = dividend("2026/3/3", tax=None, symbol="", note="DIV")
+    moved = _moved_to_march_4(db_session)
+
+    check = _check(client, plain, MARCH_4)
+
+    assert check["counts"]["duplicate"] == 2
+    assert check["symbol_fill"] == {"fill": 0, "differ": 0, "not_identified": 1}
+    import_file(client, csv(plain, MARCH_4))
+    assert _symbols(db_session) == {moved: None}
+
+
+UNREADABLE = "DIV NON-RES TAX WITHHELD $1.2.3"
+GIVEN_BACK = "INTEREST NON-RES TAX WITHHELD $1.00"
+
+
+@pytest.mark.parametrize(
+    "refused, type_, note, outcome",
+    [
+        (dividend("2026/3/3", symbol="AAAT", note=UNREADABLE), "dividend_cash", UNREADABLE, "flagged"),
+        (f'"2026/3/3","利息收入","0","{GIVEN_BACK}","","現金","0.00","10.00"', "interest", GIVEN_BACK, "unsupported"),
+    ],
+    ids=["a dividend with unreadable tax", "interest that speaks of tax"],
+)
+def test_a_row_a_refused_line_owns_is_not_given_to_another_line(client, db_session, refused, type_, note, outcome):
+    """A release before tax was read booked the line whole, by its category. The present one refuses it and makes
+    no row of it; the stored row still carries what that line was stored under."""
+    moved = _moved_to_march_4(db_session, note, type_=type_)
+
+    check = _check(client, refused, MARCH_4)
+
+    assert (check["counts"][outcome], check["counts"]["duplicate"]) == (1, 1)
+    assert check["symbol_fill"] == {"fill": 0, "differ": 0, "not_identified": 1}
+    import_file(client, csv(refused, MARCH_4))
+    assert _symbols(db_session) == {moved: None}
+
+
+def test_a_row_under_a_fingerprint_of_no_line_of_the_file_is_still_known_by_its_fields(client, db_session):
+    """The same row entered by hand: nothing says it is another line's."""
+    by_hand = _moved_to_march_4(db_session, fingerprint="0000" + "a" * 60)
+
+    check = _check(client, MARCH_3, MARCH_4)
+
+    assert (check["counts"]["new"], check["counts"]["duplicate"]) == (1, 1)
+    assert check["symbol_fill"] == {"fill": 1, "differ": 0, "not_identified": 0}
+    import_file(client, csv(MARCH_3, MARCH_4))
+    assert _symbols(db_session)[by_hand] == "BBBT"
+
+
+# --- the stored row exactly as it was read ------------------------------------------------------------------------
+
+BLANK = dividend(tax=None, note="")  # a dividend line without a description
+NULL = None  # a stored description that is nothing at all, not an empty text
+
+
+@pytest.mark.parametrize(
+    "line, stored, changed",
+    [
+        (dividend(tax=None), {"note": PLAIN}, {"currency": "usd"}),
+        (BLANK, {"note": ""}, {"note": None}),
+        (BLANK, {"note": NULL}, {"note": ""}),
+        (dividend(tax=None), {"note": PLAIN}, {"symbol": ""}),
+        (dividend(tax=None), {"note": PLAIN, "symbol": " "}, {"symbol": None}),
+    ],
+    ids=["currency in lower case", "description to nothing", "description to empty", "symbol empty", "symbol none"],
+)
+def test_a_change_that_reads_the_same_after_folding_still_refuses_the_import(client, db_session, line, stored, changed):
+    """The row is matched the same before and after; it is not, to the letter, the row the dry run read."""
+    dividend_id = _stored(db_session, **{**stored, "note": stored["note"] or ""})
+    if stored["note"] is NULL:
+        _change(db_session, dividend_id, note=None)
+    check = _check(client, buy(), line)
+    assert check["symbol_fill"]["fill"] == 1
+
+    _change(db_session, dividend_id, **changed)
+
+    assert _check(client, buy(), line)["symbol_fill"]["fill"] == 1  # still the line's row, and still to fill
+    assert _check(client, buy(), line)["confirmation"] != check["confirmation"]
+    _refused_with_nothing_written(client, db_session, check["confirmation"], buy(), line)
+
+
 def test_the_value_names_the_stored_row_as_it_was_read(client, db_session):
     dividend_id = _stored(db_session, fingerprint=None)
     values = {_check(client, dividend())["confirmation"]}
@@ -473,10 +594,10 @@ def test_the_value_names_the_stored_row_as_it_was_read(client, db_session):
     "changed",
     [
         {"symbol": "YYYT"}, {"note": "another description"}, {"amount": Decimal("11.00")},
-        {"date": date(2026, 3, 4)}, {"type": "interest"}, {"currency": "EUR"},
-        {"import_fingerprint": "0000" + "c" * 60}, {"import_fingerprint": None},
+        {"date": date(2026, 3, 4)}, {"type": "interest"}, {"currency": "EUR"}, {"currency": "usd"},
+        {"note": None}, {"import_fingerprint": "0000" + "c" * 60}, {"import_fingerprint": None},
     ],
-    ids=lambda changed: next(iter(changed)) + ("" if next(iter(changed.values())) is not None else " emptied"),
+    ids=lambda changed: f"{next(iter(changed))} {next(iter(changed.values()))}"[:24],
 )
 def test_the_statement_itself_fills_only_the_row_the_check_read(client, db_session, monkeypatch, changed):
     """Between the check under the lock and the statement nothing can change the row; this stands for the

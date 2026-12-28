@@ -150,6 +150,9 @@ class ParseError:
     message: str
     code: str | None = None
     day: date_type | None = None  # the row's day, when the parser could read it
+    # Of the cash row an earlier release booked a refused line as, when one booked it. It writes nothing: it says
+    # which stored row is this line's.
+    fingerprint: str | None = None
 
 
 @dataclass

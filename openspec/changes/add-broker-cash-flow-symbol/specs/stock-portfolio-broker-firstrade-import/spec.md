@@ -36,6 +36,25 @@ A duplicate cash row of the file SHALL name a stored row only when both have the
 - **WHEN** the file is checked
 - **THEN** the file row with that fingerprint SHALL name no stored row, and SHALL NOT name another row by its fields
 
+### Requirement: A stored row another line owns is never reassigned
+
+A stored row that carries the fingerprint of any line of the file SHALL NOT be named by another line through its fields, whether or not its own line names it. Every line counts: held, new, duplicate, with or without a symbol, and a line refused for the tax in its description, under the fingerprint an earlier release booked it with. Stored rows with a line's fields SHALL be counted first; this rule SHALL then refuse the one that is left.
+
+#### Scenario: The owner was moved onto another line's fields
+- **GIVEN** file lines of one amount and description dated the 3rd stating `AAAT` and the 4th stating `BBBT`, neither held, and one stored row under the fingerprint of the line of the 3rd whose day was changed to the 4th
+- **WHEN** the file is checked or imported, with the lines in either order
+- **THEN** `symbol_fill` SHALL be fill 0, not_identified 2, and no table SHALL change
+
+#### Scenario: The owning line is held, states no symbol or is refused
+- **GIVEN** that stored row, and its own line held, or without a symbol, or refused as a dividend with unreadable tax or as interest that speaks of tax
+- **WHEN** the file is checked
+- **THEN** the line of the 4th SHALL name no stored row
+
+#### Scenario: A fingerprint of no line of the file
+- **GIVEN** the only stored row with a line's five fields, under a fingerprint no line of the file has
+- **WHEN** the file is checked
+- **THEN** the line SHALL name that row
+
 ### Requirement: Rows alike are not told apart by their order
 
 The order of equal lines in an export SHALL NOT decide which stored row gets which symbol. When two or more rows of the file that are not held share the five fields and do not all state the same symbol, a missing symbol included, none of them SHALL name a stored row. Stored rows with a line's five fields SHALL be counted before any is left to another line, and more than one SHALL name none. A stored row that two file rows name SHALL be named by neither.
@@ -84,7 +103,7 @@ A real import SHALL set the symbol of every row counted in `fill`, in the transa
 
 ### Requirement: The confirmation value names the symbols to fill
 
-When a check finds symbols to fill, `import_check.confirmation` SHALL also be bound, for each fill, to the stored row as it was read (id, stored fingerprint or its absence, day, type, amount, currency, description), to the file row's fingerprint and to the symbol. When it finds none, the value SHALL be the one the file had before symbols were stored. An import whose fills are not the ones of its dry run SHALL be refused with `409 preview_changed`.
+When a check finds symbols to fill, `import_check.confirmation` SHALL also be bound, for each fill, to the stored row as it was read (id, fingerprint, day, type, amount, currency, description, symbol), to the file row's fingerprint and to the symbol. When it finds none, the value SHALL be the one the file had before symbols were stored. An import whose fills are not the ones of its dry run SHALL be refused with `409 preview_changed`.
 
 #### Scenario: A row got its symbol in between
 - **GIVEN** a value from a dry run that counted one fill, and afterwards a symbol entered on that row
@@ -96,9 +115,23 @@ When a check finds symbols to fill, `import_check.confirmation` SHALL also be bo
 - **WHEN** the file is posted with `dry_run=false` and that value
 - **THEN** the answer SHALL be `409` with detail `preview_changed` and neither the new row nor a symbol SHALL have been written
 
+### Requirement: Stored values are bound as read
+
+The values of a stored row that the confirmation value and the fill statement carry SHALL be the values the database gave, unchanged: letter case SHALL count, nothing SHALL be trimmed, and an absent value SHALL differ from an empty one and SHALL compare equal to an absent one. Upper-casing a currency and taking an empty description for none SHALL serve only to decide whether a stored row has a line's five fields.
+
+#### Scenario: The currency changed case in between
+- **GIVEN** a value from a dry run of a file with one new row and one fill, and afterwards the stored row's currency changed from `USD` to `usd`
+- **WHEN** the file is posted with `dry_run=false` and that value
+- **THEN** the answer SHALL be `409` with detail `preview_changed` and neither the new row nor a symbol SHALL have been written
+
+#### Scenario: Nothing became an empty text, or the reverse
+- **GIVEN** such a value, and afterwards the stored row's description or symbol changed between absent and empty
+- **WHEN** the file is posted with `dry_run=false` and that value
+- **THEN** the answer SHALL be `409` with detail `preview_changed` and nothing SHALL have been written
+
 ### Requirement: A fill that cannot be made writes nothing
 
-The statement that sets a symbol SHALL change a row only when it still has the id, stored fingerprint, day, type, amount, currency and description the check read, and no symbol. When it changes no row, or anything fails after the fill, the import SHALL be refused or fail and SHALL write none of its new rows and none of its fills.
+The statement that sets a symbol SHALL change a row only when it still has the id, fingerprint, day, type, amount, currency, description and symbol value the check read, each as read. When it changes no row, or anything fails after the fill, the import SHALL be refused or fail and SHALL write none of its new rows and none of its fills.
 
 #### Scenario: The row is not as the check read it
 - **GIVEN** a file with one new trade and one symbol to fill
