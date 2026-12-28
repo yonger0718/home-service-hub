@@ -19,13 +19,13 @@
 }
 
 .banner--error {
-  background: var(--c-red-soft);
-  --banner-ink: var(--c-red-pill-ink);
+  background: var(--app-state-danger-bg);
+  --banner-ink: var(--app-danger);
 }
 
 .banner--warn {
-  background: var(--app-banner-warn-soft);
-  --banner-ink: var(--app-banner-warn);
+  background: var(--app-state-warning-bg);
+  --banner-ink: var(--app-warning);
 }
 
 .banner--info {

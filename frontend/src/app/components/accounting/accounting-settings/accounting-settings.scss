@@ -101,7 +101,7 @@ summary.srow::-webkit-details-marker { display: none; }
   width: 42px;
 
   &::after { background: #fff; border-radius: 50%; content: ''; height: 20px; left: 2px; position: absolute; top: 2px; width: 20px; }
-  &.on { background: var(--c-green, #1f9d6b); }
+  &.on { background: var(--app-success); }
   &.on::after { left: 20px; }
 }
 

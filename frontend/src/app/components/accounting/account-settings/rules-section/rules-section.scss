@@ -155,7 +155,7 @@
   background: var(--app-surface-soft);
   color: var(--app-text-muted);
 }
-.badge.warn { background: var(--app-state-warning-bg); color: var(--tone-neg-pill-ink, var(--c-red-pill-ink)); }
+.badge.warn { background: var(--app-state-danger-bg); color: var(--app-danger); }
 
 /* Phone (< 760 px): the same row; tighter gaps so the text column keeps its width down to 320 px. */
 @media (max-width: 759.98px) {

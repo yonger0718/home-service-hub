@@ -1,6 +1,6 @@
 /// <reference types="node" />
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join, relative } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
@@ -9,6 +9,10 @@ import { describe, expect, it } from 'vitest';
  * WCAG 2.x AA (4.5:1) on the surfaces they sit on, in both themes. Hex values are parsed from the stylesheets, so a
  * drifting token fails here. Pill / badge text sits on a translucent tint, so the pill ink tokens are checked against
  * that tint alpha-composited over each surface (#112).
+ *
+ * Semantic colours (danger / success / warning / dividend): one ink and one soft fill per role, pinned here with
+ * their contrast and their distance from the market red and green (CIEDE2000, also under simulated red-green
+ * colour blindness), plus a guard that state marks do not take the market colours.
  */
 
 const src = (path: string) => readFileSync(join(process.cwd(), path), 'utf8');
@@ -177,7 +181,6 @@ describe.each([
   it.each([
     ['--c-red-pill-ink', '--c-red-soft'],
     ['--c-green-pill-ink', '--c-green-soft'],
-    ['--c-red-pill-ink', '--app-state-warning-bg'],
   ])('%s ≥ 4.5:1 on %s over --app-surface and --app-surface-soft', (ink, tint) => {
     for (const surface of ['--app-surface', '--app-surface-soft']) {
       const bg = composite(rgba(theme, tint), hex(theme, surface));
@@ -223,12 +226,14 @@ describe('accounting tone pill ink (#112)', () => {
     it.each([
       ['default', host],
       ['.green-red', swapped],
-    ])('resolved --tone-neg-pill-ink (%s) ≥ 4.5:1 on --app-state-warning-bg over both surfaces', (_pref, layer) => {
-      const ink = resolve(theme, layer['--tone-neg-pill-ink']);
+    ])('resolved --tone-neg-pill-ink (%s) ≥ 4.5:1 on its own market tint over both surfaces', (_pref, layer) => {
+      const token = layer['--tone-neg-pill-ink'];
+      const ink = resolve(theme, token);
       expect(ink).toMatch(/^#[0-9a-f]{6}$/i);
+      const tint = token.includes('red') ? '--c-red-soft' : '--c-green-soft';
       for (const surface of ['--app-surface', '--app-surface-soft']) {
-        const bg = composite(rgba(theme, '--app-state-warning-bg'), hex(theme, surface));
-        expect(ratio(ink, bg), `warning tint over ${surface}`).toBeGreaterThanOrEqual(4.5);
+        const bg = composite(rgba(theme, tint), hex(theme, surface));
+        expect(ratio(ink, bg), `${tint} over ${surface}`).toBeGreaterThanOrEqual(4.5);
       }
     });
   });
@@ -293,33 +298,41 @@ describe('sidebar wordmark', () => {
   });
 });
 
-describe('banner-warn pair (帳單 tag / bill dot / cap bar near)', () => {
+describe('warning pair (帳單 tag / bill dot / cap bar near)', () => {
   const calScss = src('src/app/components/accounting/calendar-month/calendar-month.scss');
   const overviewScss = src('src/app/components/accounting/month-overview/month-overview.scss');
   const capScss = src('src/app/components/ui/cap-bar/cap-bar.scss');
 
-  it('is declared in both themes: owner hex, soft = the same colour at 10 % (light) / 14 % (dark)', () => {
-    expect(light['--app-banner-warn']).toBe('#7d5920');
-    expect(dark['--app-banner-warn']).toBe('#d0a06a');
-    expect(rgba(light, '--app-banner-warn-soft')).toEqual([0x7d, 0x59, 0x20, 0.1]);
-    expect(rgba(dark, '--app-banner-warn-soft')).toEqual([0xd0, 0xa0, 0x6a, 0.14]);
+  it('there is one warning colour: the amber --app-warning with its soft fill; the old --app-banner-warn pair is gone', () => {
+    expect(light['--app-warning']).toBe('#694902');
+    expect(dark['--app-warning']).toBe('#fdcc5b');
+    expect(rgba(light, '--app-state-warning-bg')).toEqual([0x69, 0x49, 0x02, 0.12]);
+    expect(rgba(dark, '--app-state-warning-bg')).toEqual([0xfd, 0xcc, 0x5b, 0.16]);
+    for (const theme of [light, dark]) {
+      expect(theme['--app-banner-warn']).toBeUndefined();
+      expect(theme['--app-banner-warn-soft']).toBeUndefined();
+    }
   });
 
-  it('the 帳單 tag, legend swatch and 這個月要處理 tag use the pair; the bill dot is solid banner-warn', () => {
+  it('the 帳單 tag, legend swatch and 這個月要處理 tag use the pair; the bill dot is solid warning', () => {
     for (const css of [calScss, overviewScss]) {
       const tag = block(css, '.tag-bill');
-      expect(tag).toMatch(/background:\s*var\(--app-banner-warn-soft\)/);
-      expect(tag).toMatch(/color:\s*var\(--app-banner-warn\)/);
-      expect(tag).not.toContain('--app-warning');
+      expect(tag).toMatch(/background:\s*var\(--app-state-warning-bg\)/);
+      expect(tag).toMatch(/color:\s*var\(--app-warning\)/);
     }
-    expect(block(calScss, '.bill-dot')).toMatch(/background:\s*var\(--app-banner-warn\)/);
-    expect(block(calScss, '.inv-dot')).toMatch(/background:\s*var\(--app-warning\)/);
-    expect(block(calScss, '.inv-mark')).toMatch(/color:\s*var\(--app-warning\)/);
+    expect(block(calScss, '.bill-dot')).toMatch(/background:\s*var\(--app-warning\)/);
+  });
+
+  it('the 發票 mark and dot are not a warning: they take the blue-grey --app-slate, so they differ from the bill dot', () => {
+    expect(block(calScss, '.inv-dot')).toMatch(/background:\s*var\(--app-slate\)/);
+    expect(block(calScss, '.inv-mark')).toMatch(/color:\s*var\(--app-slate\)/);
+    expect(light['--app-slate']).toBe('#7b87a8');
+    expect(dark['--app-slate']).toBe('#96a5c5');
   });
 
   it('the cap bar near state uses the pair', () => {
     const near = block(capScss, '.near');
-    expect(near).toMatch(/--cap-fill:\s*var\(--app-banner-warn\)/);
+    expect(near).toMatch(/--cap-fill:\s*var\(--app-warning\)/);
     expect(near).not.toContain('pill-ink');
   });
 
@@ -335,8 +348,8 @@ describe('banner-warn pair (帳單 tag / bill dot / cap bar near)', () => {
   // Pinned ratios of the 帳單 tag text on its composited tint (2 decimals): a change of token or surface moves a
   // number and fails here. `page (bg)` is not a surface the tag sits on; it is listed for reference only.
   const pinned: Record<string, number[]> = {
-    light: [5.36, 4.88, 4.64, 4.97],
-    dark: [5.71, 4.95, 4.51, 6.37],
+    light: [6.65, 6.04, 5.75, 6.17],
+    dark: [7.78, 6.8, 6.12, 8.74],
   };
 
   describe.each([
@@ -345,7 +358,7 @@ describe('banner-warn pair (帳單 tag / bill dot / cap bar near)', () => {
   ])('%s theme', (name, theme) => {
     it('帳單 tag text on its soft tint: pinned ratio per background', () => {
       const got = backgrounds.map(([, under]) =>
-        Number(ratio(hex(theme, '--app-banner-warn'), composite(rgba(theme, '--app-banner-warn-soft'), under(theme))).toFixed(2)),
+        Number(ratio(hex(theme, '--app-warning'), composite(rgba(theme, '--app-state-warning-bg'), under(theme))).toFixed(2)),
       );
       expect(got).toEqual(pinned[name]);
     });
@@ -357,12 +370,19 @@ describe('banner-warn pair (帳單 tag / bill dot / cap bar near)', () => {
     });
 
     it.each(backgrounds)('cap bar near text on %s ≥ 4.5:1 (no tint)', (_label, under) => {
-      expect(ratio(hex(theme, '--app-banner-warn'), under(theme))).toBeGreaterThanOrEqual(4.5);
+      expect(ratio(hex(theme, '--app-warning'), under(theme))).toBeGreaterThanOrEqual(4.5);
     });
   });
 });
 
 describe('toast inks on the inverse surface', () => {
+  it('the ok / error inks are the other theme\'s success / danger inks (the toast surface is the inverse of the page)', () => {
+    expect(light['--app-toast-ok']).toBe(dark['--app-success']);
+    expect(light['--app-toast-error']).toBe(dark['--app-danger']);
+    expect(dark['--app-toast-ok']).toBe(light['--app-success']);
+    expect(dark['--app-toast-error']).toBe(light['--app-danger']);
+  });
+
   describe.each([
     ['light', light],
     ['dark', dark],
@@ -374,9 +394,9 @@ describe('toast inks on the inverse surface', () => {
       expect(ratio(hex(theme, '--app-toast-action'), surface(theme))).toBeGreaterThanOrEqual(4.5);
     });
 
-    it('icon inks (ok / error) ≥ 3:1 on --app-accent', () => {
-      expect(ratio(hex(theme, '--app-toast-ok'), surface(theme))).toBeGreaterThanOrEqual(3);
-      expect(ratio(hex(theme, '--app-toast-error'), surface(theme))).toBeGreaterThanOrEqual(3);
+    it('icon inks (ok / error) ≥ 4.5:1 on --app-accent', () => {
+      expect(ratio(hex(theme, '--app-toast-ok'), surface(theme))).toBeGreaterThanOrEqual(4.5);
+      expect(ratio(hex(theme, '--app-toast-error'), surface(theme))).toBeGreaterThanOrEqual(4.5);
     });
   });
 });
@@ -394,14 +414,14 @@ describe('banner headings on their tints over the page background', () => {
     it.each(unders)('錯誤 / 注意 / 資訊 headings ≥ 4.5:1 on their tint over %s', (_label, under) => {
       const base = under(theme);
       const tint = (token: string) => composite(rgba(theme, token), base);
-      expect(ratio(hex(theme, '--c-red-pill-ink'), tint('--c-red-soft'))).toBeGreaterThanOrEqual(4.5);
-      expect(ratio(hex(theme, '--app-banner-warn'), tint('--app-banner-warn-soft'))).toBeGreaterThanOrEqual(4.5);
+      expect(ratio(hex(theme, '--app-danger'), tint('--app-state-danger-bg'))).toBeGreaterThanOrEqual(4.5);
+      expect(ratio(hex(theme, '--app-warning'), tint('--app-state-warning-bg'))).toBeGreaterThanOrEqual(4.5);
       expect(ratio(hex(theme, '--app-text'), tint('--app-primary-soft'))).toBeGreaterThanOrEqual(4.5);
     });
 
     it.each(unders)('detail text (--app-text) ≥ 4.5:1 on the 錯誤 and 注意 tints over %s', (_label, under) => {
       const base = under(theme);
-      for (const token of ['--c-red-soft', '--app-banner-warn-soft']) {
+      for (const token of ['--app-state-danger-bg', '--app-state-warning-bg']) {
         expect(ratio(hex(theme, '--app-text'), composite(rgba(theme, token), base))).toBeGreaterThanOrEqual(4.5);
       }
     });
@@ -423,9 +443,9 @@ describe('notification count pill', () => {
     ['light', light],
     ['dark', dark],
   ])('%s theme', (_name, theme) => {
-    it('--app-count-ink ≥ 4.5:1 on the red pill (--c-red-ink) and on the primary pill (--app-primary)', () => {
+    it('--app-count-ink ≥ 4.5:1 on the alert pill (--app-danger) and on the primary pill (--app-primary)', () => {
       const ink = hex(theme, '--app-count-ink');
-      expect(ratio(ink, hex(theme, '--c-red-ink'))).toBeGreaterThanOrEqual(4.5);
+      expect(ratio(ink, hex(theme, '--app-danger'))).toBeGreaterThanOrEqual(4.5);
       expect(ratio(ink, hex(theme, '--app-primary'))).toBeGreaterThanOrEqual(4.5);
     });
   });
@@ -434,19 +454,21 @@ describe('notification count pill', () => {
     const rule = block(styles, '.notif-count');
     expect(rule).toContain('var(--app-count-ink)');
     expect(rule).toContain('var(--app-primary)');
-    expect(block(styles, '.notif-count--red')).toContain('var(--c-red-ink)');
+    // the class keeps its name (the notification tone is called `red`); the fill is the danger ink, not the market red
+    expect(block(styles, '.notif-count--red')).toContain('var(--app-danger)');
+    expect(block(styles, '.notif-count--red')).not.toContain('--c-red');
   });
 });
 
 describe('futures card margin warning (spec §9: amber, never red / accent)', () => {
   const cardScss = src('src/app/components/portfolio/dashboard/futures-card/futures-card.scss');
 
-  it('the warning value and the ⚠ 追繳 tag use the banner-warn pair, not the danger / accent tokens', () => {
+  it('the warning value and the ⚠ 追繳 tag use the warning pair, not the danger / accent tokens', () => {
     const value = block(cardScss, '.futures-row--warn .futures-value');
-    expect(value).toMatch(/color:\s*var\(--app-banner-warn\)/);
+    expect(value).toMatch(/color:\s*var\(--app-warning\)/);
     const tag = block(cardScss, '.margin-warn-tag');
-    expect(tag).toMatch(/background:\s*var\(--app-banner-warn-soft\)/);
-    expect(tag).toMatch(/color:\s*var\(--app-banner-warn\)/);
+    expect(tag).toMatch(/background:\s*var\(--app-state-warning-bg\)/);
+    expect(tag).toMatch(/color:\s*var\(--app-warning\)/);
     for (const banned of ['--app-danger', '--app-primary', '--c-red', '--app-trend-']) {
       expect(value + tag).not.toContain(banned);
     }
@@ -463,19 +485,265 @@ describe('futures card margin warning (spec §9: amber, never red / accent)', ()
   });
 
   // The card is a bento on --app-surface. Pinned (2 decimals): the value on the surface, the tag on its tint.
-  const pinned: Record<string, [number, number]> = { light: [6.15, 5.36], dark: [7.26, 5.71] };
+  const pinned: Record<string, [number, number]> = { light: [8, 6.65], dark: [11.37, 7.78] };
 
   it.each([
     ['light', light],
     ['dark', dark],
   ])('%s theme: warning text ≥ 4.5:1 on the card surface and on the tag tint', (name, theme) => {
     const surface = hex(theme, '--app-surface');
-    const ink = hex(theme, '--app-banner-warn');
+    const ink = hex(theme, '--app-warning');
     const got = [
       Number(ratio(ink, surface).toFixed(2)),
-      Number(ratio(ink, composite(rgba(theme, '--app-banner-warn-soft'), surface)).toFixed(2)),
+      Number(ratio(ink, composite(rgba(theme, '--app-state-warning-bg'), surface)).toFixed(2)),
     ];
     expect(got).toEqual(pinned[name]);
     for (const value of got) expect(value).toBeGreaterThanOrEqual(4.5);
+  });
+});
+
+// ---- Semantic colours (danger / success / warning / dividend) ----------------------------------------------------
+
+type Lab = [l: number, a: number, b: number];
+type Rgb = [r: number, g: number, b: number];
+type Vision = 'normal' | 'deutan' | 'protan';
+
+const linear = (c: number): number => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+const gamma = (u: number): number => {
+  const v = Math.min(1, Math.max(0, u));
+  return v <= 0.0031308 ? 12.92 * v : 1.055 * v ** (1 / 2.4) - 0.055;
+};
+const rgbOf = (color: string): Rgb => [1, 3, 5].map((i) => parseInt(color.slice(i, i + 2), 16) / 255) as Rgb;
+
+/** Machado, Oliveira & Fernandes 2009, severity 1.0 (full deuteranopia / protanopia), applied in linear RGB. */
+const CVD: Record<Exclude<Vision, 'normal'>, number[][]> = {
+  protan: [
+    [0.152286, 1.052583, -0.204868],
+    [0.114503, 0.786281, 0.099216],
+    [-0.003882, -0.048116, 1.051998],
+  ],
+  deutan: [
+    [0.367322, 0.860646, -0.227968],
+    [0.280085, 0.672501, 0.047413],
+    [-0.01182, 0.04294, 0.968881],
+  ],
+};
+
+function seenAs(rgb: Rgb, vision: Vision): Rgb {
+  if (vision === 'normal') return rgb;
+  const lin = rgb.map(linear);
+  return CVD[vision].map((row) => gamma(row[0] * lin[0] + row[1] * lin[1] + row[2] * lin[2])) as Rgb;
+}
+
+/** sRGB (0..1) → CIELAB, D65. */
+function labOf(rgb: Rgb): Lab {
+  const [r, g, b] = rgb.map(linear);
+  const x = (0.4124564 * r + 0.3575761 * g + 0.1804375 * b) / 0.95047;
+  const y = 0.2126729 * r + 0.7151522 * g + 0.072175 * b;
+  const z = (0.0193339 * r + 0.119192 * g + 0.9503041 * b) / 1.08883;
+  const f = (t: number): number => (t > 216 / 24389 ? Math.cbrt(t) : ((24389 / 27) * t + 16) / 116);
+  const [fx, fy, fz] = [f(x), f(y), f(z)];
+  return [116 * fy - 16, 500 * (fx - fy), 200 * (fy - fz)];
+}
+
+const rad = (deg: number): number => (deg * Math.PI) / 180;
+const deg = (r: number): number => (r * 180) / Math.PI;
+
+/** CIEDE2000 colour difference (Sharma, Wu & Dalal 2005). */
+function deltaE([l1, a1, b1]: Lab, [l2, a2, b2]: Lab): number {
+  const cm = (Math.hypot(a1, b1) + Math.hypot(a2, b2)) / 2;
+  const g = 0.5 * (1 - Math.sqrt(cm ** 7 / (cm ** 7 + 25 ** 7)));
+  const [a1p, a2p] = [(1 + g) * a1, (1 + g) * a2];
+  const [c1p, c2p] = [Math.hypot(a1p, b1), Math.hypot(a2p, b2)];
+  const hue = (b: number, a: number, c: number): number => (c === 0 ? 0 : (deg(Math.atan2(b, a)) + 360) % 360);
+  const [h1p, h2p] = [hue(b1, a1p, c1p), hue(b2, a2p, c2p)];
+  let dh = 0;
+  if (c1p * c2p !== 0) {
+    dh = h2p - h1p;
+    if (dh > 180) dh -= 360;
+    else if (dh < -180) dh += 360;
+  }
+  const dHp = 2 * Math.sqrt(c1p * c2p) * Math.sin(rad(dh / 2));
+  const [lm, cpm] = [(l1 + l2) / 2, (c1p + c2p) / 2];
+  let hm = h1p + h2p;
+  if (c1p * c2p !== 0) {
+    hm = (h1p + h2p) / 2;
+    if (Math.abs(h1p - h2p) > 180) hm += h1p + h2p < 360 ? 180 : -180;
+  }
+  const t = 1 - 0.17 * Math.cos(rad(hm - 30)) + 0.24 * Math.cos(rad(2 * hm)) + 0.32 * Math.cos(rad(3 * hm + 6)) - 0.2 * Math.cos(rad(4 * hm - 63));
+  const rc = 2 * Math.sqrt(cpm ** 7 / (cpm ** 7 + 25 ** 7));
+  const sl = 1 + (0.015 * (lm - 50) ** 2) / Math.sqrt(20 + (lm - 50) ** 2);
+  const [sc, sh] = [1 + 0.045 * cpm, 1 + 0.015 * cpm * t];
+  const rt = -Math.sin(rad(2 * 30 * Math.exp(-(((hm - 275) / 25) ** 2)))) * rc;
+  const [dl, dc, dhh] = [(l2 - l1) / sl, (c2p - c1p) / sc, dHp / sh];
+  return Math.sqrt(dl ** 2 + dc ** 2 + dhh ** 2 + rt * dc * dhh);
+}
+
+/** Colour difference of two hex colours as a person with `vision` sees them. */
+const difference = (a: string, b: string, vision: Vision): number => deltaE(labOf(seenAs(rgbOf(a), vision)), labOf(seenAs(rgbOf(b), vision)));
+
+const ROLES = ['danger', 'success', 'warning', 'dividend'] as const;
+const VISIONS: readonly Vision[] = ['normal', 'deutan', 'protan'];
+
+describe('colour difference helpers', () => {
+  it('deltaE reproduces the CIEDE2000 reference pairs (Sharma et al., table 1)', () => {
+    expect(deltaE([50, 2.6772, -79.7751], [50, 0, -82.7485])).toBeCloseTo(2.0425, 4);
+    expect(deltaE([50, 2.5, 0], [73, 25, -18])).toBeCloseTo(27.1492, 4);
+    expect(deltaE([60.2574, -34.0099, 36.2677], [60.4626, -34.1751, 39.4387])).toBeCloseTo(1.2644, 4);
+    expect(deltaE([2.0776, 0.0795, -1.135], [0.9033, -0.0636, -0.5514])).toBeCloseTo(0.9082, 4);
+  });
+
+  it('a colour is at distance 0 from itself, and red and green move together under the simulations', () => {
+    expect(difference('#e5484d', '#e5484d', 'protan')).toBe(0);
+    const normal = difference('#e5484d', '#1f9d6b', 'normal');
+    expect(difference('#e5484d', '#1f9d6b', 'deutan')).toBeLessThan(normal);
+    expect(difference('#e5484d', '#1f9d6b', 'protan')).toBeLessThan(normal);
+  });
+});
+
+describe('semantic colours', () => {
+  const pinned: Record<string, Record<(typeof ROLES)[number], string>> = {
+    light: { danger: '#a21774', success: '#0d6b82', warning: '#694902', dividend: '#824aa7' },
+    dark: { danger: '#fd73c5', success: '#58c7e7', warning: '#fdcc5b', dividend: '#cc92f5' },
+  };
+  const tintAlpha: Record<string, number> = { light: 0.12, dark: 0.16 };
+
+  describe.each([
+    ['light', light],
+    ['dark', dark],
+  ])('%s theme', (name, theme) => {
+    it.each(ROLES)('--app-%s is the chosen ink and its soft fill is the same colour at 12 % (light) / 16 % (dark)', (role) => {
+      const ink = hex(theme, `--app-${role}`);
+      expect(ink).toBe(pinned[name][role]);
+      const [r, g, b] = rgbOf(ink).map((c) => Math.round(c * 255));
+      expect(rgba(theme, `--app-state-${role}-bg`)).toEqual([r, g, b, tintAlpha[name]]);
+    });
+
+    it.each(ROLES)('--app-%s text ≥ 4.5:1 on the card, the soft surface and the page, bare and on its own soft fill', (role) => {
+      const ink = hex(theme, `--app-${role}`);
+      for (const surface of ['--app-surface', '--app-surface-soft', '--app-bg']) {
+        const under = hex(theme, surface);
+        expect(ratio(ink, under), `${role} on ${surface}`).toBeGreaterThanOrEqual(4.5);
+        const tint = composite(rgba(theme, `--app-state-${role}-bg`), under);
+        expect(ratio(ink, tint), `${role} on its soft fill over ${surface}`).toBeGreaterThanOrEqual(4.5);
+      }
+    });
+
+    it.each(ROLES)('--app-on-state ≥ 4.5:1 on a solid --app-%s fill', (role) => {
+      expect(ratio(hex(theme, '--app-on-state'), hex(theme, `--app-${role}`))).toBeGreaterThanOrEqual(4.5);
+    });
+
+    // The reason for the change: a state mark must not be taken for 漲 or 跌, whichever way the gain/loss setting
+    // points. Both market colours, the bright one (large figures) and the ink (small text); 10 is the floor the
+    // owner set for the amber under simulated red-green colour blindness, applied here to all four inks.
+    it.each(ROLES)('--app-%s is at least 10 (CIEDE2000) from the market red and green, also under simulated deuteranopia / protanopia', (role) => {
+      const ink = hex(theme, `--app-${role}`);
+      for (const market of ['--c-red', '--c-red-ink', '--c-green', '--c-green-ink']) {
+        for (const vision of VISIONS) {
+          expect(difference(ink, hex(theme, market), vision), `${role} vs ${market} (${vision})`).toBeGreaterThanOrEqual(10);
+        }
+      }
+    });
+  });
+
+  it('the dark amber keeps its distance from the market green under simulated protanopia (was 6 with a plain lightening)', () => {
+    const amber = hex(dark, '--app-warning');
+    expect(difference(amber, hex(dark, '--c-green'), 'protan')).toBeGreaterThanOrEqual(12);
+    expect(difference('#f1c881', hex(dark, '--c-green'), 'protan')).toBeLessThan(10);
+  });
+
+  it('with normal vision the four inks are at least 14 from each other', () => {
+    for (const theme of [light, dark]) {
+      for (const [i, a] of ROLES.entries()) {
+        for (const b of ROLES.slice(i + 1)) {
+          expect(difference(hex(theme, `--app-${a}`), hex(theme, `--app-${b}`), 'normal'), `${a} vs ${b}`).toBeGreaterThanOrEqual(14);
+        }
+      }
+    }
+  });
+});
+
+describe('state marks do not take the market colours', () => {
+  const APP = join(process.cwd(), 'src/app');
+  const walk = (dir: string): string[] =>
+    readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+      const path = join(dir, entry.name);
+      if (entry.isDirectory()) return walk(path);
+      return /\.(scss|html|ts)$/.test(entry.name) && !entry.name.endsWith('.spec.ts') ? [path] : [];
+    });
+  const files = walk(APP).map((path) => ({ path: relative(process.cwd(), path).replace(/\\/g, '/'), text: stripComments(readFileSync(path, 'utf8')) }));
+
+  /**
+   * `--c-red` / `--c-green` (and their -ink / -soft / -pill-ink variants) are for market moves and accounting amounts.
+   * Outside `styles.scss` they are reached through `--app-trend-*` (market) or as the fallback of `--tone-*` (amounts);
+   * the files below are the only ones that name them any other way.
+   */
+  const DIRECT: Record<string, string> = {
+    'src/app/components/accounting/accounting-layout/accounting-layout.scss': 'defines --tone-* from the pair',
+    'src/app/components/accounting/category-picker/category-picker.scss': 'the amount on the chosen-category row',
+    'src/app/components/accounting/entry-form/entry-form.scss': 'the 手續費 chip: the suggested fee and the added fee, both a negative amount',
+    'src/app/components/ui/timeline/timeline.scss': 'the income amount variant of a portfolio timeline row',
+  };
+
+  /**
+   * Places whose text is (or carries) a formatted amount but that sit beside state marks in the same stylesheet: each
+   * keeps the amount colour it had before the semantic tokens came in. `rule` captures the body of the rule.
+   */
+  const AMOUNTS: { what: string; file: string; rule: RegExp; expected: Record<string, string> }[] = [
+    {
+      what: 'entry form 手續費 chip (suggestion button and added fee)',
+      file: 'src/app/components/accounting/entry-form/entry-form.scss',
+      rule: /&\.fee\s*\{([^}]*)\}/,
+      expected: { background: 'var(--c-red-soft)', color: 'var(--c-red-pill-ink)' },
+    },
+    {
+      what: 'portfolio timeline income amount',
+      file: 'src/app/components/ui/timeline/timeline.scss',
+      rule: /^\.income\s*\{([^}]*)\}/m,
+      expected: { color: 'var(--c-green)' },
+    },
+    {
+      what: "category picker chosen row's amount",
+      file: 'src/app/components/accounting/category-picker/category-picker.scss',
+      rule: /\.sel small\s*\{([^}]*)\}/,
+      expected: { color: 'var(--c-red)' },
+    },
+  ];
+  const declarations = (body: string): Record<string, string> =>
+    Object.fromEntries([...body.matchAll(/([\w-]+)\s*:\s*([^;]+);/g)].map((m) => [m[1], m[2].trim()]));
+
+  it('no component names the market red / green directly, except as the fallback of an amount tone', () => {
+    const offenders = files
+      .filter(({ text }) => /var\(--c-(red|green)[\w-]*/.test(text.replace(/var\(--tone-(neg|pos)[\w-]*,\s*var\(--c-(red|green)[\w-]*\)\)/g, '')))
+      .map(({ path }) => path)
+      .sort();
+    expect(offenders).toEqual(Object.keys(DIRECT).sort());
+  });
+
+  for (const { what, file, rule, expected } of AMOUNTS) {
+    it(`an amount keeps the market colour, not a state colour: ${what}`, () => {
+      const body = rule.exec(stripComments(src(file)))?.[1];
+      expect(body, `rule not found in ${file}`).toBeDefined();
+      const found = declarations(body!);
+      for (const [property, value] of Object.entries(expected)) expect(found[property]).toBe(value);
+      expect(body).not.toMatch(/--app-(danger|success|warning|state-)/);
+    });
+  }
+
+  it('no component puts an amount-tone pill ink on a state soft fill (the red pill ink is under 4.5:1 on the amber fill)', () => {
+    const offenders = files.filter(({ text }) => /--tone-(neg|pos)-pill-ink/.test(text) && /--app-state-\w+-bg/.test(text)).map(({ path }) => path);
+    expect(offenders).toEqual([]);
+  });
+
+  it('the old amber pair is not used anywhere', () => {
+    expect(files.filter(({ text }) => text.includes('--app-banner-warn')).map(({ path }) => path)).toEqual([]);
+    expect(stripComments(styles)).not.toContain('--app-banner-warn');
+  });
+
+  it('chart fills that are not a state use chart colours: the asset bar segments and their legend swatches', () => {
+    const dash = src('src/app/components/portfolio/dashboard/dashboard.scss');
+    const text = stripComments(dash);
+    for (const rule of [/\.seg-cash\s*\{([^}]*)\}/, /&\.cash\s*\{([^}]*)\}/]) expect(rule.exec(text)?.[1]).toMatch(/background:\s*var\(--app-series-6\)/);
+    for (const rule of [/\.seg-futures\s*\{([^}]*)\}/, /&\.futures\s*\{([^}]*)\}/]) expect(rule.exec(text)?.[1]).toMatch(/background:\s*var\(--app-slate\)/);
   });
 });

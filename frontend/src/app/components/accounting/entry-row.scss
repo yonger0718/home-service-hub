@@ -119,9 +119,9 @@
   white-space: nowrap;
 
   &.rw {
-    background: var(--c-green-soft);
+    background: var(--app-state-success-bg);
     border-color: transparent;
-    color: var(--c-green-pill-ink);
+    color: var(--app-success);
   }
 
   &.rv {

@@ -42,21 +42,28 @@
   --app-focus-ring: rgba(83, 58, 253, 0.22);
   --app-on-primary: #fff;       /* text / icons on a filled primary surface */
 
-  --app-success: #5f7f98;       /* muted slate blue */
-  --app-warning: #7b87a8;       /* muted blue-gray */
-  --app-banner-warn: #7d5920;   /* amber ink for 帳單 / near-cap marks (owner pick; ≥ 4.5:1 on its own 10 % tint over surface, past-day and selected-day fills) */
-  --app-banner-warn-soft: rgba(125, 89, 32, 0.10);
-  /* ink on the inverse toast surface (`--app-accent`) */
+  /* ---- Semantic colours (danger / success / warning / dividend) -----------
+     One ink per role (text, icon, border, solid fill) and one soft fill, the ink at 12 % (16 % in dark). The hues
+     stay away from the market red / green below, in both gain/loss conventions: danger is a berry, success a
+     cyan-blue, warning an amber, dividend a violet. Use these for state (overdue, error, delete, done, linked,
+     near a cap); `--c-red` / `--c-green` are for market moves and accounting amounts only.
+     Small text: every ink is ≥ 4.5:1 on --app-surface, on --app-surface-soft and on its own soft fill over either;
+     `--app-on-state` on a solid fill of any ink is ≥ 4.5:1 (contrast.spec.ts). ---------------------------------- */
+  --app-danger:   #a21774;      /* berry */
+  --app-success:  #0d6b82;      /* cyan-blue */
+  --app-warning:  #694902;      /* amber; the only warning colour (帳單 / near-cap / stale marks, 注意 banner) */
+  --app-dividend: #824aa7;      /* violet — dividends */
+  --app-on-state: #ffffff;      /* text / icons on a solid fill of one of the four inks */
+  --app-slate: #7b87a8;         /* blue-grey for marks that are not a state: 發票 mark, fifth 持股配置 colour, 期貨權益 segment */
+  /* ink on the inverse toast surface (`--app-accent`): the dark theme's success / danger inks */
   --app-toast-action: #b3a8ff;
-  --app-toast-ok: #5ad19c;
-  --app-toast-error: #ff8a8e;
-  --app-danger:  #7b6c9c;       /* muted lavender */
-  --app-dividend:#7e78a8;       /* muted violet — dividends */
+  --app-toast-ok: #58c7e7;
+  --app-toast-error: #fd73c5;
 
-  --app-state-success-bg:  rgba(95, 127, 152, 0.12);
-  --app-state-warning-bg:  rgba(123, 135, 168, 0.12);
-  --app-state-danger-bg:   rgba(123, 108, 156, 0.12);
-  --app-state-dividend-bg: rgba(126, 120, 168, 0.08);
+  --app-state-danger-bg:   rgba(162, 23, 116, 0.12);
+  --app-state-success-bg:  rgba(13, 107, 130, 0.12);
+  --app-state-warning-bg:  rgba(105, 73, 2, 0.12);
+  --app-state-dividend-bg: rgba(130, 74, 167, 0.12);
 
   /* ---- Trend / market colors --------------------------------------------
      Red & green are defined once; the gain/loss CONVENTION (below) decides
@@ -67,11 +74,11 @@
   /* ink variants for small (≤ 13 px) trend-coloured TEXT: ≥ 4.5:1 on --app-surface / --app-surface-soft
      (#c53a3f 5.04 / 4.57, #177a55 5.17 / 4.69). Large figures keep the bright pair above. */
   --c-red-ink: #c53a3f;  --c-green-ink: #177a55;
-  /* count pill text (.notif-count): white on --c-red-ink 5.2:1, on --app-primary 6.2:1 */
+  /* count pill text (.notif-count): white on --app-danger 7.2:1, on --app-primary 6.2:1 */
   --app-count-ink: #ffffff;
-  /* pill ink for small text on a translucent tint (--c-*-soft, --app-state-warning-bg): ≥ 4.5:1 with the tint
-     composited over --app-surface / --app-surface-soft (#b5353a 4.94 / 4.53 on red-soft, 5.11 / 4.66 on the warning
-     tint; #146b4b 5.56 / 5.06 on green-soft). Only pills / badges use it; plain small text keeps the ink pair. */
+  /* pill ink for small text on a translucent market tint (--c-*-soft): ≥ 4.5:1 with the tint composited over
+     --app-surface / --app-surface-soft (#b5353a 4.94 / 4.53 on red-soft; #146b4b 5.56 / 5.06 on green-soft).
+     Only market / amount pills use it; plain small text keeps the ink pair. */
   --c-red-pill-ink: #b5353a;  --c-green-pill-ink: #146b4b;
   --app-category-other: #8a94a6;   /* 支出類別分佈 其他 swatch (canvas C.other; same in both themes) */
   /* 報表 spend comparisons (design_handoff_v3 colour mapping): 多花 / 少花 have their own hues, never the gain/loss
@@ -212,29 +219,32 @@
   --app-primary-press: #b9b0ff;
   --app-primary-soft: rgba(139, 125, 255, 0.16);
   --app-focus-ring: rgba(139, 125, 255, 0.30);
-  --app-success: #8daec7;
-  --app-warning: #96a5c5;
-  --app-banner-warn: #d0a06a;
-  --app-banner-warn-soft: rgba(208, 160, 106, 0.14);
-  /* ink on the inverse toast surface (`--app-accent`) */
+  /* semantic colours, dark: the same four hues, lightened. The amber is brighter and more saturated than a plain
+     lightening so that it stays apart from the market red and green under simulated red-green colour blindness
+     (CIEDE2000 ≥ 10 against both, deuteranopia and protanopia). */
+  --app-danger: #fd73c5;
+  --app-success: #58c7e7;
+  --app-warning: #fdcc5b;
+  --app-dividend: #cc92f5;
+  --app-on-state: #0f1218;
+  --app-slate: #96a5c5;
+  /* ink on the inverse toast surface (`--app-accent`): the light theme's success / danger inks */
   --app-toast-action: #533afd;
-  --app-toast-ok: #177a55;
-  --app-toast-error: #c9373c;
-  --app-danger: #a494c6;
-  --app-dividend: #aba6d0;
-  --app-state-success-bg: rgba(141, 174, 199, 0.15);
-  --app-state-warning-bg: rgba(150, 165, 197, 0.15);
-  --app-state-danger-bg: rgba(164, 148, 198, 0.16);
-  --app-state-dividend-bg: rgba(171, 166, 208, 0.12);
+  --app-toast-ok: #0d6b82;
+  --app-toast-error: #a21774;
+  --app-state-danger-bg: rgba(253, 115, 197, 0.16);
+  --app-state-success-bg: rgba(88, 199, 231, 0.16);
+  --app-state-warning-bg: rgba(253, 204, 91, 0.16);
+  --app-state-dividend-bg: rgba(204, 146, 245, 0.16);
   /* dark-tuned red/green + buy/sell — trend still derives via the convention */
   --c-red: #ff6369;    --c-green: #43c98a;
   --c-red-soft: rgba(255, 99, 105, 0.16);  --c-green-soft: rgba(67, 201, 138, 0.16);
   /* the dark hues already pass for small text (5.90 / 5.17 and 8.11 / 7.12 on surface / soft) */
   --c-red-ink: #ff6369;  --c-green-ink: #43c98a;
-  /* dark: --app-bg on --c-red-ink 6.5:1, on --app-primary 5.8:1 (white would be 2.9 / 3.2) */
+  /* dark: --app-bg on --app-danger 7.5:1, on --app-primary 5.8:1 (white would be 2.5 / 3.2) */
   --app-count-ink: #0f1218;
-  /* pill ink on the tints over #171c24 / #202733: #ff8085 5.70 / 4.96 on red-soft, 5.41 / 4.72 on the warning tint
-     (#ff6369 was 4.75 / 4.14 and 4.52 / 3.94); #43c98a already passes (5.96 / 5.20 on green-soft). */
+  /* pill ink on the market tints over #171c24 / #202733: #ff8085 5.70 / 4.96 on red-soft (#ff6369 was 4.75 / 4.14);
+     #43c98a already passes (5.96 / 5.20 on green-soft). */
   --c-red-pill-ink: #ff8085;  --c-green-pill-ink: #43c98a;
   /* primary app-btn fill: white on #6c5ce7 = 4.86:1 at rest (on --app-primary #8b7dff it is 3.24:1);
      hover goes darker, #5a4ad1 = 6.30:1, so the state change is visible. Light defines neither (brand primary). */
@@ -986,7 +996,7 @@ app-sidebar,
 }
 
 .notif-count--red {
-  background: var(--c-red-ink);
+  background: var(--app-danger);
 }
 
 /* A PrimeNG p-button with [appBusy] (BusyButtonDirective, #441): busy, its icon and label are hidden but keep their

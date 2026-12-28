@@ -106,11 +106,14 @@ export function quoteTimeLabel(finishedAtIso: string | null | undefined, now: Da
   return `行情更新於 ${when} · ${inTwSession(now) ? '盤中' : '台股收盤'}`;
 }
 
-/** 持股配置 colours for the five largest holdings, resolved by CSS at render time. */
-export const ALLOCATION_SERIES: readonly string[] = ['--app-primary', '--app-accent', '--app-dividend', '--app-success', '--app-warning'];
+/**
+ * 持股配置 colours for the five largest holdings, resolved by CSS at render time. Chart colours only: the semantic
+ * inks (`--app-dividend`, `--app-success`, `--app-warning`) mean a state and are not used to tell holdings apart.
+ */
+export const ALLOCATION_SERIES: readonly string[] = ['--app-primary', '--app-accent', '--app-series-5', '--app-series-6', '--app-slate'];
 
 /** Fills that fail WCAG AA with white initials in light mode (4.09, 4.22, 3.58:1). */
-const DARK_INK_TOKENS: ReadonlySet<string> = new Set(['--app-dividend', '--app-success', '--app-warning']);
+const DARK_INK_TOKENS: ReadonlySet<string> = new Set(['--app-series-5', '--app-series-6', '--app-slate']);
 
 /** Initials ink for an allocation fill. 其他 (`--app-text-muted`) keeps light ink: white is 4.8:1 there, `--app-text` only 3.7:1. */
 export function abbrInk(token: string): 'light' | 'dark' {

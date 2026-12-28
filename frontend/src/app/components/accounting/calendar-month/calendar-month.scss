@@ -186,8 +186,8 @@
 }
 
 .tag-bill {
-  background: var(--app-banner-warn-soft);
-  color: var(--app-banner-warn);
+  background: var(--app-state-warning-bg);
+  color: var(--app-warning);
 }
 
 /* The past fill is --app-surface-soft too, so the neutral tag is a muted wash to stay visible. */
@@ -242,7 +242,7 @@
 }
 
 .inv-mark {
-  color: var(--app-warning);
+  color: var(--app-slate);
   font-size: var(--fs-micro);
   line-height: 1.1;
   overflow: hidden;
@@ -270,11 +270,11 @@
 }
 
 .inv-dot {
-  background: var(--app-warning);
+  background: var(--app-slate);
 }
 
 .bill-dot {
-  background: var(--app-banner-warn);
+  background: var(--app-warning);
 }
 
 .closing-dot,

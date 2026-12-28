@@ -184,8 +184,8 @@
   }
 
   &.overdue {
-    background: var(--app-state-warning-bg);
-    color: var(--tone-neg-pill-ink, var(--c-red-pill-ink));
+    background: var(--app-state-danger-bg);
+    color: var(--app-danger);
   }
 }
 
@@ -336,8 +336,8 @@
   }
 
   &.overdue {
-    background: var(--app-state-warning-bg);
-    color: var(--tone-neg-pill-ink, var(--c-red-pill-ink));
+    background: var(--app-state-danger-bg);
+    color: var(--app-danger);
   }
 }
 
@@ -499,7 +499,7 @@
 
   .badge.check {
     background: var(--app-state-warning-bg);
-    color: var(--tone-neg-pill-ink, var(--c-red-pill-ink));
+    color: var(--app-warning);
   }
 }
 

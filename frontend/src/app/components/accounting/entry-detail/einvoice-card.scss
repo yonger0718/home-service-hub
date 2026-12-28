@@ -8,8 +8,8 @@
 .einv-head > svg { color: var(--app-text-muted); flex: none; }
 .einv-title { flex: 1; font-size: var(--fs-body); font-weight: 800; min-width: 0; }
 .einv-chip { border-radius: var(--radius-pill); font-size: var(--fs-micro); font-weight: 700; padding: 2px 8px; white-space: nowrap; }
-.einv-chip[data-tone='ok'] { background: var(--c-green-soft); color: var(--c-green-pill-ink); }
-.einv-chip[data-tone='warn'] { background: var(--app-banner-warn-soft); color: var(--app-banner-warn); }
+.einv-chip[data-tone='ok'] { background: var(--app-state-success-bg); color: var(--app-success); }
+.einv-chip[data-tone='warn'] { background: var(--app-state-warning-bg); color: var(--app-warning); }
 .einv-chip[data-tone='neutral'] { background: var(--app-surface-soft); color: var(--app-text-muted); }
 .einv-menu-wrap { position: relative; }
 .einv-more { align-items: center; background: transparent; border: 0; border-radius: var(--radius-ctl); color: var(--app-text-muted); cursor: pointer; display: flex; height: 36px; justify-content: center; width: 36px; }

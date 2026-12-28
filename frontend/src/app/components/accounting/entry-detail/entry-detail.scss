@@ -106,7 +106,7 @@
 
 .open-state { font-weight: 800; margin: 8px 0 0; }
 .open-amount { color: var(--app-primary); }
-.settled { color: var(--c-green, #1f9d6b); }
+.settled { color: var(--app-success); }
 .debt-toggle {
   background: none;
   border: 0;
@@ -179,7 +179,7 @@
 
   button { background: var(--app-surface); border: 0; border-radius: var(--radius-md); cursor: pointer; flex: 1; font: inherit; font-weight: 700; padding: 10px; }
   .pri { background: var(--app-primary); color: #fff; }
-  .danger { background: var(--c-red, var(--app-danger)); color: #fff; }
+  .danger { background: var(--app-danger); color: var(--app-on-state); }
 }
 
 .actions {
@@ -210,7 +210,7 @@
 
   button:disabled { cursor: default; opacity: 0.4; }
   .ico { font-size: 1.1rem; line-height: 1; }
-  .danger { color: var(--c-red-ink, var(--app-danger)); }
+  .danger { color: var(--app-danger); }
 }
 
 .error-head { min-height: 54px; position: relative; }
@@ -451,7 +451,7 @@
   }
 
   .actions .action-edit { background: var(--app-primary-soft); color: var(--app-primary); }
-  .actions .danger { color: var(--c-red-ink, var(--app-danger)); }
+  .actions .danger { color: var(--app-danger); }
 }
 
 /* 記錄讀取失敗. In the calendar drawer the compact host has no padding (the bar and body bring their own); this is live when a reload of the SAME entry fails and the record stays shown (compact stays on), so the banner carries the drawer's margins itself. */

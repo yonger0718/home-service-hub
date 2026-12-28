@@ -428,6 +428,46 @@ describe('EntryFormComponent', () => {
     expect(left()).toBe(true);
   });
 
+  // The 手續費 chip carries a negative amount in both of its states, so it keeps the amount red (the market pair) and
+  // never takes the danger colour of the state marks beside it.
+  it('keeps the amount red on the suggested fee chip, not the danger state colour', async () => {
+    const { el } = await open('/accounting/entry');
+    respond('/api/accounting/categories', [FOOD]);
+    respond('/api/accounting/accounts/1', makeAccountDetail({ id: 1 }));
+    tap(el, '.cat', '飲食');
+    tap(el, '.cat', '午餐');
+    respond('/api/accounting/accounts/2', makeAccountDetail({ id: 2 }));
+    keys(el, '1', '1', '6', '6', '✓');
+    const cleared = pendingClose();
+    httpMock
+      .expectOne(r => r.method === 'POST' && r.url === '/api/accounting/entries')
+      .flush(makeEntryDetail({ id: 99, amount: '-1166.0000', proposed_fee: '17.0000' }));
+    settle();
+    cleared();
+
+    const chip = el.querySelector('.fee-prompt .chip.fee.add-fee') as HTMLElement;
+    expect(text(chip)).toBe('＋ 國外交易手續費 −$17');
+    const css = getComputedStyle(chip);
+    expect(css.color).toBe('var(--c-red-pill-ink)');
+    expect(css.getPropertyValue('background')).toBe('var(--c-red-soft)');
+  });
+
+  it('keeps the amount red on an added fee chip, not the danger state colour', async () => {
+    const { el } = await open('/accounting/entries/9/edit');
+    respond('/api/accounting/entries/9', makeEntryDetail({
+      id: 9, account_id: 2, category_id: 12, amount: '-170.0000',
+      children: [makeEntry({ id: 10, kind: 'fee', account_id: 2, amount: '-5.0000', parent_entry_id: 9 })],
+    }));
+    respond('/api/accounting/categories', [FOOD]);
+    respond('/api/accounting/accounts/2', makeAccountDetail({ id: 2 }));
+
+    const chip = el.querySelector('span.chip.fee') as HTMLElement;
+    expect(text(chip)).toBe('手續費 −$5');
+    const css = getComputedStyle(chip);
+    expect(css.color).toBe('var(--c-red-pill-ink)');
+    expect(css.getPropertyValue('background')).toBe('var(--c-red-soft)');
+  });
+
   it('ignores stale detail, related-stage and refetch responses after navigating to another entry', async () => {
     // Request order under real routing:
     //   open(): GET accounts → projects → counterparties → preference (categories 'expense' already pending) →

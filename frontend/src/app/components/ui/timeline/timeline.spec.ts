@@ -88,6 +88,18 @@ describe('Timeline day mode', () => {
   });
 });
 
+describe('Timeline amount colours', () => {
+  // Income is an amount variant (a figure with a sign), so it keeps the market green and never takes the success state colour.
+  it('keeps the market green on an income amount, not the success state colour', () => {
+    const fixture = TestBed.createComponent(TimelineComponent);
+    fixture.componentRef.setInput('rows', [{ id: 3, date: '2026-05-03', side: 'cash', primary: '存入', amount: '+1,200', amountVariant: 'income' }]);
+    fixture.detectChanges();
+    const amount = fixture.nativeElement.querySelector('.tl-amt.income') as HTMLElement;
+    expect(amount.textContent?.trim()).toBe('+1,200');
+    expect(getComputedStyle(amount).color).toBe('var(--c-green)');
+  });
+});
+
 describe('Timeline month mode', () => {
   const rich: TimelineRow = {
     id: 7,

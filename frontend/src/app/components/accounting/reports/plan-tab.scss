@@ -59,7 +59,7 @@
 }
 
 .pl-error {
-  color: var(--c-red-ink);
+  color: var(--app-danger);
   font-size: var(--fs-sm);
   margin: 0;
 }
@@ -81,8 +81,8 @@
   gap: 6px;
 
   &.total .pl-budget-name { font-weight: 800; }
-  &.over .pl-note { color: var(--c-red-ink); }
-  &.over .pl-fill { background: var(--c-red-ink); }
+  &.over .pl-note { color: var(--app-danger); }
+  &.over .pl-fill { background: var(--app-danger); }
 }
 
 .pl-budget-line {
@@ -219,7 +219,7 @@
   font: inherit;
   min-height: 36px;
 
-  &:hover { color: var(--c-red-ink); }
+  &:hover { color: var(--app-danger); }
   &:disabled { opacity: 0.4; }
 }
 

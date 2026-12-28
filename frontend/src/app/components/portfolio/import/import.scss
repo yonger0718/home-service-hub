@@ -437,10 +437,10 @@
   width: 8px;
 
   &.ok {
-    background: var(--c-green);
+    background: var(--app-success);
   }
 
   &.failed {
-    background: var(--c-red);
+    background: var(--app-danger);
   }
 }
