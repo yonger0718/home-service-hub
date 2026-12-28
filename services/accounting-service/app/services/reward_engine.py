@@ -946,10 +946,11 @@ def drop_for_delete(db: Session, entry_ids: Collection[int], *, nowait: bool = F
 
 def prepare_reward_delete(db: Session, reward_entry_id: int) -> RewardAccrual | None:
     """The owner deletes an engine reward row (5.4, P1), in the P12 order, after `lock_group` and before
-    `locked_with_legs`: the source purchase `SELECT ... FOR UPDATE` (tier 1) and its `reward_posted` flag cleared
-    (controller ruling: as a bank-wins forfeit), then the accrual window (tier 2, `lock_reward_accrual`). The
-    caller forfeits the returned accrual later; any refusal after this point rolls the clear back with the
-    transaction. None for a reward row without an accrual (MOZE era)."""
+    `locked_with_legs`: the source purchase `SELECT ... FOR UPDATE` (tier 1), then the accrual window (tier 2,
+    `lock_reward_accrual`). It only locks: the delete can still be refused after this point, and a refusal has
+    written nothing (#509). The caller forfeits the returned accrual once the delete goes ahead
+    (`forfeit_for_delete`, which clears the purchase's `reward_posted` flag under the lock taken here). None for a
+    reward row without an accrual (MOZE era)."""
     found = db.execute(
         select(RewardAccrual.source_entry_id).where(RewardAccrual.ledger_entry_id == reward_entry_id)
     ).first()
@@ -957,7 +958,6 @@ def prepare_reward_delete(db: Session, reward_entry_id: int) -> RewardAccrual | 
         return None
     if found.source_entry_id is not None:
         db.execute(select(LedgerEntry.id).where(LedgerEntry.id == found.source_entry_id).with_for_update())
-        clear_reward_flag(db, [found.source_entry_id])
     return lock_reward_accrual(db, reward_entry_id)
 
 
@@ -1013,8 +1013,12 @@ def clear_reward_flag(db: Session, entry_ids: Collection[int]) -> None:
 
 def forfeit_for_delete(db: Session, accrual: RewardAccrual) -> Pair:
     """The owner deleted the accrual's reward row (5.4, P1): `forfeited`, amount kept for the record, no ledger row
-    (so it uses 0 of the cap). The caller took the purchase and the window locks and cleared the purchase's flag
-    (`prepare_reward_delete`); returns the window to `recompute_locked` after the row is gone."""
+    (so it uses 0 of the cap), and the purchase's `reward_posted` flag cleared (controller ruling: as a bank-wins
+    forfeit). The caller took the purchase and the window locks (`prepare_reward_delete`) and calls this only when
+    every refusal of the delete has passed, so the two writes here are the delete's first (#509). An accrual's
+    source is set once and only ever becomes NULL, so the row cleared is the one locked there, or none. Returns
+    the window to `recompute_locked` after the row is gone."""
+    clear_reward_flag(db, [accrual.source_entry_id])
     accrual.state, accrual.ledger_entry_id = "forfeited", None
     db.flush()
     return accrual.rule_id, accrual.window_start

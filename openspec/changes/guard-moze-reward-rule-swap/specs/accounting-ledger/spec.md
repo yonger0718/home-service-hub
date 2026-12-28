@@ -85,7 +85,7 @@ A `reward` entry without an accrual SHALL be deletable only when it is MOZE-sour
 
 ### Requirement: The preview route never deletes
 
-For a row that is not a deletable MOZE-era reward row the preview route SHALL answer a coded HTTP 409 and SHALL leave every row as it was, also where `DELETE /entries/{id}` would delete the row: `not_moze_reward` for an entry that is no reward row or a reward row with an accrual, `reward_not_deletable`, `locked_until_cutover` and `reward_not_alone` as the delete answers them. An unknown id SHALL answer 404.
+For a row that is not a deletable MOZE-era reward row the preview route SHALL answer a coded HTTP 409 and SHALL leave every row as it was. An entry that is no reward row, or a reward row with an accrual, SHALL get `not_moze_reward`, whatever `DELETE /entries/{id}` answers for it. A reward row without an accrual SHALL get the code the delete answers: `reward_not_deletable`, `locked_until_cutover` or `reward_not_alone`. An unknown id SHALL answer 404.
 
 #### Scenario: Engine reward row
 - **WHEN** the preview of a reward row that has an accrual is read
@@ -96,9 +96,29 @@ For a row that is not a deletable MOZE-era reward row the preview route SHALL an
 - **WHEN** the preview of an expense entry is read
 - **THEN** the answer SHALL be 409 `not_moze_reward` and the entry SHALL still exist
 
+#### Scenario: Ordinary entry tied to a reward row
+- **GIVEN** an expense entry whose transfer leg or child is a MOZE-era reward row
+- **WHEN** the preview of the expense entry is read
+- **THEN** the answer SHALL be 409 `not_moze_reward`, while its delete answers 409 `reward_not_alone`
+
 #### Scenario: Not deletable
 - **WHEN** the preview of a no-accrual reward row that is manual, has no rule, or is matched to a statement line is read
 - **THEN** the answer SHALL be 409 `reward_not_deletable`
+
+### Requirement: The preview route under concurrent changes
+
+The preview route reads without a lock, so another request can change the rows while it reads. It SHALL answer 404 when the row was deleted meanwhile and 409 `retry` when the row's purchase or rule went away meanwhile. A 200 answer SHALL always list the row itself first; it SHALL never be an empty list or a body with a part missing.
+
+#### Scenario: Row deleted while the preview is read
+- **GIVEN** a deletable MOZE-era reward row whose confirmed delete commits after the route read the row
+- **WHEN** the route goes on reading
+- **THEN** the answer SHALL be 404
+
+#### Scenario: Purchase deleted while the preview is read
+- **GIVEN** a deletable MOZE-era reward row whose purchase is deleted after the route read the row
+- **WHEN** the route goes on reading
+- **THEN** the answer SHALL be 409 `retry`
+- **AND** reading the preview again SHALL answer 409 `reward_not_deletable`
 
 ### Requirement: Unconfirmed MOZE-era reward delete
 
@@ -112,7 +132,7 @@ For a row that is not a deletable MOZE-era reward row the preview route SHALL an
 
 ### Requirement: A reward row is deleted only by its own id
 
-`DELETE /entries/{id}` SHALL answer 409 `reward_not_alone`, naming the other rows, and SHALL write nothing when the row asked for is a reward row without an accrual and another row of its transfer would be deleted with it, or when any other row the delete would remove (a transfer leg or a child) is a reward row, with or without an accrual. No parameter SHALL lift the refusal, and the preview route SHALL answer the same.
+`DELETE /entries/{id}` SHALL answer 409 `reward_not_alone`, naming the other rows, and SHALL write nothing when the row asked for is a reward row without an accrual and another row of its transfer would be deleted with it, or when any other row the delete would remove (a transfer leg or a child) is a reward row, with or without an accrual. No parameter SHALL lift the refusal, and it SHALL come before any write statement of the request.
 
 #### Scenario: Two reward rows in one transfer
 - **GIVEN** two MOZE-era reward rows of different purchases that share a transfer group
@@ -130,6 +150,12 @@ For a row that is not a deletable MOZE-era reward row the preview route SHALL an
 - **WHEN** `DELETE /entries/{id}` is called on the ordinary entry
 - **THEN** the answer SHALL be 409 `reward_not_alone`
 - **AND** the accrual SHALL stay `posted` with its ledger row
+
+#### Scenario: Engine reward row in the URL with a flagged purchase
+- **GIVEN** a reward row with a `posted` accrual whose purchase carries the `reward_posted` flag, and a second reward row in its transfer group
+- **WHEN** `DELETE /entries/{id}` is called on the first reward row
+- **THEN** the answer SHALL be 409 `reward_not_alone` and the request SHALL have issued no INSERT, UPDATE or DELETE
+- **AND** once the second row is out of the transfer the same delete SHALL clear the flag and forfeit the accrual
 
 ### Requirement: MOZE-era reward delete confirmation
 

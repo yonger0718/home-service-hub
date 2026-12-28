@@ -338,8 +338,8 @@ def _posted_reward_with_a_foreign_child(client, db_session) -> tuple[int, int, i
 
 
 def test_reward_delete_refused_over_a_foreign_child_changes_nothing(client, db_session, pg_engine):
-    # #390 / #399: the purchase's flag is cleared before the refusal (prepare_reward_delete); the refusal must take
-    # that back with everything else. Read from another session.
+    # #390 / #399: the refusal leaves the purchase's flag, the accrual and both rows as they were (#509: the flag is
+    # cleared with the forfeit, after the refusals, no longer while the locks are taken). Read from another session.
     purchase_id, reward_id, fee_id = _posted_reward_with_a_foreign_child(client, db_session)
 
     response = client.delete(f"/entries/{reward_id}")
@@ -419,9 +419,10 @@ def _ints(parameters) -> set[int]:
 
 
 def test_engine_reward_delete_lock_order(db_session):
-    """P12: schedule rows → entry_group → the purchase row FOR UPDATE (tier 1, its flag cleared) → the accrual
-    window (ONE statement, by id, tier 2) → the reward row's ledger locks and updates; nothing touches the purchase
-    and no accrual is locked after the accrual window lock."""
+    """P12: schedule rows → entry_group → the purchase row FOR UPDATE (tier 1) → the accrual window (ONE statement,
+    by id, tier 2) → the reward row's ledger locks and updates; nothing locks the purchase and no accrual is locked
+    after the accrual window lock. #509: the purchase's flag is cleared with the forfeit, once every refusal of the
+    delete has passed: one UPDATE of the row held since tier 1 (no new lock), the only later statement on it."""
     card = _card(db_session)
     filler = make_account(db_session, "測試錢包")
     for _ in range(5):  # keep the purchase id apart from small ints the statements also bind
@@ -465,7 +466,9 @@ def test_engine_reward_delete_lock_order(db_session):
     reward_rows = [i for i, (_, ids) in enumerate(captured) if reward_id in ids and kinds[i].startswith("ledger_entry")]
     assert schedule_at and group_at and purchase_lock and reward_rows, kinds
     assert max(schedule_at) < min(group_at) < purchase_lock[0] < accrual_at < min(reward_rows), kinds
-    assert all(i < accrual_at for i in on_purchase), (kinds, on_purchase)  # nothing on the purchase after tier 2
+    assert all(i < accrual_at for i in purchase_lock), (kinds, on_purchase)  # no lock on the purchase after tier 2
+    later = [kinds[i] for i in on_purchase if i > accrual_at]
+    assert later == ["ledger_entry_update"], (kinds, on_purchase)  # the flag, on the row already held
     db_session.expire_all()
     assert _one(db_session, ledger_entry_id=None, source_entry_id=purchase_id).state == "forfeited"
     purchase = db_session.get(LedgerEntry, purchase_id)

@@ -10,6 +10,7 @@
 - [x] `DELETE /entries/{id}?moze_reward=true` as a confirming parameter (`admin`), one log line with ids and label, `unlinked` in the answer
 - [x] `GET /entries/{id}/moze-reward-delete-preview` (`read`, plain reads, no lock, never deletes; coded 409 for every other row)
 - [x] `reward_not_alone`: no reward row goes with another row's delete, a no-accrual reward row goes only alone with its children; both directions, the engine reward rider included
+- [x] No write statement before a `reward_not_alone` refusal (an engine row's purchase flag is cleared with the forfeit, not while the locks are taken); the preview route answers 404 / 409 `retry` when the row, its purchase or its rule goes while it reads
 - [x] Entry detail: `moze_rewards`, `moze_reward`
 - [x] Integration tests for the two items above: nothing written (ledger rows, rule links, groups, accruals, statement matches compared before and after)
 - [x] Integration tests: every row of the case table; all five write routes; preview body; scopes; stale preview deletes only the row in the URL; cap given back; group member and emptied group; statement match; posting date of a reward booked for a new rule on an old purchase

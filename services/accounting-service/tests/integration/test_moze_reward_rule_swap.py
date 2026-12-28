@@ -11,15 +11,17 @@ import json
 import logging
 import re
 import uuid
+from contextlib import contextmanager
 from datetime import date
 from decimal import Decimal
 
 import pytest
-from sqlalchemy import select, text
+from sqlalchemy import event, select, text
+from sqlalchemy.orm import sessionmaker
 
 from app import auth
 from app.models import EntryGroup, EntryRewardRule, LedgerEntry, RewardAccrual
-from app.services import entry_write_service, reward_posting
+from app.services import entry_write_service, reward_engine, reward_posting
 from tests.integration.statement_fixtures import _card, _line, _submit, run  # noqa: F401
 
 DAY = date(2026, 3, 5)
@@ -121,6 +123,29 @@ def stored(db) -> dict[str, list[str]]:
     db.expire_all()
     return {table: list(db.scalars(text(f"SELECT t::text FROM {table} t ORDER BY {order}")))
             for table, order in STATE_TABLES.items()}
+
+
+@pytest.fixture
+def written(pg_engine):
+    """`with written() as sent:` lists every statement sent to the database inside the block, on any connection,
+    that is not a SELECT (a `SELECT … FOR UPDATE` is a lock, not a write). `sent == []` = the request issued no
+    INSERT / UPDATE / DELETE at all, which a snapshot of the tables cannot tell from a write that was rolled back."""
+
+    @contextmanager
+    def recording():
+        sent: list[str] = []
+
+        def record(conn, cursor, statement, parameters, context, executemany):
+            if statement.lstrip().split(None, 1)[0].upper() != "SELECT":
+                sent.append(statement)
+
+        event.listen(pg_engine, "before_cursor_execute", record)
+        try:
+            yield sent
+        finally:
+            event.remove(pg_engine, "before_cursor_execute", record)
+
+    return recording
 
 
 def refused_alone(response, *named: int) -> None:
@@ -681,7 +706,7 @@ def test_delete_entry_keeps_refusing_without_the_confirmation(seed, db_session):
 
 
 def test_a_moze_reward_that_shares_a_transfer_with_another_reward_is_refused_and_nothing_is_written(
-        client, seed, db_session):
+        client, seed, db_session, written):
     """Two MOZE-era reward rows of different purchases under one `transfer_group_id` (the backup import pairs the
     two records of a MOZE transfer without looking at their kind): deleting one would take the other with it,
     unchecked and with its rule link left behind."""
@@ -695,18 +720,21 @@ def test_a_moze_reward_that_shares_a_transfer_with_another_reward_is_refused_and
     second_id = second.id
     before = stored(db_session)
 
-    refused_alone(client.delete(f"/entries/{reward_id}"), second_id)  # no preview that under-reports
-    refused_alone(client.delete(f"/entries/{reward_id}", params={"moze_reward": "true"}), second_id)
-    refused_alone(client.delete(f"/entries/{reward_id}", params={"moze_reward": "true", "cascade": "true"}), second_id)
-    refused_alone(client.get(PREVIEW.format(reward_id)), second_id)
-    refused_alone(client.delete(f"/entries/{second_id}", params={"moze_reward": "true"}), reward_id)
+    with written() as sent:
+        refused_alone(client.delete(f"/entries/{reward_id}"), second_id)  # no preview that under-reports
+        refused_alone(client.delete(f"/entries/{reward_id}", params={"moze_reward": "true"}), second_id)
+        refused_alone(
+            client.delete(f"/entries/{reward_id}", params={"moze_reward": "true", "cascade": "true"}), second_id)
+        refused_alone(client.get(PREVIEW.format(reward_id)), second_id)
+        refused_alone(client.delete(f"/entries/{second_id}", params={"moze_reward": "true"}), reward_id)
 
+    assert sent == []
     assert stored(db_session) == before
 
 
 @pytest.mark.parametrize("shape", ["transfer_leg", "child"])
 def test_a_delete_that_would_take_a_moze_reward_along_is_refused_and_nothing_is_written(
-        client, seed, db_session, shape):
+        client, seed, db_session, written, shape):
     """The reverse: the row asked for is an ordinary one, and a no-accrual reward row is among the rows that would
     go with it (the other leg of its transfer, or its child). That row would skip the preview and the admin
     confirmation, and its purchase would keep a link the engine no longer skips."""
@@ -721,14 +749,19 @@ def test_a_delete_that_would_take_a_moze_reward_along_is_refused_and_nothing_is_
     plain_id = plain.id
     before = stored(db_session)
 
-    for params in ({}, {"cascade": "true"}, {"moze_reward": "true", "cascade": "true"}):
-        refused_alone(client.delete(f"/entries/{plain_id}", params=params), reward_id)
+    with written() as sent:
+        for params in ({}, {"cascade": "true"}, {"moze_reward": "true", "cascade": "true"}):
+            refused_alone(client.delete(f"/entries/{plain_id}", params=params), reward_id)
+        # the preview route has nothing to show for a row that is no reward row: its own code, not the delete's
+        no_preview = client.get(PREVIEW.format(plain_id))
 
+    assert no_preview.status_code == 409 and no_preview.json()["message"].startswith("not_moze_reward: ")
+    assert sent == []
     assert stored(db_session) == before
 
 
 def test_a_delete_that_would_take_an_engine_reward_along_is_refused_and_its_accrual_stays_posted(
-        client, seed, db_session):
+        client, seed, db_session, written):
     """The same hole on the engine side: an engine reward row deleted as another row's transfer leg would lose its
     ledger row while its accrual stays `posted` (never forfeited, the purchase's flag never cleared)."""
     card = seed.account("測試卡", is_credit=True, closing_day=15)
@@ -744,14 +777,54 @@ def test_a_delete_that_would_take_an_engine_reward_along_is_refused_and_its_accr
     plain_id = plain.id
     before = stored(db_session)
 
-    refused_alone(client.delete(f"/entries/{plain_id}"), reward_id)
+    with written() as sent:
+        refused_alone(client.delete(f"/entries/{plain_id}"), reward_id)
 
+    assert sent == []
     assert stored(db_session) == before
     assert accruals(db_session, entry_id) == [(rule.id, "posted", Decimal("30.0000"))]
 
 
+def test_an_engine_reward_that_shares_a_transfer_with_another_reward_is_refused_before_any_write(
+        client, seed, db_session, written):
+    """The row in the URL is a posted engine reward row whose purchase carries the `reward_posted` flag, and a
+    second reward row shares its transfer. The delete locks the purchase and the accrual window, then refuses:
+    the flag is cleared with the forfeit, when the delete goes ahead, not while the locks are taken. Once the
+    other row is out of the transfer the same delete clears the flag and forfeits as it always did."""
+    case = Case(seed, db_session)
+    _, moze_id, _, new = case.ids
+    purchase_id = client.post("/entries", json=body(case.card.id, new)).json()["id"]
+    accrual = db_session.scalar(select(RewardAccrual).where(RewardAccrual.source_entry_id == purchase_id))
+    assert reward_posting.post_accrual(db_session, accrual.id, on=BOOKED) == "posted"
+    reward_id = accrual.ledger_entry_id
+    db_session.commit()
+    edited = client.put(f"/entries/{purchase_id}", json=body(case.card.id, new, amount="2000"))
+    assert edited.status_code == 200, edited.text
+    assert (edited.json()["needs_review"], edited.json()["review_reason"]) == (True, "reward_posted")
+    db_session.get(LedgerEntry, reward_id).transfer_group_id = case.reward.transfer_group_id = uuid.uuid4()
+    db_session.commit()
+    before = stored(db_session)
+
+    with written() as sent:
+        refused_alone(client.delete(f"/entries/{reward_id}"), moze_id)
+        refused_alone(client.delete(f"/entries/{reward_id}", params={"cascade": "true"}), moze_id)
+
+    assert sent == []  # not even the flag's UPDATE: the locks are SELECT … FOR UPDATE
+    assert stored(db_session) == before
+    assert accruals(db_session, purchase_id) == [(new, "posted", Decimal("30.0000"))]
+
+    db_session.get(LedgerEntry, moze_id).transfer_group_id = None
+    db_session.commit()
+    assert client.delete(f"/entries/{reward_id}").status_code == 200
+    purchase = db_session.get(LedgerEntry, purchase_id)
+    db_session.refresh(purchase)
+    assert (purchase.needs_review, purchase.review_reason) == (False, None)
+    assert accruals(db_session, purchase_id) == [(new, "forfeited", Decimal("30.0000"))]
+    assert reward_ids(db_session) == [moze_id]
+
+
 def test_the_preview_route_answers_the_body_of_the_unconfirmed_delete_and_writes_nothing(
-        client, seed, db_session, scoped):
+        client, seed, db_session, scoped, written):
     case = Case(seed, db_session)
     purchase_id, reward_id, old, _ = case.ids
     fee = seed.entry(case.card, "-1", kind="fee", day=BOOKED, parent_entry_id=reward_id, source="moze_backup",
@@ -760,10 +833,13 @@ def test_the_preview_route_answers_the_body_of_the_unconfirmed_delete_and_writes
     fee_id = fee.id
     before = stored(db_session)
 
-    shown = client.get(PREVIEW.format(reward_id), headers=READ)  # the read scope is enough
+    with written() as sent:
+        shown = client.get(PREVIEW.format(reward_id), headers=READ)  # the read scope is enough
+        unconfirmed = client.delete(f"/entries/{reward_id}", headers=WRITE)
 
+    assert sent == []
     assert shown.status_code == 200, shown.text
-    assert shown.json() == preview(client.delete(f"/entries/{reward_id}", headers=WRITE))
+    assert shown.json() == preview(unconfirmed)
     assert (shown.json()["count"], shown.json()["cascade"], shown.json()["unlink"]) == (2, True, True)
     assert [(row["id"], row["role"], row["kind"], row["amount"]) for row in shown.json()["rows"]] == [
         (reward_id, "entry", "reward", "200.0000"), (fee_id, "child", "fee", "-1.0000")]
@@ -772,7 +848,7 @@ def test_the_preview_route_answers_the_body_of_the_unconfirmed_delete_and_writes
 
 
 @pytest.mark.parametrize("row", ["engine_reward", "expense", "no_rule", "manual_reward"])
-def test_the_preview_route_never_deletes_whatever_the_row_is(client, seed, db_session, row):
+def test_the_preview_route_never_deletes_whatever_the_row_is(client, seed, db_session, written, row):
     """The app's dialog reads this route, not a bare DELETE: on a row that is no deletable MOZE-era reward row it
     answers a coded 409 and the row stays, also where the bare DELETE would delete it (an engine reward row, an
     ordinary entry)."""
@@ -794,8 +870,10 @@ def test_the_preview_route_never_deletes_whatever_the_row_is(client, seed, db_se
     db_session.commit()
     before = stored(db_session)
 
-    refused = client.get(PREVIEW.format(target))
+    with written() as sent:
+        refused = client.get(PREVIEW.format(target))
 
+    assert sent == []
     assert refused.status_code == 409, refused.text
     assert refused.json()["message"].startswith(f"{code}: "), refused.text
     assert stored(db_session) == before
@@ -809,4 +887,52 @@ def test_the_preview_route_keeps_the_cutover_lock_and_the_404(client, seed, db_s
     monkeypatch.delenv("ACCOUNTING_IMPORT_LOCKED")
     locked = client.get(PREVIEW.format(reward_id))
     assert locked.status_code == 409 and locked.json()["message"] == "locked_until_cutover"
+    assert reward_ids(db_session) == [reward_id]
+
+
+@pytest.mark.parametrize("gone", ["purchase", "rule", "row"])
+@pytest.mark.parametrize("moment", ["after_the_row_is_read", "after_the_plan_is_read"])
+def test_the_preview_route_answers_a_code_when_a_row_goes_while_it_reads(
+        client, seed, db_session, pg_engine, monkeypatch, written, moment, gone):
+    """The route takes no lock, so another transaction can commit between two of its reads. Reproduced without
+    threads: the first call of one of the functions the route calls after it read the row (`is_moze_reward`, its
+    next read, or `affected_set`, after the plan) first runs the other transaction in a second session and commits
+    it, then goes on. The purchase deleted meanwhile, or the rule removed, is a 409 `retry` (it was a 500); the row
+    itself deleted with its confirmation meanwhile is a 404 (it was a 200 with `count` 0)."""
+    case = Case(seed, db_session)
+    purchase_id, reward_id, old, _ = case.ids
+    module, name = {"after_the_row_is_read": (reward_engine, "is_moze_reward"),
+                    "after_the_plan_is_read": (entry_write_service, "affected_set")}[moment]
+    real, ran = getattr(module, name), []
+
+    def other_transaction_first(*args, **kwargs):
+        if not ran:
+            ran.append(gone)
+            with sessionmaker(bind=pg_engine, autoflush=False)() as other:
+                if gone == "purchase":
+                    entry_write_service.delete_entry(other, purchase_id)
+                elif gone == "rule":  # no route removes a rule a reward row names; the guard is for a repair by hand
+                    other.execute(text("UPDATE ledger_entry SET reward_rule_id = NULL WHERE reward_rule_id = :r"),
+                                  {"r": old})
+                    other.execute(text("DELETE FROM entry_reward_rule WHERE rule_id = :r"), {"r": old})
+                    other.execute(text("DELETE FROM reward_rule WHERE id = :r"), {"r": old})
+                else:
+                    entry_write_service.delete_entry_result(other, reward_id, moze_reward=True)
+                other.commit()
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(module, name, other_transaction_first)
+
+    answered = client.get(PREVIEW.format(reward_id))
+
+    assert ran == [gone]
+    if gone == "row":
+        assert answered.status_code == 404, answered.text
+        assert reward_ids(db_session) == []
+        return
+    assert answered.status_code == 409 and answered.json()["message"].startswith("retry: "), answered.text
+    with written() as sent:
+        again = client.get(PREVIEW.format(reward_id))  # read again: the row is no deletable MOZE-era row any more
+    assert again.status_code == 409 and again.json()["message"].startswith("reward_not_deletable: "), again.text
+    assert sent == []
     assert reward_ids(db_session) == [reward_id]
