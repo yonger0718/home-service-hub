@@ -62,13 +62,14 @@ import {
   daysInMonth,
   hatchLines,
   donutArcs,
+  donutBase,
+  donutShare,
   isRunning,
   md,
   metricTotal as totalOf,
   n0,
   niceCeiling,
   num,
-  pct1,
   runningBucket,
   runningCompareLabels,
   runningForecast,
@@ -248,6 +249,9 @@ export class CustomReportComponent {
 
   // ---- the draft -----------------------------------------------------------------------------------------------
 
+  private static ringBaseIds = 0;
+  /** The id of the ring's base line (`ringBase`), which the donut names as its description. */
+  protected readonly ringBaseId = `cr-ring-base-${CustomReportComponent.ringBaseIds++}`;
   readonly name = signal('');
   readonly config = signal<ReportConfig>(emptyConfig());
   readonly chart = signal<ReportChart>('bar');
@@ -322,7 +326,7 @@ export class CustomReportComponent {
   protected readonly viewBox = computed(() => `0 0 ${this.layout().width} ${this.layout().height}`);
 
   private readonly rows = computed<BreakdownRow[]>(() => this.view()?.rows ?? []);
-  /** The rows added up (the table's 合計 row and the donut shares); above the period when tag rows overlap. */
+  /** The rows added up, netted (the table's 合計 row); above the period when tag rows overlap. The donut uses `ringTotal`. */
   private readonly metricTotal = computed(() => this.rows().reduce((sum, row) => sum + num(row.amount), 0));
   private readonly rowCount = computed(() => this.rows().reduce((sum, row) => sum + row.count, 0));
   private readonly compareRowTotal = computed(() => (this.compareOn() ? this.rows().reduce((sum, row) => sum + (this.baseOf(row) ?? 0), 0) : null));
@@ -519,8 +523,9 @@ export class CustomReportComponent {
 
   readonly legend = computed<LegendItem[]>(() => {
     if (this.chart() === 'donut') {
-      const total = this.metricTotal();
-      return this.rows().map((row, index) => ({ label: `${this.rowLabel(row)} ${pct1(num(row.amount), total)}`, color: seriesColor(index), outline: false }));
+      // One base with the arcs: the rows on the ring added up; a zero or negative row is not on it and reads —.
+      const total = this.ringTotal();
+      return this.rows().map((row, index) => ({ label: `${this.rowLabel(row)} ${donutShare(num(row.amount), total)}`, color: seriesColor(index), outline: false }));
     }
     const keys = this.seriesKeys();
     const legend: LegendItem[] = keys.length ? keys.map((label, index) => ({ label, color: seriesColor(index), outline: false })) : [{ label: METRIC_LABELS[this.config().metric], color: seriesColor(0), outline: false }];
@@ -606,6 +611,24 @@ export class CustomReportComponent {
     return points.join(' ');
   });
   readonly arcs = computed(() => donutArcs(this.rows().map((row, index) => ({ value: num(row.amount), color: seriesColor(index) }))));
+  /**
+   * The donut's one base: the rows drawn on it added up, i.e. those above zero (`donutBase`). The arcs, the legend
+   * shares and `ringBase` all use it. With no zero or negative row it equals `metricTotal`, the table's 合計 row.
+   */
+  private readonly ringTotal = computed(() => donutBase(this.rows().map(row => num(row.amount))));
+  /**
+   * #256: what the ring adds up to when tag rows overlap (an entry counts once per tag): `ringTotal`, which is above
+   * the centre's 合計 from `totals` (each entry once). Rows left off the ring (zero or negative) are counted in the
+   * same line, since the table's 合計 row nets them. Null without overlap, off the donut, or when nothing is drawn.
+   */
+  readonly ringBase = computed(() => {
+    if (this.chart() !== 'donut' || !this.overlapping()) return null;
+    const total = this.ringTotal();
+    if (!(total > 0)) return null;
+    const left = this.rows().filter(row => !(num(row.amount) > 0)).length;
+    const figure = this.config().metric === 'count' ? n0(total) : dollars(total);
+    return `合計依標籤計 ${figure}${left ? `（不含 ${left} 項零或負值）` : ''}`;
+  });
   readonly chartAria = computed(() => {
     const forecast = this.chart() === 'bar' ? this.forecast() : null;
     const value = (row: BreakdownRow) => (forecast && this.isRunningRow(row) ? `${n0(row.amount)}，預估 ${n0(forecast.value)}` : n0(row.amount));

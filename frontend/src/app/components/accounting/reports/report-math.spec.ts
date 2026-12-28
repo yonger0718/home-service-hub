@@ -25,6 +25,8 @@ import {
   compareTitle,
   customPeriod,
   donutArcs,
+  donutBase,
+  donutShare,
   drillText,
   noProjectDrillText,
   elapsedDays,
@@ -227,6 +229,86 @@ describe('report charts', () => {
     expect(Number(arcs[1].dashoffset)).toBeCloseTo(-circumference * 0.75, 0);
     expect(Number(arcs[0].dasharray.split(' ')[0])).toBeCloseTo(circumference * 0.75 - 2, 0);
     expect(donutArcs([{ value: 0, color: 'a' }])).toEqual([]);
+  });
+
+  // #256: the ring is always one circle of the rows added up, whatever the period's own total is.
+  describe('donut arcs take their shares from the rows added up', () => {
+    const circumference = 2 * Math.PI * 74;
+    const lengths = (arcs: ReturnType<typeof donutArcs>) => arcs.map(arc => Number(arc.dasharray.split(' ')[0]) + 2);
+    const sum = (values: number[]) => values.reduce((total, value) => total + value, 0);
+
+    it('fills exactly one circle when overlapping rows add up to more than the period', () => {
+      // One 600 entry carries both tags: the rows add up to 1,200 while the period is 900.
+      const arcs = donutArcs([
+        { value: 600, color: 'a' },
+        { value: 600, color: 'b' },
+      ]);
+      expect(sum(lengths(arcs))).toBeCloseTo(circumference, 0);
+      expect(lengths(arcs)[0]).toBeCloseTo(circumference / 2, 0);
+      expect(Number(arcs[1].dashoffset)).toBeCloseTo(-circumference / 2, 0);
+      // every dash array's second figure is the whole circumference: an arc is drawn once and never wraps
+      expect(arcs.every(arc => arc.dasharray.endsWith(` ${circumference.toFixed(1)}`))).toBe(true);
+    });
+
+    it('fills one circle for rows that add up to the period', () => {
+      const arcs = donutArcs([
+        { value: 500, color: 'a' },
+        { value: 300, color: 'b' },
+        { value: 100, color: 'c' },
+      ]);
+      expect(sum(lengths(arcs))).toBeCloseTo(circumference, 0);
+      expect(lengths(arcs).map(length => Math.round((length / circumference) * 1000) / 10)).toEqual([55.6, 33.3, 11.1]);
+    });
+
+    it('draws a single row as the whole ring less its gap', () => {
+      const [arc] = donutArcs([{ value: 42, color: 'a' }]);
+      expect(arc.dashoffset).toBe('0.0');
+      expect(Number(arc.dasharray.split(' ')[0])).toBeCloseTo(circumference - 2, 0);
+    });
+
+    it('draws nothing when the rows add up to zero, and never a NaN', () => {
+      expect(donutArcs([])).toEqual([]);
+      expect(donutArcs([{ value: 0, color: 'a' }, { value: 0, color: 'b' }])).toEqual([]);
+      expect(donutArcs([{ value: -50, color: 'a' }])).toEqual([]);
+      expect(donutArcs([{ value: Number.NaN, color: 'a' }, { value: 10, color: 'b' }]).every(arc => !/NaN/.test(arc.dasharray + arc.dashoffset))).toBe(true);
+    });
+
+    it('has one base, the values drawn on the ring added up, for arcs and shares alike', () => {
+      // 800, −200, 200: the base is 1,000 (not the net 800)
+      expect(donutBase([800, -200, 200])).toBe(1000);
+      expect([800, -200, 200].map(value => donutShare(value, 1000))).toEqual(['80.0%', '—', '20.0%']);
+      const mixed = lengths(donutArcs([{ value: 800, color: 'a' }, { value: -200, color: 'b' }, { value: 200, color: 'c' }]));
+      expect(mixed[0] / circumference).toBeCloseTo(0.8, 3);
+      expect(mixed[2] / circumference).toBeCloseTo(0.2, 3);
+      // 100, −100: the base is 100, the positive row is the whole ring
+      expect(donutBase([100, -100])).toBe(100);
+      expect([100, -100].map(value => donutShare(value, 100))).toEqual(['100.0%', '—']);
+      expect(lengths(donutArcs([{ value: 100, color: 'a' }, { value: -100, color: 'b' }]))[0]).toBeCloseTo(circumference, 0);
+      // all positive: the base is the plain sum, the shares what they always were
+      expect(donutBase([600, 300, 100])).toBe(1000);
+      expect(donutShare(600, 1000)).toBe('60.0%');
+      // nothing drawn: no base, every share reads —
+      expect(donutBase([])).toBe(0);
+      expect(donutBase([0, -5])).toBe(0);
+      expect(donutShare(0, 0)).toBe('—');
+      expect(donutShare(-5, 0)).toBe('—');
+      expect(donutShare(0, 1000)).toBe('—');
+    });
+
+    it('gives a zero or negative row no share: the others still fill the circle', () => {
+      const arcs = donutArcs([
+        { value: 300, color: 'a' },
+        { value: -100, color: 'b' },
+        { value: 0, color: 'c' },
+        { value: 100, color: 'd' },
+      ]);
+      expect(lengths(arcs)[0] + lengths(arcs)[3]).toBeCloseTo(circumference, 0);
+      // the rows without a share keep the 0.5 px minimum dash and take no room on the ring
+      expect(arcs[1].dasharray.startsWith('0.5 ')).toBe(true);
+      expect(arcs[2].dasharray.startsWith('0.5 ')).toBe(true);
+      expect(arcs[3].dashoffset).toBe(arcs[1].dashoffset);
+      expect(arcs.every(arc => !/NaN/.test(arc.dasharray + arc.dashoffset))).toBe(true);
+    });
   });
 
   it('rounds the axis top to a nice number and labels ticks in k', () => {

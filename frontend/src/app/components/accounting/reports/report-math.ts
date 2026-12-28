@@ -432,9 +432,26 @@ export interface DonutArc {
 export const DONUT_RADIUS = 74;
 const DONUT_GAP = 2;
 
-/** Stroke arcs for a 200×200 donut (`r` = 74); each arc is `value / Σ` of the circumference minus a 2 px gap. */
+/**
+ * A donut's one base: the values drawn on the ring added up. A value that is zero or negative is not on the ring and
+ * adds nothing. The arcs, the legend shares and the base line of a saved report all divide by this (#256).
+ */
+export function donutBase(values: readonly number[]): number {
+  return values.reduce((sum, value) => sum + Math.max(value, 0), 0);
+}
+
+/** A row's share of the ring as `23.5%`; `—` for a row that is not on it (zero or negative) or when nothing is drawn. */
+export function donutShare(value: number, base: number): string {
+  return value > 0 ? pct1(value, base) : '—';
+}
+
+/**
+ * Stroke arcs for a 200×200 donut (`r` = 74); each arc is `value / donutBase` of the circumference minus a 2 px gap,
+ * so the arcs always make exactly one circle: also for overlapping tag rows, which add up to more than the period's
+ * own total (#256). A zero or negative value takes no room. No arcs when the base is not above zero.
+ */
 export function donutArcs(values: readonly { value: number; color: string }[]): DonutArc[] {
-  const total = values.reduce((sum, v) => sum + Math.max(v.value, 0), 0);
+  const total = donutBase(values.map(v => v.value));
   const circumference = 2 * Math.PI * DONUT_RADIUS;
   if (!(total > 0)) return [];
   let offset = 0;
