@@ -300,6 +300,103 @@ def test_two_like_dividends_each_fill_their_own_row(client, db_session):
     assert set(_symbols(db_session).values()) == {"ZZZT"} and len(_symbols(db_session)) == 2
 
 
+# --- several lines of the file for one stored row -------------------------------------------------------------------
+
+
+def _fine(amount, symbol="AAAT", note=None):
+    """A tax-free dividend of the 3rd whose amount has more decimals than the ledger keeps. Two such lines that
+    differ only past the fourth decimal are not counted as alike by the parser, so both get the same fingerprint:
+    the one of the row the ledger stores as 10.0000."""
+    return dividend(amount=amount, tax=None, symbol=symbol, note=PLAIN if note is None else note)
+
+
+@pytest.mark.parametrize(
+    "lines, not_identified",
+    [
+        ((_fine("10.00001"), _fine("10.00002")), 2),
+        ((_fine("10.00001"), _fine("10.00002", "BBBT")), 2),
+        ((_fine("10.00001"), _fine("10.00002", "")), 1),  # only a line that states a symbol is counted
+        ((_fine("10.00001"), _fine("10.00002"), _fine("10.00003")), 3),
+        ((_fine("10.00"), _fine("9.99996")), 2),
+    ],
+    ids=["one symbol", "two symbols", "one without a symbol", "three lines", "one of them exact"],
+)
+def test_a_row_several_lines_of_the_file_point_at_is_filled_by_none_of_them(client, db_session, lines, not_identified):
+    """The ledger holds one row where the file has several lines: which of them the row is cannot be said."""
+    dividend_id = _stored(db_session, note=PLAIN)
+    before = _tables(db_session)
+
+    check = _check(client, *lines)
+    assert check["counts"]["duplicate"] == len(lines)
+    assert check["symbol_fill"] == {"fill": 0, "differ": 0, "not_identified": not_identified}
+    body = import_file(client, csv(*lines)).json()
+
+    assert body["import_check"]["symbol_fill"]["filled"] == 0
+    assert _tables(db_session) == before and _symbols(db_session) == {dividend_id: None}
+
+
+def test_an_import_with_such_lines_still_writes_its_new_rows(client, db_session):
+    """The dry run promises no fill for the row, and the import that follows is not refused."""
+    dividend_id = _stored(db_session, note=PLAIN)
+    lines = (buy(), _fine("10.00001"), _fine("10.00002"))
+
+    check = _check(client, *lines)
+    assert (check["counts"]["new"], check["symbol_fill"]["fill"]) == (1, 0)
+    response = post(client, csv(*lines), dry_run=False, confirmation=check["confirmation"])
+
+    assert response.status_code == 200, response.text
+    assert (response.json()["created"], response.json()["import_check"]["symbol_fill"]["filled"]) == (1, 0)
+    assert _symbols(db_session) == {dividend_id: None}
+    assert _check(client, *lines)["symbol_fill"] == {"fill": 0, "differ": 0, "not_identified": 2}  # and again
+
+
+def test_a_row_one_line_points_at_is_filled_beside_a_row_two_lines_point_at(client, db_session):
+    """Three lines for two stored rows. The second line is the second of two exactly alike and has a fingerprint
+    of its own; the first and the third share one."""
+    lines = (_fine("10.00"), _fine("10.00"), _fine("10.00001"))
+    import_file(client, csv(*lines[:2]))
+    db_session.query(BrokerCashFlow).update({BrokerCashFlow.symbol: None})
+    db_session.commit()
+    shared, own = sorted(_symbols(db_session))
+
+    check = _check(client, *lines)
+    assert check["counts"]["duplicate"] == 3
+    assert check["symbol_fill"] == {"fill": 1, "differ": 0, "not_identified": 2}
+    body = import_file(client, csv(*lines)).json()
+
+    assert body["import_check"]["symbol_fill"]["filled"] == 1
+    assert _symbols(db_session) == {shared: None, own: "AAAT"}
+
+
+def test_a_description_that_ends_like_a_place_does_not_share_the_row_of_that_place(client, db_session):
+    """The second of two lines `X` and a line really described `X #2` with another fine amount get one fingerprint.
+    The stored second row is named by neither; the first row has one line and is filled."""
+    lines = (_fine("10.00001"), _fine("10.00001"), _fine("10.00002", note=PLAIN + " #2"))
+    import_file(client, csv(_fine("10.00"), _fine("10.00")))  # the same two fingerprints, stored at four decimals
+    db_session.query(BrokerCashFlow).update({BrokerCashFlow.symbol: None})
+    db_session.commit()
+    first, second = sorted(_symbols(db_session))
+
+    check = _check(client, *lines)
+    assert check["counts"]["duplicate"] == 3
+    assert check["symbol_fill"] == {"fill": 1, "differ": 0, "not_identified": 2}
+    import_file(client, csv(*lines))
+
+    assert _symbols(db_session) == {first: "AAAT", second: None}
+
+
+def test_no_stored_row_is_named_by_two_fills(db_session):
+    """What the import relies on, said of the check itself: one fill a row at most."""
+    _stored(db_session, note=PLAIN)
+    raw = csv(_fine("10.00001"), _fine("10.00002"), dividend("2026/3/4"))
+    _stored(db_session, day=date(2026, 3, 4))
+
+    fills = firstrade_import_check.check(db_session, raw, held_from=date(2026, 3, 10)).symbol_fills
+
+    assert [fill.stored.day for fill in fills] == [date(2026, 3, 4)]
+    assert len({fill.stored.row_id for fill in fills}) == len(fills)
+
+
 # --- the value ------------------------------------------------------------------------------------------------
 
 
@@ -471,6 +568,11 @@ def test_a_change_that_reads_the_same_after_folding_still_refuses_the_import(cli
     assert _check(client, buy(), line)["symbol_fill"]["fill"] == 1  # still the line's row, and still to fill
     assert _check(client, buy(), line)["confirmation"] != check["confirmation"]
     _refused_with_nothing_written(client, db_session, check["confirmation"], buy(), line)
+
+    # The refusal is for the changed row only: a new dry run names the row as it is now, and its import fills it.
+    body = import_file(client, csv(buy(), line)).json()
+    assert (body["created"], body["import_check"]["symbol_fill"]["filled"]) == (1, 1)
+    assert _symbols(db_session)[dividend_id] == "ZZZT"
 
 
 def test_the_value_names_the_stored_row_itself(client, db_session):

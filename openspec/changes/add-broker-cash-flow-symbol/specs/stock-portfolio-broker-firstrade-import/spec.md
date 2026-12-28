@@ -55,6 +55,25 @@ The order of equal lines in an export SHALL NOT decide which stored row gets whi
 - **WHEN** the file is imported
 - **THEN** both stored rows SHALL have `ZZZT`
 
+### Requirement: A stored row is named by one line of the file at most
+
+A stored row SHALL be filled at most once, and only when exactly one cash row of the file that is not held has its fingerprint. When several have it, because their amounts differ only past the four decimals the ledger keeps, none of them SHALL name the row, whether or not they state one symbol; each that states a symbol SHALL count in `not_identified`. This rule and the rule for rows alike SHALL use the values the ledger would store, not the file's text. No fingerprint SHALL change.
+
+#### Scenario: Two lines for one stored row
+- **GIVEN** one stored dividend of 10.0000 without a symbol, and a file with two dividend lines of that day and description, 10.00001 and 10.00002, both stating `AAAT`
+- **WHEN** the file is posted with `dry_run=true`, and then imported with that value
+- **THEN** `symbol_fill` SHALL be fill 0, not_identified 2, the import SHALL succeed with `filled` 0, and the stored row SHALL keep its empty symbol
+
+#### Scenario: Three lines, or two symbols
+- **GIVEN** that stored row, and three such lines, or two such lines stating `AAAT` and `BBBT`
+- **WHEN** the file is checked
+- **THEN** `fill` SHALL be 0 and every such line SHALL count in `not_identified`
+
+#### Scenario: A row of its own beside a shared one
+- **GIVEN** two stored dividends of one day, amount and description, and a file with two lines of exactly that amount and a third that differs past the fourth decimal
+- **WHEN** the file is imported
+- **THEN** the row of the second line SHALL get the symbol, and the row the first and third lines share SHALL NOT
+
 ### Requirement: The check counts the symbols an import would fill
 
 `import_check.symbol_fill` SHALL carry three counts of duplicate cash rows for which the file states a symbol, none of them held: `fill`, the named stored row has no symbol; `differ`, the named stored row has another symbol; `not_identified`, no stored row is named and the row is left as it is. The six outcome counts SHALL stay as they are. A dry run SHALL write nothing.
@@ -71,7 +90,7 @@ The order of equal lines in an export SHALL NOT decide which stored row gets whi
 
 ### Requirement: An import fills an empty symbol and nothing else
 
-A real import SHALL set the symbol of every row counted in `fill`, in the transaction of its new rows and under the ledger write lock, and SHALL change no other column of those rows. A row that has a symbol SHALL keep it whatever the file states. After the import `import_check.symbol_fill.filled` SHALL say how many symbols were set.
+A real import SHALL set the symbol of every row counted in `fill`, each a different stored row, in the transaction of its new rows and under the ledger write lock, and SHALL change no other column of those rows. A row that has a symbol SHALL keep it whatever the file states. After the import `import_check.symbol_fill.filled` SHALL say how many symbols were set.
 
 #### Scenario: Fill
 - **GIVEN** a stored dividend and tax row without a symbol, and a file that states `ZZZT` for them
