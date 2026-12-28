@@ -199,8 +199,9 @@ def _place(likes: Counter, taken: set, day, type_: str, amount: Decimal, note: s
     """What the fingerprint of a dividend or tax row carries from the second row of one day alike in amount and
     description. A day is in a file whole or not at all, so the place is the same in every file.
 
-    No two rows of a file get the same fingerprint: a description that itself ends like a place moves on to the
-    next free one.
+    Rows of a file alike in the amount as written never get the same fingerprint: a description that itself ends
+    like a place moves on to the next free one. Two rows whose amounts differ only past the fourth decimal each
+    take the first place and share one (the ledger stores four decimals); the symbol fill names no row for them.
     """
     likes[(day, type_, amount, note)] += 1
     place = likes[(day, type_, amount, note)]
