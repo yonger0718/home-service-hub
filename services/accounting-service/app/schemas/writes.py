@@ -422,7 +422,8 @@ class SplitFilledOut(BaseModel):
 
 class SplitMergeOut(BaseModel):
     """POST /splits/merge: the new group and its members (ascending id). `POST /splits/{group_id}/release` undoes
-    it. `released_matches` is empty unless the call carried `?release_matches=true`."""
+    it. `released_matches` is empty unless the call carried `?release_matches=true` and the `confirm_token` of
+    the preview: then it is exactly the previewed list."""
 
     group_id: int
     member_ids: list[int]
@@ -450,11 +451,11 @@ class SplitReleaseOut(BaseModel):
 
 
 class SplitReleasePreviewOut(BaseModel):
-    """GET /splits/{group_id}/release-preview: what `POST /splits/{group_id}/release` would do, read without a lock
-    and without a write. `would_fill`: the members whose blank `name` / `merchant` the release would fill with the
-    group's (what the release then answers as `filled`). `matches`: None when no statement match is in the way;
-    else the body a 409 `matches_unconfirmed` of the release carries (the release then needs
-    `?release_matches=true`), which holds `would_fill` again."""
+    """GET /splits/{group_id}/release-preview: what `POST /splits/{group_id}/release` would do, read in one
+    snapshot, without a lock and without a write. `would_fill`: the members whose blank `name` / `merchant` the
+    release would fill with the group's (what the release then answers as `filled`). `matches`: None when no
+    statement match is in the way; else the body a 409 `matches_unconfirmed` of the release carries (the release
+    then needs `?release_matches=true` and that body's `confirm_token`), which holds `would_fill` again."""
 
     group_id: int
     member_ids: list[int]

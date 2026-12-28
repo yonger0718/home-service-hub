@@ -13,13 +13,14 @@ entries' fee / discount children (`_lock_children`), because a statement match c
 here commits or reads a reconciliation case."""
 from __future__ import annotations
 
+import hashlib
 import json
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import timedelta
 
 from psycopg2.errors import LockNotAvailable
-from sqlalchemy import delete, exists, or_, select, update
+from sqlalchemy import delete, exists, or_, select, text, update
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, aliased
 
@@ -278,8 +279,25 @@ def _reads_as_group(db: Session, lines: Sequence[MatchedLine], statements: dict[
             and not matching._same(seen[line.line_id].flow, total)}
 
 
-def _preview(db: Session, lines: Sequence[MatchedLine], would_fill: Sequence[dict] = (),
-             merging: Sequence[LedgerEntry] = ()) -> dict:
+def confirm_code(op: str, target: int | Sequence[int], lines: Sequence[MatchedLine],
+                 would_fill: Sequence[dict] = ()) -> str:
+    """The confirmation code of one preview: the SHA-256 (64 lowercase hex characters) of the canonical JSON of
+    what a confirmed call would do. `op` and `target` (`merge` and the ascending entry ids, `release` and the group
+    id), so the code of one merge or release confirms no other; every coverage row that would be released
+    (statement, line, entry, group; 0 for an absent id; sorted); and `would_fill` (a release's, since its dialog
+    shows it; empty for a merge). The amounts, dates and flags of the preview are not in it: they describe the
+    rows, they do not choose them. It carries no secret and grants nothing: the routes are the owner's already,
+    and anyone who can read the preview can compute it. It only ties the confirmation to the list that was shown."""
+    rows = sorted([line.statement_id, line.line_id, row["entry_id"] or 0, row["group_id"] or 0]
+                  for line in lines for row in line.rows)
+    fill = sorted([item["entry_id"], sorted(item["fields"])] for item in would_fill)
+    canonical = json.dumps({"v": 1, "op": op, "target": target, "rows": rows, "fill": fill},
+                           separators=(",", ":"), sort_keys=True)
+    return hashlib.sha256(canonical.encode()).hexdigest()
+
+
+def _preview(db: Session, lines: Sequence[MatchedLine], code: str, would_fill: Sequence[dict] = (),
+             merging: Sequence[LedgerEntry] = (), *, changed: bool = False) -> dict:
     """The body of 409 `matches_unconfirmed`: the automatic matches a confirmed call releases, one item per
     statement line (`count` of them), with the statement's date (its closing date, else the end of its period), the
     line's posting date and its signed amount (the ledger's sign: a purchase is negative) in the statement's
@@ -307,12 +325,15 @@ def _preview(db: Session, lines: Sequence[MatchedLine], would_fill: Sequence[dic
     `would_fill`: the members a release would fill (`_would_fill`; always empty for a merge). `reads_as_group`
     (`merging`: the entries of a merge; always false for a release): the next run will read the line as the merged
     group printed as one line and not match it to its record again (`_reads_as_group`); on a live statement the
-    line then opens as unmatched and the records as in the ledger only. Reads only; a statement or a line that is
-    gone since the matches were read is 409 `retry`."""
+    line then opens as unmatched and the records as in the ledger only. `confirm_token`: `code`, the
+    `confirm_code` of exactly these rows, which the confirming call sends back. `changed`: this answers a
+    confirming call whose code was missing or was not this one (the list may then be empty: nothing is in the way
+    any more). Reads only; a statement or a line that is gone since the matches were read is 409 `retry`."""
     statements = {row.id: row for row in db.scalars(
-        select(AccountStatement).where(AccountStatement.id.in_({line.statement_id for line in lines})))}
+        select(AccountStatement).where(AccountStatement.id.in_({line.statement_id for line in lines})))
+    } if lines else {}
     printed = {row.id: row for row in db.scalars(
-        select(StatementLine).where(StatementLine.id.in_({line.line_id for line in lines})))}
+        select(StatementLine).where(StatementLine.id.in_({line.line_id for line in lines})))} if lines else {}
     if any(line.statement_id not in statements or line.line_id not in printed for line in lines):
         raise CodedConflictError(RETRY, "the statement matches of these records changed concurrently; try again")
     grouped = _reads_as_group(db, lines, statements, printed, merging) if merging else set()
@@ -350,7 +371,7 @@ def _preview(db: Session, lines: Sequence[MatchedLine], would_fill: Sequence[dic
             "confirmed_statements": len(confirmed),
             "outside_period": sum(1 for match in matches if match["outside_period"]),
             "reads_as_group": sum(1 for match in matches if match["reads_as_group"]),
-            "would_fill": list(would_fill), "confirm": CONFIRM}
+            "would_fill": list(would_fill), "confirm": CONFIRM, "confirm_token": code, "changed": changed}
 
 
 def _feed_lines(db: Session, lines: Sequence[MatchedLine]) -> dict[int, str]:
@@ -419,8 +440,7 @@ def _dividend_twins(db: Session, lines: Sequence[MatchedLine]) -> set[int]:
     return out
 
 
-def _releasable(db: Session, entry_ids: Sequence[int], group_id: int | None, *, confirmed: bool,
-                would_fill: Sequence[dict] = (), merging: Sequence[LedgerEntry] = ()) -> list[MatchedLine]:
+def _releasable(db: Session, entry_ids: Sequence[int], group_id: int | None) -> list[MatchedLine]:
     """The matched lines a merge or a release has to release first, or a refusal. Changing `group_id` makes a match
     stale at the next sweep, so no match is left to go silently:
 
@@ -433,10 +453,8 @@ def _releasable(db: Session, entry_ids: Sequence[int], group_id: int | None, *, 
       knows a group whose members add up to the line, not the same records apart. The same code, `reason`
       `dividend_twin`, for a matched entry that without its match would retire a booked dividend
       (`_dividend_twins`). Nothing is released, whether confirmed or not;
-    - only automatic matches and no confirmation → 409 `matches_unconfirmed` with the preview (`_preview`, which
-      carries `would_fill`);
-    - only automatic matches and `confirmed` → the lines, for `_release_lines` (the release preview reads them
-      this way too)."""
+    - only automatic matches → the lines: `_confirm` decides whether the call may release them, `_release_lines`
+      does it, the release preview lists them."""
     lines = _matched_lines(db, entry_ids, group_id)
     owned = [line for line in lines if not line.automatic]
     if owned:
@@ -459,10 +477,25 @@ def _releasable(db: Session, entry_ids: Sequence[int], group_id: int | None, *, 
                    for line in lines for row in line.rows if line.line_id in feed or row["entry_id"] in twins]
         raise CodedConflictError(SETTLEMENT_MATCHED, json.dumps({"matches": matches, "how": FEED_LINE},
                                                                 ensure_ascii=False))
-    if lines and not confirmed:
-        raise CodedConflictError(MATCHES_UNCONFIRMED, json.dumps(_preview(db, lines, would_fill, merging),
-                                                                 ensure_ascii=False))
     return lines
+
+
+def _confirm(db: Session, lines: Sequence[MatchedLine], op: str, target: int | Sequence[int], *, confirmed: bool,
+             token: str | None, would_fill: Sequence[dict] = (), merging: Sequence[LedgerEntry] = ()) -> None:
+    """Whether this call may release `lines` (automatic matches only: `_releasable` came first), on the unlocked
+    read and again on the last read under the locks. It may when it is confirmed and `token` is the `confirm_code`
+    of exactly what it would release now, so only the list the owner saw is ever released; a call without the
+    confirmation may go on when there is nothing to release. Everything else is 409 `matches_unconfirmed` with the
+    preview of the list as it is now and its code: no confirmation and matches in the way (`changed` false); or a
+    confirming call whose code is missing, not a code at all, another operation's, or no longer the code of this
+    list because a match appeared, went or was replaced or (release) `would_fill` moved (`changed` true, also when
+    the list is empty by now). Nothing has been written when this raises: it runs before the first write."""
+    code = confirm_code(op, target, lines, would_fill)
+    if confirmed and token == code:
+        return
+    if lines or confirmed:
+        raise CodedConflictError(MATCHES_UNCONFIRMED, json.dumps(
+            _preview(db, lines, code, would_fill, merging, changed=confirmed), ensure_ascii=False))
 
 
 def _lock_statements(db: Session, statement_ids: set[int]) -> dict[int, AccountStatement]:
@@ -557,11 +590,11 @@ def _set_refusal(entries: Sequence[LedgerEntry]) -> tuple[str, str] | None:
     return None
 
 
-def _refuse_merge(db: Session, entries: Sequence[LedgerEntry], *, confirmed: bool) -> list[MatchedLine]:
+def _refuse_merge(db: Session, entries: Sequence[LedgerEntry]) -> list[MatchedLine]:
     """The merge refusals in order, on the unlocked read and again on the locked rows: a row already in a group →
     `already_grouped`; a child, a transfer leg or a system kind, a row a schedule posted or a posted period lists,
     several currencies, dates more than MERGE_SPAN_DAYS apart → `not_mergeable`; an imported row before cutover →
-    `locked_until_cutover`; last, the statement matches (`_releasable`: `statement_matched`, `matches_unconfirmed`,
+    `locked_until_cutover`; last, the statement matches (`_releasable`: `statement_matched`, `settlement_matched`,
     or the automatic matches to release), so the preview is offered only for a merge that would go through. A fee /
     discount child of a member stays with its parent (it carries no `group_id`); a settled or settling row is
     accepted, nothing is rewritten."""
@@ -583,26 +616,28 @@ def _refuse_merge(db: Session, entries: Sequence[LedgerEntry], *, confirmed: boo
         raise CodedConflictError(NOT_MERGEABLE, f"{refusal[0]}: {refusal[1]}")
     for entry in entries:
         ews.assert_entry_editable(db, entry)
-    return _releasable(db, [entry.id for entry in entries], None, confirmed=confirmed, merging=entries)
+    return _releasable(db, [entry.id for entry in entries], None)
 
 
 def merge_entries(db: Session, entry_ids: Sequence[int], *, fields: dict | None = None,
-                  release_matches: bool = False) -> Merged:
+                  release_matches: bool = False, confirm_token: str | None = None) -> Merged:
     """POST /splits/merge: put 2 to MAX_SPLIT_MEMBERS existing top-level entries into one new `split` group. Only
     `group_id` is written on them; nothing is repriced, re-dated or deleted. `fields` may carry `name`, `merchant`
     and `description` for the group (the undo of a release passes what the release answered); a key it does not
     carry falls back to the lowest-id member's name / merchant and no description, as `group_entries` does.
-    `release_matches` (the owner's confirmation of the 409 `matches_unconfirmed` preview): the automatic statement
-    matches of the entries are released in this transaction, before the group is written (`_release_lines`); a
-    failure at any step leaves nothing written, since nothing here commits.
+    `release_matches` with `confirm_token` (the owner's confirmation of the 409 `matches_unconfirmed` preview and
+    the code that preview carried): the automatic statement matches of the entries are released in this
+    transaction, before the group is written (`_release_lines`); a failure at any step leaves nothing written,
+    since nothing here commits.
 
     Phases: the unlocked read and its refusals (so no lock is ever taken on a grouped row or a transfer leg without
     its group or its other leg) → with matches to release, their statement rows NOWAIT (`_lock_statements`) → the
     entries FOR UPDATE in one statement by ascending id → their fee / discount children the same way
     (`_lock_children`) → the same refusals on the locked rows (a concurrent merge of one of them then answers
     `already_grouped`, a concurrent owner match `statement_matched`); a row deleted meanwhile is 409 `retry`. The
-    matches are read again under the locks: the confirmed call releases the automatic matches that are there then,
-    not the previewed list (the answer names them), and refuses when one is no longer automatic. Reconcile and the
+    matches are read again under the locks and the code is compared with that read (`_confirm`): the confirmed call
+    releases exactly the previewed list or nothing; a match that appeared, went or was replaced since the preview
+    answers `matches_unconfirmed` again with the list as it is. Reconcile and the
     reconciliation actions take the rows they claim NOWAIT, the entries and the children alike, so no match can land
     on a held row between that read and the commit. Raises NotFoundError for an unknown id."""
     ids = sorted(set(entry_ids))
@@ -614,7 +649,10 @@ def merge_entries(db: Session, entry_ids: Sequence[int], *, fields: dict | None 
     for entry_id in ids:
         if entry_id not in found:
             raise NotFoundError(f"entry {entry_id} not found")
-    lines = _refuse_merge(db, [found[entry_id] for entry_id in ids], confirmed=release_matches)
+    asked = {"confirmed": release_matches, "token": confirm_token}
+    entries = [found[entry_id] for entry_id in ids]
+    lines = _refuse_merge(db, entries)
+    _confirm(db, lines, "merge", ids, merging=entries, **asked)
     statements = _lock_statements(db, {line.statement_id for line in lines})
     locked = list(db.scalars(
         select(LedgerEntry).where(LedgerEntry.id.in_(ids)).order_by(LedgerEntry.id)
@@ -622,7 +660,8 @@ def merge_entries(db: Session, entry_ids: Sequence[int], *, fields: dict | None 
     if [entry.id for entry in locked] != ids:
         raise CodedConflictError(RETRY, "an entry of the merge was deleted concurrently; read the entries again")
     _lock_children(db, ids)
-    lines = _refuse_merge(db, locked, confirmed=release_matches)
+    lines = _refuse_merge(db, locked)
+    _confirm(db, lines, "merge", ids, merging=locked, **asked)
     released = _release_lines(db, lines, statements, "split:merge")
     fields = fields or {}
     group = EntryGroup(
@@ -655,8 +694,7 @@ def _refuse_scheduled_group(db: Session, group_id: int) -> None:
         raise CodedConflictError(GROUP_SCHEDULED, str(exc)) from exc
 
 
-def _refuse_release(db: Session, group: EntryGroup, rows: Sequence[LedgerEntry], *,
-                    confirmed: bool) -> list[MatchedLine]:
+def _refuse_release(db: Session, group: EntryGroup, rows: Sequence[LedgerEntry]) -> list[MatchedLine]:
     """The release refusals in order, on the unlocked read and again under the locks: `locked_until_cutover`;
     `group_scheduled`; `not_releasable` (a transfer leg, a system kind or a child among the rows); `invoice_linked`;
     last, the statement matches of the group, its rows and their children (`_releasable`), so the preview is offered
@@ -674,8 +712,7 @@ def _refuse_release(db: Session, group: EntryGroup, rows: Sequence[LedgerEntry],
     if invoice_id is not None:
         raise CodedConflictError(INVOICE_LINKED, json.dumps(
             {"group_id": group.id, "invoice_id": invoice_id, "how": UNLINK_INVOICE}, ensure_ascii=False))
-    return _releasable(db, [row.id for row in rows], group.id, confirmed=confirmed,
-                       would_fill=_would_fill(group, rows))
+    return _releasable(db, [row.id for row in rows], group.id)
 
 
 def _would_fill(group: EntryGroup, rows: Sequence[LedgerEntry]) -> list[dict]:
@@ -708,36 +745,49 @@ def _remergeable(rows: Sequence[LedgerEntry]) -> bool:
     return 2 <= len(rows) <= MAX_SPLIT_MEMBERS and _set_refusal(rows) is None
 
 
+def _one_snapshot(db: Session) -> None:
+    """Make every read of this session's transaction see one committed state: REPEATABLE READ, READ ONLY, asked
+    for before the transaction begins (`Session.connection`; SQLAlchemy puts the connection's own settings back
+    when it returns to the pool). PostgreSQL then takes one snapshot at the first statement and answers every later
+    statement of the transaction from it, where READ COMMITTED takes a new one per statement; a transaction that
+    only reads is never made to wait or fail by it. The level is read back: a session whose transaction had already
+    begun cannot be switched, and a preview that could be a mix of two states is refused (409 `retry`) instead."""
+    if not db.in_transaction():
+        db.connection(execution_options={"isolation_level": "REPEATABLE READ", "postgresql_readonly": True})
+    if db.scalar(text("select current_setting('transaction_isolation')")) != "repeatable read":
+        raise CodedConflictError(RETRY, "the preview could not be read as one snapshot; ask again")
+
+
 def preview_release(db: Session, group_id: int) -> dict:
     """GET /splits/{group_id}/release-preview: what `release_group` would do, read without a lock and without a
     write, for the owner's confirm dialog. The same refusals in the same order as the release's unlocked read (404,
     `group_scheduled`, `locked_until_cutover`, `not_releasable`, `invoice_linked`, `statement_matched`,
     `settlement_matched`); automatic matches are not a refusal here: they are `matches`, the body a 409
-    `matches_unconfirmed` of the release carries, else None. `would_fill`: `_would_fill`. The reads are separate
-    statements, so the member set is read again at the end: a group that changed or went meanwhile is 409 `retry`.
-    The release decides again under its locks; with no change in between it answers `filled` equal to `would_fill`
-    and releases exactly the previewed matches."""
+    `matches_unconfirmed` of the release carries (with the same `confirm_token`), else None. `would_fill`:
+    `_would_fill`. Everything is read in one snapshot (`_one_snapshot`), so the answer is the group, its members
+    and their matches as they were at one moment: a change that commits while this reads is not in it, in whole.
+    The release decides again under its locks, and releases matches only when its code is the code of what is
+    there then (`_confirm`); with no change in between it answers `filled` equal to `would_fill` and releases
+    exactly the previewed matches."""
+    _one_snapshot(db)
     group = _split_group(db, group_id)
     rows = _group_rows(db, group_id, lock=False)
-    seen = [row.id for row in rows]
-    lines = _refuse_release(db, group, rows, confirmed=True)
+    lines = _refuse_release(db, group, rows)
     fill = _would_fill(group, rows)
-    out = {"group_id": group_id, "name": group.name, "merchant": group.merchant, "description": group.description,
-           "member_ids": seen, "remergeable": _remergeable(rows), "would_fill": fill,
-           "matches": _preview(db, lines, fill) if lines else None}
-    still = db.scalar(select(EntryGroup.id).where(EntryGroup.id == group_id))
-    now = list(db.scalars(select(LedgerEntry.id).where(LedgerEntry.group_id == group_id).order_by(LedgerEntry.id)))
-    if still is None or now != seen:
-        raise CodedConflictError(RETRY, f"split {group_id} changed while it was read; ask again")
-    return out
+    code = confirm_code("release", group_id, lines, fill)
+    return {"group_id": group_id, "name": group.name, "merchant": group.merchant, "description": group.description,
+            "member_ids": [row.id for row in rows], "remergeable": _remergeable(rows), "would_fill": fill,
+            "matches": _preview(db, lines, code, fill) if lines else None}
 
 
-def release_group(db: Session, group_id: int, *, release_matches: bool = False) -> Released:
+def release_group(db: Session, group_id: int, *, release_matches: bool = False,
+                  confirm_token: str | None = None) -> Released:
     """POST /splits/{group_id}/release: take every member out of a `split` group and delete the group row. No entry
     is deleted, repriced or re-dated; the group's non-blank name and merchant fill the members' blank ones, as a
     dissolve does for its survivor (a report reads the group's merchant for a member without one). The answer
     carries what `merge_entries` needs to build the group again; the group id and the group's `moze_id` are not
-    restored by that, and neither is a released match. `release_matches`: as on `merge_entries`.
+    restored by that, and neither is a released match. `release_matches` and `confirm_token`: as on
+    `merge_entries`; the code of a release also covers `would_fill`.
 
     Refused: 404 for a missing group and for any kind but `split` (installments and reward claims are never
     released); 409 `group_scheduled`; 409 `locked_until_cutover`; 409 `not_releasable` when a row of the group is a
@@ -753,7 +803,9 @@ def release_group(db: Session, group_id: int, *, release_matches: bool = False) 
     group = _split_group(db, group_id)
     unlocked = _group_rows(db, group_id, lock=False)
     seen = [row.id for row in unlocked]
-    lines = _refuse_release(db, group, unlocked, confirmed=release_matches)
+    asked = {"confirmed": release_matches, "token": confirm_token}
+    lines = _refuse_release(db, group, unlocked)
+    _confirm(db, lines, "release", group_id, would_fill=_would_fill(group, unlocked), **asked)
     statements = _lock_statements(db, {line.statement_id for line in lines})
     group = ews.lock_group(db, group_id)
     if group is None or group.kind != "split":
@@ -762,11 +814,12 @@ def release_group(db: Session, group_id: int, *, release_matches: bool = False) 
     if [row.id for row in rows] != seen:
         raise CodedConflictError(RETRY, f"split {group_id} changed concurrently; read it again")
     _lock_children(db, seen)
-    lines = _refuse_release(db, group, rows, confirmed=release_matches)
+    lines = _refuse_release(db, group, rows)
+    filled = _would_fill(group, rows)
+    _confirm(db, lines, "release", group_id, would_fill=filled, **asked)
     released = _release_lines(db, lines, statements, "split:release")
     name, merchant, description = group.name, group.merchant, group.description
     remergeable = _remergeable(rows)
-    filled = _would_fill(group, rows)
     members = {row.id: row for row in rows}
     for item in filled:
         for field in item["fields"]:
