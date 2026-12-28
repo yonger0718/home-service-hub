@@ -1,4 +1,4 @@
-import { NotifSourceKey, NotifTask, NotifTier, NotifWake, SOURCE_NAMES, TIER_LABELS } from './notif-task';
+import { NotifListed, NotifSourceKey, NotifTask, NotifTier, NotifWake, SOURCE_NAMES, TIER_LABELS } from './notif-task';
 
 /** 稍後提醒's choices (spec "Snooze on this device"). */
 export type SnoozeOption = '3h' | 'tomorrow' | 'monday';
@@ -76,9 +76,23 @@ export function snoozeEntry(task: NotifTask, until: Date): SnoozeEntry {
 }
 
 /**
+ * A list the server may cut (`NotifWake.listed`): an item is new since the snooze, or an item listed then and now
+ * changed its state. "New" is counted, since a cut list cannot name it: `gone` items were listed then and are not
+ * now (each was handled, or pushed off the list by an older new item), and the total moved by `is.total − was.total`,
+ * so at least `growth + gone` items are new. An item merely listed in place of a handled one (gone 1, total −1) is not.
+ * Blind spot: an unlisted item handled while another unlisted one arrives changes neither number.
+ */
+function listedWakes(was: NotifListed, is: NotifListed): boolean {
+  const then = Object.keys(was.items);
+  const gone = then.filter((id) => !Object.hasOwn(is.items, id)).length;
+  return is.total - was.total + gone > 0 || then.some((id) => Object.hasOwn(is.items, id) && is.items[id] !== was.items[id]);
+}
+
+/**
  * Whether a snoozed task comes back now: its time has passed; it became 已逾期 (owner ruling 2026-11-25); its count
- * grew (a lower count does not wake); its amount or due date changed; one of its members is new; or its key changed.
- * A value absent on either side never wakes.
+ * grew (a lower count does not wake); its amount or due date changed; one of its members is new; its key changed; or
+ * its `listed` says so (`listedWakes`). A value absent on either side never wakes, except `listed`: a task that has
+ * it wakes from a snooze stored without it (when in doubt, show the task).
  */
 export function wakes(entry: SnoozeEntry, task: NotifTask, now: Date): boolean {
   if (now.getTime() >= Date.parse(entry.until)) {
@@ -95,16 +109,28 @@ export function wakes(entry: SnoozeEntry, task: NotifTask, now: Date): boolean {
     (both('amount') && is.amount !== was.amount) ||
     (both('due') && is.due !== was.due) ||
     (both('members') && is.members!.some((id) => !was.members!.includes(id))) ||
-    (both('key') && is.key !== was.key)
+    (both('key') && is.key !== was.key) ||
+    (is.listed !== undefined && (was.listed === undefined || listedWakes(was.listed, is.listed)))
   );
 }
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
+function isListed(v: unknown): v is NotifListed {
+  return (
+    isRecord(v) &&
+    typeof v['total'] === 'number' &&
+    Number.isFinite(v['total']) &&
+    isRecord(v['items']) &&
+    Object.values(v['items']).every((state) => typeof state === 'string')
+  );
+}
+
 function isWake(v: unknown): v is NotifWake {
   if (!isRecord(v)) return false;
-  const { count, amount, due, members, key } = v;
+  const { count, amount, due, members, key, listed } = v;
   return (
+    (listed === undefined || isListed(listed)) &&
     (count === undefined || (typeof count === 'number' && Number.isFinite(count))) &&
     (amount === undefined || typeof amount === 'string') &&
     (due === undefined || typeof due === 'string') &&

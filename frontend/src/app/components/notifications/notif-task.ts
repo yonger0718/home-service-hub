@@ -61,6 +61,12 @@ export interface NotifTask {
  * changes, a `members` id is new, or `key` changes; an absent field never wakes. Tier escalation to 已逾期 is checked
  * separately (owner rulings 2026-11-25). `count` is any number that should wake only by growing: a number of items,
  * or the debit balance warning's shortfall (`sources/debit.ts`).
+ *
+ * `listed` is for a task that stands for a list the server may cut (the folded 國泰 dates, #421): the server's total
+ * and the listed items, id → state. It wakes when an item is new since the snooze (counted: the total's growth plus
+ * the items listed then and gone now is above zero) or an item listed then and now changed its state; an item only
+ * listed in place of a handled one does not wake. A task with `listed` snoozed without it (an older stored snooze)
+ * wakes.
  */
 export interface NotifWake {
   readonly count?: number;
@@ -68,6 +74,12 @@ export interface NotifWake {
   readonly due?: string;
   readonly members?: readonly string[];
   readonly key?: string;
+  readonly listed?: NotifListed;
+}
+
+export interface NotifListed {
+  readonly total: number;
+  readonly items: Readonly<Record<string, string>>;
 }
 
 export interface NotifTrackingRow {

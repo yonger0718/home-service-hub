@@ -247,7 +247,8 @@ const FOLD_KINDS: readonly (readonly [CathayPendingDay['status'], string])[] = [
  * list). Line 2: the range, earliest to latest, or `MM/DD 起` when the server listed only the oldest; then how many
  * dates of each kind, in a fixed order (not when the list was cut: the unlisted dates' kinds are unknown). It has no
  * 已處理 of its own (one press cannot answer several dates): 查看 leads to the import page card, where each date keeps
- * its own. Snooze: it comes back when the number grows or a date is new or changed, never when a date is handled.
+ * its own. Snooze (`NotifWake.listed`): it comes back when a date is new since the snooze or a date listed then and
+ * now changed; a handled date, and a date only listed in its place, do not bring it back.
  */
 function foldedTask(days: readonly CathayPendingDay[], more: number): NotifTask {
   const first = days[0].trade_date;
@@ -271,7 +272,7 @@ function foldedTask(days: readonly CathayPendingDay[], more: number): NotifTask 
     primary: LOOK,
     secondary: [],
     sortKey: first,
-    wake: { count: total, members: days.map(d => `${d.trade_date}|${d.status}|${d.reason ?? ''}`) },
+    wake: { listed: { total, items: Object.fromEntries(days.map(d => [d.trade_date, `${d.status}|${d.reason ?? ''}`])) } },
   };
 }
 

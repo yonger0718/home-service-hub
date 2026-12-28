@@ -18,8 +18,45 @@ With more than three pending 國泰 dates listed, the page SHALL show one 系統
 - **THEN** the task SHALL read 「國泰對帳單 · 73 天待處理」 with 「07/01 起」
 - **AND** the page SHALL NOT show 「還有 23 天未列出」
 
-#### Scenario: Snoozed and a new date arrives
+### Requirement: Folded 國泰 task snooze
+
+A snoozed folded 國泰 task SHALL come back early when a date is new since the snooze (the growth of the server's total plus the dates listed at the snooze and no longer listed is above zero), or when a date listed then and now changed its status or reason. A handled date, and a date only listed in place of a handled one, SHALL NOT bring it back. A change among unlisted dates that leaves the total equal cannot be seen and SHALL NOT wake it. A snooze stored without these values SHALL wake.
+
+#### Scenario: A date handled on a full list
 - **GIVEN** the folded task for five dates is snoozed until tomorrow
-- **WHEN** a sixth date becomes pending
+- **WHEN** one of the five dates is handled
+- **THEN** the task SHALL stay snoozed
+
+#### Scenario: A new date on a full list
+- **GIVEN** the folded task for five dates is snoozed until tomorrow
+- **WHEN** a sixth date becomes pending, or one date is handled and another becomes pending
 - **THEN** the task SHALL come back at once
-- **AND** handling one of the five dates instead SHALL NOT bring it back
+
+#### Scenario: A listed date handled on a cut list
+- **GIVEN** the folded task for the 50 oldest of 73 dates is snoozed
+- **WHEN** the oldest date is handled and `pending` returns dates 2 to 51 of 72
+- **THEN** the task SHALL stay snoozed, although date 51 is listed for the first time
+
+#### Scenario: A listed date handled and a new date on a cut list
+- **GIVEN** the folded task for the 50 oldest of 73 dates is snoozed
+- **WHEN** `pending` returns dates 2 to 51 and the total is still 73
+- **THEN** the task SHALL come back at once
+
+#### Scenario: The total grew
+- **GIVEN** the folded task for the 50 oldest of 73 dates is snoozed
+- **WHEN** `pending` returns the same 50 dates of 74
+- **THEN** the task SHALL come back at once
+
+#### Scenario: A listed date changed
+- **GIVEN** the folded task is snoozed and 2026-10-21 was `held`
+- **WHEN** 2026-10-21 is still listed and is now `conflict`
+- **THEN** the task SHALL come back at once
+
+#### Scenario: An unlisted swap is not visible
+- **GIVEN** the folded task for the 50 oldest of 73 dates is snoozed
+- **WHEN** an unlisted date is handled and another date becomes pending, so `pending` returns the same 50 dates of 73
+- **THEN** the task SHALL stay snoozed until the snooze runs out
+
+#### Scenario: A snooze stored by an older build
+- **GIVEN** a stored snooze of the folded task without the total and the listed dates
+- **THEN** the task SHALL show

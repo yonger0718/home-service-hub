@@ -123,6 +123,36 @@ describe('wakes', () => {
     expect(wakes(entry({ count: 3 }), task({ wake: {} }), now)).toBe(false);
   });
 
+  describe('listed (a list the server may cut, #421)', () => {
+    const L = (total: number, ...ids: string[]) => ({ listed: { total, items: Object.fromEntries(ids.map(id => [id, 's'])) } });
+    const woken = (was: NotifWake, is: NotifWake) => wakes(entry(was), task({ wake: is }), now);
+
+    it.each([
+      ['nothing changed', L(9, 'a', 'b', 'c'), L(9, 'a', 'b', 'c'), false],
+      ['one handled, one backfilled (gone 1, total −1)', L(9, 'a', 'b', 'c'), L(8, 'b', 'c', 'd'), false],
+      ['one handled on a full list', L(3, 'a', 'b', 'c'), L(2, 'b', 'c'), false],
+      ['the total grew', L(9, 'a', 'b', 'c'), L(10, 'a', 'b', 'c'), true],
+      ['one listed handled, one new (gone 1, total the same)', L(9, 'a', 'b', 'c'), L(9, 'b', 'c', 'd'), true],
+      ['two handled, one new (gone 2, total −1)', L(9, 'a', 'b', 'c'), L(8, 'c', 'd', 'e'), true],
+      ['an unlisted one handled and an unlisted one new: not visible', L(9, 'a', 'b', 'c'), L(9, 'a', 'b', 'c'), false],
+    ] as const)('%s → %s', (_name, was, is, expected) => {
+      expect(woken(was, is)).toBe(expected);
+    });
+
+    it('a state change wakes only for an item listed then and now', () => {
+      const was = { listed: { total: 9, items: { a: 's', b: 's' } } };
+      expect(woken(was, { listed: { total: 9, items: { a: 's', b: 't' } } })).toBe(true);
+      // `c` is listed for the first time (in place of the handled `a`): its state is not a change.
+      expect(woken(was, { listed: { total: 8, items: { b: 's', c: 't' } } })).toBe(false);
+    });
+
+    it('a task with listed wakes from a snooze stored without it; a task without listed ignores a stored one', () => {
+      expect(woken({ count: 3 }, L(3, 'a'))).toBe(true);
+      expect(woken({}, L(3, 'a'))).toBe(true);
+      expect(woken(L(3, 'a'), { count: 3 })).toBe(false);
+    });
+  });
+
   it('snoozeEntry keeps until, tier, source and wake', () => {
     const until = at(2026, 10, 24, 13);
     expect(snoozeEntry(task(), until)).toEqual({ until: until.toISOString(), tier: 'today', from: 'schedules', wake: { count: 3 } });
