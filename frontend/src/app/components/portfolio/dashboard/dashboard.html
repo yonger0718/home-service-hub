@@ -340,7 +340,9 @@
               <span class="stock-price">
                 @if (stock.market !== 'TW' && stock.native_close != null) {
                   @if (isPhone()) {
-                    {{ phonePrice(stock) }}
+                    <span aria-hidden="true">{{ phonePrice(stock) }}</span>
+                    <!-- The spaces inside keep the row's name as it reads on a wide screen (`… 10 412.35 USD +5.00 …`). -->
+                    <span class="visually-hidden"> {{ stock.native_close | nativeAmount: stock.native_currency }} </span>
                   } @else {
                     {{ stock.native_close | nativeAmount: stock.native_currency }}
                   }

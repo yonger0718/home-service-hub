@@ -1084,15 +1084,33 @@ describe('PortfolioDashboardComponent', () => {
     });
 
     describe('the price a phone shows: the currency symbol, no ISO code (#162)', () => {
-      const price = (overrides: Partial<StockHolding>, mode: 'phone' | null) => {
+      const flat = (text: string | null | undefined) => (text ?? '').replace(/\s+/g, ' ').trim();
+      /**
+       * The collapsed row of one holding as rendered in the given layout: a detached copy, because the live row
+       * follows the layout mode and would re-render when the mode is put back.
+       */
+      const rowOf = (overrides: Partial<StockHolding>, mode: 'phone' | null) => {
         TestBed.inject(LayoutModeService).set(mode);
         try {
           const root = open({ symbol: '9998', name: '測試股', ...overrides });
-          return root.querySelector('.stock-row .stock-price')?.textContent?.replace(/\s+/g, ' ').trim();
+          return (root.querySelector('.stock-row') as HTMLElement).cloneNode(true) as HTMLElement;
         } finally {
           TestBed.inject(LayoutModeService).set(null);
         }
       };
+      /** What the price shows: its text without the visually hidden part. */
+      const shown = (row: HTMLElement) => {
+        const price = row.querySelector('.stock-price')!.cloneNode(true) as HTMLElement;
+        price.querySelectorAll('.visually-hidden').forEach(e => e.remove());
+        return flat(price.textContent);
+      };
+      /** The name the `role="button"` row takes from its content: its text without the aria-hidden parts. */
+      const name = (row: HTMLElement) => {
+        const copy = row.cloneNode(true) as HTMLElement;
+        copy.querySelectorAll('[aria-hidden="true"]').forEach(e => e.remove());
+        return flat(copy.textContent);
+      };
+      const price = (overrides: Partial<StockHolding>, mode: 'phone' | null) => shown(rowOf(overrides, mode));
       const us: Partial<StockHolding> = { market: 'US', native_currency: 'USD', native_close: 412.35 };
       const pence: Partial<StockHolding> = { market: 'LSE', native_currency: 'GBp', native_close: 8050 };
       const home: Partial<StockHolding> = { market: 'TW', native_currency: 'TWD', current_price: 1085 };
@@ -1114,6 +1132,31 @@ describe('PortfolioDashboardComponent', () => {
       it('leaves the wide-screen price as it is: the number and the code', () => {
         expect(price(us, null)).toBe('412.35 USD');
         expect(price(pence, null)).toBe('8050.0000 GBp');
+      });
+
+      it('keeps the row\'s name: the short price is hidden from it and the full price stays in hidden text', () => {
+        for (const [holding, full] of [[us, '412.35 USD'], [pence, '8050.0000 GBp'], [home, '1,085.00']] as const) {
+          const phone = rowOf(holding, 'phone');
+          const wide = rowOf(holding, null);
+          expect(name(wide)).toContain(full);
+          expect(name(phone)).toBe(name(wide));
+        }
+        expect(name(rowOf(us, 'phone'))).not.toContain('US$');
+        expect(name(rowOf(pence, 'phone'))).not.toContain('8050.0000p');
+        const price = rowOf(us, 'phone').querySelector('.stock-price')!;
+        expect(Array.from(price.children).map(c => [c.getAttribute('aria-hidden'), c.className, flat(c.textContent)])).toEqual([
+          ['true', '', 'US$412.35'],
+          [null, 'visually-hidden', '412.35 USD'],
+        ]);
+      });
+
+      it('adds no hidden copy where the price already carries the code: a wide screen and a home-currency price', () => {
+        for (const row of [rowOf(us, null), rowOf(pence, null), rowOf(home, null), rowOf(home, 'phone')]) {
+          const price = row.querySelector('.stock-price')!;
+          expect(price.children.length).toBe(0);
+          expect(row.querySelectorAll('.stock-meta .visually-hidden').length).toBe(0);
+        }
+        expect(flat(rowOf(us, null).querySelector('.stock-meta')!.textContent).split('412.35 USD').length - 1).toBe(1);
       });
 
       it('does not touch the detail panel, which keeps the code on a phone', () => {

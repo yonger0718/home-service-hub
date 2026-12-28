@@ -610,7 +610,10 @@ export class PortfolioDashboardComponent implements OnInit {
     return formatPct(value, { sign });
   }
 
-  /** The collapsed row's price below 760 px: the currency's symbol and the number, no ISO code (#162). */
+  /**
+   * The collapsed row's price as shown below 760 px: the currency's symbol and the number, no ISO code (#162).
+   * It is hidden from assistive technology; the row's name keeps the full form (number and code) in hidden text.
+   */
   protected phonePrice(holding: StockHolding): string {
     return formatNativeAmountShort(holding.native_close, holding.native_currency);
   }

@@ -6,6 +6,7 @@ Below 760 px a collapsed holdings row reads `quantity 股 · price · day change
 
 - Below 760 px the price of a foreign holding in the collapsed row shows the currency's symbol and the number, without the ISO code: `US$412.35`, pence as `8050.0000p`. The symbols are the ledger's.
 - A currency that has no symbol keeps its code (`12.00 CHF`), so the row still says what the number is in.
+- The row is a button that takes its accessible name from its content, so the short price is hidden from assistive technology and the full price (`412.35 USD`, `8050.0000 GBp`) stays in visually hidden text: the row's name is the same as from 760 px up.
 - A home-currency price is unchanged. From 760 px up the row is unchanged (`412.35 USD`). The detail panel is unchanged on every width.
 
 Owner ruling 2026-12-28: on phones drop the currency code and keep the currency symbol.
