@@ -34,6 +34,11 @@ ENTRY_LOCKED = "entry_locked"
 KIND_NOT_SPLITTABLE = "kind_not_splittable"
 GROUP_SCHEDULED = "group_scheduled"
 RETRY = "retry"
+# Codes of merge / release (POST /splits/merge, POST /splits/{group_id}/release), all 409.
+NOT_MERGEABLE = "not_mergeable"  # "<reason>: <detail>": child, transfer, scheduled, kind, currency, date_span
+NOT_RELEASABLE = "not_releasable"  # "<reason>: <detail>": child, transfer, kind
+STATEMENT_MATCHED = "statement_matched"  # JSON detail: the matches and how each is released
+INVOICE_LINKED = "invoice_linked"  # JSON detail: the group, the e-invoice and how it is unlinked
 
 
 class CodedConflictError(ConflictError):

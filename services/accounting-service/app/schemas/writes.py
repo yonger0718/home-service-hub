@@ -384,6 +384,47 @@ class SplitOut(BaseModel):
     default_rules_skipped: list[SplitDefaultRuleSkippedOut] = []
 
 
+class SplitMergeIn(BaseModel):
+    """POST /splits/merge: the existing entries to put into one new split group. `name`, `merchant` and
+    `description` are the group's; an omitted `name` / `merchant` takes the lowest-id entry's. The undo of a release
+    sends back what the release answered."""
+
+    entry_ids: Annotated[list[Int32], Field(min_length=2, max_length=MAX_SPLIT_MEMBERS)]
+    name: ShortText | None = None
+    merchant: ShortText | None = None
+    description: str | None = None
+
+    @model_validator(mode="after")
+    def _distinct(self):
+        if len(set(self.entry_ids)) != len(self.entry_ids):
+            raise ValueError("entry_ids: an entry is listed twice")
+        return self
+
+
+class SplitMergeOut(BaseModel):
+    """POST /splits/merge: the new group and its members (ascending id). `POST /splits/{group_id}/release` undoes
+    it."""
+
+    group_id: int
+    member_ids: list[int]
+    name: str | None
+    merchant: str | None
+    description: str | None
+
+
+class SplitReleaseOut(BaseModel):
+    """POST /splits/{group_id}/release: the group that is gone, with what `POST /splits/merge` needs to build it
+    again (`entry_ids` = `member_ids`, and the three fields). `remergeable` is false when that merge would be
+    refused: several currencies, dates more than 7 days apart, or more than 50 members."""
+
+    group_id: int
+    member_ids: list[int]
+    name: str | None
+    merchant: str | None
+    description: str | None
+    remergeable: bool
+
+
 class RewardAccrualPostIn(BaseModel):
     """POST /reward-accruals/{id}/post: the reward row's date; null posts today (Asia/Taipei)."""
 
