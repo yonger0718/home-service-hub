@@ -1,0 +1,11 @@
+## 1. Parser
+
+- [x] 1.1 A lending rebate (interest category, description starts with `FULLYPAID LENDING REBATE`) is booked as interest with the fingerprint it always had, never `tax_refund`
+- [x] 1.2 Its tax is read from the one form `NON-RES TAX WITHHELD DUE mm/dd/yyyy <rate> $x` at the end of the description; a `fee` row on the rebate's day, marked `withholding`, own fingerprint, no symbol
+- [x] 1.3 Anything else about tax or a dollar sign, or a tax that does not fit, is `tax_unreadable`; a line repeated in a file brings one tax row
+
+## 2. Verification
+
+- [x] 2.1 Unit tests of the parser with invented rows; other interest and tax-refund rows unchanged
+- [x] 2.2 Through the import routes: a stored rebate without tax plus the file gives duplicate 1, new 1; the import writes the tax row and the snapshots' cash follows
+- [ ] 2.3 Deploy with the US dividend release (owner's go); the owner imports the old file again

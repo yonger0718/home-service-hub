@@ -1,0 +1,25 @@
+## Why
+
+Firstrade pays a rebate for shares lent out (fully-paid lending) as a row in the interest category. Like a dividend, its amount is the amount before tax, and what was withheld is stated in the description only; the file has no row for it. Before withheld tax was read at all, the importer booked such a row as interest and nothing for the tax, so the ledger's cash was too high by the tax. Since the tax rule (`tax_refund`), a rebate that states tax is not booked at all: its description speaks of tax and it is not a dividend, so it is turned away as tax given back, which it is not.
+
+The owner's ruling (2026-12-28): a lending rebate is booked like a dividend, the interest before tax plus a row for the withheld tax, each with its own fingerprint, so that importing an old file again brings the missing tax; the tax row is dated on the rebate's day.
+
+## What Changes
+
+- **Recognised**: a row in the interest category (利息收入) whose description starts with `FULLYPAID LENDING REBATE`, in any case. Such a row is never `tax_refund`.
+- **Interest row**: as before the tax rule: type `interest`, the file's amount, the description unchanged, the fingerprint interest rows always had. A rebate the ledger already has is a duplicate.
+- **Tax row**: when the description ends with `NON-RES TAX WITHHELD DUE mm/dd/yyyy <rate> $x`, a second row: type `fee`, amount −x, the rebate's day, the note `TAX WITHHELD ON: ` followed by the description, marked `withholding`, with a fingerprint of its own. Neither row gets a symbol.
+- **Never guessed**: anything else in the description that speaks of tax or carries a dollar sign, an x that is no plain number, or a tax that does not fit the rebate, flags the line (`tax_unreadable`) and nothing of it is written.
+- Everything that holds for a dividend's tax row holds for this one: it is counted in `import_check.withholding`, held with its rebate on a recent day, and an import that writes it sets the cash of the stored snapshots again from its day.
+
+## Non-goals
+
+- Other interest rows, and tax rows in other categories: unchanged (a non-lending interest row that speaks of tax is still `tax_refund`).
+- Booking tax that is given back or corrected: still by hand.
+- Rewriting stored rows: the interest row the ledger has is not touched; only the missing tax row is added, by importing a file that holds the rebate.
+
+## Impact
+
+- **API**: `app/services/broker_firstrade_service.py`, tests. No migration, no change to the answer's shape.
+- **Specs**: `stock-portfolio-broker-firstrade-import`.
+- **After deploy**: importing a file that holds an already stored rebate with tax writes one `fee` row per such rebate and lowers the ledger's cash by it.

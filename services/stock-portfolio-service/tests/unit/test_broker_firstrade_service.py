@@ -9,7 +9,7 @@ from app.models.fx_rate import FXRate
 from app.services import broker_firstrade_service, import_service
 from app.services.quotes import fx_rate_service as quote_fx_rate_service
 from app.services.cash_flow_service import cash_flow_fingerprint
-from tests.firstrade_files import buy, csv, deposit, dividend, dividend_note, sell
+from tests.firstrade_files import buy, csv, deposit, dividend, dividend_note, lending_note, lending_rebate, sell
 
 
 FIXTURE = Path(__file__).parent / "fixtures/firstrade_sample.csv"
@@ -1046,3 +1046,178 @@ def test_a_wire_deposit_and_a_plain_refund_are_no_tax_rows() -> None:
     assert parsed.errors == []
     assert [row.payload["cash_flow_type"] for row in parsed.rows] == ["deposit", "deposit"]
 
+
+
+# --- fully-paid-lending rebates: interest before tax, and the tax its description states ----------------------
+
+
+def _interest_fingerprint(amount="0.20", note=None, day=date(2026, 3, 3)) -> str:
+    """The fingerprint an interest row has always had: no place, the description as the file has it."""
+    return cash_flow_fingerprint(
+        broker="FIRSTRADE", date_=day, type_="interest", amount=Decimal(amount), currency="USD",
+        note=lending_note() if note is None else note,
+    )
+
+
+def test_a_lending_rebate_with_withheld_tax_is_two_rows_of_one_line() -> None:
+    parsed = broker_firstrade_service.parse(csv(lending_rebate()))
+
+    assert parsed.errors == []
+    paid, tax = parsed.rows
+    assert (paid.row_index, tax.row_index) == (1, 1)
+    assert (paid.payload["cash_flow_type"], paid.payload["amount"]) == ("interest", Decimal("0.20"))
+    assert paid.payload["note"] == lending_note()
+    assert "withholding" not in paid.payload
+    assert paid.fingerprint == _interest_fingerprint()  # a rebate the ledger has stays a duplicate
+    assert (tax.payload["cash_flow_type"], tax.payload["amount"]) == ("fee", Decimal("-0.0600"))
+    assert tax.payload["withholding"] is True
+    assert tax.payload["date"] == paid.payload["date"] == date(2026, 3, 3)
+    assert tax.payload["note"] == "TAX WITHHELD ON: " + lending_note()
+    assert tax.fingerprint == cash_flow_fingerprint(
+        broker="FIRSTRADE", date_=date(2026, 3, 3), type_="fee", amount=Decimal("-0.06"), currency="USD",
+        note="TAX WITHHELD ON: " + lending_note(),
+    )
+    assert "symbol" not in paid.payload and "symbol" not in tax.payload
+
+
+@pytest.mark.parametrize(
+    "tax", [None, "0.00000", "0", "0.00001"], ids=["nothing stated", "zero", "zero without decimals", "nothing as stored"]
+)
+def test_a_lending_rebate_without_tax_is_the_interest_row_it_always_was(tax) -> None:
+    parsed = broker_firstrade_service.parse(csv(lending_rebate(tax=tax)))
+
+    assert parsed.errors == []
+    (paid,) = parsed.rows
+    assert (paid.payload["cash_flow_type"], paid.payload["amount"]) == ("interest", Decimal("0.20"))
+    assert paid.fingerprint == _interest_fingerprint(note=lending_note(tax))
+
+
+def test_a_lending_rebate_is_known_by_the_start_of_its_description_in_any_case() -> None:
+    parsed = broker_firstrade_service.parse(csv(lending_rebate(note=lending_note().lower())))
+
+    assert parsed.errors == []
+    assert [(r.payload["cash_flow_type"], r.payload["amount"]) for r in parsed.rows] == [
+        ("interest", Decimal("0.20")), ("fee", Decimal("-0.0600")),
+    ]
+
+
+_PLAIN = lending_note(tax=None)
+
+
+@pytest.mark.parametrize(
+    ("note", "amount"),
+    [
+        ("FULLYPAID LENDING REBATE Feb2026 REBATE NON-RES TAX WITHHELD", "0.20"),
+        ("FULLYPAID LENDING REBATE Feb2026 REBATE NON-RES TAX WITHHELD $0.06000", "0.20"),
+        ("FULLYPAID LENDING REBATE Feb2026 REBATE NON-RES TAX WITHHELD DUE 12/31/2040 $0.06000", "0.20"),
+        ("FULLYPAID LENDING REBATE Feb2026 REBATE NON-RES TAX WITHHELD DUE 2040-12-31 0.000 $0.06000", "0.20"),
+        ("FULLYPAID LENDING REBATE Feb2026 REBATE NON-RES TAX WITHHELD DUE 12/31/2040 0.000 0.06000", "0.20"),
+        ("FULLYPAID LENDING REBATE Feb2026 REBATE NON-RES TAX WITHHELD DUE 12/31/2040 0.000 $", "0.20"),
+        (lending_note() + " SEE STATEMENT", "0.20"),
+        (lending_note(tax="0.20000"), "0.20"),  # as much as the rebate
+        (lending_note(tax="0.30000"), "0.20"),  # more than the rebate
+        (lending_note(), "-0.20"),  # a rebate taken back that states tax
+        (lending_note(), "0"),
+        (lending_note(tax="0,06"), "0.20"),
+        (lending_note(tax="0.0.6"), "0.20"),
+        (lending_note(tax="0.06000."), "0.20"),
+        (lending_note().replace("REBATE NON-RES", "REBATE NON-RES TAX WITHHELD $0.01000 NON-RES"), "0.20"),
+        (lending_note().replace("Feb2026", "Feb2026 $0.50"), "0.20"),
+        (_PLAIN + " TAX DEDUCTED 0.06", "0.20"),
+        (_PLAIN + " NRA WITHHOLDING 0.06", "0.20"),
+        (_PLAIN + " FED W/H", "0.20"),
+        (_PLAIN + " $0.06000", "0.20"),
+        (_PLAIN + " TAX ADJUSTMENT", "0.20"),
+    ],
+    ids=[
+        "no amount", "the dividend form", "no rate", "another date form", "no dollar sign", "dollar sign only",
+        "words after the amount", "all of it", "more than it", "a negative rebate", "a rebate of nothing",
+        "comma in the wrong place", "two points", "trailing point", "stated twice", "another dollar amount",
+        "deducted", "another wording", "abbreviated", "an amount without words", "an adjustment",
+    ],
+)
+def test_lending_tax_that_cannot_be_used_flags_the_line_and_books_nothing_of_it(note, amount) -> None:
+    parsed = broker_firstrade_service.parse(
+        csv(deposit(), lending_rebate(note=note, amount=amount), deposit("2026/3/4"))
+    )
+
+    assert [row.row_index for row in parsed.rows] == [1, 3]
+    (error,) = parsed.errors
+    assert (error.row_index, error.code, error.day) == (2, import_service.TAX_UNREADABLE, date(2026, 3, 3))
+    assert "LENDING" not in error.message and "0.06" not in error.message and "0.20" not in error.message
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        lending_rebate(note="REVERSAL OF " + lending_note()),
+        lending_rebate(note="ADJ " + lending_note()),
+        lending_rebate(action="其他"),
+        lending_rebate(action="存款"),
+        lending_rebate(action="股息"),
+        lending_rebate(note="FULLYPAID LENDING REBATES NON-RES TAX WITHHELD DUE 12/31/2040 0.000 $0.06000"),
+        '"2026/3/3","利息收入","0","INTEREST ON CREDIT BALANCE NON-RES TAX WITHHELD DUE 12/31/2040 0.000 $0.06000","","現金","0.00","0.20"',
+    ],
+    ids=[
+        "the name is not at the start", "an adjustment before the name", "as other", "as a deposit", "as a dividend",
+        "another word at the start", "other interest that states tax",
+    ],
+)
+def test_only_a_lending_rebate_in_the_interest_category_is_read_for_its_tax(line) -> None:
+    parsed = broker_firstrade_service.parse(csv(deposit(), line))
+
+    assert [row.row_index for row in parsed.rows] == [1]
+    (error,) = parsed.errors
+    assert (error.row_index, error.code) == (2, import_service.TAX_REFUND)
+
+
+def test_a_lending_rebate_without_tax_in_another_category_is_booked_by_that_category() -> None:
+    parsed = broker_firstrade_service.parse(csv(lending_rebate(tax=None, action="存款")))
+
+    assert parsed.errors == []
+    assert [(r.payload["cash_flow_type"], r.payload["amount"]) for r in parsed.rows] == [("deposit", Decimal("0.20"))]
+
+
+def test_two_lending_rebates_alike_in_everything_are_one_row_and_one_tax() -> None:
+    parsed = broker_firstrade_service.parse(csv(lending_rebate(), lending_rebate(), lending_rebate("2026/3/4")))
+
+    assert parsed.errors == []
+    assert [(r.row_index, r.payload["cash_flow_type"]) for r in parsed.rows] == [
+        (1, "interest"), (1, "fee"), (2, "interest"), (3, "interest"), (3, "fee"),
+    ]
+    # The second line is the first row again, as two interest lines alike always were; it brings no second tax.
+    assert parsed.rows[2].fingerprint == parsed.rows[0].fingerprint == _interest_fingerprint()
+    assert len({row.fingerprint for row in parsed.rows}) == 4
+
+
+def test_two_lending_rebates_of_different_amounts_that_state_the_same_tax_keep_both_tax_rows() -> None:
+    parsed = broker_firstrade_service.parse(csv(lending_rebate(amount="0.20"), lending_rebate(amount="0.21")))
+
+    assert [(r.payload["cash_flow_type"], r.payload["amount"]) for r in parsed.rows] == [
+        ("interest", Decimal("0.20")), ("fee", Decimal("-0.0600")),
+        ("interest", Decimal("0.21")), ("fee", Decimal("-0.0600")),
+    ]
+    assert len({row.fingerprint for row in parsed.rows}) == 4
+    again = broker_firstrade_service.parse(csv(lending_rebate(amount="0.20"), lending_rebate(amount="0.21")))
+    assert [row.fingerprint for row in again.rows] == [row.fingerprint for row in parsed.rows]
+
+
+def test_a_dividend_and_a_lending_rebate_of_one_day_each_keep_their_tax_row() -> None:
+    parsed = broker_firstrade_service.parse(csv(dividend(), lending_rebate(), dividend()))
+
+    assert parsed.errors == []
+    assert [(r.row_index, r.payload["cash_flow_type"]) for r in parsed.rows] == [
+        (1, "dividend_cash"), (1, "fee"), (2, "interest"), (2, "fee"), (3, "dividend_cash"), (3, "fee"),
+    ]
+    assert len({row.fingerprint for row in parsed.rows}) == 6
+    assert parsed.rows[0].payload["symbol"] == "ZZZT" and "symbol" not in parsed.rows[2].payload
+
+
+def test_plain_interest_is_booked_and_fingerprinted_as_before() -> None:
+    note = "INTEREST ON CREDIT BALANCE AT 0.100% 02/01 THRU 02/28"
+    parsed = broker_firstrade_service.parse(csv(f'"2026/3/3","利息收入","0","{note}","","現金","0.00","0.11"'))
+
+    assert parsed.errors == []
+    (row,) = parsed.rows
+    assert (row.payload["cash_flow_type"], row.payload["amount"]) == ("interest", Decimal("0.11"))
+    assert row.fingerprint == _interest_fingerprint("0.11", note)

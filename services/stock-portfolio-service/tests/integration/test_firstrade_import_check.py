@@ -17,7 +17,9 @@ from app.services import broker_firstrade_service, firstrade_import_check, impor
 from app.services.broker_sync.locks import LedgerBusy
 from app.services.quotes.fx_rate_service import RefreshResult
 from app.services.cash_flow_service import cash_flow_fingerprint
-from tests.firstrade_files import UNSUPPORTED, buy, csv, deposit, dividend, dividend_note, import_file, post, sell
+from tests.firstrade_files import (
+    UNSUPPORTED, buy, csv, deposit, dividend, dividend_note, import_file, lending_note, lending_rebate, post, sell,
+)
 
 NOW = datetime(2026, 3, 11, 15, 0, tzinfo=timezone.utc)  # Wednesday, 11:00 in New York: the 10th and 11th are held
 FIXTURES = Path(__file__).parents[1] / "unit/fixtures"
@@ -745,3 +747,133 @@ def test_on_the_last_day_of_the_calendar_a_dry_run_has_no_deadline_and_still_ans
     assert check["valid_until"] is None
     assert check["counts"] == _counts(new=1)
 
+
+
+# --- fully-paid-lending rebates -------------------------------------------------------------------------------
+
+
+def _interest(db):
+    return sorted(
+        (row.date.isoformat(), row.amount) for row in db.query(BrokerCashFlow).filter(BrokerCashFlow.type == "interest")
+    )
+
+
+def _cash(db):
+    db.rollback()
+    return sum((row.amount for row in db.query(BrokerCashFlow).filter(BrokerCashFlow.broker == "FIRSTRADE")), Decimal("0"))
+
+
+def _add_stored_rebate(db, day=date(2026, 3, 3), amount="0.20", tax="0.06000"):
+    """A lending rebate as an import before the tax rule wrote it: interest before tax, and no tax row."""
+    note = lending_note(tax)
+    db.add(BrokerCashFlow(
+        broker="FIRSTRADE", date=day, type="interest", amount=Decimal(amount), currency="USD",
+        fx_rate_to_twd=Decimal("30"), note=note,
+        import_fingerprint=cash_flow_fingerprint(
+            broker="FIRSTRADE", date_=day, type_="interest", amount=Decimal(amount), currency="USD", note=note,
+        ),
+    ))
+    db.commit()
+
+
+def test_a_new_lending_rebate_is_written_with_its_tax(client, db_session, rates):
+    lines = lending_rebate(), lending_rebate("2026/3/4", amount="0.01", tax=None), deposit()
+
+    check = _dry(client, *lines)["import_check"]
+    assert check["counts"] == _counts(new=4)  # three lines, one of them with a tax row
+    assert check["withholding"] == {"rows": 1, "new": 1, "new_amount": "0.06", "currency": "USD"}
+    assert _ledger(db_session) == (0, 0)  # the dry run wrote nothing
+
+    body = import_file(client, csv(*lines)).json()
+    assert body["created"] == 4 and body["errors"] == []
+    assert _interest(db_session) == [("2026-03-03", Decimal("0.2000")), ("2026-03-04", Decimal("0.0100"))]
+    assert _fees(db_session) == [("2026-03-03", Decimal("-0.0600"))]
+    tax = db_session.query(BrokerCashFlow).filter(BrokerCashFlow.type == "fee").one()
+    assert tax.note == "TAX WITHHELD ON: " + lending_note() and tax.symbol is None
+    assert _dry(client, *lines)["import_check"]["counts"] == _counts(duplicate=4)
+
+
+def test_an_old_file_brings_the_tax_of_a_lending_rebate_the_ledger_has(client, db_session, rates):
+    _add_stored_rebate(db_session)
+    assert _cash(db_session) == Decimal("0.2000")
+
+    dry = _dry(client, lending_rebate())
+    assert dry["import_check"]["counts"] == _counts(new=1, duplicate=1)
+    assert dry["import_check"]["withholding"] == {"rows": 1, "new": 1, "new_amount": "0.06", "currency": "USD"}
+    assert [(r["status"], r["payload"]["cash_flow_type"]) for r in dry["cash_flows"]] == [
+        ("duplicate", "interest"), ("new", "fee"),
+    ]
+    assert _cash(db_session) == Decimal("0.2000")  # the dry run wrote nothing
+
+    body = import_file(client, csv(lending_rebate())).json()
+    assert (body["created"], body["skipped_duplicates"]) == (1, 1)
+    assert _interest(db_session) == [("2026-03-03", Decimal("0.2000"))]  # the stored rebate is as it was
+    assert _fees(db_session) == [("2026-03-03", Decimal("-0.0600"))]
+    assert _cash(db_session) == Decimal("0.1400")  # lower by the tax, and by nothing else
+
+    again = _dry(client, lending_rebate())["import_check"]
+    assert again["counts"] == _counts(duplicate=2)
+    assert again["withholding"] == {"rows": 1, "new": 0, "new_amount": "0.00", "currency": "USD"}
+    assert import_file(client, csv(lending_rebate())).json()["created"] == 0
+    assert _cash(db_session) == Decimal("0.1400")
+
+
+def test_the_value_of_a_dry_run_before_the_rebate_tax_was_written_is_refused_after_it(client, db_session, rates):
+    _add_stored_rebate(db_session)
+    value = _value(client, lending_rebate())
+    import_file(client, csv(lending_rebate()))
+
+    _refused(post(client, csv(lending_rebate()), dry_run=False, confirmation=value), "preview_changed")
+    assert _fees(db_session) == [("2026-03-03", Decimal("-0.0600"))]
+
+
+def test_the_tax_of_a_lending_rebate_sets_the_cash_of_the_snapshots_from_its_day(client, db_session, rates):
+    _add_stored_rebate(db_session, amount="10.00", tax="3.00000")
+    _add_snapshots(db_session, date(2026, 3, 2), date(2026, 3, 3), date(2026, 3, 4))
+    before = _snapshots(db_session)
+
+    body = import_file(client, csv(lending_rebate(amount="10.00", tax="3.00000"))).json()
+
+    assert body["import_check"]["snapshot_cash_from"] == "2026-03-03"
+    after = _snapshots(db_session)
+    assert {day: other for day, (_cash, other) in after.items()} == {day: o for day, (_c, o) in before.items()}
+    assert [after[day][0] for day in after] == [Decimal("999.0000"), Decimal("210.0000"), Decimal("210.0000")]
+
+
+def test_lending_tax_that_cannot_be_read_is_flagged_and_the_rest_is_written(client, db_session, rates):
+    unreadable = lending_rebate(note=lending_note(tax=None) + " NON-RES TAX WITHHELD SEE STATEMENT")
+
+    body = import_file(client, csv(deposit(), unreadable, lending_rebate("2026/3/5"))).json()
+
+    assert body["import_check"]["counts"] == _counts(new=3, flagged=1)
+    assert [(e["row_index"], e["code"]) for e in body["errors"]] == [(2, "tax_unreadable")]
+    assert all("LENDING" not in e["message"] for e in body["errors"])
+    assert _interest(db_session) == [("2026-03-05", Decimal("0.2000"))]
+    assert _fees(db_session) == [("2026-03-05", Decimal("-0.0600"))]
+
+
+def test_other_interest_that_speaks_of_tax_is_still_unsupported(client, db_session, rates):
+    line = '"2026/3/3","利息收入","0","TAX ADJUSTMENT ON INTEREST","","現金","0.00","0.05"'
+
+    body = import_file(client, csv(deposit(), line)).json()
+
+    assert body["import_check"]["counts"] == _counts(new=1, unsupported=1)
+    assert [(e["row_index"], e["code"]) for e in body["errors"]] == [(2, "tax_refund")]
+    assert (_interest(db_session), _fees(db_session)) == ([], [])
+
+
+def test_a_recent_lending_rebate_is_held_together_with_its_tax(client, db_session, rates):
+    check = _dry(client, buy(), lending_rebate("2026/3/10"))["import_check"]
+
+    assert check["counts"] == _counts(new=1, held=2)
+    assert check["withholding"] == {"rows": 1, "new": 0, "new_amount": "0.00", "currency": "USD"}
+
+
+def test_a_lending_rebate_line_repeated_in_a_file_is_written_once_with_one_tax(client, db_session, rates):
+    lines = lending_rebate(), lending_rebate()
+    assert _dry(client, *lines)["import_check"]["counts"] == _counts(new=2, duplicate=1)
+
+    import_file(client, csv(*lines))
+
+    assert _interest(db_session) == [("2026-03-03", Decimal("0.2000"))]
+    assert _fees(db_session) == [("2026-03-03", Decimal("-0.0600"))]
