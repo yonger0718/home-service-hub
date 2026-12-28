@@ -177,5 +177,8 @@ class BrokerCashFlow(Base):
     currency = Column(String(3), nullable=False)
     fx_rate_to_twd = Column(Numeric(20, 8), nullable=True)
     note = Column(String, nullable=True)
+    # The security the row is about, as the broker's file states it; NULL when the file states none. It is no part
+    # of the fingerprint: a row written before the column existed is the same row.
+    symbol = Column(String(32), nullable=True)
     import_fingerprint = Column(String(64), nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)

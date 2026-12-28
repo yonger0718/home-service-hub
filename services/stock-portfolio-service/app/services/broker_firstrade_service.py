@@ -11,7 +11,7 @@ from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 import structlog
 
 from ..models import portfolio as models
-from .cash_flow_service import cash_flow_fingerprint
+from .cash_flow_service import cash_flow_fingerprint, cash_flow_symbol
 from sqlalchemy.orm import Session
 
 from .import_service import (
@@ -169,7 +169,7 @@ def _place(likes: Counter, taken: set, day, type_: str, amount: Decimal, note: s
 
 def _cash_row(
     row_index: int, day, cash_flow_type: str, amount: Decimal, note: str | None, fingerprint_suffix: str = "",
-    *, withholding: bool = False,
+    *, withholding: bool = False, symbol: str | None = None,
 ) -> ParsedRow:
     payload = {
         "_kind": "cash_flow",
@@ -182,6 +182,10 @@ def _cash_row(
     }
     if withholding:
         payload["withholding"] = True
+    if symbol:
+        # Stored with the row and left out of the fingerprint below: a row an earlier import wrote without it is
+        # still this row.
+        payload["symbol"] = symbol
     fingerprint = cash_flow_fingerprint(
         broker=models.Broker.FIRSTRADE.value,
         date_=day,
@@ -280,6 +284,9 @@ def parse(raw_bytes: bytes) -> ParseResult:
             cash_flow_type, amount = mapped
             is_dividend = cash_flow_type == models.BrokerCashFlowType.DIVIDEND_CASH.value
             tax = _withheld_tax(note, amount) if is_dividend else None
+            # The file names the security of a dividend in 代號. Only that is taken: the description is not read for
+            # a name, and a row without a usable symbol is booked without one.
+            symbol = cash_flow_symbol(raw.get("代號")) if is_dividend else None
             # Two dividends of one day with the same amount and description are two payments. From the second on
             # the fingerprint carries its place among them (``_place``), as for identical fills; the first keeps
             # the fingerprint it always had. Other cash rows are fingerprinted as before.
@@ -287,6 +294,7 @@ def parse(raw_bytes: bytes) -> ParseResult:
                 _cash_row(
                     row_index, date_only, cash_flow_type, amount, note,
                     _place(likes, taken, date_only, cash_flow_type, amount, note) if is_dividend else "",
+                    symbol=symbol,
                 )
             )
             if tax is not None:
@@ -299,7 +307,7 @@ def parse(raw_bytes: bytes) -> ParseResult:
                     _cash_row(
                         row_index, date_only, models.BrokerCashFlowType.FEE.value, -tax, tax_note,
                         _place(likes, taken, date_only, models.BrokerCashFlowType.FEE.value, -tax, tax_note),
-                        withholding=True,
+                        withholding=True, symbol=symbol,
                     )
                 )
         except (ValueError, InvalidOperation) as exc:

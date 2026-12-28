@@ -6,7 +6,7 @@ After a broker file import a caller can only read the per-broker balance (`GET /
 
 - New read route `GET /api/portfolio/broker-cash-flows/rows`: the stored `broker_cash_flows` rows as a page `{items, total, offset, limit}`.
 - Filters: `broker`, `date_from`, `date_to` (both inclusive), `type`. Paging: `offset` (default 0), `limit` (default 50, at most 200). Order is fixed: date descending, then id descending.
-- An item carries `id`, `broker`, `date`, `type`, `amount` (a string, signed, four decimals), `currency`, `note`, `created_at`. The import fingerprint and the rate column are not returned.
+- An item carries `id`, `broker`, `date`, `type`, `amount` (a string, signed, four decimals), `currency`, `note`, `created_at`, and `symbol` once the column exists (`add-broker-cash-flow-symbol`; null for a row without one). The import fingerprint and the rate column are not returned.
 - Reads only: one count query and one page query. A token with the `read` scope may call it (`read` covers every `GET`).
 - `TW_CATHAY` is a valid broker value and answers an empty page: its cash is in the legacy ledger.
 

@@ -9,13 +9,13 @@ from sqlalchemy import event
 from app.models import portfolio as models
 
 ROWS = "/api/portfolio/broker-cash-flows/rows"
-ITEM_KEYS = {"id", "broker", "date", "type", "amount", "currency", "note", "created_at"}
+ITEM_KEYS = {"id", "broker", "date", "type", "amount", "currency", "note", "symbol", "created_at"}
 
 
-def _row(db, broker, day, type_, amount, note=None, currency="USD", fingerprint=None):
+def _row(db, broker, day, type_, amount, note=None, currency="USD", fingerprint=None, symbol=None):
     row = models.BrokerCashFlow(
         broker=broker, date=day, type=type_, amount=Decimal(amount), currency=currency,
-        fx_rate_to_twd=Decimal("30.12345678"), note=note, import_fingerprint=fingerprint,
+        fx_rate_to_twd=Decimal("30.12345678"), note=note, import_fingerprint=fingerprint, symbol=symbol,
     )
     db.add(row)
     db.commit()
@@ -28,7 +28,10 @@ def seeded(db_session):
     return {
         "ft_deposit": _row(db_session, "FIRSTRADE", date(2031, 3, 3), "deposit", "500", "invented wire", fingerprint="0000-fp-a"),
         "ft_dividend": _row(db_session, "FIRSTRADE", date(2031, 3, 10), "dividend_cash", "12.3456", "INVENTED FUND CASH DIV"),
-        "ft_tax": _row(db_session, "FIRSTRADE", date(2031, 3, 10), "fee", "-3.7", "TAX WITHHELD ON: INVENTED FUND CASH DIV"),
+        "ft_tax": _row(
+            db_session, "FIRSTRADE", date(2031, 3, 10), "fee", "-3.7", "TAX WITHHELD ON: INVENTED FUND CASH DIV",
+            symbol="ZZZT",
+        ),
         "ft_interest": _row(db_session, "FIRSTRADE", date(2031, 3, 17), "interest", "0.05"),
         "ib_deposit": _row(db_session, "IB", date(2031, 3, 10), "deposit", "2000", "invented transfer"),
         "ib_withdrawal": _row(db_session, "IB", date(2031, 3, 20), "withdrawal", "-150"),
@@ -59,6 +62,7 @@ def test_an_item_carries_the_agreed_fields_and_nothing_else(client, seeded):
     assert item["amount"] == "-3.7000"  # a string, signed, with the column's four decimals
     assert item["currency"] == "USD"
     assert item["note"] == "TAX WITHHELD ON: INVENTED FUND CASH DIV"
+    assert item["symbol"] == "ZZZT"
     assert item["created_at"]
 
 
@@ -82,6 +86,13 @@ def test_amounts_keep_their_sign_and_four_decimals(client, seeded):
 def test_a_missing_note_is_null(client, seeded):
     item = client.get(ROWS, params={"type": "interest"}).json()["items"][0]
     assert item["note"] is None
+
+
+def test_a_row_without_a_symbol_has_a_null_symbol(client, seeded):
+    """Only the tax row was stored with one; every other item still has the key."""
+    symbols = {item["id"]: item["symbol"] for item in client.get(ROWS).json()["items"]}
+    assert symbols.pop(seeded["ft_tax"]) == "ZZZT"
+    assert len(symbols) == 6 and set(symbols.values()) == {None}
 
 
 def test_rows_come_newest_first_and_the_id_breaks_a_tie(client, seeded):
@@ -184,7 +195,8 @@ def test_the_balances_route_is_still_the_balances_route(client, seeded):
 def _table(db):
     db.expire_all()
     return [
-        (r.id, r.broker, r.date, r.type, r.amount, r.currency, r.fx_rate_to_twd, r.note, r.import_fingerprint, r.created_at)
+        (r.id, r.broker, r.date, r.type, r.amount, r.currency, r.fx_rate_to_twd, r.note, r.symbol, r.import_fingerprint,
+         r.created_at)
         for r in db.query(models.BrokerCashFlow).order_by(models.BrokerCashFlow.id)
     ]
 

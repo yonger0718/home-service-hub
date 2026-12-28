@@ -24,7 +24,7 @@ All routes are prefixed `/api/portfolio` (Angular dev proxies `/api/portfolio` h
 | `GET`  | `/corporate-actions?symbol=&from=&to=` | face-value-change rows |
 | `POST` | `/corporate-actions/backfill?year=YYYY` | scrape TWSE TWTB8U and persist for one year |
 | `GET`  | `/symbol-map`, `POST` `/symbol-map/refresh`, `POST` `/symbol-map/backfill` | name→ticker map |
-| `GET`  | `/broker-cash-flows/rows?broker=&date_from=&date_to=&type=&offset=&limit=` | stored broker cash rows, newest first, as `{items, total, offset, limit}` (read only; dates inclusive; `limit` ≤ 200; no fingerprint; `TW_CATHAY` is empty, its cash is under `/accounts/{id}/cash-transactions`) |
+| `GET`  | `/broker-cash-flows/rows?broker=&date_from=&date_to=&type=&offset=&limit=` | stored broker cash rows, newest first, as `{items, total, offset, limit}` (read only; dates inclusive; `limit` ≤ 200; an item has `symbol`, null when the row has none; no fingerprint; `TW_CATHAY` is empty, its cash is under `/accounts/{id}/cash-transactions`) |
 
 ## API auth (#117)
 

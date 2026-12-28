@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
@@ -22,6 +23,7 @@ class CashFlowRow:
     fx_rate_to_twd: Decimal | None
     note: str | None
     import_fingerprint: str | None = None
+    symbol: str | None = None
 
 
 @dataclass(frozen=True)
@@ -53,6 +55,16 @@ def cash_flow_fingerprint(
     return sha256(canonical.encode("utf-8")).hexdigest()
 
 
+_SYMBOL = re.compile(r"[A-Z0-9](?:[A-Z0-9.\- ]{0,30}[A-Z0-9])?")  # at most the 32 characters of the column
+
+
+def cash_flow_symbol(value: object) -> str | None:
+    """The symbol to store with a cash row: upper case, or ``None`` for a blank or anything that is not one plain
+    symbol the column can hold. A symbol is never made up or cut to fit."""
+    text = str(value or "").strip().upper()
+    return text if _SYMBOL.fullmatch(text) else None
+
+
 def cash_flow_model(row: CashFlowRow, fingerprint: str | None) -> models.BrokerCashFlow:
     return models.BrokerCashFlow(
         broker=row.broker,
@@ -62,6 +74,7 @@ def cash_flow_model(row: CashFlowRow, fingerprint: str | None) -> models.BrokerC
         currency=row.currency.upper(),
         fx_rate_to_twd=row.fx_rate_to_twd,
         note=row.note,
+        symbol=cash_flow_symbol(row.symbol),
         import_fingerprint=fingerprint,
     )
 
