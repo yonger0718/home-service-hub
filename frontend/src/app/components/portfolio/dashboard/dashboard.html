@@ -339,7 +339,13 @@
               <span class="stock-qty">{{ stock.total_quantity | number: '1.0-8' }}</span>
               <span class="stock-price">
                 @if (stock.market !== 'TW' && stock.native_close != null) {
-                  {{ stock.native_close | nativeAmount: stock.native_currency }}
+                  @if (isPhone()) {
+                    <span aria-hidden="true">{{ phonePrice(stock) }}</span>
+                    <!-- The spaces inside keep the row's name as it reads on a wide screen (`… 10 412.35 USD +5.00 …`). -->
+                    <span class="visually-hidden"> {{ stock.native_close | nativeAmount: stock.native_currency }} </span>
+                  } @else {
+                    {{ stock.native_close | nativeAmount: stock.native_currency }}
+                  }
                 } @else {
                   {{ stock.current_price | number:'1.2-2' }}
                 }
@@ -357,7 +363,14 @@
             </span>
             <span class="stock-value">{{ marketValueDisplay(stock) }}</span>
             <span class="stock-pnl" [class.up]="holdingEstimateSign(stock) > 0" [class.down]="holdingEstimateSign(stock) < 0">
-              <span class="pnl-amt">{{ money(holdingEstimate(stock), holdingCurrency(stock), 'change') }}</span>
+              @let pnlFull = money(holdingEstimate(stock), holdingCurrency(stock), 'change');
+              @let pnlShort = phonePnl(stock);
+              @if (isPhone() && pnlShort !== pnlFull) {
+                <span class="pnl-amt" aria-hidden="true">{{ pnlShort }}</span>
+                <span class="visually-hidden">{{ pnlFull }}</span>
+              } @else {
+                <span class="pnl-amt">{{ pnlFull }}</span>
+              }
               @if (holdingEstimatePercent(stock) != null) {
                 <span class="pnl-pct">({{ pct(holdingEstimatePercent(stock), 'change') }})</span>
               } @else { <span class="pnl-pct" aria-label="預估含息損益率無法計算">—</span> }

@@ -1,4 +1,4 @@
-import { NotifSourceKey, NotifTask, NotifTier, NotifWake, SOURCE_NAMES, TIER_LABELS } from './notif-task';
+import { NotifListed, NotifSourceKey, NotifTask, NotifTier, NotifWake, SOURCE_NAMES, TIER_LABELS } from './notif-task';
 
 /** 稍後提醒's choices (spec "Snooze on this device"). */
 export type SnoozeOption = '3h' | 'tomorrow' | 'monday';
@@ -76,9 +76,39 @@ export function snoozeEntry(task: NotifTask, until: Date): SnoozeEntry {
 }
 
 /**
+ * A list the server may cut (`NotifWake.listed`): whether an item is provably new since the snooze, or an item listed
+ * then and now changed its state. The server lists the FIRST items in id order (the 國泰 dates: the oldest), so:
+ *
+ * 1. an item listed now and not then, which sorts before the last item listed then, is new: had it been pending it
+ *    would have been listed (when the snapshot was the whole list, any item not in it is new);
+ * 2. `growth + gone > 0` means at least one new item, where `gone` items were listed then and are not now (each was
+ *    handled, or pushed off the list by an earlier new item) and `growth` is `is.total − was.total`;
+ * 3. an item listed then and now with another state.
+ *
+ * An item merely listed in place of a handled one (after the old last item; gone 1, growth −1) is none of these.
+ * Still invisible: items after the old last item become pending while at least as many unlisted items are handled,
+ * and no other condition holds (more new ones than handled ones wake through 2).
+ */
+function listedWakes(was: NotifListed, is: NotifListed): boolean {
+  const then = Object.keys(was.items);
+  // No stored value reaches here empty (`isListed`), and no task writes one; when in doubt, show the task.
+  if (then.length === 0) return true;
+  const whole = was.total <= then.length;
+  const last = then.reduce((a, b) => (a > b ? a : b));
+  const listedNew = Object.keys(is.items).some((id) => !Object.hasOwn(was.items, id) && (whole || id < last));
+  const gone = then.filter((id) => !Object.hasOwn(is.items, id)).length;
+  return (
+    listedNew ||
+    is.total - was.total + gone > 0 ||
+    then.some((id) => Object.hasOwn(is.items, id) && is.items[id] !== was.items[id])
+  );
+}
+
+/**
  * Whether a snoozed task comes back now: its time has passed; it became 已逾期 (owner ruling 2026-11-25); its count
- * grew (a lower count does not wake); its amount or due date changed; one of its members is new; or its key changed.
- * A value absent on either side never wakes.
+ * grew (a lower count does not wake); its amount or due date changed; one of its members is new; its key changed; or
+ * its `listed` says so (`listedWakes`). A value absent on either side never wakes, except `listed`: a task that has
+ * it wakes from a snooze stored without it (when in doubt, show the task).
  */
 export function wakes(entry: SnoozeEntry, task: NotifTask, now: Date): boolean {
   if (now.getTime() >= Date.parse(entry.until)) {
@@ -95,16 +125,30 @@ export function wakes(entry: SnoozeEntry, task: NotifTask, now: Date): boolean {
     (both('amount') && is.amount !== was.amount) ||
     (both('due') && is.due !== was.due) ||
     (both('members') && is.members!.some((id) => !was.members!.includes(id))) ||
-    (both('key') && is.key !== was.key)
+    (both('key') && is.key !== was.key) ||
+    (is.listed !== undefined && (was.listed === undefined || listedWakes(was.listed, is.listed)))
   );
 }
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
+/** A snapshot a task can have written: at least one item, a whole total that is not below the items listed. */
+function isListed(v: unknown): v is NotifListed {
+  if (!isRecord(v) || !isRecord(v['items'])) return false;
+  const states = Object.values(v['items']);
+  return (
+    states.length > 0 &&
+    states.every((state) => typeof state === 'string') &&
+    Number.isInteger(v['total']) &&
+    (v['total'] as number) >= states.length
+  );
+}
+
 function isWake(v: unknown): v is NotifWake {
   if (!isRecord(v)) return false;
-  const { count, amount, due, members, key } = v;
+  const { count, amount, due, members, key, listed } = v;
   return (
+    (listed === undefined || isListed(listed)) &&
     (count === undefined || (typeof count === 'number' && Number.isFinite(count))) &&
     (amount === undefined || typeof amount === 'string') &&
     (due === undefined || typeof due === 'string') &&

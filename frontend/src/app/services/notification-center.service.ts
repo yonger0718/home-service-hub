@@ -26,7 +26,7 @@ import {
 import { autoPayTasks } from '../components/notifications/sources/auto-pay';
 import { balanceTasks } from '../components/notifications/sources/balance';
 import { billTasks } from '../components/notifications/sources/bills';
-import { CathayView, RUN_RESULTS, cathayMore, cathayTasks, cathayView } from '../components/notifications/sources/cathay';
+import { CathayView, RUN_RESULTS, cathayNoteMore, cathayTasks, cathayView } from '../components/notifications/sources/cathay';
 import { debitTasks } from '../components/notifications/sources/debit';
 import { debtsRow, handledText, importReviewTask, upcomingRow } from '../components/notifications/sources/ledger-misc';
 import {
@@ -542,10 +542,13 @@ export class NotificationCenterService {
     const data = this.cathayData();
     return data ? cathayView(data.pending, data.runs, data.now) : null;
   });
-  /** Pending dates the API did not list (0 when none or unread): the uncounted note. */
+  /**
+   * Pending dates the API did not list (0 when none or unread): the uncounted note. 0 as well once the dates are
+   * folded into one task, whose number already includes them (#421).
+   */
   readonly cathayMore: Signal<number> = computed(() => {
     const data = this.cathayData();
-    return data ? cathayMore(data.pending) : 0;
+    return data ? cathayNoteMore(data.pending) : 0;
   });
 
   /** The 永豐期貨對帳單 view of the last applied answers; null before the first one and while the source failed. */

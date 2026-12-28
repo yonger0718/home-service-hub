@@ -616,7 +616,7 @@ describe('NotificationsComponent with the real services (入帳 interleavings)',
 
   describe('a truncated 國泰 pending answer (Review Focus: truncated or inconsistent pending)', () => {
     /** Page open at Thu 2026-10-29 07:00 Taipei, no card, nothing else to do, with `pending` as the 國泰 answer. */
-    async function openWithPending(pending: typeof HELD): Promise<void> {
+    async function openWithPending(pending: typeof HELD, tasks = 0): Promise<void> {
       vi.setSystemTime(new Date('2026-10-29T07:00:00+08:00'));
       boot(false);
       center.start();
@@ -630,7 +630,7 @@ describe('NotificationsComponent with the real services (入帳 interleavings)',
       round1.accounts.flush([]);
       await flushRound(round1, [], ['accounts']);
       expect(center.settledRound()).toBe(1);
-      expect(center.summary().total).toBe(0);
+      expect(center.summary().total).toBe(tasks);
     }
     const note = () => root.querySelector('.notif-overflow--portfolio');
 
@@ -638,6 +638,35 @@ describe('NotificationsComponent with the real services (入帳 interleavings)',
       await openWithPending({ items: [], total: 0, truncated: true });
       expect(note()).toBeNull();
       expect(root.querySelector('.notif-empty h2')?.textContent?.trim()).toBe('都處理好了');
+    });
+
+    it('#421: 5 listed dates are ONE row counted once, with 查看 to the import page card and no 已處理', async () => {
+      const items = ['2026-10-22', '2026-10-23', '2026-10-26', '2026-10-27', '2026-10-28'].map(d => ({ ...HELD.items[0], trade_date: d }));
+      await openWithPending({ items, total: 5, truncated: false }, 1);
+      const rows = [...root.querySelectorAll('app-notif-row')];
+      expect(rows.map(r => r.getAttribute('data-task-id'))).toEqual(['cathay:pending']);
+      const text = rows[0].textContent?.replace(/\s+/g, ' ') ?? '';
+      expect(text).toContain('國泰對帳單 · 5 天待處理');
+      expect(text).toContain('10/22 – 10/28');
+      expect(text).toContain('保留 5 天');
+      const control = rows[0].querySelector<HTMLAnchorElement>(NOTIF_PRIMARY_CONTROL)!;
+      expect(control.tagName).toBe('A');
+      expect(control.getAttribute('href')).toBe('/portfolio/import#cathay');
+      expect(rows[0].querySelector('app-btn.notif-primary')).toBeNull();
+      expect(center.summary().total).toBe(1);
+      expect(root.querySelector('.page-subtitle')?.textContent).toContain('1 件要處理');
+      expect(note()).toBeNull();
+    });
+
+    it('#421: a cut list of 5 listed dates and a total of 9 is one row that says 9, with no unlisted note', async () => {
+      const items = ['2026-10-22', '2026-10-23', '2026-10-26', '2026-10-27', '2026-10-28'].map(d => ({ ...HELD.items[0], trade_date: d }));
+      await openWithPending({ items, total: 9, truncated: true }, 1);
+      const rows = [...root.querySelectorAll('app-notif-row')];
+      expect(rows.map(r => r.getAttribute('data-task-id'))).toEqual(['cathay:pending']);
+      expect(rows[0].textContent?.replace(/\s+/g, ' ')).toContain('國泰對帳單 · 9 天待處理');
+      expect(rows[0].textContent?.replace(/\s+/g, ' ')).toContain('10/22 起');
+      expect(center.summary().total).toBe(1);
+      expect(note()).toBeNull();
     });
 
     it('truncated with total 5 and no items: the note says 5 and the page does NOT say 都處理好了 beside it', async () => {

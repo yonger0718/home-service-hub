@@ -31,7 +31,7 @@ import {
   StockHolding,
   holdingKey,
 } from '../../../models/portfolio.model';
-import { NativeAmountPipe, formatNativeAmount } from '../../../pipes/native-amount.pipe';
+import { NativeAmountPipe, formatMoneyShort, formatNativeAmount, formatNativeAmountShort } from '../../../pipes/native-amount.pipe';
 import { BannerComponent } from '../../ui/banner/banner';
 import { BtnComponent } from '../../ui/btn/btn';
 import { SegToggleComponent, SegToggleOption } from '../../ui/seg-toggle/seg-toggle';
@@ -608,6 +608,23 @@ export class PortfolioDashboardComponent implements OnInit {
 
   pct(value: Amount, sign?: 'change'): string {
     return formatPct(value, { sign });
+  }
+
+  /**
+   * The collapsed row's price as shown below 760 px: the currency's symbol and the number, no ISO code (#162).
+   * It is hidden from assistive technology; the row's name keeps the full form (number and code) in hidden text.
+   */
+  protected phonePrice(holding: StockHolding): string {
+    return formatNativeAmountShort(holding.native_close, holding.native_currency);
+  }
+
+  /**
+   * The collapsed row's PnL amount as shown below 760 px: `money`'s sign, grouping and decimals with the currency's
+   * symbol instead of the ISO code (#162). Equal to `money`'s text for a home-currency holding and for a currency
+   * without a symbol; where it differs, the row's name keeps the full form in hidden text, as for the price.
+   */
+  protected phonePnl(holding: StockHolding): string {
+    return formatMoneyShort(this.holdingEstimate(holding), { currency: this.holdingCurrency(holding), sign: 'change' });
   }
 
   nativeMarketValue(holding: StockHolding): number | null {

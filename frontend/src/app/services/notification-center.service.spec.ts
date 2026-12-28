@@ -2124,8 +2124,9 @@ describe('NotificationCenterService', () => {
   it('a 國泰 source that fails after it succeeded drops its tasks, its dot and cathayMore', async () => {
     const svc = service();
     svc.start();
-    await answer(0, { cathayPending: { items: fiftyDays(), total: 73, truncated: true }, cathayRuns: { latest: run(clockNow, 'failed'), latest_ok: null } });
-    expect(svc.tasks().filter(task => task.from === 'cathay')).toHaveLength(51);
+    // Three listed dates stay one row each (#421 folds from the fourth), so the unlisted rest keeps its note.
+    await answer(0, { cathayPending: { items: fiftyDays().slice(0, 3), total: 26, truncated: true }, cathayRuns: { latest: run(clockNow, 'failed'), latest_ok: null } });
+    expect(svc.tasks().filter(task => task.from === 'cathay')).toHaveLength(4);
     expect(svc.badges()['import']).toBeDefined();
     expect(svc.cathayMore()).toBe(23);
 
@@ -2138,17 +2139,46 @@ describe('NotificationCenterService', () => {
     expect(svc.cathay()).toBeNull();
   });
 
-  it('cathayMore is total − listed (73, 50 → 23) and 0 when the source is unread', async () => {
+  it('cathayMore is total − listed (26, 3 → 23) while each date is a row, and 0 when the source is unread', async () => {
     const svc = service();
     expect(svc.cathayMore()).toBe(0);
     expect(svc.cathay()).toBeNull();
     svc.start();
     expect(svc.cathayMore()).toBe(0);
-    await answer(0, { cathayPending: { items: fiftyDays(), total: 73, truncated: true } });
+    await answer(0, { cathayPending: { items: fiftyDays().slice(0, 3), total: 26, truncated: true } });
     expect(svc.cathayMore()).toBe(23);
     expect(svc.cathay()?.more).toBe(23);
-    // The note is not a task: 50 counted dates.
-    expect(svc.summary().total).toBe(50);
+    // The note is not a task: 3 counted dates.
+    expect(svc.summary().total).toBe(3);
+  });
+
+  it('#421: 3 pending 國泰 dates are 3 counted tasks; a 4th folds them into one, counted once', async () => {
+    const svc = service();
+    svc.start();
+    const four = fiftyDays().slice(0, 4);
+    await answer(0, { cathayPending: { items: four.slice(0, 3), total: 3, truncated: false } });
+    expect(ids(svc)).toEqual(['cathay:2026-07-01', 'cathay:2026-07-02', 'cathay:2026-07-03']);
+    expect(svc.summary()).toMatchObject({ total: 3, label: '通知，3 件要處理' });
+
+    svc.invalidate();
+    await answer(1, { cathayPending: { items: four, total: 4, truncated: false } });
+    expect(ids(svc)).toEqual(['cathay:pending']);
+    expect(svc.tasks()[0]).toMatchObject({ title: '國泰對帳單 · 4 天待處理', when: '07/01 – 07/04', tier: 'system' });
+    expect(svc.summary()).toMatchObject({ total: 1, label: '通知，1 件要處理', tone: 'red' });
+    // The 匯入 dot and the import page card still speak of every date.
+    expect(svc.badges()['import']).toMatchObject({ label: '4 天的國泰對帳單待處理' });
+    expect(svc.cathay()?.days).toHaveLength(4);
+  });
+
+  it('#421: 50 listed of 73 fold into one task that says 73; the page has no unlisted note, the card keeps its 23', async () => {
+    const svc = service();
+    svc.start();
+    await answer(0, { cathayPending: { items: fiftyDays(), total: 73, truncated: true } });
+    expect(ids(svc)).toEqual(['cathay:pending']);
+    expect(svc.tasks()[0]).toMatchObject({ title: '國泰對帳單 · 73 天待處理', when: '07/01 起', meta: null });
+    expect(svc.summary().total).toBe(1);
+    expect(svc.cathayMore()).toBe(0);
+    expect(svc.cathay()?.more).toBe(23);
   });
   // ---- PR C fix round 1 -------------------------------------------------------------------------------------------
 
