@@ -607,42 +607,68 @@ def _add_snapshots(db, *days, rate=True):
     db.commit()
 
 
-def _snapshots(db):
+def _snapshots(db, *, dividends=True):
+    """Each row as (cash, the other columns). ``dividends=False`` leaves the dividend total out of the others,
+    for a test whose import moves it (``_dividend_totals`` reads it)."""
     db.rollback()
     return {
         row.date.isoformat(): (
             row.total_cash_twd,
-            (row.total_market_value, row.total_cost, row.total_unrealized_pnl, row.total_dividends,
+            (row.total_market_value, row.total_cost, row.total_unrealized_pnl,
+             *((row.total_dividends,) if dividends else ()),
              row.total_realized_pnl, row.futures_equity_twd, row.portfolio_xirr),
         )
         for row in db.query(PortfolioSnapshot).order_by(PortfolioSnapshot.date)
     }
 
 
+def _dividend_totals(db):
+    db.rollback()
+    return [row.total_dividends for row in db.query(PortfolioSnapshot).order_by(PortfolioSnapshot.date)]
+
+
 def test_written_tax_sets_the_cash_of_the_snapshots_from_its_day_and_nothing_else(client, db_session, rates):
     _add_stored_dividend(db_session)
     _add_snapshots(db_session, date(2026, 3, 2), date(2026, 3, 3), date(2026, 3, 4), date(2026, 3, 6))
-    before = _snapshots(db_session)
+    before = _snapshots(db_session, dividends=False)
 
     body = import_file(client, csv(dividend())).json()
 
     assert body["import_check"]["snapshot_cash_from"] == "2026-03-03"
-    after = _snapshots(db_session)
+    after = _snapshots(db_session, dividends=False)
     assert list(after) == list(before)  # no row added, none removed
     assert {day: other for day, (_cash, other) in after.items()} == {day: o for day, (_c, o) in before.items()}
     assert [after[day][0] for day in after] == [
         Decimal("999.0000"),  # the day before the tax: left as it was
         Decimal("210.0000"), Decimal("210.0000"), Decimal("210.0000"),  # (10.00 - 3.00) at a rate of 30
     ]
+    # The stored dividend had no symbol and counted nowhere; the file gives it one, so it counts from its day
+    # on, after tax. Each dividend total moves by that and keeps what it held (10, 20, 30, 40).
+    assert body["import_check"]["snapshot_dividends_from"] == "2026-03-03"
+    assert _dividend_totals(db_session) == [Decimal("10.0000"), Decimal("230.0000"), Decimal("240.0000"), Decimal("250.0000")]
 
 
-def test_an_import_without_tax_rows_leaves_the_snapshots_alone(client, db_session, rates):
-    _add_snapshots(db_session, date(2026, 3, 3), date(2026, 3, 4))
-    before = _snapshots(db_session)
+def test_an_import_without_tax_rows_leaves_the_cash_of_the_snapshots_alone(client, db_session, rates):
+    _add_snapshots(db_session, date(2026, 3, 2), date(2026, 3, 3), date(2026, 3, 4))
+    before = _snapshots(db_session, dividends=False)
 
     body = import_file(client, csv(deposit(), dividend(tax=None))).json()
 
-    assert (body["created"], body["import_check"]["snapshot_cash_from"]) == (2, None)
+    check = body["import_check"]
+    assert (body["created"], check["snapshot_cash_from"], check["snapshot_dividends_from"]) == (2, None, "2026-03-03")
+    assert _snapshots(db_session, dividends=False) == before
+    # The dividend it wrote counts from its day on: 10.00 at a rate of 30, on top of what each row held.
+    assert _dividend_totals(db_session) == [Decimal("10.0000"), Decimal("320.0000"), Decimal("330.0000")]
+
+
+def test_an_import_without_dividend_rows_leaves_the_snapshots_alone(client, db_session, rates):
+    _add_snapshots(db_session, date(2026, 3, 3), date(2026, 3, 4))
+    before = _snapshots(db_session)
+
+    body = import_file(client, csv(deposit(), buy())).json()
+
+    check = body["import_check"]
+    assert (body["created"], check["snapshot_cash_from"], check["snapshot_dividends_from"]) == (2, None, None)
     assert _snapshots(db_session) == before
 
 
@@ -663,12 +689,12 @@ def test_a_refused_import_leaves_the_snapshots_as_they_were(client, db_session, 
 
 def test_a_snapshot_day_without_a_rate_keeps_the_cash_it_has(client, db_session, rates):
     _add_snapshots(db_session, date(2026, 3, 3), date(2026, 3, 4), rate=False)
-    before = _snapshots(db_session)
+    before = _snapshots(db_session, dividends=False)
 
     body = import_file(client, csv(dividend())).json()
 
     assert (body["created"], body["import_check"]["snapshot_cash_from"]) == (2, "2026-03-03")
-    assert _snapshots(db_session) == before
+    assert _snapshots(db_session, dividends=False) == before
 
 
 def test_two_dividends_that_state_the_same_tax_are_each_withheld_once(client, db_session, rates):

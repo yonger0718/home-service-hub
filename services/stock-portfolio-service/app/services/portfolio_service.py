@@ -19,6 +19,7 @@ from ..schemas import portfolio as schemas
 from .twse_service import get_stock_quotes
 from . import symbol_map_service
 from . import cash_account_service
+from . import dividend_match_service
 from . import sinopac_futures_series
 from .quotes import fx_rate_service as live_fx_rate_service
 from shared_lib import get_tracer
@@ -985,21 +986,32 @@ def get_portfolio_summary(db: Session) -> schemas.PortfolioSummary:
         dividend_native_by_cur: dict[tuple[str, str], dict[str, Decimal]] = {}
         for d in dividends:
             key = _symbol_market_key(d)
-            if key[1] != "TW" and key not in active_key_set:
-                continue
+            if key[1] != "TW":
+                continue  # foreign rows are estimates: counted through the match below
             amount_twd = _dividend_amount_twd(d)
             dividend_map[key] = dividend_map.get(key, Decimal("0.0")) + amount_twd
-            if key[1] != "TW":
-                # Exact token (no upper()): keeps GBp distinct from GBP so the
-                # lookup by revalue.native_currency finds pence rows (#115).
-                native_cur = (getattr(d, "currency", None) or "").strip()
-                if not native_cur:
-                    continue
-                by_cur = dividend_native_by_cur.setdefault(key, {})
-                by_cur[native_cur] = by_cur.get(native_cur, Decimal("0.0")) + Decimal(d.amount)
             # XIRR: dividend inflow
             cf_date = d.receipt_date if d.receipt_status == 'confirmed' else (d.ex_dividend_date.date() if hasattr(d.ex_dividend_date, 'date') else d.ex_dividend_date)
             cashflows_map.setdefault(key, []).append((cf_date, amount_twd))
+        # Foreign dividends: what the broker paid (less the tax withheld, on the broker's day) where a broker
+        # row pairs with the estimate, the estimate elsewhere. Sold positions count too, as for TW. A line
+        # whose market is not known has no holding to sit under and is in the totals only.
+        for line in dividend_match_service.lines(db, as_of=today):
+            if not line.counted:
+                continue
+            key = (
+                _normalize_symbol_for_market(line.symbol, line.market) if line.market else line.symbol,
+                line.market,
+            )
+            amount_twd = dividend_match_service.twd(line)
+            dividend_map[key] = dividend_map.get(key, Decimal("0.0")) + amount_twd
+            if line.currency:
+                # Exact token (no upper()): keeps GBp distinct from GBP so the
+                # lookup by revalue.native_currency finds pence rows (#115).
+                by_cur = dividend_native_by_cur.setdefault(key, {})
+                by_cur[line.currency] = by_cur.get(line.currency, Decimal("0.0")) + line.amount
+            # XIRR: dividend inflow
+            cashflows_map.setdefault(key, []).append((line.day, amount_twd))
 
         # 交易統計 (計算平均成本與持股數，採用 corporate-action 調整後的視圖)
         # SHORT rows are intentionally skipped here — long-side holdings_map only
@@ -1390,7 +1402,8 @@ def get_portfolio_summary(db: Session) -> schemas.PortfolioSummary:
         market_totals = {}
         # TW keeps the established recorded scope, including historical closed
         # positions. Foreign scope stays active holdings only, in native units.
-        markets = {h.market for h in holdings_list} | {key[1] for key in dividend_map} | {key[1] for key in pending_map}
+        markets = ({h.market for h in holdings_list} | {key[1] for key in pending_map}
+                   | {key[1] for key in dividend_map if key[1] == 'TW' or key in active_key_set})
         for market in sorted(markets):
             rows = [h for h in holdings_list if h.market == market]
             pending = sum((v for k, v in pending_map.items() if k[1] == market), Decimal(0))

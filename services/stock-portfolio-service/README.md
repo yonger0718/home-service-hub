@@ -24,7 +24,43 @@ All routes are prefixed `/api/portfolio` (Angular dev proxies `/api/portfolio` h
 | `GET`  | `/corporate-actions?symbol=&from=&to=` | face-value-change rows |
 | `POST` | `/corporate-actions/backfill?year=YYYY` | scrape TWSE TWTB8U and persist for one year |
 | `GET`  | `/symbol-map`, `POST` `/symbol-map/refresh`, `POST` `/symbol-map/backfill` | name→ticker map |
+| `GET`  | `/dividends?limit=&offset=&symbol=&date_from=&date_to=&source=&sort=` | dividend rows as `{items, total, broker_only_lines}`; a foreign item carries `match_lines`, see "Foreign dividends: estimate and broker row" |
 | `GET`  | `/broker-cash-flows/rows?broker=&date_from=&date_to=&type=&offset=&limit=` | stored broker cash rows, newest first, as `{items, total, offset, limit}` (read only; dates inclusive; `limit` ≤ 200; an item has `symbol`, null when the row has none; no fingerprint; `TW_CATHAY` is empty, its cash is under `/accounts/{id}/cash-transactions`) |
+
+## Foreign dividends: estimate and broker row
+
+A foreign dividend is stored twice: the estimate in `dividends` (per symbol and ex-date, before tax) and what the
+broker paid in `broker_cash_flows` (the dividend row and the tax withheld on it, both carrying the symbol). Nothing
+links them. `dividend_match_service.match` pairs them every time it is read, from the stored rows alone; the same
+rows always give the same lines. The summary (`total_dividends`, holdings, XIRR inflows), the daily snapshot, the
+replayed history and `GET /dividends` all take their figures from it.
+
+- An estimate is cut into one share per broker that held the symbol before the ex-date.
+- A broker dividend row belongs to the latest ex-date on or before its day, at most 60 days back, of its own broker
+  and symbol. A row without a symbol is paired with nothing.
+- One row whose amount before tax is within 2 % or 0.02 of the share is the match.
+
+| `state` | Meaning | Counted |
+|---|---|---|
+| `matched` | one share, one broker row | the broker's amount after tax, on the broker's day at its rate |
+| `estimated` | a share no broker row stands against | the estimate, before tax, on the ex-date |
+| `overdue` | the same, at Firstrade or IB, past the payment date (or 60 days after the ex-date) | the estimate |
+| `received_no_estimate` | a broker row with no estimate | the broker's amount after tax |
+| `ambiguous` | no row or several rows fit; `reason` is `amount_mismatch`, `currency_mismatch` or `several_candidates` | the broker rows; the share is not |
+| `no_symbol` | a broker dividend row without a symbol | no |
+| `tax_without_dividend` | a withheld-tax row no single dividend row answers for | no |
+
+A line has `state`, `reason`, `counted`, `broker`, `symbol`, `market`, `currency`, `day`, `amount` (what it stands
+for, in `currency`; added to a total only when `counted`), `dividend_id`, `ex_date`, `estimate` (the share),
+`cash_flow_id`, `paid_date`, `gross`, `tax`, `net`, `tax_row_ids`. In `GET /dividends`, `match_lines` of an item are
+the lines of its shares (empty for a TW row); `broker_only_lines` of the answer are the lines with no share on them,
+all of them whatever the filters and the page.
+
+Stored snapshot rows: a Firstrade import that writes a dividend or tax row, or fills a symbol, moves
+`total_dividends` of the stored rows by what that changed and names the first changed day in
+`import_check.snapshot_dividends_from`. After dividend rows were changed any other way, set the stored totals by
+hand: `python -m scripts.refresh_snapshot_dividends <YYYY-MM-DD>` (dry run; `--apply` writes, `--list` prints every
+changed row). Only `total_dividends` is written.
 
 ## API auth (#117)
 

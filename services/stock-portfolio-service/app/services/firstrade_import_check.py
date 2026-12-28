@@ -25,7 +25,7 @@ from sqlalchemy import func
 from sqlalchemy.exc import DataError, IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from ..models.portfolio import Broker, BrokerCashFlow, Transaction
+from ..models.portfolio import Broker, BrokerCashFlow, BrokerCashFlowType, Transaction
 from . import broker_firstrade_service, import_service, portfolio_snapshot_service
 from .broker_sync.locks import LedgerBusy, lock_ledger_for_write
 from .broker_sync.us_market_calendar import CalendarNotCovered, is_market_day, next_market_day, previous_market_day
@@ -90,6 +90,14 @@ def valid_until(now: datetime) -> datetime:
 
 def _is_withholding(row: import_service.ParsedRow) -> bool:
     return bool(row.payload.get("withholding"))
+
+
+def _is_dividend_money(row: import_service.ParsedRow) -> bool:
+    """A dividend row or the tax withheld on one: the rows the dividend totals are counted from."""
+    payload = row.payload
+    return payload.get("_kind") == "cash_flow" and (
+        payload.get("cash_flow_type") == BrokerCashFlowType.DIVIDEND_CASH.value or _is_withholding(row)
+    )
 
 
 def _withholding(rows: list[import_service.ParsedRow]) -> dict:
@@ -354,6 +362,14 @@ def run(db: Session, raw: bytes, *, dry_run: bool, confirmation: str) -> Checked
         new_rows = checked.new_rows
         if any(row.fx_pending for row in new_rows):
             raise ImportRefused("fx_missing", "an exchange rate could not be found; no ledger entries were written")
+        # A dividend or its tax written, or a symbol given to a stored one, changes which money the dividend
+        # totals count. What they count now is read first, under the lock.
+        dividends_from = None
+        dividends_before = (
+            portfolio_snapshot_service.dividend_flows(db)
+            if checked.symbol_fills or any(_is_dividend_money(row) for row in new_rows)
+            else None
+        )
         created_ids = _write(db, new_rows)
         _fill_symbols(db, checked.symbol_fills)
         # Withheld tax written for a past day lowers the cash of every day since. Only the cash of the snapshots
@@ -362,10 +378,18 @@ def run(db: Session, raw: bytes, *, dry_run: bool, confirmation: str) -> Checked
         cash_from = min(tax_days, default=None)
         if cash_from is not None:
             portfolio_snapshot_service.refresh_cash_of_existing_rows(db, cash_from)
+        if dividends_before is not None:
+            # The broker's rows now count in place of the estimates they pair with. Only the dividend total of
+            # the snapshots moves, by that difference, in this transaction.
+            db.flush()
+            dividends_from = portfolio_snapshot_service.shift_dividends_of_existing_rows(
+                db, dividends_before, portfolio_snapshot_service.dividend_flows(db)
+            )
         db.commit()
     result = checked.result
     result.dry_run, result.created, result.created_ids = False, len(new_rows), created_ids
     checked.block["snapshot_cash_from"] = cash_from.isoformat() if cash_from else None
+    checked.block["snapshot_dividends_from"] = dividends_from.isoformat() if dividends_from else None
     checked.block["symbol_fill"]["filled"] = len(checked.symbol_fills)
     logger.info(
         "firstrade_import.written new=%s held=%s symbols_filled=%s",
