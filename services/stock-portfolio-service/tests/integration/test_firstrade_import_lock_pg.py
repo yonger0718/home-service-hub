@@ -189,3 +189,43 @@ def test_an_import_fills_an_empty_symbol_and_nothing_else_of_the_row(engine, mon
         with pytest.raises(firstrade_import_check.ImportRefused) as refused:
             firstrade_import_check.run(db, raw, dry_run=False, confirmation=dry["confirmation"])
         assert refused.value.code == "preview_changed"
+
+
+def test_an_amount_finer_than_the_column_is_matched_as_the_ledger_stores_it(engine, monkeypatch):
+    """Postgres rounds an amount to the four decimals of the column when it stores it. The row is read back at
+    four decimals, so the fill finds it; and two lines that differ only past the fourth decimal stand for that one
+    row, which neither fills, without the import being refused."""
+    monkeypatch.setattr(firstrade_import_check, "_now", lambda: NOW)
+    monkeypatch.setattr(import_service, "_fetch_fx_history", lambda *a: pytest.fail("a rate source was asked"))
+    day = date(2026, 3, 6)
+    one = dividend("2026/3/6", amount="10.00004", tax=None)
+
+    def run(db, raw):
+        dry = firstrade_import_check.run(db, raw, dry_run=True, confirmation="").block
+        db.rollback()
+        return dry, firstrade_import_check.run(db, raw, dry_run=False, confirmation=dry["confirmation"])
+
+    def emptied(db):
+        db.query(BrokerCashFlow).filter(BrokerCashFlow.date == day).update({BrokerCashFlow.symbol: None})
+        db.commit()
+
+    with Session(engine) as db:
+        db.merge(FXRate(currency="USD", date=day, rate_to_twd=Decimal("30"), source="test"))
+        db.commit()
+        assert run(db, csv(one))[1].result.created == 1
+    with Session(engine) as db:
+        assert db.query(BrokerCashFlow.amount, BrokerCashFlow.symbol).filter(BrokerCashFlow.date == day).all() == [
+            (Decimal("10.0000"), "ZZZT")
+        ]
+        emptied(db)
+        dry, written = run(db, csv(one))
+        assert dry["symbol_fill"] == {"fill": 1, "differ": 0, "not_identified": 0}
+        assert written.block["symbol_fill"]["filled"] == 1
+    with Session(engine) as db:
+        emptied(db)
+        dry, written = run(db, csv(one, dividend("2026/3/6", amount="10.00001", tax=None)))
+        assert dry["counts"]["duplicate"] == 2
+        assert dry["symbol_fill"] == {"fill": 0, "differ": 0, "not_identified": 2}
+        assert (written.result.created, written.block["symbol_fill"]["filled"]) == (0, 0)
+    with Session(engine) as db:
+        assert db.query(BrokerCashFlow.symbol).filter(BrokerCashFlow.date == day).all() == [(None,)]

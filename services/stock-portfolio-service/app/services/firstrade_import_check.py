@@ -228,13 +228,21 @@ def _symbol_fills(db: Session, rows: list[import_service.ParsedRow]) -> tuple[li
     amount, currency and description. No other row is ever taken in its place: a row stored under another
     fingerprint or under none is not filled by an import, whatever its fields are.
 
-    Lines of the file alike in those five fields that do not all state the same symbol name nothing: their
-    fingerprints differ only by their place among them, and which comes first in an export is not known.
+    A line names a row only when the file leaves no doubt that the row is that line's. Both conditions are read
+    from what the ledger would store of a line (the amount at the four decimals of the column), never from the
+    text of the file:
 
-    A line that names no row is counted in ``not_identified`` and nothing is written for it: the ledger has the
-    line by its day and amount only, or its row has other fields by now, or the line is one of such like lines. A
-    named row whose symbol is empty gets the line's; one that has another symbol keeps it and is counted in
-    ``differ``.
+    - No other cash line of the file has the line's fingerprint. Lines that differ only past the fourth decimal of
+      their amount are not counted as alike by the parser and get one fingerprint, so several lines stand for one
+      stored row: the ledger holds fewer rows than the file has lines, and which line the row is cannot be said,
+      whether or not they state the same symbol.
+    - Lines alike in the five fields all state the same symbol. Their fingerprints differ only by their place among
+      them, and which comes first in an export is not known.
+
+    So a stored row is named by one line at most and filled once at most. A line that names no row is counted in
+    ``not_identified`` and nothing is written for it: the ledger has the line by its day and amount only, or its
+    row has other fields by now, or the line is one of such lines. A named row whose symbol is empty gets the
+    line's; one that has another symbol keeps it and is counted in ``differ``.
     """
     flows = [row for row in rows if row.payload["_kind"] == "cash_flow"]
     # A fingerprint the file itself writes is repeated in the file, not held by the ledger.
@@ -245,18 +253,19 @@ def _symbol_fills(db: Session, rows: list[import_service.ParsedRow]) -> tuple[li
     ]
     if not lines:
         return [], 0, 0
+    # Every line counts in both, new ones and ones without a symbol too.
+    lines_of = Counter(row.fingerprint for row in flows)
     symbols_of: dict[tuple, set] = {}
-    for row in flows:  # every line counts here, new ones and ones without a symbol too
+    for row in flows:
         symbols_of.setdefault(_fields(row.payload), set()).add(row.payload.get("symbol") or None)
-    # Only a dividend and its tax carry a symbol, and no two of those get the same fingerprint in a file, so a
-    # stored row is named by one line at most.
     stored = _stored_rows(db, {row.fingerprint for row in lines})
     fills: list[SymbolFill] = []
     differ = not_identified = 0
     for line in lines:
         fields, symbol = _fields(line.payload), line.payload["symbol"]
         owner = stored.get(line.fingerprint)
-        if owner is None or owner.fields != fields or len(symbols_of[fields]) != 1:
+        the_only_line = lines_of[line.fingerprint] == 1 and len(symbols_of[fields]) == 1
+        if owner is None or owner.fields != fields or not the_only_line:
             not_identified += 1
         elif not owner.stated_symbol:
             fills.append(SymbolFill(owner, line.fingerprint, symbol))
