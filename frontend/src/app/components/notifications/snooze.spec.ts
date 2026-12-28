@@ -123,6 +123,75 @@ describe('wakes', () => {
     expect(wakes(entry({ count: 3 }), task({ wake: {} }), now)).toBe(false);
   });
 
+  describe('listed (a list the server may cut, #421)', () => {
+    const L = (total: number, ...ids: string[]) => ({ listed: { total, items: Object.fromEntries(ids.map(id => [id, 's'])) } });
+    const woken = (was: NotifWake, is: NotifWake) => wakes(entry(was), task({ wake: is }), now);
+
+    it.each([
+      ['nothing changed', L(9, 'a', 'b', 'c'), L(9, 'a', 'b', 'c'), false],
+      ['one handled, one backfilled (gone 1, total −1)', L(9, 'a', 'b', 'c'), L(8, 'b', 'c', 'd'), false],
+      ['one handled on a full list', L(3, 'a', 'b', 'c'), L(2, 'b', 'c'), false],
+      ['the total grew', L(9, 'a', 'b', 'c'), L(10, 'a', 'b', 'c'), true],
+      ['one listed handled, one new (gone 1, total the same)', L(9, 'a', 'b', 'c'), L(9, 'b', 'c', 'd'), true],
+      ['two handled, one new (gone 2, total −1)', L(9, 'a', 'b', 'c'), L(8, 'c', 'd', 'e'), true],
+      ['an unlisted one handled and a later one new: not visible', L(9, 'a', 'b', 'c'), L(9, 'a', 'b', 'c'), false],
+      ['two unlisted handled and one later one new: not visible', L(9, 'a', 'b', 'c'), L(8, 'a', 'b', 'c'), false],
+      ['one unlisted handled and two later ones new: the total grew', L(9, 'a', 'b', 'c'), L(10, 'a', 'b', 'c'), true],
+    ] as const)('%s → %s', (_name, was, is, expected) => {
+      expect(woken(was, is)).toBe(expected);
+    });
+
+    it.each([
+      // Cut snapshot b–d of 9. `a` sorts before the last item listed then, so it would have been listed: it is new.
+      ['two unlisted handled, one new before the old cutoff (gone 1, total −1)', L(9, 'b', 'c', 'd'), L(8, 'a', 'b', 'c'), true],
+      ['a new item between the items listed then, total the same or lower', L(9, 'a', 'c', 'd'), L(8, 'a', 'b', 'c'), true],
+      // `e` sorts after the old cutoff: it may have been pending and unlisted all along.
+      ['a listed one handled, a later one listed in its place', L(9, 'b', 'c', 'd'), L(8, 'c', 'd', 'e'), false],
+      // Full snapshot (total = listed): every pending item was listed, so any other item is new, whatever its place.
+      ['full then, one handled and a later one new', L(3, 'a', 'b', 'c'), L(3, 'b', 'c', 'd'), true],
+      ['full then, cut now', L(3, 'a', 'b', 'c'), L(5, 'a', 'b', 'c'), true],
+      // Cut then (2 unlisted), full now: 3 later items cannot all be the 2 unlisted ones; 2 can.
+      ['cut then, full now, more later items than were unlisted', L(5, 'a', 'b', 'c'), L(4, 'c', 'd', 'e', 'f'), true],
+      ['cut then, full now, as many later items as were unlisted', L(5, 'a', 'b', 'c'), L(3, 'c', 'd', 'e'), false],
+    ] as const)('%s → %s', (_name, was, is, expected) => {
+      expect(woken(was, is)).toBe(expected);
+    });
+
+    it('an empty snapshot in memory wakes (no task writes one)', () => {
+      expect(woken({ listed: { total: 9, items: {} } }, L(9, 'a', 'b', 'c'))).toBe(true);
+    });
+
+    it('a stored listed that cannot be a real snapshot is dropped, so the task shows', () => {
+      const good = { until: at(2026, 10, 25, 9).toISOString(), tier: 'system', from: 'cathay', wake: L(9, 'a', 'b', 'c') };
+      const stored = (listed: unknown) => parseSnoozes(JSON.stringify({ x: { ...good, wake: { listed } } }), now);
+      expect(stored(good.wake.listed)).toEqual({ x: good });
+      expect(stored({ total: 3, items: { a: 's', b: 's', c: 's' } })).toEqual({ x: { ...good, wake: L(3, 'a', 'b', 'c') } });
+      for (const bad of [
+        { total: 73, items: {} },                        // nothing listed
+        { total: 0, items: {} },
+        { total: 2, items: { a: 's', b: 's', c: 's' } }, // fewer in all than listed
+        { total: 3.5, items: { a: 's', b: 's', c: 's' } },
+        { total: -1, items: { a: 's' } },
+        { total: 1e999, items: { a: 's' } },
+      ]) {
+        expect(stored(bad)).toEqual({});
+      }
+    });
+
+    it('a state change wakes only for an item listed then and now', () => {
+      const was = { listed: { total: 9, items: { a: 's', b: 's' } } };
+      expect(woken(was, { listed: { total: 9, items: { a: 's', b: 't' } } })).toBe(true);
+      // `c` is listed for the first time (in place of the handled `a`): its state is not a change.
+      expect(woken(was, { listed: { total: 8, items: { b: 's', c: 't' } } })).toBe(false);
+    });
+
+    it('a task with listed wakes from a snooze stored without it; a task without listed ignores a stored one', () => {
+      expect(woken({ count: 3 }, L(3, 'a'))).toBe(true);
+      expect(woken({}, L(3, 'a'))).toBe(true);
+      expect(woken(L(3, 'a'), { count: 3 })).toBe(false);
+    });
+  });
+
   it('snoozeEntry keeps until, tier, source and wake', () => {
     const until = at(2026, 10, 24, 13);
     expect(snoozeEntry(task(), until)).toEqual({ until: until.toISOString(), tier: 'today', from: 'schedules', wake: { count: 3 } });
