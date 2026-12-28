@@ -206,7 +206,7 @@ class DividendMatchLine(BaseModel):
     # holder_unknown; tax_without_dividend: no_dividend_row | several_dividend_rows
     reason: Optional[str] = None
     counted: bool  # never true without a rate
-    rate_source: str  # broker | estimate | none: whose exchange rate the line counts at
+    rate_source: str  # broker | estimate | dividend_row | none: whose exchange rate the line counts at
     broker: Optional[str] = None
     symbol: Optional[str] = None
     market: Optional[str] = None

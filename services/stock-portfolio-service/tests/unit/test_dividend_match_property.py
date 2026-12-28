@@ -17,6 +17,8 @@ SEED = 20310607
 
 
 def _histories(count=HISTORIES, **options):
+    # Some rows without a stored rate, and some payments with a like row beside them, in every test here.
+    options = {"missing_rates": True, "like_rows": True, **options}
     rng = random.Random(SEED)
     return [generate(rng, **options) for _ in range(count)]
 
@@ -29,23 +31,51 @@ def _ambiguous(lines) -> bool:
     return any(line.state == dm.AMBIGUOUS for line in lines)
 
 
+def _without_a_rate(lines) -> bool:
+    return any(line.rate_source == dm.RATE_NONE for line in lines)
+
+
+def _loose_taxes(lines):
+    return [line for line in lines if line.state == dm.TAX_ONLY and line.reason == dm.SEVERAL_DIVIDEND_ROWS]
+
+
 def test_what_is_counted_never_exceeds_what_was_received_and_equals_it_when_nothing_is_ambiguous():
     exact = held_back = 0
+    seen = Counter()
     for history in _histories():
         lines = _match(history)
         counted, received = counted_twd(lines), received_twd(history, lines)
 
-        # Never more than the rows that were paid and the estimates of the shares that were not.
+        # Never more than the rows that were paid, less their tax, and the estimates of the shares that were not.
         assert counted <= received, history
-        if not _ambiguous(lines) and not history.strays:
-            # Every row is some share's payment and the rule could tell which: the figure is the answer's.
+        if not _ambiguous(lines) and not _without_a_rate(lines) and not history.strays:
+            # Every row is some share's payment or money beside one, the rule could tell which, and every line
+            # has a rate: the figure is the answer's.
             assert counted == received, history
             exact += 1
+            seen["exact with a tax standing by itself"] += bool(_loose_taxes(lines))
+            seen["exact with a rate lent to a line"] += any(
+                line.cash_flow_id and line.rate_source in (dm.RATE_ESTIMATE, dm.RATE_DIVIDEND_ROW) for line in lines
+            )
         elif counted < received:
             held_back += 1
+        dividend_rows = [row for row in history.rows if row.type == "dividend_cash" and row.symbol]
+        seen["a dividend row without a rate"] += any(row.fx_rate_to_twd is None for row in dividend_rows)
+        seen["a tax row without a rate"] += any(row.type == "fee" and row.fx_rate_to_twd is None for row in history.rows)
+        seen["a tax standing by itself, counted"] += any(line.counted for line in _loose_taxes(lines))
+        seen["a tax standing by itself at a lent rate"] += any(
+            line.rate_source == dm.RATE_DIVIDEND_ROW for line in _loose_taxes(lines)
+        )
+        seen["a tax standing by itself beside a row that is not counted"] += any(
+            tax.counted and other.gross is not None and not other.counted
+            and (other.broker, other.symbol, other.day) == (tax.broker, tax.symbol, tax.day)
+            for tax in _loose_taxes(lines) for other in lines
+        )
 
-    # The generator reaches both: histories the rule settles to the cent, and ones where it holds money back.
-    assert exact > HISTORIES // 8 and held_back > HISTORIES // 8, (exact, held_back)
+    # The generator reaches both: histories the rule settles to the cent, and ones where it holds money back;
+    # and each kind of missing rate, with and without a tax that is given to no single row.
+    assert exact > HISTORIES // 10 and held_back > HISTORIES // 8, (exact, held_back)
+    assert len(seen) == 7 and min(seen.values()) >= 20, sorted(seen.items())
 
 
 def test_the_bound_holds_whatever_day_the_rows_were_imported_up_to():
@@ -73,12 +103,22 @@ def test_every_share_and_every_named_dividend_row_is_on_exactly_one_line():
         for estimate in history.estimates:
             parts = [line.estimate for line in lines if line.dividend_id == estimate.id and line.estimate is not None]
             assert sum(parts) == estimate.amount
-        # A dividend row carrying a symbol always counts; a share counts only as an estimate.
+        # A dividend row carrying a symbol counts whenever its line has a rate; a share counts only as an
+        # estimate. A line with no rate is never counted, and no other line is without one.
         for line in lines:
+            rated = line.rate_source != dm.RATE_NONE
+            assert rated == (line.fx_rate_to_twd is not None)  # no TWD money in these histories
             if line.gross is not None:
-                assert line.counted == (line.state != dm.NO_SYMBOL)
+                assert line.counted == (line.state != dm.NO_SYMBOL and rated)
             elif line.estimate is not None:
-                assert line.counted == (line.state in (dm.ESTIMATED, dm.OVERDUE))
+                assert line.counted == (line.state in (dm.ESTIMATED, dm.OVERDUE) and rated)
+        # A tax given to no single row is taken off exactly when a dividend row beside it counts.
+        for tax in _loose_taxes(lines):
+            beside = [
+                line for line in lines
+                if line.gross is not None and (line.broker, line.symbol, line.day) == (tax.broker, tax.symbol, tax.day)
+            ]
+            assert len(beside) > 1 and tax.counted == any(line.counted for line in beside), history
 
 
 def _without_ids(line):

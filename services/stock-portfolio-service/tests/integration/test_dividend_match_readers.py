@@ -3,6 +3,7 @@ daily snapshot, the replayed history, the stored snapshots after an import, and 
 only."""
 
 import random
+from collections import Counter
 from datetime import date, datetime, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal
 from unittest.mock import patch
@@ -252,6 +253,31 @@ def test_a_pair_whose_broker_row_has_no_rate_counts_at_the_estimates_rate_in_eve
     assert (line["state"], line["counted"], line["rate_source"]) == ("matched", True, "estimate")
 
 
+def test_a_tax_given_to_no_row_is_taken_off_in_every_reader_when_a_row_beside_it_counts_at_the_estimates_rate(client, db_session, monkeypatch):
+    _holding(db_session)
+    _estimate(db_session)
+    # Two rows of one description, the first without a rate, and one tax row that names that description.
+    _paid(db_session, amount="10.00", tax=None, fx=None)
+    _paid(db_session, amount="5.00", tax=None, fx="30")
+    db_session.add(models.BrokerCashFlow(
+        broker="FIRSTRADE", date=PAID, type="fee", amount=D("-3.00"), currency="USD", fx_rate_to_twd=D("30"),
+        note="TAX WITHHELD ON: ZZZT INVENTED CASH DIV", symbol="ZZZT",
+    ))
+    db_session.commit()
+
+    # 10.00 at the estimate's 30, 5.00 at 30, less 3.00 at 30: 360, not the 450 before tax.
+    summary, inflows, snapshot, replayed = _everywhere(db_session, monkeypatch)
+    assert (summary, snapshot, replayed) == (D("360.00"), D("360"), (D("0"), D("360")))
+    assert inflows == [(PAID, D("-90.00")), (PAID, D("150.00")), (PAID, D("300.00"))]
+    body = _listed(client)
+    lines = body["items"][0]["match_lines"] + body["broker_only_lines"]
+    assert [(line["state"], line["reason"], line["counted"], line["rate_source"]) for line in lines] == [
+        ("matched", None, True, "estimate"),
+        ("received_no_estimate", None, True, "broker"),
+        ("tax_without_dividend", "several_dividend_rows", True, "broker"),
+    ]
+
+
 @pytest.mark.parametrize(
     "estimate_fx, paid_fx, state",
     [
@@ -404,6 +430,45 @@ def test_a_payment_moved_to_a_later_day_leaves_no_fraction_of_a_cent_behind(db_s
     assert [total for total, _other in _rows(db_session).values()] == [D("0"), D("0")]
 
 
+def test_a_row_still_in_cents_on_a_day_the_change_leaves_alone_gets_the_replays_figure_too(db_session):
+    # Two payments, 30.1234 and 63.1356 in TWD, both counted on the ex-date; the second then moves a day later.
+    # From that day on the total is what it was, 93.2590, and the rows of those days still hold it in cents.
+    one, other = D("1.00") * D("30.1234"), D("2.00") * D("31.5678")
+    later, last = date(2026, 3, 4), date(2026, 3, 5)
+    for day, total in ((EX, "93.26"), (PAID, "93.26"), (later, "93.2590"), (last, "98.26")):
+        _stored(db_session, day, total=total)
+
+    first = portfolio_snapshot_service.shift_dividends_of_existing_rows(
+        db_session, [(EX, one), (EX, other)], [(EX, one), (PAID, other)]
+    )
+    db_session.commit()
+
+    assert first == EX
+    stored = {day: total for day, (total, _other) in _rows(db_session).items()}
+    counted_to = networth_backfill_service.dividends_counted_to
+    after = [(EX, one), (PAID, other)]
+    assert stored == {
+        EX: D("30.1234"),
+        PAID: D("93.2590"),  # its day's figure did not change, its cents did
+        later: D("93.2590"),
+        last: D("98.26"),  # off by 5 for a reason of its own, on a day that did not move: kept
+    }
+    assert all(stored[day] == counted_to(after, day) for day in (EX, PAID, later))
+
+
+def test_a_shift_tells_a_row_in_cents_from_its_number_alone(db_session):
+    # The limit of the rule, written down: 30.12 here is not the cents of 30.1234 but an older total that
+    # happens to equal them. The shift cannot tell, and puts the row on the figure a replay writes for the day.
+    _stored(db_session, EX, total="30.12")
+    _stored(db_session, PAID, total="30.13")  # a cent away: not the cents of the figure, it moves by the change
+    old, new = D("1.00") * D("30.1234"), D("1.00") * D("40.1234")
+
+    portfolio_snapshot_service.shift_dividends_of_existing_rows(db_session, [(EX, old)], [(EX, new)])
+    db_session.commit()
+
+    assert [total for total, _other in _rows(db_session).values()] == [D("40.1234"), D("40.1300")]
+
+
 def test_a_stored_total_that_was_the_replays_figure_is_the_replays_figure_after_a_shift(db_session):
     """Over many rows and rates with more decimals than the column keeps. A third of the rows hold the replay's
     figure, a third the same rounded to cents (the daily snapshot before it kept the column's scale), and a third
@@ -427,6 +492,7 @@ def test_a_stored_total_that_was_the_replays_figure_is_the_replays_figure_after_
         }[kinds[day]]
         _stored(db_session, day, total=str(total))
 
+    reached = date.max  # the first day any change so far has reached
     for _ in range(25):  # one change of the ledger after another: flows leave, arrive, and move to a later day
         after = list(before)
         for _ in range(rng.randint(1, 4)):
@@ -434,24 +500,32 @@ def test_a_stored_total_that_was_the_replays_figure_is_the_replays_figure_after_
             if kind != "arrive" and after:
                 day, amount = after.pop(rng.randrange(len(after)))
                 if kind == "move":
-                    after.append((min(day + timedelta(days=rng.randint(1, 9)), days[-1]), amount * D("0.7")))
+                    # To a later day, as it was or lowered: moved as it was, the days after it keep their figure.
+                    lowered = amount * rng.choice((D("0.7"), D("1")))
+                    after.append((min(day + timedelta(days=rng.randint(1, 9)), days[-1]), lowered))
             else:
                 after.append(flow())
         after.sort(key=lambda item: item[0])
         portfolio_snapshot_service.shift_dividends_of_existing_rows(db_session, before, after)
         db_session.commit()
+        changed = (Counter(before) - Counter(after)) + (Counter(after) - Counter(before))
+        reached = min([reached] + [day for day, _amount in changed])
         stored = {day: total for day, (total, _other) in _rows(db_session).items()}
         for day in days:
             figure = counted_to(after, day)
             if kinds[day] == "off":
                 assert stored[day] == figure + 5, day
-            elif stored[day] != figure:
-                # Only a cents row the changes have not reached yet: still the cents of the figure.
+            elif kinds[day] == "replay" or day >= reached:
+                # Also a cents row on a day whose own figure the changes left as it was.
+                assert stored[day] == figure, (day, kinds[day])
+            else:
+                # A cents row dated before every change so far: not read, still the cents of the figure.
                 exact = sum((amount for flow_day, amount in after if flow_day <= day), D("0"))
-                assert kinds[day] == "cents" and stored[day] == exact.quantize(D("0.01"), rounding=ROUND_HALF_UP), day
+                assert stored[day] == exact.quantize(D("0.01"), rounding=ROUND_HALF_UP), day
         before = after
 
-    assert sum(1 for day in days if kinds[day] == "cents" and stored[day] == counted_to(before, day)) > 20
+    cents = [day for day in days if kinds[day] == "cents"]
+    assert sum(1 for day in cents if day >= reached) > 20 and any(day < reached for day in cents)
 
 
 def test_the_refresh_by_hand_sets_the_replays_figure_and_changes_nothing_the_second_time(db_session):
@@ -788,6 +862,24 @@ def test_the_list_carries_the_broker_rows_that_are_on_no_item_whatever_the_page(
     ]
     share = _listed(client)["items"][0]["match_lines"][0]
     assert (share["state"], share["reason"], share["counted"]) == ("ambiguous", "amount_mismatch", False)
+
+
+@pytest.mark.parametrize("sort", ["ex_dividend_date:desc", "ex_dividend_date:asc", "amount:desc", "source:asc"])
+def test_a_page_of_the_list_holds_the_same_rows_whichever_of_two_like_dated_rows_was_stored_first(client, db_session, sort):
+    # Two symbols with one ex-date, twice: stored in one order on the first day and in the other on the second.
+    first_day, second_day = date(2026, 3, 2), date(2026, 4, 2)
+    for day, symbols in ((first_day, ("YYYT", "ZZZT")), (second_day, ("ZZZT", "YYYT"))):
+        for symbol in symbols:
+            _estimate(db_session, symbol=symbol, ex=day)
+
+    for day in (first_day, second_day):
+        whole = _listed(client, sort=sort, date_from=day.isoformat(), date_to=day.isoformat())["items"]
+        assert [item["symbol"] for item in whole] == ["YYYT", "ZZZT"]  # by symbol, not by which id is higher
+        pages = [
+            _listed(client, sort=sort, date_from=day.isoformat(), date_to=day.isoformat(), limit=1, offset=offset)
+            for offset in (0, 1)
+        ]
+        assert [page["items"][0]["symbol"] for page in pages] == ["YYYT", "ZZZT"]
 
 
 def test_a_dividend_written_or_changed_answers_without_match_lines(client, db_session):

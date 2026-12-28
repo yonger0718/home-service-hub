@@ -58,7 +58,7 @@ A real import that writes any row or fills a symbol SHALL read the counted divid
 
 ### Requirement: A moved total stays the figure a replay writes
 
-The move SHALL be made at the four decimals of the column, where the daily snapshot and the replay round. A stored row that holds the figure of before SHALL hold the figure of after, the one a replay of that day writes; so SHALL a row that holds the figure of before rounded to cents, as the daily snapshot stored it until this change. Any other row SHALL move by the difference of the two figures, keeping whatever else it held; `scripts/refresh_snapshot_dividends.py` sets such a row right.
+The move SHALL be made at the four decimals of the column, where the daily snapshot and the replay round. From the first day the change reaches, a stored row holding the figure of before SHALL hold the figure of after, the one a replay of that day writes; so SHALL a row holding the figure of before in cents, as the daily snapshot stored it until this change, also on a day whose own figure does not change. Any other row SHALL move by the difference of the two figures, keeping what else it held.
 
 #### Scenario: A payment moved a day later
 - **GIVEN** a dividend of 1.00 at a rate of 30.1234, one stored row holding 30.1234 and one holding 30.12
@@ -68,4 +68,22 @@ The move SHALL be made at the four decimals of the column, where the daily snaps
 #### Scenario: Many rows, many changes
 - **GIVEN** 150 stored rows, a third holding a replay's figure, a third that figure in cents and a third off by 5, and flows at rates with four decimals
 - **WHEN** 25 changes of the flows are applied one after another
-- **THEN** after each, every row of the first kind SHALL be the replay's figure, every row of the third kind SHALL be off by 5, and a row of the second kind SHALL be the replay's figure once a change has reached it
+- **THEN** after each, every row of the first kind SHALL be the replay's figure, every row of the third kind SHALL be off by 5, and every row of the second kind dated on or after the first day a change has reached SHALL be the replay's figure
+
+#### Scenario: A row in cents on a day the change leaves alone
+- **GIVEN** two dividends counted on one day, worth 30.1234 and 63.1356 TWD, and the stored rows of that day and of the next both holding 93.26
+- **WHEN** the second dividend moves to the next day
+- **THEN** the first row SHALL hold 30.1234 and the next row 93.2590, though the figure of its day did not change
+
+### Requirement: The move tells a stored row by its number alone
+
+Whether a stored row holds the figure of before SHALL be told from its number: a total that is off for another reason and happens to equal that figure, or its cents, SHALL be set to the figure a replay writes for the day. A row dated before the first day the change reaches SHALL NOT be read. `scripts/refresh_snapshot_dividends.py` SHALL be what sets right a row that is off and a row left in cents.
+
+#### Scenario: A number that happens to match
+- **GIVEN** a stored row holding 30.12 for a reason of its own on a day whose figure is 30.1234
+- **WHEN** an import changes that day's figure to 40.1234
+- **THEN** the row SHALL hold 40.1234, the figure a replay writes
+
+#### Scenario: A row before the change
+- **WHEN** a stored row in cents is dated before the first day the change reaches
+- **THEN** it SHALL keep its cents until the script or a replay sets it

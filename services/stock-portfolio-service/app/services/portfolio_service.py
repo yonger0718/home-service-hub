@@ -1756,8 +1756,15 @@ def list_dividends(
 
     sort_col = _DIVIDEND_SORT_FIELDS[sort_field]
     order = sort_col.desc() if sort_dir == "desc" else sort_col.asc()
+    # Rows alike in the sort column follow by what they show, so a page holds the same rows whichever of them was
+    # stored first; ids order only rows that show the same.
+    dividend = models.Dividend
+    shown = (
+        dividend.ex_dividend_date.desc(), dividend.symbol, dividend.market, dividend.currency, dividend.amount,
+        dividend.source,
+    )
     rows = (
-        base.order_by(order, models.Dividend.id.desc())
+        base.order_by(order, *shown, dividend.id.desc())
         .offset(offset)
         .limit(limit)
         .all()

@@ -115,6 +115,11 @@ A share with no row under its own ex-date SHALL be `ambiguous` and not counted, 
 - **WHEN** two brokers hold the symbol and only one of them has rows under a later ex-date
 - **THEN** the row-less share of the other broker SHALL wait, counted
 
+#### Scenario: Three ex-dates and only the first payment
+- **GIVEN** estimates of 10.00, 20.00 and 30.00 on three ex-dates inside 60 days and one row of 10.00 after the third
+- **WHEN** the lines are computed
+- **THEN** all three shares SHALL be `ambiguous` and not counted, and the counted total SHALL be that one row, until the other payments arrive
+
 ### Requirement: A share of no broker does not count beside a broker's row of its symbol
 
 A share of no broker (nobody is known to have held the symbol before the ex-date) SHALL be `ambiguous` with reason `holder_unknown` and not counted when a `dividend_cash` row of its symbol at any broker, dated from its ex-date to 60 days after, is paired with no share or is within the tolerance of this share too. The row SHALL keep its state and count.
@@ -152,7 +157,7 @@ A `dividend_cash` row whose symbol is empty SHALL be `no_symbol`: it SHALL stand
 
 ### Requirement: Withheld tax lowers the dividend row it was withheld on
 
-A `fee` row with a symbol whose description contains the word TAX is a tax row. It SHALL belong to the dividend row of its broker, symbol, day and currency; when there are several, to the one whose description follows `TAX WITHHELD ON: ` in the tax row, if exactly one has it. Otherwise it SHALL be given to none, whatever their ids, and be `tax_without_dividend`: counted by itself (`several_dividend_rows`) when dividend rows stand beside it, not counted (`no_dividend_row`) when none does.
+A `fee` row with a symbol whose description contains the word TAX is a tax row. It SHALL belong to the dividend row of its broker, symbol, day and currency; when there are several, to the one whose description follows `TAX WITHHELD ON: ` in the tax row, if exactly one has it. Otherwise it SHALL be given to none, whatever their ids, and be `tax_without_dividend`: `several_dividend_rows` when dividend rows stand beside it, and `no_dividend_row`, never counted, when none does.
 
 #### Scenario: Two dividends of one day
 - **GIVEN** two dividend rows of one symbol and day with different descriptions and a tax row that repeats each description
@@ -171,6 +176,34 @@ A `fee` row with a symbol whose description contains the word TAX is a tax row. 
 #### Scenario: Another fee of the security
 - **WHEN** a fee row with a symbol does not say TAX in its description
 - **THEN** it SHALL lower no dividend row and be on no line
+
+### Requirement: A tax given to no row is taken off whenever a row beside it counts
+
+A `several_dividend_rows` line SHALL be counted when at least one dividend row beside it is counted, and not when none is. Whether a row is counted, and at which rate, SHALL be decided once, on its line, and read from there, never from the row's rate column. The tax SHALL count at its own rate; without one, at the highest rate of the counted rows beside it, with `rate_source` `dividend_row`. A tax withheld on one row SHALL count at that row's line's rate.
+
+#### Scenario: A row beside it counts at the estimate's rate
+- **GIVEN** an estimate of 10.00 at a rate of 30 and, one day later, two dividend rows with the same description, 10.00 with no rate and 5.00 at 30, and a tax row of 3.00 at 30
+- **WHEN** the lines are computed
+- **THEN** the row of 10.00 SHALL be `matched` at the estimate's rate, the tax SHALL be counted, and the counted total SHALL be 360 TWD
+
+#### Scenario: Only one row beside it counts
+- **GIVEN** the same rows with the rate on the row of 10.00 and none on the row of 5.00
+- **WHEN** the lines are computed
+- **THEN** the row of 5.00 SHALL be listed and not counted, the tax SHALL be counted, and the counted total SHALL be 210 TWD
+
+#### Scenario: A tax larger than the row that is not counted
+- **GIVEN** dividend rows of 100.00 at a rate of 31 and 5.00 with no rate, with the same description, and a tax row of 30.00
+- **WHEN** the lines are computed
+- **THEN** the counted total SHALL be 70.00 at 31, not 100.00
+
+#### Scenario: The tax row has no rate
+- **GIVEN** the rows of the first scenario with rates of 30 and 32 on the dividend rows and none on the tax row
+- **WHEN** the lines are computed
+- **THEN** the tax SHALL count at 32 and say `dividend_row`, and the counted total SHALL be 364 TWD
+
+#### Scenario: No row has a rate
+- **WHEN** neither the dividend rows nor the tax row have a rate and there is no estimate
+- **THEN** every row SHALL be listed, none SHALL be counted, and no reader SHALL raise
 
 ### Requirement: What a line counts
 
@@ -191,7 +224,7 @@ A `matched` line and a counted broker row SHALL count the broker's `net` on the 
 
 ### Requirement: A line without a rate is listed and counted by no reader
 
-Every line SHALL carry `rate_source`: `broker` for a broker row's own rate, `estimate` for the estimate's, `none` when there is none. A `matched` line whose broker row has no rate SHALL count at the estimate's rate and say `estimate`. Any other foreign line without a rate SHALL have `rate_source` `none` and SHALL NOT be counted; the share of such a pair SHALL NOT count in its place. Every reader SHALL take this from the match: none SHALL raise, use a rate of 1 or use another rate.
+Every line SHALL carry `rate_source`: `broker` (a broker row's own rate), `estimate` (the estimate's), `dividend_row` (a tax taking the rate of the rows beside it) or `none`. A `matched` line whose broker row has no rate SHALL count at the estimate's rate and say `estimate`. Any other foreign line without a rate SHALL say `none` and SHALL NOT be counted; the share of such a pair SHALL NOT count in its place. Every reader SHALL take this from the match: none SHALL raise or use another rate.
 
 #### Scenario: Pair without a broker rate
 - **GIVEN** an estimate of 10.00 at a rate of 30 and its broker row of 10.00 less 3.00 tax with no rate

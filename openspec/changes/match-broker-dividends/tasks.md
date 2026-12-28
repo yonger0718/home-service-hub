@@ -28,3 +28,10 @@
 - [x] 4.6 Generated histories with a known pairing: the bound, the equality, ids dealt out at random, every reader on every day
 - [x] 4.7 Postgres: stored totals after two imports at the same moment; a failure after the shift
 - [x] 4.8 Before and after on a fresh copy of the production database, compared with the first run
+
+## 5. Re-check
+
+- [x] 5.1 The rate of a line and whether it counts are decided once (`row_line`); a tax that stands by itself reads the lines beside it, counts as soon as one of them counts, and without a rate takes theirs (`_loose_tax_rate`)
+- [x] 5.2 Generated histories with rows that lost their rate and with like rows beside a payment
+- [x] 5.3 The shift looks for the old cents before it passes over a day whose figure does not change
+- [x] 5.4 The dividends list orders rows alike in the sort column by what they show, ids last

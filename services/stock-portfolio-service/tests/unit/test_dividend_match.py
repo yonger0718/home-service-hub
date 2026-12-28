@@ -35,9 +35,13 @@ def paid(id_, day, amount, *, broker="FIRSTRADE", symbol="ZZZT", currency="USD",
     )
 
 
-def tax(id_, day, amount, *, broker="FIRSTRADE", symbol="ZZZT", currency="USD", note=None, of="ZZZT INVENTED CASH DIV"):
+def tax(
+    id_, day, amount, *, broker="FIRSTRADE", symbol="ZZZT", currency="USD", fx="31", note=None,
+    of="ZZZT INVENTED CASH DIV",
+):
     return CashRow(
-        id=id_, broker=broker, day=day, type="fee", amount=-D(amount), currency=currency, fx_rate_to_twd=D("31"),
+        id=id_, broker=broker, day=day, type="fee", amount=-D(amount), currency=currency,
+        fx_rate_to_twd=D(fx) if fx is not None else None,
         note=note if note is not None else f"TAX WITHHELD ON: {of}", symbol=symbol,
     )
 
@@ -236,6 +240,25 @@ def test_any_row_left_unpaired_under_a_later_ex_date_holds_back_the_earlier_shar
     assert (shares[1].state, shares[1].reason, shares[1].counted) == (dm.AMBIGUOUS, dm.PAYMENT_AMONG_LATER_ROWS, False)
     assert shares[2].reason == later
     assert all(line.counted for line in lines if line.gross is not None)
+
+
+def test_three_ex_dates_of_different_amounts_with_only_the_first_paid_count_the_one_row_and_no_share():
+    # What counting from one side only and choosing nothing gives until the other payments arrive: the row is
+    # set against no share, every share is held back, and the total is the row, lower than what will be received.
+    estimates = [
+        estimate(1, ex=date(2031, 1, 2), amount="10.00"), estimate(2, ex=date(2031, 1, 12), amount="20.00"),
+        estimate(3, ex=date(2031, 1, 22), amount="30.00"),
+    ]
+
+    lines = match(estimates, [trade()], [paid(7, date(2031, 1, 25), "10.00")], as_of=date(2031, 2, 1))
+
+    assert [(line.dividend_id, line.cash_flow_id, line.state, line.reason, line.counted) for line in lines] == [
+        (1, None, dm.AMBIGUOUS, dm.PAYMENT_AMONG_LATER_ROWS, False),
+        (2, None, dm.AMBIGUOUS, dm.PAYMENT_AMONG_LATER_ROWS, False),
+        (3, None, dm.AMBIGUOUS, dm.AMOUNT_MISMATCH, False),
+        (3, 7, dm.AMBIGUOUS, dm.AMOUNT_MISMATCH, True),
+    ]
+    assert _counted_twd(lines) == D("310.00")
 
 
 def test_a_payment_that_arrives_before_the_next_ex_date_pairs_both_dates():
@@ -610,11 +633,133 @@ def test_a_twd_amount_needs_no_rate():
     assert (line.counted, line.rate_source, dm.twd(line)) == (True, dm.RATE_ESTIMATE, D("10.00"))
 
 
-def test_a_tax_that_stands_by_itself_is_not_counted_when_a_row_beside_it_has_no_rate():
-    day = EX + timedelta(days=1)
-    lines = match([], [trade()], [paid(7, day, "10.00"), paid(9, day, "10.00", fx=None), tax(10, day, "3.00")])
+def _twd(lines):
+    return sum((dm.twd(line) for line in lines if line.counted), D("0"))
 
-    assert [(line.cash_flow_id, line.counted) for line in lines] == [(7, True), (9, False), (10, False)]
+
+def _counts(lines):
+    return [(line.cash_flow_id, line.state, line.counted, line.rate_source, line.fx_rate_to_twd) for line in lines]
+
+
+def test_a_tax_that_stands_by_itself_is_taken_off_when_a_row_beside_it_counts_at_the_estimates_rate():
+    # Two rows of one description, so the tax is given to neither. The first has no rate of its own and counts,
+    # as the one match of the share, at the estimate's: the tax is still taken off.
+    day = EX + timedelta(days=1)
+    rows = [paid(7, day, "10.00", fx=None), paid(9, day, "5.00", fx="30"), tax(10, day, "3.00", fx="30")]
+
+    lines = match([estimate()], [trade()], rows)
+
+    assert _counts(lines) == [
+        (7, dm.MATCHED, True, dm.RATE_ESTIMATE, D("30")),
+        (9, dm.RECEIVED, True, dm.RATE_BROKER, D("30")),
+        (10, dm.TAX_ONLY, True, dm.RATE_BROKER, D("30")),
+    ]
+    assert _twd(lines) == D("360.00")  # 12 received, not the 15 before tax
+
+
+def test_a_tax_that_stands_by_itself_is_taken_off_as_soon_as_one_row_beside_it_counts():
+    # The same rows with the rates the other way round: the row of 5 has none and is not a pair, so it is listed
+    # and not counted. The tax may have been withheld on the row that counts, so it is taken off.
+    day = EX + timedelta(days=1)
+    rows = [paid(7, day, "10.00", fx="30"), paid(9, day, "5.00", fx=None), tax(10, day, "3.00", fx="30")]
+
+    lines = match([estimate()], [trade()], rows)
+
+    assert _counts(lines) == [
+        (7, dm.MATCHED, True, dm.RATE_BROKER, D("30")),
+        (9, dm.RECEIVED, False, dm.RATE_NONE, None),
+        (10, dm.TAX_ONLY, True, dm.RATE_BROKER, D("30")),
+    ]
+    assert _twd(lines) == D("210.00")
+
+
+def test_a_gross_is_never_counted_without_the_tax_that_may_have_been_withheld_on_it():
+    # 100 counts, 5 has no rate, and 30 was withheld on one of the two: 75 was received. Leaving the tax out
+    # because one row beside it is not counted would count 100.
+    day = EX + timedelta(days=1)
+    rows = [paid(7, day, "100.00"), paid(9, day, "5.00", fx=None), tax(10, day, "30.00")]
+
+    lines = match([], [trade()], rows)
+
+    assert [(line.cash_flow_id, line.counted) for line in lines] == [(9, False), (7, True), (10, True)]
+    assert _twd(lines) == D("2170.00") <= D("75.00") * D("31")
+
+
+@pytest.mark.parametrize(
+    "rates, tax_rate, total",
+    [
+        (("30", "30"), D("30"), "360.00"),  # the rate the rows beside it share
+        ((None, "30"), D("30"), "360.00"),  # the first is a pair counting at the estimate's rate, 30 too
+        (("30", "32"), D("32"), "364.00"),  # 300 + 160 - 96: the highest, so no less is taken off than was withheld
+        ((None, "32"), D("32"), "364.00"),
+        (("30", None), D("30"), "210.00"),  # only the row that counts lends its rate
+    ],
+)
+def test_a_tax_that_stands_by_itself_without_a_rate_takes_the_rate_of_the_counted_rows_beside_it(rates, tax_rate, total):
+    day = EX + timedelta(days=1)
+    rows = [paid(7, day, "10.00", fx=rates[0]), paid(9, day, "5.00", fx=rates[1]), tax(10, day, "3.00", fx=None)]
+
+    lines = match([estimate()], [trade()], rows)
+
+    loose = lines[-1]
+    assert (loose.cash_flow_id, loose.state, loose.reason) == (10, dm.TAX_ONLY, dm.SEVERAL_DIVIDEND_ROWS)
+    assert (loose.counted, loose.rate_source, loose.fx_rate_to_twd) == (True, dm.RATE_DIVIDEND_ROW, tax_rate)
+    assert _twd(lines) == D(total)
+
+
+def test_a_tax_that_stands_by_itself_keeps_its_own_rate_when_it_has_one():
+    day = EX + timedelta(days=1)
+    lines = match([estimate()], [trade()], [paid(7, day, "10.00", fx=None), paid(9, day, "5.00", fx="32"), tax(10, day, "3.00", fx="31")])
+
+    assert (lines[-1].rate_source, lines[-1].fx_rate_to_twd) == (dm.RATE_BROKER, D("31"))
+    assert _twd(lines) == D("367.00")  # 300 + 160 - 93
+
+
+def test_rows_and_their_tax_without_any_rate_count_only_what_the_estimate_lends_a_rate_to():
+    day = EX + timedelta(days=1)
+    rows = [paid(7, day, "10.00", fx=None), paid(9, day, "5.00", fx=None), tax(10, day, "3.00", fx=None)]
+
+    # No estimate: nothing has a rate. Every row is listed, none counts, and nothing raises.
+    lines = match([], [trade()], rows)
+    assert _counts(lines) == [
+        (9, dm.RECEIVED, False, dm.RATE_NONE, None),
+        (7, dm.RECEIVED, False, dm.RATE_NONE, None),
+        (10, dm.TAX_ONLY, False, dm.RATE_NONE, None),
+    ]
+    assert _twd(lines) == D("0")
+
+    # With the estimate the row of 10 is its match and counts at its rate; the tax beside it is taken off at
+    # that rate too; the row of 5 stays out. 7 at 30, where 12 was received.
+    lines = match([estimate()], [trade()], rows)
+    assert _counts(lines) == [
+        (7, dm.MATCHED, True, dm.RATE_ESTIMATE, D("30")),
+        (9, dm.RECEIVED, False, dm.RATE_NONE, None),
+        (10, dm.TAX_ONLY, True, dm.RATE_DIVIDEND_ROW, D("30")),
+    ]
+    assert _twd(lines) == D("210.00")
+
+
+def test_a_tax_withheld_on_one_row_counts_at_that_rows_rate_whatever_its_own():
+    # The tax is part of the dividend row's line: one rate for the gross and for what was withheld on it.
+    day = EX + timedelta(days=2)
+    for own in ("29", None):
+        line = only(match([estimate()], [trade()], [paid(7, day, "10.00", fx=None), tax(8, day, "3.00", fx=own)]))
+        assert (line.counted, line.rate_source, dm.twd(line)) == (True, dm.RATE_ESTIMATE, D("210.00"))
+    line = only(match([], [trade()], [paid(7, day, "10.00", fx=None), tax(8, day, "3.00", fx="29")]))
+    assert (line.counted, line.rate_source, line.tax_row_ids) == (False, dm.RATE_NONE, (8,))  # neither counts
+
+
+def test_a_tax_that_stands_by_itself_in_twd_needs_no_rate():
+    day = EX + timedelta(days=1)
+    rows = [
+        paid(7, day, "100", currency="TWD", fx=None), paid(9, day, "100", currency="TWD", fx=None),
+        tax(10, day, "30", currency="TWD", fx=None),
+    ]
+
+    lines = match([], [trade()], rows)
+
+    assert (lines[-1].counted, lines[-1].rate_source, lines[-1].fx_rate_to_twd) == (True, dm.RATE_BROKER, None)
+    assert _twd(lines) == D("170")
 
 
 def _scene():

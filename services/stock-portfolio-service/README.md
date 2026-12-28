@@ -58,7 +58,7 @@ as its estimate only when no broker row could be its payment.
 | `received_no_estimate` | a broker row with no estimate | the broker's amount after tax |
 | `ambiguous` | nothing could be chosen; see `reason` below | the broker rows; the share is not |
 | `no_symbol` | a broker dividend row without a symbol | no |
-| `tax_without_dividend` | a withheld-tax row that is given to no dividend row | by itself when dividend rows stand beside it (`several_dividend_rows`), not otherwise (`no_dividend_row`) |
+| `tax_without_dividend` | a withheld-tax row that is given to no dividend row | by itself as soon as one of the dividend rows beside it counts (`several_dividend_rows`); not when none stands beside it (`no_dividend_row`) |
 
 | `reason` of an `ambiguous` line | Meaning |
 |---|---|
@@ -70,10 +70,13 @@ as its estimate only when no broker row could be its payment.
 A line has `state`, `reason`, `counted`, `rate_source`, `broker`, `symbol`, `market`, `currency`, `day`, `amount`
 (what it stands for, in `currency`; added to a total only when `counted`), `dividend_id`, `ex_date`, `estimate` (the
 share), `cash_flow_id`, `paid_date`, `gross`, `tax`, `net`, `tax_row_ids`. `rate_source` is `broker` (the broker
-row's own rate), `estimate` (the estimate's: a share, or a pair whose broker row has no rate) or `none`; a line with
-`none` is listed and never counted, by any reader. In `GET /dividends`, `match_lines` of an item are the lines of
-its shares (empty for a TW row); `broker_only_lines` of the answer are the lines with no share on them, all of them
-whatever the filters and the page.
+row's own rate), `estimate` (the estimate's: a share, or a pair whose broker row has no rate), `dividend_row` (a
+tax standing by itself without a rate: the highest rate of the counted dividend rows beside it) or `none`; a line
+with `none` is listed and never counted, by any reader. The rate of a line and whether it counts are decided once,
+when the line is made; a tax withheld on one row counts at that row's line's rate. In `GET /dividends`,
+`match_lines` of an item are the lines of its shares (empty for a TW row); `broker_only_lines` of the answer are
+the lines with no share on them, all of them whatever the filters and the page. Rows of the list alike in the sort
+column follow by what they show (ex-date, symbol, market, currency, amount, source), their ids last.
 
 Totals: the summary adds the counted lines dated up to today and shows cents. `total_dividends` of a snapshot row
 is the same sum up to the row's day, unrounded, rounded once to the four decimals of the column; the daily snapshot
@@ -82,7 +85,9 @@ and the replay add up the same flows and round them the same way, so they store 
 Stored snapshot rows: a Firstrade import that writes anything (a trade too: it changes who held a symbol before an
 ex-date) or fills a symbol reads what is counted before and after, moves `total_dividends` of the stored rows by
 the change, and names the first changed day in `import_check.snapshot_dividends_from`. A row that held the figure a
-replay writes holds it afterwards; a row that was off keeps being off by as much. After dividend rows were changed
+replay writes holds it afterwards, and so does a row dated from the first changed day on that held it in cents (as
+the daily snapshot stored it before this rule); a row that was off keeps being off by as much. A row is told by its
+number alone, and rows dated before the first changed day are not read. After dividend rows were changed
 any other way, or to set such a row right, use `python -m scripts.refresh_snapshot_dividends <YYYY-MM-DD>` (dry
 run; `--apply` writes, `--list` prints every changed row). Only `total_dividends` is written.
 

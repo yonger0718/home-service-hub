@@ -48,13 +48,15 @@ It cannot be set against an estimate, so counting it would count the estimate's 
 
 Two dividend rows of one broker, symbol, day and currency with the same description cannot be told apart, and giving the tax to "the first" would make the lines depend on ids. All such dividend rows count, so the total is the same whichever one the tax was withheld on: the tax row is its own counted line (`several_dividend_rows`) and lowers no row.
 
+It is counted as soon as one dividend row beside it is counted. A dividend row is not counted only when it has no rate (next section); the tax may have been withheld on a row that does count, and leaving it out would put a gross in the total whose tax was never taken off (100 counted, 5 without a rate, 30 withheld: 75 was received, and without the tax the total says 100). Taking it off when it was in fact withheld on the row that is not counted makes the total lower than what was received, which is the side the rule errs on everywhere. With no counted row beside it, it is not counted.
+
 ### Ids name rows and decide nothing
 
 Rows are sorted by what they say before any rule runs, and lines by every value they show; an id is the last key in both. Two lines can then differ in place only when they show the same values. The tests deal ids out at random, not in an order-keeping way.
 
 ### One policy for a missing rate, inside the match
 
-Every line carries `rate_source`. A broker row counts at its own rate. A pair whose broker row has none counts at the estimate's rate and says `estimate`: the money is certain, only the day's rate is missing, and the reader can see it. Any other foreign line without a rate is `none` and not counted. `counted` is the only thing a reader looks at, so the summary, the XIRR flows, the daily snapshot and the replay cannot differ, and none of them raises or falls back to 1. Production has no such row today (counted, read-only).
+Every line carries `rate_source`. A broker row counts at its own rate. A pair whose broker row has none counts at the estimate's rate and says `estimate`: the money is certain, only the day's rate is missing, and the reader can see it. Any other foreign line without a rate is `none` and not counted. The rate of a line and whether it counts are decided once, when the line is made (`_rate`, called from `row_line`, `share_line` and `_loose_tax_rate`); whatever depends on a dividend row being counted reads that line and never the row's rate column. A tax withheld on one row is part of that row's line and counts at the line's rate; the tax row's own rate is not read. A tax that stands by itself counts at its own rate, and without one at the highest rate of the counted rows beside it (`dividend_row`): the rate they share when they share one, and otherwise the one that takes off most. `counted` is the only thing a reader looks at, so the summary, the XIRR flows, the daily snapshot and the replay cannot differ, and none of them raises or falls back to 1. Production has no such row today (counted, read-only).
 
 ### Stored snapshot rows: a shift in the import, a replacement by hand
 
@@ -64,6 +66,8 @@ The import reads the counted dividends before its first write and after its last
 
 `total_dividends` is rounded once, to the four decimals of the column, from the unrounded sum of the flows up to the day. The daily snapshot and the shift take it from `dividends_counted_to` and `_snapshot_amount`; the replay keeps its running total of the same flows and rounds it with the same `_snapshot_amount` when it writes a row. The summary keeps showing cents. Until this change the daily snapshot stored the summary's cents. The shift therefore treats a stored row in three ways: a row that holds the figure of before (at four decimals, or in cents as the old daily snapshot wrote it) is set to the figure of after, so it is exactly what a replay writes; any other row moves by the difference of the two figures and keeps what else it held. A difference a row had before is thus kept by an import, on purpose, and removed by the script.
 
+The cents are looked for on every row dated from the first changed day on, before a day whose own figure does not change is passed over: such a row would otherwise stay in cents while a replay of its day writes four decimals. Rows dated before the first changed day are not read; the script sets them. Which kind a row is, is told from its number alone: a total that is off for a reason of its own and happens to equal the figure of before, or its cents, is set to the figure a replay writes for the day. That is never a wrong figure, but it is not the "kept difference" either, and nothing stored says which it was.
+
 ### The summary stops at its day
 
 The summary adds the lines dated up to today, as a replay of today does. A foreign estimate whose ex-date is announced and not reached is in neither. TW rows are counted as before this change, by their own loop, which has no such limit; the two can differ only for a TW row dated in the future.
@@ -72,6 +76,8 @@ The summary adds the lines dated up to today, as a replay of today does. A forei
 
 - A broker file that is imported late leaves `overdue` estimates counted before tax until it arrives. That is what the state is for.
 - Two ex-dates of one symbol inside 60 days whose payments both arrive after the second stay `ambiguous` for good: the rows count, so the total is right, but the page shows no pair.
-- A payment dated more than 60 days after its ex-date, or outside the tolerance of its share, is outside what the rule can see: the share stays `overdue` and counted beside the row.
+- A payment dated more than 60 days after its ex-date is outside what the rule can see: the share stays `overdue` and counted beside the row. So is a payment outside the tolerance of its share that stands under a later ex-date as that share's one match. A row outside the tolerance under the share's own ex-date is seen: the share is `ambiguous` (`amount_mismatch`) and not counted, and the row counts.
+- Three ex-dates of different amounts inside 60 days, of which only the first is paid, after the third: the row fits no share it could be set against, so all three shares are `ambiguous` and only the row counts until the other payments arrive. The total is then lower than what will be received, never higher. This follows from counting from one side only and from choosing nothing between rows.
+- A dividend row or tax row without a rate lowers the total: the row is not counted, and a tax beside it still is when another row there counts.
 - Only the Firstrade import moves stored snapshot rows. Rows written another way (IB file, by hand) change what the summary counts at once and the stored rows only through the script or a replay, as before this change.
 - The summary now reads the foreign trades and the dividend and fee cash rows on every call: three small queries.

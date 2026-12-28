@@ -226,11 +226,16 @@ def shift_dividends_of_existing_rows(
     broker's dividend row arriving for a past day replaces the estimate it pairs with: counted before tax on the
     ex-date until now, after tax on the broker's day from now on.
 
-    Every figure is taken at the column's scale, where the replay and the daily snapshot round too. A row that
-    holds the figure of before holds the figure of after afterwards: what a replay of that day writes. So does a
-    row that holds the figure of before rounded to cents, as the daily snapshot wrote it until this rule. Any
-    other row moves by the difference of the two figures, so whatever else its stored total holds is kept;
-    ``refresh_dividends_of_existing_rows`` is what sets such a row right. No row is added or removed, no other
+    Every figure is taken at the column's scale, where the replay and the daily snapshot round too. Of the rows
+    dated from the first day the change reaches: a row that holds the figure of before holds the figure of after
+    afterwards, what a replay of that day writes. So does a row that holds the figure of before rounded to cents,
+    as the daily snapshot wrote it until this rule, also on a day whose own figure the change leaves as it was.
+    Any other row moves by the difference of the two figures, so whatever else its stored total holds is kept;
+    ``refresh_dividends_of_existing_rows`` is what sets such a row right, and the rows dated earlier, which are
+    not read here.
+
+    Which of the two a row is, is told from its number alone: a total that is off for another reason and happens
+    to equal the cents of the figure is put on the replay's figure too. No row is added or removed, no other
     column is read or written, and a row that only carries cash (every stock column 0) keeps its 0. The caller
     commits.
     """
@@ -253,15 +258,18 @@ def shift_dividends_of_existing_rows(
     days = [row.date for row in rows]
     first: Optional[dt_date] = None
     for row, old, new in zip(rows, _cumulative(before, days), _cumulative(after, days)):
-        old_figure, new_figure = _snapshot_amount(old), _snapshot_amount(new)
-        if old_figure == new_figure or _is_cash_only_row(row):
+        if _is_cash_only_row(row):
             continue
+        old_figure, new_figure = _snapshot_amount(old), _snapshot_amount(new)
         stored = Decimal(row.total_dividends)
+        # The cents are looked for before anything is skipped: a day the change leaves alone may still hold them.
         if stored in (old_figure, old.quantize(_CENT, rounding=ROUND_HALF_UP)):
-            row.total_dividends = new_figure
+            moved = new_figure
         else:
-            row.total_dividends = stored + (new_figure - old_figure)
-        first = first or row.date
+            moved = stored + (new_figure - old_figure)
+        if moved != stored:
+            row.total_dividends = moved
+            first = first or row.date
     return first
 
 
