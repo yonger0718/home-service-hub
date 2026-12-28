@@ -401,7 +401,7 @@ export function matchPreviewView(preview: MatchPreview, action: GroupAction): Ma
   }
   return {
     title: `要先取消 ${preview.count} 筆帳單對應`,
-    body: `這些記錄已自動對到帳單。${verb}後會先取消下列對應，下次對帳時再重新配對。`,
+    body: `這些記錄已自動對到帳單。${verb}後會先取消下列對應，下次對帳時會重新嘗試配對。`,
     rows: preview.matches.map(match => ({
       lineId: match.lineId,
       statement: `帳單日 ${slashDate(match.statementDate)}`,
@@ -509,6 +509,10 @@ export function groupActionProblem(
   if (err instanceof HttpErrorResponse && err.status === 404) {
     return plain(action === 'merge' ? '選的記錄有一筆已經不存在；請重新載入後再選。' : '這個群組已經不存在；請重新載入。');
   }
+  // Both routes are the owner's: any token but the app's own is refused before anything is read.
+  if (err instanceof HttpErrorResponse && err.status === 403) {
+    return plain(`目前的權限不能${verb}記錄。`);
+  }
   const conflict = conflictCode(err);
   if (conflict === null) {
     return plain(writeErrorMessage(err));
@@ -601,9 +605,9 @@ export function releasedLine(count: number, reconcile: ReconcileState): string |
     return `${head}，相關的 ${reconcile.total} 張帳單已經重新對過；配對結果可能和原本不同，請到收件匣確認。`;
   }
   if (reconcile.state === 'done') {
-    return `${head}，但有 ${reconcile.failed} 張帳單沒有重新對過；下次對帳時會重新配對。`;
+    return `${head}，但有 ${reconcile.failed} 張帳單沒有重新對過；下次對帳時會重新嘗試配對。`;
   }
-  return `${head}，下次對帳時會重新配對。`;
+  return `${head}，下次對帳時會重新嘗試配對。`;
 }
 
 /** `復原只會把群組拆開，帳單對應要等下次對帳。` after a merge; `…合回去…` after a release. */

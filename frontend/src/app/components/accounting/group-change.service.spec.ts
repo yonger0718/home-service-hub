@@ -78,7 +78,7 @@ describe('GroupChangeService (after 合併 / 分開)', () => {
     svc.merged(mergeResult({ released_matches: RELEASED }));
     http.expectOne(RECONCILE_7).flush({ ...RECONCILED, skipped: 'parse_review' });
     http.expectOne(RECONCILE_9).flush({ code: 'conflict', message: 'reconcile_busy' }, CONFLICT);
-    expect(svc.outcome()?.lines[0]).toBe('已取消 2 筆對應，但有 2 張帳單沒有重新對過；下次對帳時會重新配對。');
+    expect(svc.outcome()?.lines[0]).toBe('已取消 2 筆對應，但有 2 張帳單沒有重新對過；下次對帳時會重新嘗試配對。');
     http.expectNone(() => true);
   });
 

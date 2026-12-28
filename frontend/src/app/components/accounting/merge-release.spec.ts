@@ -102,7 +102,7 @@ describe('merge-release: the confirm dialog text', () => {
     const preview = parseMatchPreview(unconfirmed(matchesBody()))!;
     const view = matchPreviewView(preview, 'merge');
     expect(view.title).toBe('要先取消 1 筆帳單對應');
-    expect(view.body).toBe('這些記錄已自動對到帳單。合併後會先取消下列對應，下次對帳時再重新配對。');
+    expect(view.body).toBe('這些記錄已自動對到帳單。合併後會先取消下列對應，下次對帳時會重新嘗試配對。');
     expect(view.rows).toEqual([{
       lineId: 31, statement: '帳單日 2026/11/05', sub: '入帳日 2026/10/28', amount: formatMoney('-500.0000', 'TWD', { sign: true }),
       marks: [],
@@ -326,9 +326,10 @@ describe('merge-release: refusals in the owner\'s words', () => {
     expect(groupActionProblem(gone, 'release').text).toBe('這個群組已經不存在；請重新載入。');
   });
 
-  it('a 403, a validation error and a network failure keep the app\'s usual line', () => {
+  it('a 403 says that this permission cannot do it; a network failure and a server error keep the app\'s usual line', () => {
     const forbidden = new HttpErrorResponse({ status: 403, error: { message: 'scope' } });
-    expect(groupActionProblem(forbidden, 'release').text).toBe('scope');
+    expect(groupActionProblem(forbidden, 'release')).toEqual({ text: '目前的權限不能分開記錄。', links: [] });
+    expect(groupActionProblem(forbidden, 'merge').text).toBe('目前的權限不能合併記錄。');
     expect(groupActionProblem(new HttpErrorResponse({ status: 0 }), 'merge').text).toBe('無法連線到伺服器');
     expect(groupActionProblem(new HttpErrorResponse({ status: 500 }), 'merge').text).toBe('儲存失敗，請稍後再試');
   });
@@ -386,13 +387,13 @@ describe('merge-release: after the write', () => {
 
   it('says what happened to the freed matches', () => {
     expect(releasedLine(0, { state: 'none' })).toBeNull();
-    expect(releasedLine(2, { state: 'none' })).toBe('已取消 2 筆對應，下次對帳時會重新配對。');
+    expect(releasedLine(2, { state: 'none' })).toBe('已取消 2 筆對應，下次對帳時會重新嘗試配對。');
     expect(releasedLine(2, { state: 'running' })).toBe('已取消 2 筆對應，正在重新對帳…');
     expect(releasedLine(2, { state: 'done', total: 2, failed: 0 })).toBe(
       '已取消 2 筆對應，相關的 2 張帳單已經重新對過；配對結果可能和原本不同，請到收件匣確認。',
     );
     expect(releasedLine(2, { state: 'done', total: 2, failed: 1 })).toBe(
-      '已取消 2 筆對應，但有 1 張帳單沒有重新對過；下次對帳時會重新配對。',
+      '已取消 2 筆對應，但有 1 張帳單沒有重新對過；下次對帳時會重新嘗試配對。',
     );
   });
 

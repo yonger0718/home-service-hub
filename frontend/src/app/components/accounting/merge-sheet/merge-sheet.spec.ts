@@ -209,7 +209,7 @@ describe('MergeSheetComponent (與其他記錄合併)', () => {
     expect(text(fixture, '.merge-problem')).toBe('讀不到要取消的帳單對應，現在不能合併。請重新載入後再試。');
   });
 
-  it('a coded refusal names the record; a 403 shows the app\'s usual line', () => {
+  it('a coded refusal names the record; a 403 says that this permission cannot merge', () => {
     const { fixture } = render();
     pick(fixture, 0);
     press(fixture, '.sheet-merge');
@@ -219,7 +219,7 @@ describe('MergeSheetComponent (與其他記錄合併)', () => {
     press(fixture, '.sheet-merge');
     mergeRequest().flush({ message: 'scope' }, { status: 403, statusText: 'Forbidden' });
     fixture.detectChanges();
-    expect(text(fixture, '.merge-problem')).toBe('scope');
+    expect(text(fixture, '.merge-problem')).toBe('目前的權限不能合併記錄。');
   });
 
   it('Esc closes the sheet from the rows, and only leaves the confirm step from there', () => {

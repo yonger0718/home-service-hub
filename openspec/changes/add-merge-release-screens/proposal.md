@@ -7,7 +7,7 @@
 - **分開 on the group page**: reads `GET /splits/{group_id}/release-preview` every time and opens a confirm dialog from the answer: the members that will take the group's name / merchant, the statement matches to be released (if any), and whether a merge can undo it. Nothing is written before the owner confirms. The confirm sends `POST /splits/{group_id}/release`, with `?release_matches=true` only when the dialog listed matches.
 - **與其他記錄合併 on the record page**: a sheet lists the records the server would take (same currency, within 7 days, in no group, 支出 / 收入 / 應收 / 應付), the owner ticks 1 to 49 of them, and the app sends `POST /splits/merge`. A 409 `matches_unconfirmed` is shown as the same confirmation, built from the refusal's body.
 - **Confirmation from the server's preview only**: one row per statement line (statement date, posting date, amount), the count, and the sentences the preview's fields call for. A body that does not hold together shows no figures and offers no confirm. A refusal of a confirmed call is shown and never sent again.
-- **Refusals in the owner's words** for every code of the two routes, with a link to the statement where the refusal names one.
+- **Refusals in the owner's words** for every code of the two routes, with a link to the statement where the refusal names one. A 403 (a token that is neither `admin` nor the app's own) says that the current permission cannot merge or release.
 - **After the write**: a notice on the pages of the records concerned says what was released and what was filled; each statement named in `released_matches` is reconciled once; 復原 is offered only where the reverse call can work.
 
 ## Non-goals

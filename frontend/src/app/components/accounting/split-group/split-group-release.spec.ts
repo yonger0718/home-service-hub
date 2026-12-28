@@ -153,7 +153,7 @@ describe('SplitGroupComponent: 分開', () => {
     vi.spyOn(router, 'navigate').mockResolvedValue(true);
     openWith(fixture, releasePreviewBody({ matches: matchesBody([groupLineBody({ no_group_hint: true, statement_status: 'reconciled' }), matchItemBody()]) }));
     expect(text(fixture, '.match-preview-title')).toBe('要先取消 2 筆帳單對應');
-    expect(text(fixture, '.match-preview-body')).toBe('這些記錄已自動對到帳單。分開後會先取消下列對應，下次對帳時再重新配對。');
+    expect(text(fixture, '.match-preview-body')).toBe('這些記錄已自動對到帳單。分開後會先取消下列對應，下次對帳時會重新嘗試配對。');
     expect(Array.from(el(fixture).querySelectorAll('.match-preview-row')).map(row => row.querySelector('.match-preview-sub')?.textContent)).toEqual([
       '入帳日 2026/10/28 · 對到 2 筆記錄',
       '入帳日 2026/10/28',
@@ -254,13 +254,13 @@ describe('SplitGroupComponent: 分開', () => {
     expect(text(fixture, '.release-go')).toBe('分開');
   });
 
-  it('a 403 on the release shows the app\'s usual line', () => {
+  it('a 403 on the release says that this permission cannot release', () => {
     const fixture = render();
     openWith(fixture, releasePreviewBody());
     press(fixture, '.release-go');
     http.expectOne(RELEASE).flush({ message: 'scope' }, { status: 403, statusText: 'Forbidden' });
     fixture.detectChanges();
-    expect(text(fixture, '.release-refused')).toBe('scope');
+    expect(text(fixture, '.release-refused')).toBe('目前的權限不能分開記錄。');
   });
 
   it('取消 and Esc close the dialog without a write; a preview answered afterwards is dropped', () => {

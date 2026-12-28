@@ -112,7 +112,7 @@ The record page SHALL offer 合併 (labelled 與其他記錄合併) for a top-le
 
 ### Requirement: Merge and release refusals in the owner's words
 
-A coded refusal of a merge, a release or the release preview SHALL be shown as the owner's sentence for its code, built from the code and the ids and not from the server's text. A refusal that names a statement (`statement_matched`, `settlement_matched`) SHALL carry a link to that statement's page. A manual match SHALL name 提醒中心 › 待處理 › 已處理 › 撤銷 as the way to release it. Other errors, a 403 included, SHALL show the app's usual write-error line.
+A coded refusal of a merge, a release or the release preview SHALL be shown as the owner's sentence for its code, built from the code and the ids and not from the server's text. A refusal that names a statement (`statement_matched`, `settlement_matched`) SHALL carry a link to that statement's page. A manual match SHALL name 提醒中心 › 待處理 › 已處理 › 撤銷 as the way to release it. A 403 SHALL say that the current permission cannot do it. Other errors SHALL show the app's usual write-error line.
 
 #### Scenario: Manual match with an action
 - **WHEN** a call answers `statement_matched` whose match has an `action_id`
@@ -131,6 +131,10 @@ A coded refusal of a merge, a release or the release preview SHALL be shown as t
 - **WHEN** a release answers `invoice_linked`
 - **THEN** the app SHALL show 「這組記錄連著一張電子發票。請先在記錄頁的發票卡片按「解除連結」，或改連到其中一筆，再分開。」
 
+#### Scenario: Token without the owner's permission
+- **WHEN** a merge or a release answers 403
+- **THEN** the app SHALL show 「目前的權限不能合併記錄。」 or 「目前的權限不能分開記錄。」
+
 #### Scenario: Concurrent change
 - **WHEN** a call answers `retry`
 - **THEN** the app SHALL say that nothing was written and ask to press again
@@ -146,7 +150,7 @@ After a merge or a release the app SHALL show a toast and, on the pages of the r
 
 #### Scenario: Reconcile failed
 - **WHEN** one of the reconcile calls fails
-- **THEN** the notice SHALL read 「已取消 2 筆對應，但有 1 張帳單沒有重新對過；下次對帳時會重新配對。」 and no further reconcile call SHALL be sent
+- **THEN** the notice SHALL read 「已取消 2 筆對應，但有 1 張帳單沒有重新對過；下次對帳時會重新嘗試配對。」 and no further reconcile call SHALL be sent
 
 #### Scenario: Members filled by a release
 - **GIVEN** a release whose answer has `filled` for one member's merchant
