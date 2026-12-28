@@ -3,25 +3,33 @@ a split group apart again, by writing the group link only.
 
 Neither route changes an amount, a date, an account, a category, a rule link, an e-invoice link or a child row, and
 neither deletes an entry; the release deletes the group row. Each is the undo of the other: the release answers what
-a merge needs to build the group again. Every refusal writes nothing. Fixtures are fictional."""
+a merge needs to build the group again. Every refusal writes nothing.
+
+A statement match stands in the way of both. A match the owner or the policy made is refused (`statement_matched`).
+A match the reconciliation run made by itself is previewed (409 `matches_unconfirmed`) and, with
+`?release_matches=true`, released in the same transaction as the group write; the next run matches again.
+Fixtures are fictional."""
 
 import json
+import logging
 import uuid
 from contextlib import contextmanager
 from datetime import date, timedelta
 from decimal import Decimal
 
 import pytest
-from sqlalchemy import event, func, select, text, update
+from sqlalchemy import delete, event, func, select, text, update
+from sqlalchemy.orm import sessionmaker
 
 from app import auth
 from app.models import (
-    Einvoice, EinvoiceLink, EntryGroup, EntryRewardRule, LedgerEntry, ReconciliationAction, RewardAccrual,
-    StatementCoverage,
+    AccountStatement, Einvoice, EinvoiceLink, EntryGroup, EntryRewardRule, LedgerEntry, ReconciliationAction,
+    RewardAccrual, StatementCoverage,
 )
 from app.services import coverage_service
 from app.services import entry_grouping
 from app.services import entry_write_service as ews
+from app.services import reconciliation_service as rec
 from app.services.errors import ALREADY_GROUPED, RETRY, CodedConflictError, NotFoundError
 from app.services.reconciliation_actions import engine
 from tests.helpers import race
@@ -87,12 +95,25 @@ def group_of(db, entry_id) -> int | None:
     return db.get(LedgerEntry, entry_id).group_id
 
 
-def merge(client, *ids, **fields):
-    return client.post("/splits/merge", json={"entry_ids": list(ids), **fields})
+STATE_TABLES = {"ledger_entry": "id", "entry_group": "id", "account_statement": "id", "reconciliation_case": "id",
+                "reconciliation_action": "id", "coverage_dirty": "id", **SIDE_TABLES}
+CONFIRM = {"release_matches": "true"}
 
 
-def release(client, group_id):
-    return client.post(f"/splits/{group_id}/release")
+def state(db) -> dict[str, list[str]]:
+    """Every row of every table a merge, a release or the release of a match writes, as text: equal before and
+    after = nothing is left of the attempt."""
+    db.expire_all()
+    return {table: list(db.scalars(text(f"SELECT t::text FROM {table} t ORDER BY {order}")))
+            for table, order in STATE_TABLES.items()}
+
+
+def merge(client, *ids, confirmed=False, **fields):
+    return client.post("/splits/merge", json={"entry_ids": list(ids), **fields}, params=CONFIRM if confirmed else None)
+
+
+def release(client, group_id, confirmed=False):
+    return client.post(f"/splits/{group_id}/release", params=CONFIRM if confirmed else None)
 
 
 def refused(response, code: str) -> str:
@@ -149,7 +170,7 @@ def test_merge_writes_the_group_link_and_nothing_else(client, seed, db_session):
     assert response.status_code == 201, response.text
     out = response.json()
     assert out == {"group_id": out["group_id"], "member_ids": [a_id, b_id], "name": "測試超市", "merchant": "測試超市",
-                   "description": None}
+                   "description": None, "released_matches": []}
     assert groups(db_session) == [(out["group_id"], "split", "測試超市", "測試超市", None)]
     assert (group_of(db_session, a_id), group_of(db_session, b_id)) == (out["group_id"], out["group_id"])
     assert entries(db_session) == before and sides(db_session) == side
@@ -296,51 +317,6 @@ def test_merge_refuses_and_writes_nothing(client, seed, db_session, written, mak
     assert group_of(db_session, a_id) is None
 
 
-def test_merge_refuses_an_entry_a_statement_line_is_matched_to(client, seed, db_session, run, written):
-    """The reconciliation run matched the line by itself: the refusal names the entry, the statement and the line,
-    and says that no route or screen releases such a match today."""
-    card = _card(seed, db_session)
-    a = seed.entry(card, "-300", day=DAY)
-    other = seed.entry(card, "-90", day=DAY)
-    db_session.commit()
-    a_id, other_id, card_id = a.id, other.id, card.id
-    stmt, (line,), _ = _submit(db_session, run, card, [_line(1, DAY, "測試商店", 90)])
-    assert [c.entry_id for c in _active(db_session, stmt.id)] == [other_id]
-    before, side = entries(db_session), sides(db_session)
-
-    with written() as sent:
-        response = merge(client, a_id, other_id)
-
-    detail = json.loads(refused(response, "statement_matched"))
-    assert detail["matches"] == [{"entry_id": other_id, "group_id": None, "account_id": card_id,
-                                  "statement_id": stmt.id, "line_id": line.id, "action_id": None}]
-    assert "no release route and no screen today" in detail["how"] and "revert" not in detail["how"]
-    assert sent == [] and groups(db_session) == []
-    assert (entries(db_session), sides(db_session)) == (before, side)
-
-
-def test_merge_refuses_an_entry_whose_child_is_matched(client, seed, db_session, run, written):
-    card = _card(seed, db_session)
-    a = seed.entry(card, "-300", day=DAY)
-    parent = seed.entry(card, "-500", day=DAY)
-    child = seed.entry(card, "-9", kind="fee", day=DAY, parent_entry_id=parent.id)
-    lone = seed.entry(card, "-90", day=DAY)
-    db_session.commit()
-    a_id, parent_id, child_id = a.id, parent.id, child.id
-    stmt, _, _ = _submit(db_session, run, card, [_line(1, DAY, "測試商店", 90)])
-    (claim,) = _active(db_session, stmt.id)
-    assert claim.entry_id == lone.id
-    db_session.execute(update(StatementCoverage).where(StatementCoverage.id == claim.id).values(entry_id=child_id))
-    db_session.commit()  # the same shape as a line that holds only the fee child
-
-    with written() as sent:
-        response = merge(client, a_id, parent_id)
-
-    detail = json.loads(refused(response, "statement_matched"))
-    assert [match["entry_id"] for match in detail["matches"]] == [child_id]
-    assert sent == [] and groups(db_session) == []
-
-
 def test_merge_follows_the_cutover_lock(client, seed, db_session, monkeypatch, written):
     card = _card(seed, db_session)
     a = seed.entry(card, "-300", day=DAY)
@@ -383,7 +359,8 @@ def test_release_of_a_split_the_form_built(client, seed, db_session):
 
     assert response.status_code == 200, response.text
     assert response.json() == {"group_id": group_id, "member_ids": [first, second], "name": "測試聚餐",
-                               "merchant": "測試餐廳", "description": "測試說明", "remergeable": True}
+                               "merchant": "測試餐廳", "description": "測試說明", "remergeable": True,
+                               "released_matches": []}
     assert groups(db_session) == []
     assert db_session.scalar(select(func.count()).select_from(LedgerEntry).where(
         LedgerEntry.group_id.is_not(None))) == 0
@@ -570,28 +547,6 @@ def test_release_refuses_a_group_an_e_invoice_is_linked_to(client, seed, db_sess
     assert release(client, group_id).status_code == 200
 
 
-def test_release_after_a_member_got_a_statement_match(client, seed, db_session, run, written):
-    """Merged, then the statement arrives and prints one member alone: the run matches that member, and the release
-    is refused naming it; the other member's state does not matter."""
-    card, a, b = two(seed, db_session)
-    card_id = card.id
-    group_id = merge(client, a, b).json()["group_id"]
-    stmt, (line,), _ = _submit(db_session, run, card, [_line(1, DAY, "測試小館", 300)])
-    assert [(c.entry_id, c.group_id) for c in _active(db_session, stmt.id)] == [(a, None)]
-    before, side = entries(db_session), sides(db_session)
-
-    with written() as sent:
-        response = release(client, group_id)
-
-    detail = json.loads(refused(response, "statement_matched"))
-    assert detail["matches"] == [{"entry_id": a, "group_id": None, "account_id": card_id,
-                                  "statement_id": stmt.id, "line_id": line.id, "action_id": None}]
-    assert "no release route and no screen today" in detail["how"]
-    assert sent == [] and len(groups(db_session)) == 1
-    assert (entries(db_session), sides(db_session)) == (before, side)
-    assert (group_of(db_session, a), group_of(db_session, b)) == (group_id, group_id)
-
-
 @pytest.fixture
 def joined(seed, db_session, run):
     """The reconciliation action 併入拆帳 (`group_entries`) applied to a 300 and a 280 the statement prints as one
@@ -609,21 +564,25 @@ def joined(seed, db_session, run):
             "group": group_of(db_session, a.id), "coverage": list(action.after["coverage_ids"])}
 
 
-def test_release_of_a_matched_group_names_the_action_to_revert(client, db_session, joined, written):
+@pytest.mark.parametrize("confirmed", [False, True])
+def test_release_of_a_group_an_owner_action_matched_names_the_action(client, db_session, joined, written, confirmed):
     """The match was made by an owner action: the refusal carries its id and names the revert route and where the
-    app shows it. Reverting that action releases the match (and here also takes the group apart)."""
+    app shows it, with or without the confirmation (which releases automatic matches only). Reverting that action
+    releases the match (and here also takes the group apart)."""
     s = joined
+    before = state(db_session)
 
     with written() as sent:
-        response = release(client, s["group"])
+        response = release(client, s["group"], confirmed)
 
     detail = json.loads(refused(response, "statement_matched"))
     assert detail["matches"] == [
         {"entry_id": entry_id, "group_id": s["group"], "account_id": s["card"], "statement_id": s["statement"],
          "line_id": s["line"], "action_id": s["action"]} for entry_id in (s["a"], s["b"])]
-    assert "POST /reconciliation/actions/{action_id}/revert" in detail["how"] and "已處理 › 撤銷" in detail["how"]
-    assert "no release route" not in detail["how"]
-    assert sent == [] and len(groups(db_session)) == 1
+    assert detail["also_automatic"] == 0
+    assert "POST /reconciliation/actions/{action_id}/revert" in detail["how"]
+    assert "提醒中心 › 待處理 › 已處理 › 撤銷" in detail["how"] and "cannot be found" not in detail["how"]
+    assert sent == [] and state(db_session) == before
 
     engine.revert_action(db_session, action_id=s["action"], actor="owner", label="owner-test")  # what the route runs
     db_session.commit()
@@ -665,6 +624,477 @@ def test_release_follows_the_cutover_lock(client, seed, db_session, monkeypatch,
     assert sent == [] and len(groups(db_session)) == 1
     monkeypatch.setenv("ACCOUNTING_IMPORT_LOCKED", "true")
     assert release(client, group_id).status_code == 200
+
+
+# --- automatic statement matches: preview, confirmation, release -------------------------------------------------
+
+def unconfirmed(response) -> dict:
+    """The preview a 409 `matches_unconfirmed` carries."""
+    return json.loads(refused(response, "matches_unconfirmed"))
+
+
+def coverage(db) -> list[tuple]:
+    db.expire_all()
+    return [(c.entry_id, c.group_id, c.line_id, c.status, c.stale_reason)
+            for c in db.scalars(select(StatementCoverage).order_by(StatementCoverage.id))]
+
+
+def header(db, statement_id) -> tuple:
+    db.expire_all()
+    statement = db.get(AccountStatement, statement_id)
+    return statement.needs_recheck, statement.matched_count
+
+
+def rescan(db, statement_id):
+    """The next reconciliation batch, for one statement (a new session in production: nothing cached)."""
+    db.expire_all()
+    assert statement_id in rec.pending_statement_ids(db)
+    rec.reconcile(db, statement_id)
+    db.commit()
+
+
+@pytest.fixture
+def matched_alone(seed, db_session, run):
+    """A 300 nothing is matched to and a 90 the reconciliation run matched to a statement line by itself."""
+    card = _card(seed, db_session)
+    a = seed.entry(card, "-300", day=DAY)
+    other = seed.entry(card, "-90", day=DAY)
+    db_session.commit()
+    stmt, (line,), _ = _submit(db_session, run, card, [_line(1, DAY, "測試商店", 90)])
+    assert [(c.entry_id, c.match_kind) for c in _active(db_session, stmt.id)] == [(other.id, "auto")]
+    return {"card": card.id, "a": a.id, "other": other.id, "statement": stmt.id, "line": line.id}
+
+
+def test_merge_of_an_automatically_matched_entry_asks_first(client, db_session, matched_alone, written):
+    """Without the confirmation: 409 with the preview the server computed, and nothing is written or released."""
+    s = matched_alone
+    before = state(db_session)
+
+    with written() as sent:
+        response = merge(client, s["a"], s["other"])
+
+    assert unconfirmed(response) == {
+        "count": 1,
+        "matches": [{"statement_id": s["statement"], "account_id": s["card"], "statement_date": "2026-09-30",
+                     "line_id": s["line"], "line_date": DAY.isoformat(), "amount": "-90.0000", "currency": "TWD",
+                     "group_level": False, "back_to_inbox": False,
+                     "rows": [{"entry_id": s["other"], "group_id": None}]}],
+        "rematch_may_differ": True, "back_to_inbox": 0, "confirm": "release_matches"}
+    assert sent == [] and state(db_session) == before
+
+
+def test_confirmed_merge_releases_the_match_and_the_next_run_matches_again(client, db_session, matched_alone):
+    s = matched_alone
+    open_before = [case.id for case in _cases(db_session, s["statement"], "open")]
+
+    response = merge(client, s["a"], s["other"], confirmed=True)
+
+    assert response.status_code == 201, response.text
+    out = response.json()
+    assert out["released_matches"] == [{"entry_id": s["other"], "group_id": None, "account_id": s["card"],
+                                        "statement_id": s["statement"], "line_id": s["line"]}]
+    assert coverage(db_session) == [(s["other"], None, s["line"], "stale", "split:merge")]
+    assert header(db_session, s["statement"]) == (True, 0)  # flagged for the next batch, counts taken again
+    assert (group_of(db_session, s["a"]), group_of(db_session, s["other"])) == (out["group_id"], out["group_id"])
+
+    rescan(db_session, s["statement"])
+
+    assert [(c.entry_id, c.group_id) for c in _active(db_session, s["statement"])] == [(s["other"], None)]
+    assert header(db_session, s["statement"]) == (False, 1)
+    assert [case.id for case in _cases(db_session, s["statement"], "open")] == open_before  # no new case
+
+
+def test_a_matched_child_is_previewed_and_released_with_its_parent_merge(client, seed, db_session, run, written):
+    """A line that holds only the fee child of an entry: the child's match is in the preview and is released."""
+    card = _card(seed, db_session)
+    a = seed.entry(card, "-300", day=DAY)
+    parent = seed.entry(card, "-500", day=DAY)
+    child = seed.entry(card, "-9", kind="fee", day=DAY, parent_entry_id=parent.id)
+    lone = seed.entry(card, "-90", day=DAY)
+    db_session.commit()
+    a_id, parent_id, child_id, card_id = a.id, parent.id, child.id, card.id
+    stmt, (line,), _ = _submit(db_session, run, card, [_line(1, DAY, "測試商店", 90)])
+    (claim,) = _active(db_session, stmt.id)
+    assert claim.entry_id == lone.id
+    db_session.execute(update(StatementCoverage).where(StatementCoverage.id == claim.id).values(entry_id=child_id))
+    db_session.commit()  # the same shape as a line that holds only the fee child
+    before = state(db_session)
+
+    with written() as sent:
+        preview = unconfirmed(merge(client, a_id, parent_id))
+
+    assert [match["rows"] for match in preview["matches"]] == [[{"entry_id": child_id, "group_id": None}]]
+    assert sent == [] and state(db_session) == before
+
+    response = merge(client, a_id, parent_id, confirmed=True)
+
+    assert response.status_code == 201, response.text
+    assert response.json()["released_matches"] == [{"entry_id": child_id, "group_id": None, "account_id": card_id,
+                                                    "statement_id": stmt.id, "line_id": line.id}]
+    assert coverage(db_session) == [(child_id, None, line.id, "stale", "split:merge")]
+
+
+def test_release_after_a_member_got_a_statement_match(client, seed, db_session, run, written):
+    """Merged, then the statement arrives and prints one member alone: the run matches that member. The release
+    asks first (a member-level match: that line can be matched to the member again), then releases it."""
+    card, a, b = two(seed, db_session)
+    card_id = card.id
+    group_id = merge(client, a, b).json()["group_id"]
+    db_session.expire_all()
+    stmt, (line,), _ = _submit(db_session, run, card, [_line(1, DAY, "測試小館", 300)])
+    assert [(c.entry_id, c.group_id) for c in _active(db_session, stmt.id)] == [(a, None)]
+    before = state(db_session)
+
+    with written() as sent:
+        preview = unconfirmed(release(client, group_id))
+
+    assert preview == {
+        "count": 1,
+        "matches": [{"statement_id": stmt.id, "account_id": card_id, "statement_date": "2026-09-30",
+                     "line_id": line.id, "line_date": DAY.isoformat(), "amount": "-300.0000", "currency": "TWD",
+                     "group_level": False, "back_to_inbox": False, "rows": [{"entry_id": a, "group_id": None}]}],
+        "rematch_may_differ": True, "back_to_inbox": 0, "confirm": "release_matches"}
+    assert sent == [] and state(db_session) == before
+
+    response = release(client, group_id, confirmed=True)
+
+    assert response.status_code == 200, response.text
+    assert response.json()["released_matches"] == [{"entry_id": a, "group_id": None, "account_id": card_id,
+                                                    "statement_id": stmt.id, "line_id": line.id}]
+    assert groups(db_session) == [] and coverage(db_session) == [(a, None, line.id, "stale", "split:release")]
+    rescan(db_session, stmt.id)
+    assert [(c.entry_id, c.group_id) for c in _active(db_session, stmt.id)] == [(a, None)]
+
+
+@pytest.fixture
+def printed_whole(client, seed, db_session, run):
+    """A 300 and a 280 merged by hand; the statement prints them as one 580 line, and the run matches that line to
+    the group as a whole."""
+    card = _card(seed, db_session)
+    a = seed.entry(card, "-300", day=DAY, name="測試晚餐")
+    b = seed.entry(card, "-280", day=DAY, name="測試飲料")
+    db_session.commit()
+    a_id, b_id, card_id = a.id, b.id, card.id
+    group_id = merge(client, a_id, b_id).json()["group_id"]
+    db_session.expire_all()  # the merge ran in the request's session
+    stmt, (line,), _ = _submit(db_session, run, card, [_line(1, DAY, "測試餐廳", 580)])
+    assert [(c.entry_id, c.group_id, c.match_kind) for c in _active(db_session, stmt.id)] == \
+        [(a_id, group_id, "auto"), (b_id, group_id, "auto")]
+    return {"card": card_id, "a": a_id, "b": b_id, "group": group_id, "statement": stmt.id, "line": line.id}
+
+
+def test_release_of_a_group_printed_as_one_line_asks_first(client, db_session, printed_whole, written):
+    s = printed_whole
+    before = state(db_session)
+
+    with written() as sent:
+        response = release(client, s["group"])
+
+    assert unconfirmed(response) == {
+        "count": 1,
+        "matches": [{"statement_id": s["statement"], "account_id": s["card"], "statement_date": "2026-09-30",
+                     "line_id": s["line"], "line_date": DAY.isoformat(), "amount": "-580.0000", "currency": "TWD",
+                     "group_level": True, "back_to_inbox": True,
+                     "rows": [{"entry_id": s["a"], "group_id": s["group"]},
+                              {"entry_id": s["b"], "group_id": s["group"]}]}],
+        "rematch_may_differ": True, "back_to_inbox": 1, "confirm": "release_matches"}
+    assert sent == [] and state(db_session) == before
+
+
+@pytest.mark.parametrize("dirty", [False, True], ids=["dirty_off", "dirty_on"])
+def test_confirmed_release_of_a_group_printed_as_one_line_sends_the_line_back_to_the_inbox(
+        client, db_session, printed_whole, request, dirty):
+    """The line was matched to the group as a whole. After the release no single record equals it: the next run
+    opens it as unmatched and offers the two records as a set again, and lists each record as in the ledger only.
+    With dirty tracking on, the sweep of that run finds the match already released and opens no further case."""
+    if dirty:
+        request.getfixturevalue("dirty_on")
+    s = printed_whole
+
+    response = release(client, s["group"], confirmed=True)
+
+    assert response.status_code == 200, response.text
+    assert response.json()["released_matches"] == [
+        {"entry_id": entry_id, "group_id": s["group"], "account_id": s["card"], "statement_id": s["statement"],
+         "line_id": s["line"]} for entry_id in (s["a"], s["b"])]
+    assert groups(db_session) == []
+    assert coverage(db_session) == [(s["a"], None, s["line"], "stale", "split:release"),
+                                    (s["b"], None, s["line"], "stale", "split:release")]  # group_id: SET NULL
+    assert header(db_session, s["statement"]) == (True, 0)
+    assert _cases(db_session, s["statement"], "open") == []  # no scan ran inside the request
+
+    rescan(db_session, s["statement"])
+
+    assert _active(db_session, s["statement"]) == []
+    opened = _cases(db_session, s["statement"], "open")
+    assert sorted((c.kind, c.line_id, c.entry_id) for c in opened) == [
+        ("entry_unmatched", None, s["a"]), ("entry_unmatched", None, s["b"]), ("line_unmatched", s["line"], None)]
+    (case,) = [c for c in opened if c.line_id == s["line"]]
+    assert case.context.get("hint") == "group_candidates"
+    assert case.candidates[0]["entry_ids"] == [s["a"], s["b"]]
+    assert header(db_session, s["statement"])[0] is False
+
+
+def test_a_group_line_matched_to_one_record_is_not_promised_to_the_inbox(client, db_session, printed_whole):
+    """The inbox is promised only for a line matched to two or more records of the group: a line that holds one
+    (the group read without a member the statement prints as its own line) can be matched to that record again."""
+    s = printed_whole
+    db_session.execute(delete(StatementCoverage).where(StatementCoverage.entry_id == s["b"]))
+    db_session.commit()  # the same shape as a reading of the group without b
+
+    preview = unconfirmed(release(client, s["group"]))
+
+    assert [(m["group_level"], m["back_to_inbox"], m["rows"]) for m in preview["matches"]] == \
+        [(True, False, [{"entry_id": s["a"], "group_id": s["group"]}])]
+    assert preview["back_to_inbox"] == 0
+
+
+def test_a_released_group_match_comes_back_after_a_merge_and_the_next_run(client, db_session, printed_whole):
+    """Releasing a match is not undone by the reverse action. The merge restores the group; the match returns only
+    when the next run finds it again, which it does here."""
+    s = printed_whole
+    out = release(client, s["group"], confirmed=True).json()
+    rescan(db_session, s["statement"])
+
+    again = merge(client, *out["member_ids"], name=out["name"], merchant=out["merchant"],
+                  description=out["description"])
+
+    assert again.status_code == 201, again.text
+    assert again.json()["released_matches"] == [] and _active(db_session, s["statement"]) == []
+    db_session.execute(update(AccountStatement).where(AccountStatement.id == s["statement"])
+                       .values(needs_recheck=True))  # e.g. the next revision or the owner's 重新對帳
+    rec.reconcile(db_session, s["statement"])
+    db_session.commit()
+    group_id = again.json()["group_id"]
+    assert [(c.entry_id, c.group_id) for c in _active(db_session, s["statement"])] == \
+        [(s["a"], group_id), (s["b"], group_id)]
+
+
+def owned(db, entry_id) -> None:
+    """Turn the entry's automatic match into one the owner made (no action row holds it)."""
+    db.execute(update(StatementCoverage).where(StatementCoverage.entry_id == entry_id).values(match_kind="manual"))
+    db.commit()
+
+
+@pytest.fixture
+def two_matched(seed, db_session, run):
+    """Two entries on two cards, each matched by the run to a line of its own statement."""
+    card, other_card = _card(seed, db_session), _card(seed, db_session, "測試卡乙")
+    x = seed.entry(card, "-300", day=DAY)
+    y = seed.entry(other_card, "-90", day=DAY)
+    db_session.commit()
+    first, (line_x,), _ = _submit(db_session, run, card, [_line(1, DAY, "測試小館", 300)])
+    second, (line_y,), _ = _submit(db_session, run, other_card, [_line(1, DAY, "測試商店", 90)])
+    assert [c.entry_id for c in _active(db_session, first.id)] == [x.id]
+    assert [c.entry_id for c in _active(db_session, second.id)] == [y.id]
+    return {"x": x.id, "y": y.id, "first": first.id, "second": second.id, "line_x": line_x.id, "line_y": line_y.id,
+            "card": card.id, "other_card": other_card.id}
+
+
+@pytest.mark.parametrize("confirmed", [False, True])
+def test_an_owner_match_among_automatic_ones_refuses_the_whole_call(client, db_session, two_matched, written,
+                                                                     confirmed):
+    """One automatic match and one the owner made: nothing is released, confirmed or not, and no preview is
+    offered. The refusal names the owner's match and counts the automatic one."""
+    s = two_matched
+    owned(db_session, s["y"])
+    before = state(db_session)
+
+    with written() as sent:
+        response = merge(client, s["x"], s["y"], confirmed=confirmed)
+
+    detail = json.loads(refused(response, "statement_matched"))
+    assert detail["matches"] == [{"entry_id": s["y"], "group_id": None, "account_id": s["other_card"],
+                                  "statement_id": s["second"], "line_id": s["line_y"], "action_id": None}]
+    assert detail["also_automatic"] == 1
+    assert "cannot be found" in detail["how"] and "revert" not in detail["how"]
+    assert sent == [] and state(db_session) == before
+
+
+def test_confirmed_merge_releases_matches_on_two_statements(client, db_session, two_matched):
+    s = two_matched
+    assert unconfirmed(merge(client, s["x"], s["y"]))["count"] == 2
+
+    response = merge(client, s["x"], s["y"], confirmed=True)
+
+    assert response.status_code == 201, response.text
+    assert response.json()["released_matches"] == [
+        {"entry_id": s["x"], "group_id": None, "account_id": s["card"], "statement_id": s["first"],
+         "line_id": s["line_x"]},
+        {"entry_id": s["y"], "group_id": None, "account_id": s["other_card"], "statement_id": s["second"],
+         "line_id": s["line_y"]}]
+    assert [row[3:] for row in coverage(db_session)] == [("stale", "split:merge")] * 2
+    assert (header(db_session, s["first"]), header(db_session, s["second"])) == ((True, 0), (True, 0))
+
+
+# The confirmed call reads the matches again under its locks and acts on what is there then, not on the preview.
+
+def test_a_match_gone_since_the_preview_is_not_an_error(client, db_session, matched_alone):
+    s = matched_alone
+    assert unconfirmed(merge(client, s["a"], s["other"]))["count"] == 1
+    coverage_service.release_rows(db_session, [c.id for c in _active(db_session, s["statement"])], reason="test")
+    db_session.commit()
+
+    response = merge(client, s["a"], s["other"], confirmed=True)
+
+    assert response.status_code == 201, response.text
+    assert response.json()["released_matches"] == []
+    assert header(db_session, s["statement"])[0] is False  # nothing released, nothing flagged
+
+
+def test_a_match_added_since_the_preview_is_released_too_and_named(client, seed, db_session, run):
+    card, other_card = _card(seed, db_session), _card(seed, db_session, "測試卡乙")
+    x = seed.entry(card, "-300", day=DAY)
+    y = seed.entry(other_card, "-90", day=DAY)
+    db_session.commit()
+    x_id, y_id, card_id, other_id = x.id, y.id, card.id, other_card.id
+    first, (line_x,), _ = _submit(db_session, run, card, [_line(1, DAY, "測試小館", 300)])
+    assert unconfirmed(merge(client, x_id, y_id))["count"] == 1
+    second, (line_y,), _ = _submit(db_session, run, other_card, [_line(1, DAY, "測試商店", 90)])  # after the preview
+    assert [c.entry_id for c in _active(db_session, second.id)] == [y_id]
+
+    response = merge(client, x_id, y_id, confirmed=True)
+
+    assert response.status_code == 201, response.text
+    assert response.json()["released_matches"] == [
+        {"entry_id": x_id, "group_id": None, "account_id": card_id, "statement_id": first.id, "line_id": line_x.id},
+        {"entry_id": y_id, "group_id": None, "account_id": other_id, "statement_id": second.id,
+         "line_id": line_y.id}]
+    assert (header(db_session, first.id), header(db_session, second.id)) == ((True, 0), (True, 0))
+
+
+def test_a_match_the_owner_took_over_since_the_preview_refuses_the_confirmed_call(client, db_session,
+                                                                                  matched_alone, written):
+    s = matched_alone
+    assert unconfirmed(merge(client, s["a"], s["other"]))["count"] == 1
+    owned(db_session, s["other"])
+    before = state(db_session)
+
+    with written() as sent:
+        response = merge(client, s["a"], s["other"], confirmed=True)
+
+    refused(response, "statement_matched")
+    assert sent == [] and state(db_session) == before
+
+
+# One transaction: a failure after the matches are released, or after the group is written, leaves nothing.
+
+def _boom(*args, **kwargs):
+    raise RuntimeError("injected failure")
+
+
+@pytest.mark.parametrize("route, point", [
+    ("merge", "after_release"), ("merge", "after_group_write"),
+    ("release", "after_release"), ("release", "after_group_write"),
+])
+def test_a_failure_after_the_matches_are_released_writes_nothing(client, seed, db_session, run, written,
+                                                                 monkeypatch, request, route, point):
+    """`after_release`: the coverage rows are already stale and the statement not yet recounted when the failure
+    comes, before the group is touched. `after_group_write`: every statement of the request has been sent and the
+    failure comes before the commit. Either way the statements reached the database (the listener saw them) and
+    none of them survives."""
+    if route == "merge":
+        s = request.getfixturevalue("matched_alone")
+        call = lambda: merge(client, s["a"], s["other"], confirmed=True)  # noqa: E731
+        group_statement = "INSERT INTO entry_group"
+    else:
+        s = request.getfixturevalue("printed_whole")
+        call = lambda: release(client, s["group"], confirmed=True)  # noqa: E731
+        group_statement = "DELETE FROM entry_group"
+    before = state(db_session)
+    if point == "after_release":
+        monkeypatch.setattr(coverage_service, "_recount", _boom)
+    else:
+        monkeypatch.setattr(entry_grouping, "Merged" if route == "merge" else "Released", _boom)
+
+    with written() as sent:
+        try:
+            response = call()
+        except RuntimeError:
+            response = None
+
+    assert response is None or response.status_code == 500
+    assert any(statement.startswith("UPDATE statement_coverage") for statement in sent)  # the release was sent
+    assert any(statement.startswith(group_statement) for statement in sent) is (point == "after_group_write")
+    monkeypatch.undo()
+    assert state(db_session) == before  # the matches are still active, the group as it was, no statement flagged
+    assert {c.status for c in db_session.scalars(select(StatementCoverage))} == {"active"}
+    assert header(db_session, s["statement"])[0] is False
+
+
+def test_a_statement_being_reconciled_makes_the_confirmed_call_retry(client, db_session, pg_engine, matched_alone,
+                                                                     written):
+    """The statement rows are taken NOWAIT: while another transaction holds one (a reconcile, a revision, an
+    action), the confirmed call answers 409 `retry` at once and writes nothing; the preview needs no such lock."""
+    s = matched_alone
+    before = state(db_session)
+    holder = sessionmaker(bind=pg_engine)()
+    try:
+        holder.execute(select(AccountStatement.id).where(AccountStatement.id == s["statement"]).with_for_update())
+
+        with written() as sent:
+            preview = merge(client, s["a"], s["other"])
+            response = merge(client, s["a"], s["other"], confirmed=True)
+    finally:
+        holder.rollback()
+        holder.close()
+
+    assert unconfirmed(preview)["count"] == 1
+    assert refused(response, "retry").startswith("a statement of these matches is being reconciled")
+    assert [statement for statement in sent if not statement.startswith(("SAVEPOINT", "ROLLBACK TO", "RELEASE"))] == []
+    assert state(db_session) == before
+    assert merge(client, s["a"], s["other"], confirmed=True).status_code == 201
+
+
+def test_every_released_match_is_logged_with_ids_and_the_caller_label(client, db_session, printed_whole, scoped,
+                                                                      caplog, monkeypatch):
+    from app.routers import splits as splits_router
+
+    s = printed_whole
+    monkeypatch.setattr(splits_router.logger, "disabled", False)  # alembic's fileConfig disables earlier loggers
+
+    with caplog.at_level(logging.INFO, logger="app.routers.splits"):
+        assert client.post(f"/splits/{s['group']}/release", headers=WRITE).status_code == 409  # preview: no line
+        response = client.post(f"/splits/{s['group']}/release", params=CONFIRM, headers=WRITE)
+
+    assert response.status_code == 200, response.text
+    lines = [record.getMessage() for record in caplog.records if record.name == "app.routers.splits"]
+    assert lines == [
+        f"statement match released: by=release entry={entry_id} group={s['group']} statement={s['statement']} "
+        f"line={s['line']} label=wr" for entry_id in (s["a"], s["b"])]
+    assert not any("580" in line for line in lines)  # ids only: no amount, no name
+
+
+def test_the_confirmation_needs_no_more_than_the_write_scope(scoped, client, db_session, matched_alone):
+    s = matched_alone
+    body = {"entry_ids": [s["a"], s["other"]]}
+
+    denied = client.post("/splits/merge", json=body, params=CONFIRM, headers=READ)
+    assert (denied.status_code, denied.json()["message"]) == (403, "scope")
+    assert client.post("/splits/merge", json=body, params=CONFIRM, headers=WRITE).status_code == 201
+
+
+def test_a_group_match_on_a_historical_statement_does_not_go_to_the_inbox(client, seed, db_session, run):
+    """A statement before the account's live date writes no cases: the preview does not promise an inbox item."""
+    card = _card(seed, db_session, live=False)
+    a = seed.entry(card, "-300", day=DAY)
+    b = seed.entry(card, "-280", day=DAY)
+    db_session.commit()
+    a_id, b_id = a.id, b.id
+    group_id = merge(client, a_id, b_id).json()["group_id"]
+    db_session.expire_all()
+    stmt, _, _ = _submit(db_session, run, card, [_line(1, DAY, "測試餐廳", 580)])
+    assert stmt.mode == "historical"
+    assert [(c.entry_id, c.group_id) for c in _active(db_session, stmt.id)] == [(a_id, group_id), (b_id, group_id)]
+
+    preview = unconfirmed(release(client, group_id))
+
+    assert (preview["matches"][0]["group_level"], preview["matches"][0]["back_to_inbox"]) == (True, False)
+    assert preview["back_to_inbox"] == 0
+    assert release(client, group_id, confirmed=True).status_code == 200
+    assert header(db_session, stmt.id) == (True, 0)
+    rescan(db_session, stmt.id)
+    assert _cases(db_session, stmt.id, "open") == []
 
 
 # --- a MOZE-era reward row (#509) ------------------------------------------------------------------------------------
@@ -741,7 +1171,7 @@ def test_merge_after_a_concurrent_delete_of_an_entry_retries(pg_engine, seed, db
     assert groups(db_session) == [] and group_of(db_session, b) is None
 
 
-def test_merge_after_a_concurrent_match_is_refused(pg_engine, seed, db_session, run):
+def test_merge_sees_a_match_that_commits_while_it_waits(pg_engine, seed, db_session, run):
     """The checks run again under the entry locks: a match that commits while the merge waits for the row is seen.
     The other transaction holds entry b, as reconcile does before it claims, and moves an existing claim onto it."""
     card, a, b = two(seed, db_session)
@@ -757,8 +1187,38 @@ def test_merge_after_a_concurrent_match_is_refused(pg_engine, seed, db_session, 
 
     result = race(pg_engine, claim_b, lambda db: entry_grouping.merge_entries(db, [a, b]))
 
-    assert isinstance(result, CodedConflictError) and result.code == "statement_matched"
+    assert isinstance(result, CodedConflictError) and result.code == "matches_unconfirmed"
     assert groups(db_session) == [] and group_of(db_session, a) is None
+
+
+def test_a_confirmed_merge_retries_when_a_match_on_another_statement_lands_while_it_waits(pg_engine, seed,
+                                                                                          db_session, run):
+    """The confirmed call takes the statement rows of the matches it read before any entry lock. A match on a
+    statement it does not hold, committed while it waited for an entry, is not released under a lock it never
+    took: 409 `retry`, nothing written."""
+    card, a, b = two(seed, db_session)
+    other_card = _card(seed, db_session, "測試卡乙")
+    seed.entry(other_card, "-90", day=DAY)
+    db_session.commit()
+    first, _, _ = _submit(db_session, run, card, [_line(1, DAY, "測試小館", 300)])  # the run matches entry a
+    second, _, _ = _submit(db_session, run, other_card, [_line(1, DAY, "測試商店", 90)])
+    assert [c.entry_id for c in _active(db_session, first.id)] == [a]
+    (claim,) = _active(db_session, second.id)
+    claim_id = claim.id
+    before = state(db_session)
+
+    def claim_b(db):
+        db.execute(select(LedgerEntry.id).where(LedgerEntry.id == b).with_for_update())
+        db.execute(update(StatementCoverage).where(StatementCoverage.id == claim_id).values(entry_id=b))
+
+    result = race(pg_engine, claim_b, lambda db: entry_grouping.merge_entries(db, [a, b], release_matches=True))
+
+    assert isinstance(result, CodedConflictError) and result.code == RETRY
+    after = state(db_session)
+    assert {k: v for k, v in after.items() if k != "statement_coverage"} == \
+        {k: v for k, v in before.items() if k != "statement_coverage"}  # only the other transaction's claim moved
+    assert [c.status for c in db_session.scalars(select(StatementCoverage).order_by(StatementCoverage.id))] == \
+        ["active", "active"]
 
 
 def test_two_releases_of_one_group_one_wins(pg_engine, seed, db_session):

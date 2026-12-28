@@ -1,3 +1,4 @@
+import logging
 from dataclasses import asdict
 
 from fastapi import APIRouter, Depends, Request, Response
@@ -8,6 +9,8 @@ from ..database import get_db
 from ..schemas.writes import SplitIn, SplitMergeIn, SplitMergeOut, SplitOut, SplitReleaseOut
 from ..services import entry_grouping, entry_write_service, split_service
 from .errors import service_errors
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/splits", tags=["Splits"], dependencies=[Depends(method_scope())])
 
@@ -23,26 +26,41 @@ def post_split(payload: SplitIn, db: Session = Depends(get_db)):
     return {**result.out(), "default_rules_skipped": skipped}
 
 
+def _log_released(route: str, released: list[dict], request: Request) -> None:
+    """One line per statement match a confirmed merge / release released, after the commit: ids and the caller's
+    label only (the time is the log's own; no amount, no name)."""
+    for match in released:
+        logger.info("statement match released: by=%s entry=%s group=%s statement=%s line=%s label=%s", route,
+                    match["entry_id"], match["group_id"], match["statement_id"], match["line_id"],
+                    getattr(request.state, "client_label", None))
+
+
 @router.post("/merge", response_model=SplitMergeOut, status_code=201)
-def merge_entries(payload: SplitMergeIn, db: Session = Depends(get_db)):
+def merge_entries(payload: SplitMergeIn, request: Request, release_matches: bool = False,
+                  db: Session = Depends(get_db)):
     """Put existing entries into one new split group (`write`). Only the group link is written: no amount, date,
     account, category, rule link, e-invoice link or child row changes. 409 `already_grouped`, `not_mergeable`,
-    `statement_matched`, `locked_until_cutover`, `retry`."""
+    `statement_matched`, `locked_until_cutover`, `retry`. An entry the reconciliation run matched by itself answers
+    409 `matches_unconfirmed` with a preview of the matches that would be released; `?release_matches=true` is the
+    owner's confirmation (`write`): those matches are released and the group written in one transaction."""
     with service_errors():
         fields = payload.model_dump(include=payload.model_fields_set & {"name", "merchant", "description"})
-        merged = entry_grouping.merge_entries(db, payload.entry_ids, fields=fields)
+        merged = entry_grouping.merge_entries(db, payload.entry_ids, fields=fields, release_matches=release_matches)
     db.commit()
+    _log_released("merge", merged.released_matches, request)
     return asdict(merged)
 
 
 @router.post("/{group_id}/release", response_model=SplitReleaseOut)
-def release_split(group_id: int, db: Session = Depends(get_db)):
+def release_split(group_id: int, request: Request, release_matches: bool = False, db: Session = Depends(get_db)):
     """Take every member out of a split group and delete the group row (`write`); no entry is deleted. The answer
     is what `POST /splits/merge` needs to undo it. 409 `group_scheduled`, `not_releasable`, `statement_matched`,
-    `invoice_linked`, `locked_until_cutover`, `retry`."""
+    `invoice_linked`, `locked_until_cutover`, `retry`; 409 `matches_unconfirmed` and `?release_matches=true` as on
+    the merge."""
     with service_errors():
-        released = entry_grouping.release_group(db, group_id)
+        released = entry_grouping.release_group(db, group_id, release_matches=release_matches)
     db.commit()
+    _log_released("release", released.released_matches, request)
     return asdict(released)
 
 

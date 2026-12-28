@@ -401,15 +401,28 @@ class SplitMergeIn(BaseModel):
         return self
 
 
+class ReleasedMatchOut(BaseModel):
+    """One statement match a confirmed merge / release released (ids only). Neither route brings it back: the next
+    reconciliation run (the daily batch, or `POST /accounts/{account_id}/statements/{statement_id}/reconcile`)
+    matches the line again from the ledger."""
+
+    entry_id: int | None
+    group_id: int | None
+    account_id: int
+    statement_id: int
+    line_id: int
+
+
 class SplitMergeOut(BaseModel):
     """POST /splits/merge: the new group and its members (ascending id). `POST /splits/{group_id}/release` undoes
-    it."""
+    it. `released_matches` is empty unless the call carried `?release_matches=true`."""
 
     group_id: int
     member_ids: list[int]
     name: str | None
     merchant: str | None
     description: str | None
+    released_matches: list[ReleasedMatchOut] = []
 
 
 class SplitReleaseOut(BaseModel):
@@ -423,6 +436,7 @@ class SplitReleaseOut(BaseModel):
     merchant: str | None
     description: str | None
     remergeable: bool
+    released_matches: list[ReleasedMatchOut] = []
 
 
 class RewardAccrualPostIn(BaseModel):
