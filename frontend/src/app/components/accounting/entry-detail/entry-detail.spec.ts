@@ -458,6 +458,178 @@ describe('EntryDetailComponent', () => {
     expect(navigate).toHaveBeenCalledWith('/accounting');
   });
 
+  // #509: a MOZE-era reward row is deleted only after the server's preview was shown and confirmed.
+  describe('MOZE-era reward delete (#509)', () => {
+    const POINTS = [...ACCOUNTS, { id: 8, name: '測試點數', currency: 'TWD', is_archived: false, is_credit: false }] as unknown as LedgerAccount[];
+    const REWARD = detail({
+      id: 42, kind: 'reward', amount: '200.0000', name: '測試回饋', account_id: 8, account_name: '測試點數',
+      source: 'moze_backup', moze_reward: true,
+    });
+    const PREVIEW = {
+      count: 1,
+      rows: [{
+        id: 42, role: 'entry', kind: 'reward', name: '測試回饋', amount: '200.0000', currency: 'TWD', account_id: 8,
+        account_name: '測試點數', entry_date: '2026-04-01',
+      }],
+      purchase: { id: 30, name: '測試消費', merchant: null, amount: '-3000.0000', currency: 'TWD', entry_date: '2026-03-05' },
+      rule: { id: 101, name: '規則甲' },
+      unlink: true, linked: true, others_remaining: 0, group: null, cascade: false,
+    };
+    const DELETE = (r: { method: string; url: string }) => r.method === 'DELETE' && r.url === '/api/accounting/entries/42';
+    const conflict = (message: string) => [{ code: 409, message, trace_id: 't-1' }, { status: 409, statusText: 'Conflict' }] as const;
+    const dialog = (fixture: ComponentFixture<EntryDetailComponent>) => el(fixture).querySelector<HTMLElement>('.moze-delete')!;
+    const lines = (fixture: ComponentFixture<EntryDetailComponent>) =>
+      Array.from(dialog(fixture).querySelectorAll('p, li')).map(node => node.textContent?.trim());
+
+    function open(body: unknown = PREVIEW): ComponentFixture<EntryDetailComponent> {
+      const fixture = render(REWARD, POINTS);
+      el(fixture).querySelector<HTMLButtonElement>('.action-delete')!.click();
+      fixture.detectChanges();
+      // while the preview is read: nothing to confirm
+      expect(dialog(fixture).querySelector('.moze-delete-loading')).not.toBeNull();
+      expect(dialog(fixture).querySelector('.delete-entry')).toBeNull();
+      if (body !== null) {   // null: the caller answers the pending preview call itself
+        const req = http.expectOne(DELETE);
+        expect(req.request.params.keys()).toEqual([]);
+        req.flush(...conflict(`moze_reward_unconfirmed: ${JSON.stringify(body)}`));
+        fixture.detectChanges();
+      }
+      return fixture;
+    }
+
+    it('lists the count and the amount the server read, the purchase and the rule that goes with it', () => {
+      const fixture = open();
+      expect(lines(fixture)).toEqual([
+        '確定刪除這筆 MOZE 匯入的回饋？',
+        '將刪除 1 筆，共 200 測試點數：',
+        '測試回饋 · 2026/04/01 · 200 測試點數',
+        '來源消費：測試消費 · 2026/03/05 · −$3,000',
+        '這筆消費也會解除 「規則甲」。',
+        '刪除後無法復原。',
+      ]);
+      expect(dialog(fixture).querySelector('.delete-entry')).not.toBeNull();
+      expect(dialog(fixture).querySelector('.moze-delete-loading')).toBeNull();
+    });
+
+    it('shows the figures of the preview, not the ones the page loaded', () => {
+      const fixture = open({ ...PREVIEW, rows: [{ ...PREVIEW.rows[0], amount: '180.0000' }] });
+      expect(dialog(fixture).querySelector('.moze-delete-total')!.textContent).toContain('1 筆，共 180 測試點數');
+      expect(dialog(fixture).textContent).not.toContain('200');
+    });
+
+    it('confirms with moze_reward=true and leaves the page once deleted', () => {
+      const navigate = vi.spyOn(TestBed.inject(Router), 'navigateByUrl').mockResolvedValue(true);
+      const fixture = open();
+      dialog(fixture).querySelector<HTMLButtonElement>('.delete-entry')!.click();
+      const req = http.expectOne(DELETE);
+      expect(req.request.params.keys()).toEqual(['moze_reward']);
+      expect(req.request.params.get('moze_reward')).toBe('true');
+      req.flush({ deleted: [], unlinked: { entry_id: 30, rule_id: 101 } });
+      expect(navigate).toHaveBeenCalledWith('/accounting');
+    });
+
+    it('lists a child the delete takes along and confirms its cascade when the preview says so', () => {
+      vi.spyOn(TestBed.inject(Router), 'navigateByUrl').mockResolvedValue(true);
+      const fixture = open({
+        ...PREVIEW, count: 2, cascade: true,
+        rows: [...PREVIEW.rows, { ...PREVIEW.rows[0], id: 43, role: 'child', kind: 'fee', name: null, amount: '-5.0000', account_id: 3, account_name: '玉山 UNI' }],
+      });
+      expect(dialog(fixture).querySelector('.moze-delete-total')!.textContent).toContain('將刪除 1 筆，共 200 測試點數');
+      expect(Array.from(dialog(fixture).querySelectorAll('li')).map(li => li.textContent?.trim())).toEqual([
+        '測試回饋 · 2026/04/01 · 200 測試點數',
+        '手續費 · 2026/04/01 · −$5（玉山 UNI）',
+      ]);
+      dialog(fixture).querySelector<HTMLButtonElement>('.delete-entry')!.click();
+      const req = http.expectOne(DELETE);
+      expect(req.request.params.keys().sort()).toEqual(['cascade', 'moze_reward']);
+      req.flush({ deleted: [] });
+    });
+
+    it('says when the rule stays, and what happens to the reward group', () => {
+      const kept = open({ ...PREVIEW, unlink: false, others_remaining: 1, group: { id: 5, kind: 'reward_claim', members_left: 2 } });
+      expect(dialog(kept).querySelector('.moze-delete-rule')!.textContent)
+        .toBe('這筆消費在 「規則甲」 還有 1 筆 MOZE 回饋；規則會保留到最後一筆刪除為止。');
+      expect(dialog(kept).querySelector('.moze-delete-group')!.textContent).toBe('所屬的回饋入帳群組會少一筆（還剩 2 筆）。');
+    });
+
+    it('says the rule does not change for a purchase that is not linked, and that the last member takes the group', () => {
+      const fixture = open({ ...PREVIEW, unlink: false, linked: false, group: { id: 5, kind: 'reward_claim', members_left: 0 } });
+      expect(dialog(fixture).querySelector('.moze-delete-rule')!.textContent).toBe('這筆消費目前沒有連到 「規則甲」，規則不會變動。');
+      expect(dialog(fixture).querySelector('.moze-delete-group')!.textContent).toBe('這是所屬回饋入帳群組的最後一筆，群組會一併移除。');
+    });
+
+    it.each([
+      ['an answer that is no preview', () => conflict('unknown_code: something else'), '讀不到這筆回饋的刪除內容，現在不能刪除。請稍後再試。'],
+      ['a row that changed meanwhile', () => conflict('retry: entry 42 changed'), '記錄剛被更新，請重新載入後再試'],
+      ['a preview that does not hold together', () => conflict(`moze_reward_unconfirmed: ${JSON.stringify({ ...PREVIEW, count: 4 })}`),
+        '讀不到這筆回饋的刪除內容，現在不能刪除。請稍後再試。'],
+      ['a server error', () => [null, { status: 500, statusText: 'Server Error' }] as const, '讀不到這筆回饋的刪除內容，現在不能刪除。請稍後再試。'],
+      ['a refusal the app has words for', () => conflict('reward_not_deletable: a statement line is matched to reward 42'),
+        '這筆回饋記錄不能刪除（沒有對應的消費或規則，或帳單已對到它；已對帳的請先在對帳取消對應）'],
+    ])('offers no 刪除 after %s', (_name, answer, text) => {
+      const fixture = open(null);
+      const [body, options] = answer();
+      http.expectOne(DELETE).flush(body, options);
+      fixture.detectChanges();
+
+      expect(dialog(fixture).querySelector('.moze-delete-failed')!.textContent).toBe(text);
+      expect(dialog(fixture).querySelector('.delete-entry')).toBeNull();
+      expect(dialog(fixture).querySelector('.moze-delete-total')).toBeNull();
+      expect(dialog(fixture).querySelector('.delete-cancel')).not.toBeNull();
+      // a confirm that reaches the component anyway sends nothing
+      fixture.componentInstance.confirmDelete('entry');
+      http.expectNone(DELETE);
+    });
+
+    it('重試 reads the preview again', () => {
+      const fixture = open(null);
+      http.expectOne(DELETE).flush(null, { status: 500, statusText: 'Server Error' });
+      fixture.detectChanges();
+      dialog(fixture).querySelector<HTMLButtonElement>('.moze-delete-retry')!.click();
+      fixture.detectChanges();
+      expect(dialog(fixture).querySelector('.moze-delete-failed')).toBeNull();
+      http.expectOne(DELETE).flush(...conflict(`moze_reward_unconfirmed: ${JSON.stringify(PREVIEW)}`));
+      fixture.detectChanges();
+      expect(dialog(fixture).querySelector('.delete-entry')).not.toBeNull();
+      expect(dialog(fixture).querySelector('.moze-delete-retry')).toBeNull();
+    });
+
+    it('取消 drops the preview: a late answer opens nothing, and reopening reads it again', () => {
+      const fixture = open(null);
+      const late = http.expectOne(DELETE);
+      dialog(fixture).querySelector<HTMLButtonElement>('.delete-cancel')!.click();
+      fixture.detectChanges();
+      late.flush(...conflict(`moze_reward_unconfirmed: ${JSON.stringify(PREVIEW)}`));
+      fixture.detectChanges();
+      expect(el(fixture).querySelector('.moze-delete')).toBeNull();
+      expect(fixture.componentInstance.mozeDelete()).toBeNull();
+
+      el(fixture).querySelector<HTMLButtonElement>('.action-delete')!.click();
+      fixture.detectChanges();
+      http.expectOne(DELETE).flush(...conflict(`moze_reward_unconfirmed: ${JSON.stringify(PREVIEW)}`));
+      fixture.detectChanges();
+      expect(dialog(fixture).querySelector('.delete-entry')).not.toBeNull();
+    });
+
+    it('keeps the dialog open and says why when the confirmed delete is refused', () => {
+      const fixture = open();
+      dialog(fixture).querySelector<HTMLButtonElement>('.delete-entry')!.click();
+      http.expectOne(DELETE).flush({ code: 403, message: 'admin scope required', trace_id: 't-1' }, { status: 403, statusText: 'Forbidden' });
+      fixture.detectChanges();
+      expect(dialog(fixture)).not.toBeNull();
+      expect(dialog(fixture).querySelector('.form-error:not(.moze-delete-failed)')).not.toBeNull();
+    });
+
+    it('an engine reward row (no moze_reward) keeps the plain delete dialog and sends no preview call', () => {
+      const fixture = render(detail({ id: 42, kind: 'reward', amount: '200.0000', name: '測試回饋', account_id: 8, account_name: '測試點數' }), POINTS);
+      el(fixture).querySelector<HTMLButtonElement>('.action-delete')!.click();
+      fixture.detectChanges();
+      http.expectNone(DELETE);
+      expect(el(fixture).querySelector('.moze-delete')).toBeNull();
+      expect(el(fixture).querySelector('.delete-confirm .delete-entry')).not.toBeNull();
+    });
+  });
+
   it('names the account of a child on another account and confirms its cascade (#390)', () => {
     vi.spyOn(TestBed.inject(Router), 'navigateByUrl').mockResolvedValue(true);
     const fixture = render(detail({

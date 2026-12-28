@@ -377,7 +377,9 @@ def test_the_foreign_child_refusal_comes_before_the_forfeit(client, db_session, 
     assert refused.value.code == ews.CASCADE_UNCONFIRMED and forfeits == []
 
 
-def test_delete_moze_reward_row_still_refused(client, db_session):
+def test_delete_moze_reward_row_still_refused(client, db_session, monkeypatch):
+    """Without the owner's confirmation (#509: `?moze_reward=true`, tests/integration/test_moze_reward_rule_swap.py)
+    a MOZE-era reward row stays: the cutover lock before cutover, the preview after it."""
     card = _card(db_session)
     rule = _rule(db_session, card)
     purchase = make_entry(db_session, card, "-1000", entry_date=DAY)
@@ -387,7 +389,11 @@ def test_delete_moze_reward_row_still_refused(client, db_session):
     db_session.commit()
     response = client.delete(f"/entries/{reward_id}")
     assert response.status_code == 409
-    assert "reward" in response.json()["message"]
+    assert response.json()["message"] == "locked_until_cutover"
+    monkeypatch.setenv("ACCOUNTING_IMPORT_LOCKED", "true")
+    response = client.delete(f"/entries/{reward_id}")
+    assert response.status_code == 409
+    assert response.json()["message"].startswith("moze_reward_unconfirmed: ")
     assert _entry(db_session, reward_id) is not None
 
 

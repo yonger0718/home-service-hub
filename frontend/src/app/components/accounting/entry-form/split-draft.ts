@@ -1,6 +1,7 @@
 import { WritableSignal, computed, signal } from '@angular/core';
 
-import { ChildInput, EntryKind, LedgerAccount, RewardRule } from '../../../models/accounting.model';
+import { ChildInput, EntryKind, LedgerAccount, LedgerEntry, RewardRule } from '../../../models/accounting.model';
+import { MozeRewardRef } from '../moze-reward';
 import { FxValue } from '../fx-sheet/fx-sheet';
 import { isWritableKind } from './entry-draft';
 
@@ -51,6 +52,9 @@ export interface ChildDraft {
     currency: string;
     /** Online-FX provenance: the exact unsigned original quantity, re-sent while the typed amount is unchanged. */
     onlineFx?: { originalAmount: string; originalCurrency: string; amountExpr: string };
+    /** #509: the MOZE-era reward rows booked for the stored entry (`EntryDetail.moze_rewards`), each with the row
+     *  and the rule name the detail loaded for it (null when it carried none): their rules cannot be unticked. */
+    mozeRewards?: { ref: MozeRewardRef; reward: LedgerEntry | null; ruleName: string | null }[];
   } | null;
   rulesTouched: boolean;
   pendingCategoryId: number | null;

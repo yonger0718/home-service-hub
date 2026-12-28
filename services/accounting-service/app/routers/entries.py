@@ -1,3 +1,4 @@
+import logging
 from datetime import date
 from decimal import Decimal
 
@@ -15,6 +16,7 @@ from ..services import einvoice_matcher, entry_write_service, ledger_service, re
 from .errors import service_errors
 
 router = APIRouter(prefix="/entries", tags=["Entries"], dependencies=[Depends(method_scope())])
+logger = logging.getLogger(__name__)
 
 
 @router.get("", response_model=EntryPage)
@@ -110,15 +112,30 @@ def put_entry(entry_id: int, payload: EntryUpdateIn, request: Request, drop_chil
 
 
 @router.delete("/{entry_id}", response_model=EntryDeleteOut)
-def remove_entry(entry_id: int, request: Request, cascade: bool = False, db: Session = Depends(get_db)):
+def remove_entry(entry_id: int, request: Request, cascade: bool = False, moze_reward: bool = False,
+                 db: Session = Depends(get_db)):
     """Delete the entry with its fee / discount children and, for a transfer, the other leg; the answer lists every
     row removed. A child on another account than its parent needs `?cascade=true` (409 `cascade_unconfirmed`, #390);
-    the parameter needs the admin scope (#396)."""
+    the parameter needs the admin scope (#396).
+
+    #509: a MOZE-era reward row (booked by MOZE for a purchase under a rule, no accrual) needs `?moze_reward=true`,
+    which also needs the admin scope. Without it the answer is 409 `moze_reward_unconfirmed: <JSON>`, the preview
+    of what the confirmed call removes (the rows with their amounts, the purchase, the rule link that goes with
+    it), and nothing is written. The delete cannot be undone through the API; one line with the ids (no amounts)
+    goes to the log."""
     require_admin_to_confirm(request, cascade)
+    require_admin_to_confirm(request, moze_reward)
     with service_errors():
-        deleted = entry_write_service.delete_entry(db, entry_id, cascade=cascade)
+        result = entry_write_service.delete_entry_result(db, entry_id, cascade=cascade, moze_reward=moze_reward)
     db.commit()
-    return EntryDeleteOut(deleted=[vars(row) for row in deleted])
+    unlinked = None
+    if result.unlinked is not None:
+        unlinked = {"entry_id": result.unlinked[0], "rule_id": result.unlinked[1]}
+    if result.moze is not None:
+        logger.info("moze reward deleted: reward=%s purchase=%s rule=%s unlinked=%s label=%s", entry_id,
+                    result.moze[0], result.moze[1], unlinked is not None,
+                    getattr(request.state, "client_label", None))
+    return EntryDeleteOut(deleted=[vars(row) for row in result.rows], unlinked=unlinked)
 
 
 @router.put("/{entry_id}/reward-rules", response_model=EntryDetailOut)

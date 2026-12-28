@@ -385,6 +385,13 @@ class DebtReviewPage(BaseModel):
     total: int
 
 
+class MozeRewardRefOut(BaseModel):
+    """A MOZE-era reward row (no accrual) booked for an entry under a rule (#509)."""
+
+    entry_id: int
+    rule_id: int
+
+
 class EntryDetailOut(EntryOut):
     invoice_random: str | None
     children: list[EntryOut]
@@ -396,6 +403,10 @@ class EntryDetailOut(EntryOut):
     refunded_by: list[EntryOut]
     rules: list[RewardRuleOut]
     rewards: list[EntryOut]
+    # #509: MOZE-era reward rows booked for this entry; the entry's link to one of their rules cannot be removed
+    moze_rewards: list[MozeRewardRefOut] = []
+    # #509: this row is a MOZE-era reward row, deleted only with `DELETE /entries/{id}?moze_reward=true`
+    moze_reward: bool = False
     is_settled: bool | None
     refunded_amount: Decimal
     loan_schedule: LoanScheduleOut | None = None
@@ -421,6 +432,8 @@ class DeletedEntryOut(BaseModel):
 
 class EntryDeleteOut(BaseModel):
     deleted: list[DeletedEntryOut]
+    # #509: the rule link a MOZE-era reward row's delete removed from its purchase (`entry_id`); null otherwise
+    unlinked: MozeRewardRefOut | None = None
 
 
 class CategoryExpenseOut(BaseModel):

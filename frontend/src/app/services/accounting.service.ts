@@ -2,6 +2,7 @@ import { HttpClient, HttpErrorResponse, HttpParams } from '@angular/common/http'
 import { Injectable, inject, signal } from '@angular/core';
 import { AsyncSubject, Observable, catchError, map, of, shareReplay, tap, throwError } from 'rxjs';
 import { AutoPayRow, AutoPaySwitch, AutoPaySwitchChange } from '../components/accounting/billing/auto-pay';
+import { MozeDeletePreview, parseMozeDeletePreview } from '../components/accounting/moze-reward';
 
 import {
   AccountDetail,
@@ -311,6 +312,31 @@ export class AccountingService {
   deleteEntry(id: number, cascade = false): Observable<void> {
     const options = cascade ? { params: { cascade: 'true' } } : {};
     return this.bump(this.http.delete<void>(`${this.apiUrl}/entries/${id}`, options));
+  }
+
+  /**
+   * #509: what deleting the MOZE-era reward row `id` would remove, as the server reads it. The API answers the
+   * unconfirmed `DELETE /entries/{id}` of such a row with 409 `moze_reward_unconfirmed` and the preview, writing
+   * nothing; that answer is this call's value. Anything else is an error: another refusal, a failed read, and
+   * also a 2xx (a row the API deleted outright was no MOZE-era row; callers ask only for rows the entry detail
+   * marks `moze_reward`). Only `deleteMozeReward` deletes.
+   */
+  previewMozeRewardDelete(id: number): Observable<MozeDeletePreview> {
+    return this.bump(this.http.delete<unknown>(`${this.apiUrl}/entries/${id}`)).pipe(
+      map((): MozeDeletePreview => {
+        throw new Error('moze reward preview: the row was deleted without a confirmation');
+      }),
+      catchError((err: unknown) => {
+        const preview = parseMozeDeletePreview(err, id);
+        return preview === null ? throwError(() => err) : of(preview);
+      }),
+    );
+  }
+
+  /** #509: the confirmed delete of a MOZE-era reward row; `cascade` when the preview listed a child on another account. */
+  deleteMozeReward(id: number, cascade = false): Observable<void> {
+    const params: Record<string, string> = cascade ? { moze_reward: 'true', cascade: 'true' } : { moze_reward: 'true' };
+    return this.bump(this.http.delete<void>(`${this.apiUrl}/entries/${id}`, { params }));
   }
 
   settleEntry(id: number, input: SettleInput): Observable<EntryDetail> {

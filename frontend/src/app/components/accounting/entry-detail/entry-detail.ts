@@ -28,7 +28,8 @@ import {
 import { AccountingService } from '../../../services/accounting.service';
 import { LayoutModeService } from '../../../services/layout-mode.service';
 import { injectToasts } from '../../../services/toast.service';
-import { scheduleActionError } from '../http-errors';
+import { knownWriteReason, scheduleActionError } from '../http-errors';
+import { MOZE_PREVIEW_FAILED_TEXT, MozeDeletePreview, countAndTotal, isMozeUnconfirmed, rewardFigure } from '../moze-reward';
 import { NO_ENTER_SAVE_TAGS, textOn, colorOf, fxConversionLine, iconOf, isHandledKey } from '../accounting-ui';
 import {
   amountString,
@@ -170,6 +171,52 @@ export class EntryDetailComponent implements OnInit {
   readonly formNote = signal('');
   readonly formError = signal<string | null>(null);
   readonly busy = signal(false);
+  /**
+   * #509, the delete dialog of a MOZE-era reward row: the server's preview of what the delete removes. `loading`
+   * while it is read, `failed` (with the line to show) when it could not be, and only `ready` offers 刪除. Null
+   * for any other entry and while the dialog is closed.
+   */
+  readonly mozeDelete = signal<
+    { state: 'loading' } | { state: 'failed'; text: string } | { state: 'ready'; preview: MozeDeletePreview } | null
+  >(null);
+  private mozePreviewRequest = 0;
+  /** The preview in the owner's words: the count and total first, then each row, the purchase and what else changes. */
+  readonly mozeDeleteView = computed(() => {
+    const current = this.mozeDelete();
+    // only for the row on screen: a preview read for another entry is never shown or confirmed
+    if (current?.state !== 'ready' || current.preview.rows[0].id !== this.detail()?.id) {
+      return null;
+    }
+    const { preview } = current;
+    const figure = rewardFigure(this.accounts());
+    const reward = preview.rows[0];
+    const purchase = preview.purchase;
+    const rule = `「${preview.rule.name}」`;
+    const group = preview.group;
+    return {
+      total: countAndTotal([reward], figure),
+      rows: preview.rows.map(row => {
+        const amount = row === reward
+          ? figure(row.amount, row.account_id, row.account_name, row.currency)
+          : formatMoney(row.amount, row.currency);
+        const label = row === reward ? row.name || '紅利回饋' : `${this.kindLabels[row.kind as EntryKind] ?? row.kind}${row.name ? ` · ${row.name}` : ''}`;
+        // a points figure already ends with its account's name; a money figure gets the account after it
+        const account = amount.endsWith(row.account_name) ? '' : `（${row.account_name}）`;
+        return `${label} · ${slashDate(row.entry_date)} · ${amount}${account}`;
+      }),
+      purchase: `${purchase.name || purchase.merchant || '消費'} · ${slashDate(purchase.entry_date)} · ${formatMoney(purchase.amount, purchase.currency)}`,
+      rule: preview.unlink
+        ? `這筆消費也會解除 ${rule}。`
+        : preview.linked
+          ? `這筆消費在 ${rule} 還有 ${preview.others_remaining} 筆 MOZE 回饋；規則會保留到最後一筆刪除為止。`
+          : `這筆消費目前沒有連到 ${rule}，規則不會變動。`,
+      group: group === null
+        ? null
+        : group.members_left === 0
+          ? '這是所屬回饋入帳群組的最後一筆，群組會一併移除。'
+          : `所屬的回饋入帳群組會少一筆（還剩 ${group.members_left} 筆）。`,
+    };
+  });
   private readonly toasts = injectToasts();
   /** The definition of the shown entry's period (scope choice, repost amounts); request-id guarded. */
   readonly scheduleDefinition = signal<ScheduleDefinitionDetail | null>(null);
@@ -528,6 +575,8 @@ export class EntryDetailComponent implements OnInit {
       const passbook = params.get('eid') !== null;
       const id = Number(passbook ? params.get('eid') : params.get('id'));
       this.panel.set(null);
+      this.mozePreviewRequest++; // #509: a preview read for the previous entry is dropped
+      this.mozeDelete.set(null);
       this.busy.set(false);
       this.panelOpener = null;
       // A definition read for the previous entry is dropped.
@@ -744,8 +793,42 @@ export class EntryDetailComponent implements OnInit {
     afterNextRender(() => this.host.nativeElement.querySelector<HTMLElement>(selector)?.focus(), { injector: this.injector });
   }
 
+  /** #509: reads the server's preview for the MOZE-era reward row `id`; a newer read or a closed dialog drops it. */
+  private loadMozePreview(id: number): void {
+    const request = ++this.mozePreviewRequest;
+    this.mozeDelete.set({ state: 'loading' });
+    this.service
+      .previewMozeRewardDelete(id)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: preview => {
+          if (request === this.mozePreviewRequest && this.stillShowing(id)) {
+            this.mozeDelete.set({ state: 'ready', preview });
+          }
+        },
+        error: (err: unknown) => {
+          if (request === this.mozePreviewRequest && this.stillShowing(id)) {
+            // a refusal the app has words for (not deletable, the cutover lock) says why; anything else, an
+            // unreadable preview included, is unread
+            const reason = isMozeUnconfirmed(err) ? null : knownWriteReason(err);
+            this.mozeDelete.set({ state: 'failed', text: reason ?? MOZE_PREVIEW_FAILED_TEXT });
+          }
+        },
+      });
+  }
+
+  /** 重試 in the MOZE reward delete dialog after a failed preview. */
+  retryMozePreview(): void {
+    const detail = this.routedDetail();
+    if (detail?.moze_reward && this.panel() === 'delete' && this.mozeDelete()?.state === 'failed') {
+      this.loadMozePreview(detail.id);
+    }
+  }
+
   /** Esc / 取消: closes the open panel and returns focus to the control that opened it. */
   closePanel(): void {
+    this.mozePreviewRequest++;
+    this.mozeDelete.set(null);
     this.panel.set(null);
     const opener = this.panelOpener;
     this.panelOpener = null;
@@ -919,6 +1002,11 @@ export class EntryDetailComponent implements OnInit {
       this.applyAccountDefault(detail, panel, panel === 'settle' && !!chosen && chosen.currency !== detail.currency);
     }
     this.panel.set(panel);
+    this.mozePreviewRequest++;
+    this.mozeDelete.set(null);
+    if (panel === 'delete' && detail.moze_reward) {
+      this.loadMozePreview(detail.id); // #509: the dialog shows the server's preview, never client state
+    }
     if (panel === 'delete' && this.drawer()) {
       // In the drawer the confirm renders at the end of the scrolling body: bring it into view, ⏎ lands on 取消.
       afterNextRender(
@@ -933,6 +1021,9 @@ export class EntryDetailComponent implements OnInit {
     if (panel === 'reopen' || panel === 'close') {
       // The confirm renders below the related rows: focus brings it into view, and ⏎ lands on 取消, not the opener.
       this.focusInPanel('.debt-cancel');
+    }
+    if (panel === 'delete' && detail.moze_reward && !this.drawer()) {
+      this.focusInPanel('.delete-cancel'); // the preview arrives below the page's rows: ⏎ lands on 取消
     }
     if (form) {
       // Keys start inside the form, so Esc / ⏎ reach it.
@@ -1078,6 +1169,15 @@ export class EntryDetailComponent implements OnInit {
       return;
     }
     const id = detail.id;
+    if (detail.moze_reward) {
+      // #509: only what the server's preview listed is confirmed; without a preview there is nothing to confirm
+      const current = this.mozeDelete();
+      if (scope !== 'entry' || current?.state !== 'ready' || current.preview.rows[0].id !== id) {
+        return;
+      }
+      this.runWrite(this.service.deleteMozeReward(id, current.preview.cascade), id, () => this.close());
+      return;
+    }
     // The dialog listed the children on another account, so this delete confirms them (#390).
     const request =
       scope === 'group' && detail.group

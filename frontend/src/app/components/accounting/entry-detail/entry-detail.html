@@ -228,7 +228,45 @@
       </div>
     }
 
-    @if (panel() === 'delete') {
+    @if (panel() === 'delete' && d.moze_reward) {
+      <div class="delete-confirm moze-delete" role="alertdialog" aria-label="刪除 MOZE 回饋記錄">
+        @if (mozeDelete()?.state === 'loading') {
+          <p class="moze-delete-loading" role="status">正在讀取要刪除的內容…</p>
+        }
+        @if (mozeDelete(); as current) {
+          @if (current.state === 'failed') {
+            <p class="form-error moze-delete-failed" role="alert">{{ current.text }}</p>
+          }
+        }
+        @if (mozeDeleteView(); as view) {
+          <p><b>確定刪除這筆 MOZE 匯入的回饋？</b></p>
+          <p class="moze-delete-total">將刪除 {{ view.total }}：</p>
+          <ul class="moze-delete-rows">
+            @for (row of view.rows; track $index) {
+              <li>{{ row }}</li>
+            }
+          </ul>
+          <p class="moze-delete-purchase">來源消費：{{ view.purchase }}</p>
+          <p class="moze-delete-rule">{{ view.rule }}</p>
+          @if (view.group) {
+            <p class="moze-delete-group">{{ view.group }}</p>
+          }
+          <p class="moze-delete-warning"><b>刪除後無法復原。</b></p>
+        }
+        @if (formError()) {
+          <p class="form-error" role="alert">{{ formError() }}</p>
+        }
+        <div class="btnrow">
+          <button type="button" class="delete-cancel" (click)="closePanel()">取消</button>
+          @if (mozeDelete()?.state === 'failed') {
+            <button type="button" class="moze-delete-retry" (click)="retryMozePreview()">重試</button>
+          }
+          @if (mozeDeleteView()) {
+            <button type="button" class="danger delete-entry" [disabled]="busy()" (click)="confirmDelete('entry')">刪除</button>
+          }
+        </div>
+      </div>
+    } @else if (panel() === 'delete') {
       <div class="delete-confirm" role="alertdialog" aria-label="刪除記錄">
         <p><b>確定刪除這筆記錄？</b></p>
         @if (scheduleDeleteNote(); as note) {

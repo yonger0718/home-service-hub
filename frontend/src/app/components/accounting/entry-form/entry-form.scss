@@ -315,6 +315,18 @@
   margin: 2px 0 4px;
 }
 
+.moze-rule-notice {
+  color: var(--app-text-muted);
+  display: block;
+  font-size: var(--fs-xs);
+  margin: 2px 0 4px;
+
+  &.blocked {
+    color: var(--app-text);
+    font-weight: 700;
+  }
+}
+
 .note {
   background: var(--app-surface-soft);
   border: 0;

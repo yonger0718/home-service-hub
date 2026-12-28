@@ -495,7 +495,7 @@ def test_delete_reports_the_entry_alone(client, db_session, seed):
         "id": entry_id, "role": "entry", "parent_entry_id": None, "kind": "expense", "name": "午餐",
         "amount": "-100.0000", "currency": "TWD", "account_id": wallet_id, "account_name": "錢包",
         "entry_date": "2026-09-01",
-    }]}
+    }], "unlinked": None}  # #509: set only when a MOZE-era reward row's delete removed a rule link
 
 
 def test_delete_reports_children_on_the_same_account(client, db_session, seed):

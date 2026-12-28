@@ -1,0 +1,117 @@
+## ADDED Requirements
+
+### Requirement: Rule links held by a MOZE-era reward
+
+A MOZE-era reward row is a `reward` entry with `reward_source_entry_id` and `reward_rule_id` set and no `reward_accrual` pointing at it. While such a row exists for a purchase and a rule, no write SHALL remove the purchase's link to that rule: the write SHALL answer HTTP 409 with code `moze_reward_booked` and a JSON body `{"rewards": [{"entry_id", "rule_id"}, …]}` naming the rows of the removed rules only, and SHALL write nothing.
+
+#### Scenario: Swap refused
+- **GIVEN** a purchase linked to rule A with a MOZE-era reward row for rule A
+- **WHEN** it is updated with `reward_rule_ids` naming only rule B
+- **THEN** the answer SHALL be 409 `moze_reward_booked` naming that row and rule A
+- **AND** the purchase's links, accruals and fields SHALL be unchanged
+
+#### Scenario: Unchanged links save
+- **GIVEN** the same purchase
+- **WHEN** it is updated with `reward_rule_ids` naming rule A and a new name
+- **THEN** the update SHALL succeed
+
+#### Scenario: Engine reward does not hold the link
+- **GIVEN** a purchase whose only reward row was booked by the engine and has an accrual
+- **WHEN** its rule is changed
+- **THEN** the update SHALL succeed
+
+### Requirement: Writes covered by the held rule link
+
+The refusal SHALL apply to every route that rewrites an entry's rule links: the entry update, the link-only update, the split update, the conversion to a split and the transfer update. An update that omits `reward_rule_ids`, and one that moves the purchase to another account, SHALL count as removing the link. Adding another rule beside the held one SHALL be allowed.
+
+#### Scenario: Omitted list refused
+- **GIVEN** a purchase linked to rule A with a MOZE-era reward row for rule A
+- **WHEN** it is updated with a body that carries no `reward_rule_ids`
+- **THEN** the answer SHALL be 409 `moze_reward_booked`
+
+#### Scenario: Split member refused
+- **GIVEN** the same purchase as a member of a split
+- **WHEN** the split is updated with that member's `reward_rule_ids` naming only rule B
+- **THEN** the answer SHALL be 409 `moze_reward_booked` and no member SHALL change
+
+#### Scenario: Rule added beside
+- **GIVEN** the same purchase
+- **WHEN** it is updated with `reward_rule_ids` naming rules A and B
+- **THEN** the update SHALL succeed
+- **AND** an accrual SHALL exist for rule B and none for rule A
+
+### Requirement: MOZE-era rewards in the entry detail
+
+`GET /entries/{id}` SHALL answer `moze_rewards`, the list of `{entry_id, rule_id}` of the MOZE-era reward rows booked for the entry (empty when there are none), and `moze_reward`, true when the entry itself is a MOZE-era reward row that the confirmed delete accepts by its own fields (MOZE-sourced, with a purchase and a rule, no accrual).
+
+#### Scenario: Purchase and row
+- **GIVEN** a purchase with one MOZE-era reward row
+- **WHEN** both entries are read
+- **THEN** the purchase SHALL answer that row in `moze_rewards` and `moze_reward = false`
+- **AND** the row SHALL answer `moze_reward = true`
+
+### Requirement: Which reward rows without an accrual can be deleted
+
+A `reward` entry without an accrual SHALL be deletable only when it is MOZE-sourced (`moze_id` set or a MOZE import `source`), has a purchase and a rule, and neither it nor its group has an active statement match. Any other such row SHALL answer 409 `reward_not_deletable`, with or without a confirmation. For a deletable row the cutover lock SHALL be checked before the preview and the delete (409 `locked_until_cutover`). Deleting a reward row that has an accrual SHALL work as before.
+
+#### Scenario: Not deletable
+- **WHEN** `DELETE /entries/{id}` is called, with or without `moze_reward=true`, on a no-accrual reward row that is manual, has no purchase or rule, or is matched to a statement line
+- **THEN** the answer SHALL be 409 `reward_not_deletable`
+
+#### Scenario: Before the cutover
+- **GIVEN** the import lock is not released
+- **WHEN** `DELETE /entries/{id}` is called on a MOZE-era reward row
+- **THEN** the answer SHALL be 409 `locked_until_cutover`
+
+#### Scenario: Engine reward row
+- **WHEN** `DELETE /entries/{id}` is called on a reward row that has an accrual
+- **THEN** the row SHALL be deleted as before, without a preview
+
+### Requirement: MOZE-era reward delete preview
+
+`DELETE /entries/{id}` without `moze_reward=true` on a deletable MOZE-era reward row SHALL write nothing and SHALL answer 409 `moze_reward_unconfirmed` with a JSON preview read under the locks of the delete: `count`, `rows` (every row the delete would remove, the reward row first, each with id, role, kind, name, amount, currency, account and date), `purchase`, `rule`, `unlink`, `linked`, `others_remaining`, `group` and `cascade`.
+
+#### Scenario: Preview
+- **GIVEN** a deletable MOZE-era reward row of 200 on a points account
+- **WHEN** `DELETE /entries/{id}` is called without parameters
+- **THEN** the answer SHALL be 409 `moze_reward_unconfirmed` with `count = 1`, that row with its amount and account, the purchase, the rule and `unlink = true`
+- **AND** the row and the purchase's link SHALL still exist
+
+#### Scenario: Member of a reward group
+- **GIVEN** a deletable MOZE-era reward row that is one of two members of a `reward_claim` group
+- **WHEN** its preview is read
+- **THEN** `group.members_left` SHALL be 1
+- **AND** deleting both members with the confirmation SHALL remove the group
+
+### Requirement: MOZE-era reward delete confirmation
+
+`moze_reward=true` SHALL be a confirming parameter: a request that sets it SHALL need the `admin` scope (`legacy` passes), else 403. The confirmed call SHALL delete the row named in the URL and its children, and no other reward row, whatever a preview read earlier listed. A child on another account SHALL also need `cascade=true`.
+
+#### Scenario: Confirmation without admin
+- **WHEN** `DELETE /entries/{id}?moze_reward=true` is called with the `write` scope only
+- **THEN** the answer SHALL be 403 and nothing SHALL be deleted
+
+#### Scenario: Stale preview
+- **GIVEN** a purchase with MOZE-era reward rows for two rules, and a preview read for the first row
+- **WHEN** the confirmed delete of the first row is called
+- **THEN** only the first row SHALL be deleted and the second row and its link SHALL remain
+
+### Requirement: Effects of a confirmed MOZE-era reward delete
+
+The confirmed call SHALL remove the purchase's link to the rule only when no other MOZE-era row of the same purchase and rule remains, SHALL recompute the rule's window for the purchase date, and SHALL answer `{deleted: [...], unlinked: {entry_id, rule_id} | null}`. The service SHALL log one line with the reward id, purchase id, rule id, whether the link was removed and the caller's label, without amounts or names.
+
+#### Scenario: Confirmed delete
+- **GIVEN** a deletable MOZE-era reward row whose purchase is linked to its rule
+- **WHEN** `DELETE /entries/{id}?moze_reward=true` is called with the `admin` scope
+- **THEN** the row SHALL be gone, the purchase SHALL no longer be linked to the rule, and the answer SHALL carry `unlinked`
+- **AND** a later update of the purchase to another rule SHALL succeed and create an accrual for that rule only
+
+#### Scenario: Cap given back
+- **GIVEN** a rule with a cap that a MOZE-era reward row uses up
+- **WHEN** that row is deleted with the confirmation
+- **THEN** another purchase's accrual in the same window SHALL be recomputed without that use
+
+#### Scenario: Purchase not linked
+- **GIVEN** a deletable MOZE-era reward row whose purchase is not linked to the rule
+- **WHEN** it is deleted with the confirmation
+- **THEN** the answer SHALL carry `unlinked = null`

@@ -437,6 +437,11 @@ export interface EntryDetail extends LedgerEntry {
   refunded_by: LedgerEntry[];
   rules: RewardRule[];
   rewards: LedgerEntry[];
+  /** #509: the MOZE-era reward rows (no accrual) booked for this entry under a rule; the API refuses to remove the
+   * entry's link to one of those rules while its row exists. Missing on an API from before #509. */
+  moze_rewards?: { entry_id: number; rule_id: number }[];
+  /** #509: this row is a MOZE-era reward row; its delete needs the server's preview and the owner's confirmation. */
+  moze_reward?: boolean;
   accruals: RewardAccrual[];
   is_settled: boolean | null;
   refunded_amount: string;
