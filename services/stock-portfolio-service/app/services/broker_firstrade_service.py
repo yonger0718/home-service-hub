@@ -5,7 +5,7 @@ import io
 import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import date as date_type, datetime, timezone
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
 import structlog
@@ -52,8 +52,40 @@ _TAX_AMOUNT = re.compile(r"(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?")  # the whole t
 # not recognised, and a row with it is booked by its category.
 _TAX_WORDS = re.compile(r"\bTAX(?:ES)?\b|WITHH[EO]LD|W/H|NON-RES|\bNRA\b|\bIRS\b|\b1042|FATCA", re.IGNORECASE)
 _TAKEN_WORDS = re.compile(r"WITHH[EO]LD|W/H|NON-RES|\bNRA\b|DEDUCT", re.IGNORECASE)
-_GIVEN_BACK_WORDS = re.compile(r"\b(?:REFUND|REVERS|RECLAIM|ADJ|CORRECT|REBATE|RETURN|REIMBURS)\w*", re.IGNORECASE)
+_GIVEN_BACK_STEMS = "REFUND|REVERS|RECLAIM|ADJ|CORRECT|REBATE|RETURN|REIMBURS"
+_GIVEN_BACK_WORDS = re.compile(rf"\b(?:{_GIVEN_BACK_STEMS})\w*", re.IGNORECASE)
 _DIVIDEND_WORD = re.compile(r"\bDIV(?:IDENDS?)?\b", re.IGNORECASE)
+# A fully-paid-lending rebate comes in the interest category. Like a dividend its 金額 is the amount before tax, and
+# what was withheld is in the description only, in a form of its own with the due date and a rate before the amount
+# ("FULLYPAID LENDING REBATE <month> REBATE NON-RES TAX WITHHELD DUE 12/31/2035 0.000 $0.01000").
+# REBATE is a word of ``_GIVEN_BACK_WORDS``, and a rebate's description has it twice of its own: in the name, and
+# once more, as a word by itself, after the month.
+_LENDING_NAME = re.compile(r"FULLYPAID\s+LENDING\s+REBATE(?=\s|$)", re.IGNORECASE)
+_OWN_REBATE = re.compile(r"(?<!\S)REBATE(?!\S)", re.IGNORECASE)
+# Something given back or corrected, wherever the letters stand: by themselves or glued to letters, digits or an
+# underscore ("Feb_REFUND", "CORRECTION2026").
+_GIVEN_BACK_ANYWHERE = re.compile(_GIVEN_BACK_STEMS, re.IGNORECASE)
+_MONTH_NAMES = (
+    "JANUARY", "FEBRUARY", "MARCH", "APRIL", "MAY", "JUNE", "JULY", "AUGUST", "SEPTEMBER", "OCTOBER", "NOVEMBER",
+    "DECEMBER",
+)
+# A month as the description names it: the English name, its first three letters, or SEPT.
+_MONTH_WORDS = sorted({word for name in _MONTH_NAMES for word in (name, name[:3])} | {"SEPT"}, key=len, reverse=True)
+# The whole description of a rebate that states withheld tax, from its first character to its last. Every part has
+# its own spelling and nothing else stands anywhere: the name, a month with a four-digit year, REBATE NON-RES TAX
+# WITHHELD DUE, a date mm/dd/yyyy, a rate (digits, at most one point among them), a dollar sign and one plain number.
+# Between the parts stand spaces and tabs only, one or more. Letters and digits are the ASCII ones; the case of the
+# letters states nothing.
+_LENDING_TAXED = re.compile(
+    r"[ \t]+".join((
+        "FULLYPAID", "LENDING", "REBATE", rf"(?:{'|'.join(_MONTH_WORDS)})\d{{4}}", "REBATE", "NON-RES", "TAX", "WITHHELD",
+        "DUE", r"(?P<month>\d{2})/(?P<day>\d{2})/(?P<year>\d{4})", r"\d+(?:\.\d+)?",
+        rf"\$[ \t]*(?P<tax>{_TAX_AMOUNT.pattern})",
+    )),
+    re.IGNORECASE | re.ASCII,
+)
+# On the interest row of a rebate whose stated tax is nothing as stored: the amount as the description states it.
+ZERO_TAX_KEY = "tax_rounds_to_zero"
 _ERROR_CODES = ((UnsupportedRow, UNSUPPORTED_ROW), (TaxRefundRow, TAX_REFUND), (TaxUnreadable, TAX_UNREADABLE))
 
 
@@ -111,6 +143,66 @@ def _withheld_tax(note: str | None, amount: Decimal) -> Decimal | None:
     return tax
 
 
+def _is_lending_rebate(action: str, note: str | None) -> bool:
+    """A fully-paid-lending rebate: the interest category, a description that starts with its name, and nothing of
+    something given back or corrected besides the name and one more REBATE that is a word by itself.
+
+    A line with such wording, glued to other characters or not, is not this rule's: it gets what it got before
+    lending rebates were read, a refusal as ``tax_refund`` when it speaks of tax (``_is_tax_row``), its category
+    otherwise.
+    """
+    text = note or ""
+    name = _LENDING_NAME.match(text) if action == "利息收入" else None
+    if name is None:
+        return False
+    return not _GIVEN_BACK_ANYWHERE.search(_OWN_REBATE.sub(" ", text[name.end():], count=1))
+
+
+def _speaks_of_tax_or_an_amount(text: str) -> bool:
+    return bool(_TAX_WORDS.search(text) or _TAKEN_WORDS.search(text) or "$" in text)
+
+
+def _lending_form(text: str) -> re.Match | None:
+    """The description as the one form that states withheld tax, or ``None``: every character of it is a part of
+    ``_LENDING_TAXED``, and the due date is a day of the calendar."""
+    form = _LENDING_TAXED.fullmatch(text)
+    if form is None:
+        return None
+    try:
+        date_type(int(form["year"]), int(form["month"]), int(form["day"]))
+    except ValueError:
+        return None
+    return form
+
+
+def _lending_tax(note: str | None, amount: Decimal) -> tuple[Decimal | None, str | None]:
+    """(tax, stated): the tax withheld from a lending rebate and the amount as its description states it. Both are
+    ``None`` when it states none. The tax alone is ``None`` when the stated amount is nothing as stored: the
+    interest is booked without a tax row, and the check of the file says so (``ZERO_TAX_KEY``).
+
+    Tax is read only from a description that is, as a whole, the one form (``_lending_form``). Raises
+    ``TaxUnreadable`` for any other description that speaks of tax or carries a dollar sign, and for a tax, zero
+    included, that does not fit the rebate: the rebate is above zero as stored and the tax below it. The amount is
+    never guessed.
+    """
+    text = note or ""
+    form = _lending_form(text)
+    if form is None:
+        if _speaks_of_tax_or_an_amount(text):
+            raise TaxUnreadable("the description mentions an amount or a tax that cannot be read")
+        return None, None
+    token = form["tax"]
+    # The rebate is looked at before the tax: a rebate of nothing, or one taken back, has no tax withheld from it,
+    # whatever amount is stated.
+    rebate = _as_stored(amount)
+    tax = _as_stored(Decimal(token.replace(",", "")))
+    if rebate <= 0 or tax >= rebate:
+        raise TaxUnreadable("the withheld tax in the description does not fit the rebate")
+    if tax == 0:
+        return None, token
+    return tax, token
+
+
 def _is_tax_row(action: str, text: str) -> bool:
     """A cash row about tax that is not a dividend with its tax: tax in another category, tax given back or
     corrected, or a row in the dividend category that speaks of tax and not of a dividend."""
@@ -128,6 +220,10 @@ def _cash_flow_type(action: str, note: str | None, amount: Decimal) -> tuple[str
     withheld tax back or corrects it.
     """
     text = note or ""
+    if _is_lending_rebate(action, note):
+        # The amount before tax, as an import before the tax rule booked it. The withheld tax is a row of its own,
+        # see ``_lending_tax``.
+        return models.BrokerCashFlowType.INTEREST.value, amount
     # Never booked as the deposit, interest or dividend its category would make of it.
     if _is_tax_row(action, text):
         raise TaxRefundRow("a tax refund, correction or other tax row is not booked automatically; enter it by hand")
@@ -153,8 +249,9 @@ def _place(likes: Counter, taken: set, day, type_: str, amount: Decimal, note: s
     """What the fingerprint of a dividend or tax row carries from the second row of one day alike in amount and
     description. A day is in a file whole or not at all, so the place is the same in every file.
 
-    No two rows of a file get the same fingerprint: a description that itself ends like a place moves on to the
-    next free one.
+    Rows of a file alike in the amount as written never get the same fingerprint: a description that itself ends
+    like a place moves on to the next free one. Two rows whose amounts differ only past the fourth decimal each
+    take the first place and share one (the ledger stores four decimals); the symbol fill names no row for them.
     """
     likes[(day, type_, amount, note)] += 1
     place = likes[(day, type_, amount, note)]
@@ -207,6 +304,7 @@ def parse(raw_bytes: bytes) -> ParseResult:
     occurrences: Counter[tuple] = Counter()
     likes: Counter[tuple] = Counter()
     taken: set[tuple] = set()
+    rebates: set[str] = set()
     for row_index, raw in enumerate(reader, start=1):
         date_only = None
         try:
@@ -283,25 +381,39 @@ def parse(raw_bytes: bytes) -> ParseResult:
                 continue
             cash_flow_type, amount = mapped
             is_dividend = cash_flow_type == models.BrokerCashFlowType.DIVIDEND_CASH.value
-            tax = _withheld_tax(note, amount) if is_dividend else None
+            is_rebate = _is_lending_rebate(action, note)
+            tax, stated_tax = None, None
+            if is_dividend:
+                tax = _withheld_tax(note, amount)
+            elif is_rebate:
+                tax, stated_tax = _lending_tax(note, amount)
             # The file names the security of a dividend in 代號. Only that is taken: the description is not read for
-            # a name, and a row without a usable symbol is booked without one.
+            # a name, and a row without a usable symbol is booked without one. A lending rebate is paid for the
+            # account, not for one security, and its line has no 代號; whatever stands there is not taken.
             symbol = cash_flow_symbol(raw.get("代號")) if is_dividend else None
             # Two dividends of one day with the same amount and description are two payments. From the second on
             # the fingerprint carries its place among them (``_place``), as for identical fills; the first keeps
             # the fingerprint it always had. Other cash rows are fingerprinted as before.
-            rows.append(
-                _cash_row(
-                    row_index, date_only, cash_flow_type, amount, note,
-                    _place(likes, taken, date_only, cash_flow_type, amount, note) if is_dividend else "",
-                    symbol=symbol,
-                )
+            paid = _cash_row(
+                row_index, date_only, cash_flow_type, amount, note,
+                _place(likes, taken, date_only, cash_flow_type, amount, note) if is_dividend else "",
+                symbol=symbol,
             )
+            rows.append(paid)
+            if is_rebate and tax is None and stated_tax is not None:
+                paid.payload[ZERO_TAX_KEY] = stated_tax
+            if is_rebate:
+                # A rebate keeps the fingerprint interest rows always had, without a place: a second line alike in
+                # everything is the same row to the ledger, and so brings no second tax row either.
+                if paid.fingerprint in rebates:
+                    tax = None
+                rebates.add(paid.fingerprint)
             if tax is not None:
-                # The withheld tax: money out on the dividend's day, tied to it by the description it repeats.
-                # Its fingerprint is its own, so a file whose dividend the ledger already has still brings it. Its
-                # place is counted among the tax rows alike, not taken from the dividend: two dividends of
-                # different amounts can state the same tax under the same description.
+                # The withheld tax: money out on the day of the dividend or lending rebate, tied to it by the
+                # description it repeats. Its fingerprint is its own, so a file whose dividend or rebate the ledger
+                # already has still brings it. Its place is counted among the tax rows alike, not taken from the
+                # row it belongs to: two dividends of different amounts can state the same tax under the same
+                # description.
                 tax_note = f"{WITHHELD_NOTE_PREFIX}{note}"
                 rows.append(
                     _cash_row(

@@ -105,6 +105,26 @@ def _withholding(rows: list[import_service.ParsedRow]) -> dict:
     }
 
 
+def _zero_tax_notices(rows: list[import_service.ParsedRow]) -> list[dict]:
+    """One warning for each lending rebate of the file, not held, whose description states a tax that is nothing as
+    stored: the line is booked as interest without a tax row. It stops nothing and is no part of the confirmation
+    value: it follows from the file and the hold day alone, and the value names both."""
+    notices = []
+    for row in rows:
+        stated = row.payload.get(broker_firstrade_service.ZERO_TAX_KEY)
+        if stated is None or row.status == HELD:
+            continue
+        day = _row_day(row).isoformat()
+        notices.append({
+            "code": "tax_rounds_to_zero", "row_index": row.row_index, "date": day, "stated_tax": stated,
+            "message": (
+                f"row {row.row_index} ({day}): the stated tax {stated} is zero at four decimals; "
+                "the interest is booked and no tax row is written"
+            ),
+        })
+    return notices
+
+
 def _row_day(row: import_service.ParsedRow) -> date:
     payload = row.payload
     return payload["date"] if payload["_kind"] == "cash_flow" else _trade_calendar_date(payload["trade_date"])
@@ -294,6 +314,7 @@ def check(db: Session, raw: bytes, *, held_from: date) -> Checked:
         warnings.append({
             "code": "coverage_gap", "previous_end": previous_end.isoformat(), "first_day": first_day.isoformat(),
         })
+    warnings += _zero_tax_notices(parsed.rows)
     file_sha256 = sha256(raw).hexdigest()
     fills, differ, not_identified = _symbol_fills(db, rest.rows)
     return Checked(
