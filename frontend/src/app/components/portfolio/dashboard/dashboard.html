@@ -346,8 +346,13 @@
               </span>
               @let dayChange = holdingDayChange(stock);
               <span class="stock-day" [class.up]="dayChange.sign > 0" [class.down]="dayChange.sign < 0">
-                {{ dayChange.text }}
-                <span class="day-pct">({{ pct(stock.day_change_percent, 'change') }})</span>
+                <span class="day-amt">{{ dayChange.text }} </span>
+                <span
+                  class="day-pct"
+                  [class.pct-up]="dayChange.pctSign > 0"
+                  [class.pct-down]="dayChange.pctSign < 0"
+                  [class.pct-flat]="dayChange.pctSign === 0"
+                ><span class="day-paren">(</span>{{ dayChange.pct }}<span class="day-paren">)</span></span>
               </span>
             </span>
             <span class="stock-value">{{ marketValueDisplay(stock) }}</span>
