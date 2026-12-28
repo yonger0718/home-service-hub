@@ -13,6 +13,7 @@ import {
   groupActionProblem,
   isMatchesUnconfirmed,
   matchPreviewView,
+  matchedRowsText,
   mergeCandidates,
   mergeable,
   parseMergePreview,
@@ -64,14 +65,14 @@ describe('merge-release: the matches_unconfirmed preview', () => {
       wouldFill: [],
       matches: [{
         statementId: 7, accountId: 3, statementDate: '2026-11-05', lineId: 31, lineDate: '2026-10-28', amount: '-500.0000',
-        currency: 'TWD', groupLevel: false, backToInbox: false, noGroupHint: false, records: 1, statementConfirmed: false,
-        outsidePeriod: false, readsAsGroup: false,
+        currency: 'TWD', groupLevel: false, backToInbox: false, noGroupHint: false, records: 1, fees: 0, discounts: 0,
+        statementConfirmed: false, outsidePeriod: false, readsAsGroup: false,
       }],
     });
   });
 
   it('reads a group-level line that goes back to the inbox, with and without the group hint', () => {
-    const preview = releaseList([groupLineBody(), groupLineBody({ line_id: 33, no_group_hint: true, rows: [{ entry_id: 44, group_id: 4 }, { entry_id: 45, group_id: 4 }] })]);
+    const preview = releaseList([groupLineBody(), groupLineBody({ line_id: 33, no_group_hint: true, rows: [{ entry_id: 44, group_id: 4, child: null }, { entry_id: 45, group_id: 4, child: null }] })]);
     expect(preview?.count).toBe(2);
     expect(preview?.backToInbox).toBe(2);
     expect(preview?.noGroupHint).toBe(1);
@@ -104,7 +105,11 @@ describe('merge-release: the matches_unconfirmed preview', () => {
     ['a statement id of zero', matchesBody([matchItemBody({ statement_id: 0 })])],
     ['group_level as text', matchesBody([matchItemBody({ group_level: 'false' })])],
     ['no rows', matchesBody([matchItemBody({ rows: [] })])],
-    ['a row that names nothing', matchesBody([matchItemBody({ rows: [{ entry_id: null, group_id: null }] })])],
+    ['a row that names nothing', matchesBody([matchItemBody({ rows: [{ entry_id: null, group_id: null, child: null }] })])],
+    ['a row without child', matchesBody([matchItemBody({ rows: [{ entry_id: 42, group_id: null }] })])],
+    ['a child of an unknown kind', matchesBody([matchItemBody({ rows: [{ entry_id: 42, group_id: null, child: 'tax' }] })])],
+    ['child as a flag', matchesBody([matchItemBody({ rows: [{ entry_id: 42, group_id: null, child: true }] })])],
+    ['a child that is no ledger row', matchesBody([matchItemBody({ rows: [{ entry_id: 42, group_id: null, child: null }, { entry_id: null, group_id: 9, child: 'fee' }] })])],
     ['an unknown statement status', matchesBody([matchItemBody({ statement_status: 'paid' })])],
     ['no statement status', matchesBody([matchItemBody({ statement_status: undefined })])],
     ['outside_period missing', matchesBody([matchItemBody({ outside_period: undefined })])],
@@ -159,11 +164,11 @@ describe('merge-release: the matches_unconfirmed preview', () => {
     ['no_group_hint count beside the marks', [groupLineBody()], { no_group_hint: 1 }],
     ['no_group_hint without back_to_inbox', [groupLineBody({ back_to_inbox: false, no_group_hint: true })], {}],
     ['back_to_inbox on a line that is not the group\'s', [matchItemBody({ back_to_inbox: true })], {}],
-    ['back_to_inbox on a group line of one record', [groupLineBody({ rows: [{ entry_id: 42, group_id: 4 }] })], {}],
+    ['back_to_inbox on a group line of one record', [groupLineBody({ rows: [{ entry_id: 42, group_id: 4, child: null }] })], {}],
     ['group_level on a line with no row of the group', [matchItemBody({ group_level: true })], {}],
-    ['group_level on a line of another group', [groupLineBody({ rows: [{ entry_id: 42, group_id: 5 }, { entry_id: 43, group_id: 5 }] })], {}],
-    ['a row of the group on a line not marked group_level', [matchItemBody({ rows: [{ entry_id: 42, group_id: 4 }] })], {}],
-    ['a record twice on one line', [groupLineBody({ rows: [{ entry_id: 42, group_id: 4 }, { entry_id: 42, group_id: 4 }] })], {}],
+    ['group_level on a line of another group', [groupLineBody({ rows: [{ entry_id: 42, group_id: 5, child: null }, { entry_id: 43, group_id: 5, child: null }] })], {}],
+    ['a row of the group on a line not marked group_level', [matchItemBody({ rows: [{ entry_id: 42, group_id: 4, child: null }] })], {}],
+    ['a record twice on one line', [groupLineBody({ rows: [{ entry_id: 42, group_id: 4, child: null }, { entry_id: 42, group_id: 4, child: null }] })], {}],
     ['a record on the group\'s line and on its own', [groupLineBody(), matchItemBody({ line_id: 34 })], {}],
     ['changed set', [groupLineBody()], { changed: true }],
   ];
@@ -173,7 +178,7 @@ describe('merge-release: the matches_unconfirmed preview', () => {
   });
 
   it('reads a release line of one member (not the group as a whole) beside a group line', () => {
-    const preview = releaseList([matchItemBody(), groupLineBody({ back_to_inbox: false, rows: [{ entry_id: 43, group_id: 4 }] })]);
+    const preview = releaseList([matchItemBody(), groupLineBody({ back_to_inbox: false, rows: [{ entry_id: 43, group_id: 4, child: null }] })]);
     expect(preview?.matches.map(match => [match.groupLevel, match.backToInbox])).toEqual([[false, false], [true, false]]);
   });
 });
@@ -239,7 +244,7 @@ describe('merge-release: the confirm dialog text', () => {
   });
 
   it('a release names the lines that go back to the inbox and the ones the inbox may not offer to regroup', () => {
-    const preview = releaseList([groupLineBody(), groupLineBody({ line_id: 33, no_group_hint: true, rows: [{ entry_id: 44, group_id: 4 }, { entry_id: 45, group_id: 4 }] })])!;
+    const preview = releaseList([groupLineBody(), groupLineBody({ line_id: 33, no_group_hint: true, rows: [{ entry_id: 44, group_id: 4, child: null }, { entry_id: 45, group_id: 4, child: null }] })])!;
     const view = matchPreviewView(preview, 'release');
     expect(view.title).toBe('要先取消 2 筆帳單對應');
     expect(view.body).toContain('分開後會先取消下列對應');
@@ -251,6 +256,38 @@ describe('merge-release: the confirm dialog text', () => {
       '其中 1 行分開後，收件匣可能不會提示「併入拆帳」；如果這個商家有自動記帳規則，下次對帳可能會再記一筆。',
     ]);
     expect(BACK_TO_INBOX_NOTE).toBe('帳單印成一行的群組，分開後那一行會回到收件匣。');
+  });
+
+  it('counts the fee and discount children a line covers apart from the records', () => {
+    const rows = [
+      { entry_id: 42, group_id: 4, child: null },
+      { entry_id: 43, group_id: 4, child: null },
+      { entry_id: 60, group_id: null, child: 'fee' },
+      { entry_id: 61, group_id: null, child: 'discount' },
+    ];
+    const preview = releaseList([groupLineBody({ rows }), otherLineBody({ rows: [{ entry_id: 50, group_id: null, child: null }, { entry_id: 62, group_id: null, child: 'fee' }] })])!;
+    expect(preview.matches.map(match => [match.records, match.fees, match.discounts])).toEqual([[2, 1, 1], [1, 1, 0]]);
+    expect(matchPreviewView(preview, 'release').rows.map(row => row.sub)).toEqual([
+      '入帳日 2026/10/28 · 對到 2 筆記錄、1 筆手續費與 1 筆折扣',
+      '入帳日 2026/10/28 · 對到 1 筆記錄與 1 筆手續費',
+    ]);
+  });
+
+  it.each([
+    [[1, 0, 0], null],
+    [[0, 1, 0], null],
+    [[0, 0, 1], null],
+    [[2, 0, 0], '對到 2 筆記錄'],
+    [[2, 1, 0], '對到 2 筆記錄與 1 筆手續費'],
+    [[2, 0, 1], '對到 2 筆記錄與 1 筆折扣'],
+    [[2, 1, 1], '對到 2 筆記錄、1 筆手續費與 1 筆折扣'],
+    [[3, 2, 2], '對到 3 筆記錄、2 筆手續費與 2 筆折扣'],
+    [[1, 1, 0], '對到 1 筆記錄與 1 筆手續費'],
+    [[1, 0, 2], '對到 1 筆記錄與 2 筆折扣'],
+    [[0, 2, 0], '對到 2 筆手續費'],
+    [[0, 1, 1], '對到 1 筆手續費與 1 筆折扣'],
+  ])('names what a line is matched to: %j → %s', ([records, fees, discounts], text) => {
+    expect(matchedRowsText({ records, fees, discounts })).toBe(text);
   });
 
   it('says 這一行 when the only line is the one without a group hint', () => {
@@ -265,7 +302,7 @@ describe('merge-release: the confirm dialog text', () => {
       matchesBody([
         matchItemBody({ statement_status: 'reconciled' }),
         otherLineBody({ statement_status: 'reconciled', outside_period: true }),
-        otherLineBody({ line_id: 35, statement_id: 8, statement_status: 'reconciled', rows: [{ entry_id: 51, group_id: null }] }),
+        otherLineBody({ line_id: 35, statement_id: 8, statement_status: 'reconciled', rows: [{ entry_id: 51, group_id: null, child: null }] }),
       ]),
     )!;
     expect(preview.confirmedStatements).toBe(2);

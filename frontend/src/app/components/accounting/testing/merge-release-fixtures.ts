@@ -21,14 +21,14 @@ export function matchItemBody(overrides: Record<string, unknown> = {}): Record<s
     no_group_hint: false,
     outside_period: false,
     reads_as_group: false,
-    rows: [{ entry_id: 42, group_id: null }],
+    rows: [{ entry_id: 42, group_id: null, child: null }],
     ...overrides,
   };
 }
 
 /** Another line (34), matched to another record (50): a record is matched to one line only. */
 export function otherLineBody(overrides: Record<string, unknown> = {}): Record<string, unknown> {
-  return matchItemBody({ line_id: 34, rows: [{ entry_id: 50, group_id: null }], ...overrides });
+  return matchItemBody({ line_id: 34, rows: [{ entry_id: 50, group_id: null, child: null }], ...overrides });
 }
 
 /** An invented `confirm_token` (64 lowercase hex characters); `token('b')` is another one. */
@@ -75,7 +75,7 @@ export function groupLineBody(overrides: Record<string, unknown> = {}): Record<s
     amount: '-1500.0000',
     group_level: true,
     back_to_inbox: true,
-    rows: [{ entry_id: 42, group_id: 4 }, { entry_id: 43, group_id: 4 }],
+    rows: [{ entry_id: 42, group_id: 4, child: null }, { entry_id: 43, group_id: 4, child: null }],
     ...overrides,
   });
 }

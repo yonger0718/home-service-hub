@@ -39,7 +39,8 @@
           "rows": [
             {
               "entry_id": 1,
-              "group_id": null
+              "group_id": null,
+              "child": null
             }
           ]
         },
@@ -60,7 +61,8 @@
           "rows": [
             {
               "entry_id": 2,
-              "group_id": null
+              "group_id": null,
+              "child": null
             }
           ]
         }

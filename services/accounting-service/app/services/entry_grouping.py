@@ -326,7 +326,10 @@ def _preview(db: Session, lines: Sequence[MatchedLine], code: str, would_fill: S
     (`merging`: the entries of a merge; always false for a release): the next run will read the line as the merged
     group printed as one line and not match it to its record again (`_reads_as_group`); on a live statement the
     line then opens as unmatched and the records as in the ledger only. `confirm_token`: `code`, the
-    `confirm_code` of exactly these rows, which the confirming call sends back. `changed`: this answers a
+    `confirm_code` of exactly these rows, which the confirming call sends back. Each of `rows` says what its record
+    is: `child` is `fee` or `discount` for a fee / discount child of a record (a ledger row with a parent), else
+    null (a record of its own, or a row of the group alone); it describes the row and is not in the code.
+    `changed`: this answers a
     confirming call whose code was missing or was not this one (the list may then be empty: nothing is in the way
     any more). Reads only; a statement or a line that is gone since the matches were read is 409 `retry`."""
     statements = {row.id: row for row in db.scalars(
@@ -338,8 +341,11 @@ def _preview(db: Session, lines: Sequence[MatchedLine], code: str, would_fill: S
         raise CodedConflictError(RETRY, "the statement matches of these records changed concurrently; try again")
     grouped = _reads_as_group(db, lines, statements, printed, merging) if merging else set()
     matched = sorted({row["entry_id"] for line in lines for row in line.rows if row["entry_id"] is not None})
-    posted = {row.id: row.posted_date for row in db.execute(
-        select(LedgerEntry.id, LedgerEntry.posted_date).where(LedgerEntry.id.in_(matched)))} if matched else {}
+    found = db.execute(select(LedgerEntry.id, LedgerEntry.posted_date, LedgerEntry.parent_entry_id, LedgerEntry.kind)
+                       .where(LedgerEntry.id.in_(matched))).all() if matched else []
+    posted = {row.id: row.posted_date for row in found}
+    children = {row.id: row.kind for row in found
+                if row.parent_entry_id is not None and row.kind in ews.CHILD_DEFAULT_NAMES}
     member_ids = sorted({entry_id for line in lines if line.group_level for entry_id in line.member_ids})
     shape = {row.id: (row.account_id, row.entry_date) for row in db.execute(
         select(LedgerEntry.id, LedgerEntry.account_id, LedgerEntry.entry_date)
@@ -362,7 +368,8 @@ def _preview(db: Session, lines: Sequence[MatchedLine], code: str, would_fill: S
             "back_to_inbox": back, "no_group_hint": back and not offered,
             "outside_period": any(day < statement.period_start or day > statement.period_end for day in days),
             "reads_as_group": row.id in grouped,
-            "rows": [{"entry_id": item["entry_id"], "group_id": item["group_id"]} for item in line.rows],
+            "rows": [{"entry_id": item["entry_id"], "group_id": item["group_id"],
+                      "child": children.get(item["entry_id"])} for item in line.rows],
         })
     confirmed = {match["statement_id"] for match in matches if match["statement_status"] == "reconciled"}
     return {"count": len(matches), "matches": matches, "rematch_may_differ": True,

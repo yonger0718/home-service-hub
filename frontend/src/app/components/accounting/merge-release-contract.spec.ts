@@ -166,10 +166,11 @@ describe('merge-release contract: the release preview', () => {
     expect(preview).not.toBeNull();
     const matches = preview!.matches!;
     expect([matches.count, matches.backToInbox, matches.noGroupHint]).toEqual([1, 1, 1]);
-    // the fee child is a row of the line: three records for a group of two members
+    // the fee child is a row of the line, named apart from the group's two members
     expect(preview!.memberIds.length).toBe(2);
-    expect(matches.matches[0].records).toBe(3);
+    expect([matches.matches[0].records, matches.matches[0].fees, matches.matches[0].discounts]).toEqual([2, 1, 0]);
     const view = matchPreviewView(matches, 'release');
+    expect(view.rows[0].sub.endsWith(' · 對到 2 筆記錄與 1 筆手續費')).toBe(true);
     expect(view.rows.map(row => row.marks)).toEqual([['整組對一行', '會回到收件匣']]);
     expect(view.notes).toEqual([
       REMATCH,

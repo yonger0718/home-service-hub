@@ -18,7 +18,7 @@
   "status": 409,
   "body": {
     "code": 409,
-    "message": "matches_unconfirmed: {\"count\": 2, \"matches\": [{\"statement_id\": 1, \"account_id\": 1, \"statement_date\": \"2026-09-30\", \"statement_status\": \"open\", \"line_id\": 1, \"line_date\": \"2026-09-05\", \"amount\": \"-90.0000\", \"currency\": \"TWD\", \"group_level\": false, \"back_to_inbox\": false, \"no_group_hint\": false, \"outside_period\": false, \"reads_as_group\": false, \"rows\": [{\"entry_id\": 2, \"group_id\": null}]}, {\"statement_id\": 1, \"account_id\": 1, \"statement_date\": \"2026-09-30\", \"statement_status\": \"open\", \"line_id\": 3, \"line_date\": \"2026-09-05\", \"amount\": \"-40.0000\", \"currency\": \"TWD\", \"group_level\": false, \"back_to_inbox\": false, \"no_group_hint\": false, \"outside_period\": false, \"reads_as_group\": false, \"rows\": [{\"entry_id\": 1, \"group_id\": null}]}], \"rematch_may_differ\": true, \"back_to_inbox\": 0, \"no_group_hint\": 0, \"confirmed_statements\": 0, \"outside_period\": 0, \"reads_as_group\": 0, \"would_fill\": [], \"confirm\": \"release_matches\", \"confirm_token\": \"481f5fa0920046a75267dd02fea9b9e3ccafe0fdb8d1cb1da38cf7b50d7598ec\", \"changed\": true}",
+    "message": "matches_unconfirmed: {\"count\": 2, \"matches\": [{\"statement_id\": 1, \"account_id\": 1, \"statement_date\": \"2026-09-30\", \"statement_status\": \"open\", \"line_id\": 1, \"line_date\": \"2026-09-05\", \"amount\": \"-90.0000\", \"currency\": \"TWD\", \"group_level\": false, \"back_to_inbox\": false, \"no_group_hint\": false, \"outside_period\": false, \"reads_as_group\": false, \"rows\": [{\"entry_id\": 2, \"group_id\": null, \"child\": null}]}, {\"statement_id\": 1, \"account_id\": 1, \"statement_date\": \"2026-09-30\", \"statement_status\": \"open\", \"line_id\": 3, \"line_date\": \"2026-09-05\", \"amount\": \"-40.0000\", \"currency\": \"TWD\", \"group_level\": false, \"back_to_inbox\": false, \"no_group_hint\": false, \"outside_period\": false, \"reads_as_group\": false, \"rows\": [{\"entry_id\": 1, \"group_id\": null, \"child\": null}]}], \"rematch_may_differ\": true, \"back_to_inbox\": 0, \"no_group_hint\": 0, \"confirmed_statements\": 0, \"outside_period\": 0, \"reads_as_group\": 0, \"would_fill\": [], \"confirm\": \"release_matches\", \"confirm_token\": \"481f5fa0920046a75267dd02fea9b9e3ccafe0fdb8d1cb1da38cf7b50d7598ec\", \"changed\": true}",
     "trace_id": null
   },
   "code": "matches_unconfirmed",
@@ -42,7 +42,8 @@
         "rows": [
           {
             "entry_id": 2,
-            "group_id": null
+            "group_id": null,
+            "child": null
           }
         ]
       },
@@ -63,7 +64,8 @@
         "rows": [
           {
             "entry_id": 1,
-            "group_id": null
+            "group_id": null,
+            "child": null
           }
         ]
       }
