@@ -19,7 +19,7 @@ A dividend row SHALL be stored with the symbol in the file's 代號 column, and 
 
 ### Requirement: A file row names one stored row or none
 
-A cash row of the file that is a duplicate SHALL name a stored row when that row carries its fingerprint. When no stored row does, it SHALL name the stored row whose day, type, amount, currency and description are its own, provided exactly one such row exists and no other line of the file owns it by its stored fingerprint. In every other case it SHALL name none. A stored fingerprint SHALL NOT be changed.
+A duplicate cash row of the file SHALL name a stored row only when both have the same day, type, amount, currency and description as the file states it. It SHALL name the stored row that carries its fingerprint, if that row has those five fields; when no stored row carries the fingerprint, the only stored row with those fields. Otherwise it SHALL name none. A stored fingerprint SHALL NOT be changed.
 
 #### Scenario: Stored under an older fingerprint
 - **GIVEN** one stored dividend whose five fields are the file row's and whose fingerprint is another
@@ -31,10 +31,24 @@ A cash row of the file that is a duplicate SHALL name a stored row when that row
 - **WHEN** the file is checked
 - **THEN** the file row SHALL be a duplicate and SHALL name no stored row
 
-#### Scenario: Two stored rows alike
-- **GIVEN** two stored dividends with the file row's five fields, each under another fingerprint
+#### Scenario: The fingerprint is carried by a row with other fields
+- **GIVEN** a stored row described `X #2` under the fingerprint the second of two file lines `X` gets, or a stored row whose description, amount or day was changed after its import
 - **WHEN** the file is checked
-- **THEN** the file row SHALL name no stored row
+- **THEN** the file row with that fingerprint SHALL name no stored row, and SHALL NOT name another row by its fields
+
+### Requirement: Rows alike are not told apart by their order
+
+The order of equal lines in an export SHALL NOT decide which stored row gets which symbol. When two or more rows of the file that are not held share the five fields and do not all state the same symbol, a missing symbol included, none of them SHALL name a stored row. Stored rows with a line's five fields SHALL be counted before any is left to another line, and more than one SHALL name none. A stored row that two file rows name SHALL be named by neither.
+
+#### Scenario: Two like lines for two securities
+- **GIVEN** two stored dividends of one day and amount, and a file with two equal lines stating `AAAT` and `BBBT`
+- **WHEN** the file is checked
+- **THEN** `symbol_fill` SHALL be fill 0, not_identified 2, whatever fingerprints the stored rows carry
+
+#### Scenario: One older row and one row a line owns
+- **GIVEN** two stored rows with the five fields of two equal lines of one symbol, one under the second line's fingerprint and one under an older fingerprint
+- **WHEN** the file is checked
+- **THEN** the second line SHALL name its row, and the first line SHALL name none
 
 ### Requirement: The check counts the symbols an import would fill
 
@@ -70,16 +84,26 @@ A real import SHALL set the symbol of every row counted in `fill`, in the transa
 
 ### Requirement: The confirmation value names the symbols to fill
 
-When a check finds symbols to fill, `import_check.confirmation` SHALL also be bound to each fill's stored row, fingerprint and symbol. When it finds none, the value SHALL be the one the file had before symbols were stored. An import whose fills are not the ones of its dry run SHALL be refused with `409 preview_changed`.
+When a check finds symbols to fill, `import_check.confirmation` SHALL also be bound, for each fill, to the stored row as it was read (id, stored fingerprint or its absence, day, type, amount, currency, description), to the file row's fingerprint and to the symbol. When it finds none, the value SHALL be the one the file had before symbols were stored. An import whose fills are not the ones of its dry run SHALL be refused with `409 preview_changed`.
 
 #### Scenario: A row got its symbol in between
 - **GIVEN** a value from a dry run that counted one fill, and afterwards a symbol entered on that row
 - **WHEN** the file is posted with `dry_run=false` and that value
 - **THEN** the answer SHALL be `409` with detail `preview_changed` and neither a new row nor a symbol SHALL have been written
 
+#### Scenario: The stored row was changed in between
+- **GIVEN** a value from a dry run of a file with one new row and one fill, and afterwards the stored row's fingerprint changed with its fields kept, or its description, amount or day changed with its fingerprint kept
+- **WHEN** the file is posted with `dry_run=false` and that value
+- **THEN** the answer SHALL be `409` with detail `preview_changed` and neither the new row nor a symbol SHALL have been written
+
 ### Requirement: A fill that cannot be made writes nothing
 
-When a row to fill is no longer stored under the fingerprint it had, without a symbol, at the moment of writing, or anything fails after the fill, the import SHALL write none of its new rows and none of its fills.
+The statement that sets a symbol SHALL change a row only when it still has the id, stored fingerprint, day, type, amount, currency and description the check read, and no symbol. When it changes no row, or anything fails after the fill, the import SHALL be refused or fail and SHALL write none of its new rows and none of its fills.
+
+#### Scenario: The row is not as the check read it
+- **GIVEN** a file with one new trade and one symbol to fill
+- **WHEN** the stored row's description differs from what the check read at the moment of writing
+- **THEN** the answer SHALL be `409` with detail `preview_changed` and the ledger SHALL hold neither the trade nor the symbol
 
 #### Scenario: Failure after the fill
 - **GIVEN** a file with one new trade and one symbol to fill

@@ -8,14 +8,14 @@ The owner's rulings (2026-12-26): broker rows get a symbol column and nothing mo
 
 - **Column**: `broker_cash_flows.symbol`, nullable, no default, no backfill. It is no part of any fingerprint.
 - **Firstrade import**: a dividend row and the withheld-tax row made from it are stored with the file's 代號 when that is one plain symbol. No other cash row gets one. The description is not read for a symbol.
-- **Importing a file again**: a cash row the ledger already has without a symbol gets the file's symbol, when the file's row names that one stored row: by its fingerprint, or, for a row an older import stored under another fingerprint, by being the only stored row with the same day, type, amount, currency and description. A row that has a symbol keeps it. The dry run counts both cases and writes nothing; the confirmation value names every fill; the import fills in the same transaction as its new rows, or refuses and writes nothing.
+- **Importing a file again**: a cash row the ledger already has without a symbol gets the file's symbol, when the file's row names that one stored row. Both must have the same day, type, amount, currency and description; the stored row is the one under the file row's fingerprint, or, for a row an older import stored under another fingerprint, the only stored row with those fields. Equal lines of a file that state different symbols name nothing. A row that has a symbol keeps it. The dry run counts the cases and writes nothing; the confirmation value names every fill together with the stored row as it was read; the import fills in the same transaction as its new rows and only a row that is still as read, or refuses and writes nothing.
 - **IB Flex import**: a cash row is stored with the symbol the statement gives for it.
 - **Manual entry**: `POST /api/portfolio/broker-cash-flows` accepts an optional `symbol` for a foreign broker's row.
 
 ## Non-goals
 
 - Matching estimates with broker rows, and any change to the dividend page, the summary, XIRR or the snapshots (the next changes).
-- A symbol for a duplicate that names no single stored row (a dividend entered by hand under other words, or two stored rows alike): it is counted as not identified and left alone.
+- A symbol for a duplicate that names no single stored row (a dividend entered by hand under other words, two stored rows alike, equal lines for different securities, a stored row edited since its import): it is counted as not identified and left alone.
 - A symbol for IB rows already stored (the Flex import does not fill on a repeat), for the IB CSV import and for Schwab rows.
 - Showing the fill count on the import page: the answer carries it, the page does not read it yet.
 

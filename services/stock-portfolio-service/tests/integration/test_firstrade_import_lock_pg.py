@@ -12,6 +12,7 @@ import os
 import secrets
 import threading
 import time
+from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 
@@ -159,6 +160,20 @@ def test_an_import_fills_an_empty_symbol_and_nothing_else_of_the_row(engine, mon
         db.rollback()
         assert dry["symbol_fill"] == {"fill": 2, "differ": 0, "not_identified": 0}
         assert {symbol for (symbol,) in db.query(BrokerCashFlow.symbol).filter(BrokerCashFlow.date == day)} == {None}
+
+        # The statement's own conditions, on this database: a row that is not as the check read it is not touched.
+        fills = firstrade_import_check.check(db, raw, held_from=firstrade_import_check.held_from_day(NOW)).symbol_fills
+        assert [fill.stored.fingerprint is None for fill in fills] == [True, False]
+        for fill in fills:
+            for other in (
+                {"note": "another description"}, {"amount": fill.stored.amount + 1}, {"day": date(2026, 3, 4)},
+                {"type": "interest"}, {"currency": "EUR"}, {"fingerprint": "0000" + "c" * 60},
+            ):
+                with pytest.raises(firstrade_import_check.ImportRefused):
+                    firstrade_import_check._fill_symbols(db, [replace(fill, stored=replace(fill.stored, **other))])
+                db.rollback()
+        assert {symbol for (symbol,) in db.query(BrokerCashFlow.symbol).filter(BrokerCashFlow.date == day)} == {None}
+        db.rollback()
 
         written = firstrade_import_check.run(db, raw, dry_run=False, confirmation=dry["confirmation"])
         assert written.block["symbol_fill"]["filled"] == 2 and written.result.created == 0
