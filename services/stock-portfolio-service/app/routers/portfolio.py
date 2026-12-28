@@ -4,7 +4,7 @@ from sqlalchemy.orm import Session
 from typing import List, Literal, Optional
 from ..database import get_db
 from ..schemas import portfolio as schemas
-from ..services import portfolio_service
+from ..services import dividend_match_service, portfolio_service
 from ..services.dividend_receipt_service import confirm_receipt, ReceiptConflict
 from ..services.dividend_deduction_service import DeductionError, DividendNotFound, update_deductions
 from sqlalchemy.exc import IntegrityError, OperationalError
@@ -155,7 +155,22 @@ def get_dividends(
         offset=offset,
         limit=limit,
     )
-    return {"items": items, "total": total}
+    # Which money counts for each foreign row is not stored: it is worked out here, as every total works it out.
+    lines = dividend_match_service.lines(db, as_of=date_type.today())
+    shares: dict[int, list] = {}
+    for line in lines:
+        if line.estimate is not None:
+            shares.setdefault(line.dividend_id, []).append(line)
+    out = []
+    for item in items:
+        row = schemas.Dividend.model_validate(item)
+        row.match_lines = [schemas.DividendMatchLine.model_validate(line) for line in shares.get(item.id, [])]
+        out.append(row)
+    return {
+        "items": out,
+        "total": total,
+        "broker_only_lines": [line for line in lines if line.estimate is None],
+    }
 
 
 @router.post("/dividends/{dividend_id}/confirm-receipt", response_model=schemas.Dividend)

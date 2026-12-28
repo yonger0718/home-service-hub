@@ -41,6 +41,7 @@ from ..models.portfolio import PositionSide
 from ..models.portfolio_snapshot import PortfolioSnapshot
 from ..models.price_history import PriceHistory
 from . import cash_account_service
+from . import dividend_match_service
 from . import market_data_service
 from . import sinopac_futures_series
 from .portfolio_service import _load_adjusted_transactions, _pence_divisor
@@ -466,6 +467,40 @@ def _ex_date_of(d: portfolio_models.Dividend) -> dt_date:
     return ex.date() if hasattr(ex, "date") else ex
 
 
+def dividend_flows(db: Session) -> list[tuple[dt_date, Decimal]]:
+    """Every dividend the totals count, as (day, TWD), oldest first: what ``total_dividends`` of a day adds up.
+
+    TW rows count as stored, on their receipt day when confirmed and their ex-date otherwise. Foreign rows are
+    estimates and go through ``dividend_match_service``: a broker's row replaces the estimate it pairs with (its
+    gross less the tax withheld, on the broker's day at the broker's rate). The live summary counts the same
+    lines up to its day, and the daily snapshot stores ``dividends_counted_to`` of its day, so a replayed day, the
+    summary and the daily snapshot agree.
+    """
+    flows: list[tuple[dt_date, Decimal]] = []
+    for dividend in (
+        db.query(portfolio_models.Dividend)
+        .filter(portfolio_models.Dividend.market == "TW")
+        .filter(portfolio_models.Dividend.receipt_status.notin_(['pending', 'unresolved']))
+    ):
+        # GBp (pence) rows are valued in pounds — same rule as
+        # portfolio_service._dividend_amount_twd (#115).
+        flows.append((
+            _ex_date_of(dividend),
+            (Decimal(dividend.amount) / _pence_divisor(dividend.currency)) * Decimal(dividend.fx_rate_to_twd or 1),
+        ))
+    for line in dividend_match_service.lines(db, as_of=dt_date.today()):
+        if line.counted:  # a line without a rate is not counted, here as in the summary
+            flows.append((line.day, dividend_match_service.twd(line)))
+    return sorted(flows, key=lambda flow: flow[0])
+
+
+def dividends_counted_to(flows: list[tuple[dt_date, Decimal]], day: dt_date) -> Decimal:
+    """``total_dividends`` of ``day`` as a snapshot row stores it: the flows up to that day, added up unrounded and
+    rounded once, to the column's scale. The figure ``replay_snapshots_range`` writes for the day, which keeps a
+    running total of the same flows and rounds it the same way."""
+    return _snapshot_amount(sum((amount for flow_day, amount in flows if flow_day <= day), Decimal("0")))
+
+
 def _load_price_map(
     db: Session, from_d: dt_date, to_d: dt_date
 ) -> Dict[tuple[str, str, dt_date], tuple[Decimal, str | None]]:
@@ -577,13 +612,7 @@ def replay_snapshots_range(
     for event_date in [event_date for event_date in realized_by_date if event_date < from_d]:
         realized_by_date.pop(event_date, None)
 
-    dividends = (
-        db.query(portfolio_models.Dividend)
-        .filter(portfolio_models.Dividend.receipt_status.notin_(['pending', 'unresolved']))
-        .order_by(portfolio_models.Dividend.ex_dividend_date)
-        .all()
-    )
-    dividends.sort(key=_ex_date_of)
+    dividends = dividend_flows(db)
     price_map = _load_price_map(db, from_d, to_d)
     trading_dates = {d for (_s, _m, d) in price_map.keys()}
     trading_dates_by_market: Dict[str, set[dt_date]] = defaultdict(set)
@@ -595,7 +624,7 @@ def replay_snapshots_range(
     # holdings are zero and cash did not change that day.
     stock_activity_dates = {
         _trade_date_of(t) for t in transactions
-    } | {_ex_date_of(d) for d in dividends}
+    } | {day for day, _amount in dividends}
     prior_snapshot = (
         db.query(PortfolioSnapshot)
         .filter(
@@ -853,13 +882,8 @@ def replay_snapshots_range(
             tx_i += 1
 
         # Advance dividends up to and including ``cur``.
-        while div_i < len(dividends) and _ex_date_of(dividends[div_i]) <= cur:
-            dividend = dividends[div_i]
-            # GBp (pence) rows are valued in pounds — same rule as
-            # portfolio_service._dividend_amount_twd (#115).
-            cumulative_dividends += (
-                Decimal(dividend.amount) / _pence_divisor(dividend.currency)
-            ) * Decimal(dividend.fx_rate_to_twd or 1)
+        while div_i < len(dividends) and dividends[div_i][0] <= cur:
+            cumulative_dividends += dividends[div_i][1]
             div_i += 1
 
         is_weekend = cur.weekday() >= 5

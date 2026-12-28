@@ -375,6 +375,14 @@ def run(db: Session, raw: bytes, *, dry_run: bool, confirmation: str) -> Checked
         new_rows = checked.new_rows
         if any(row.fx_pending for row in new_rows):
             raise ImportRefused("fx_missing", "an exchange rate could not be found; no ledger entries were written")
+        # Anything written here can change which money the dividend totals count: a dividend or its tax, a symbol
+        # given to a stored row, and a trade too (who held a symbol before an ex-date decides the shares of the
+        # estimate). So no kind of row is singled out: what the totals count is read before the first write, under
+        # the lock, and again after the last.
+        dividends_from = None
+        dividends_before = (
+            portfolio_snapshot_service.dividend_flows(db) if new_rows or checked.symbol_fills else None
+        )
         created_ids = _write(db, new_rows)
         _fill_symbols(db, checked.symbol_fills)
         # Withheld tax written for a past day lowers the cash of every day since. Only the cash of the snapshots
@@ -383,10 +391,18 @@ def run(db: Session, raw: bytes, *, dry_run: bool, confirmation: str) -> Checked
         cash_from = min(tax_days, default=None)
         if cash_from is not None:
             portfolio_snapshot_service.refresh_cash_of_existing_rows(db, cash_from)
+        if dividends_before is not None:
+            # Only the dividend total of the snapshots moves, by the difference of the two readings, in this
+            # transaction: with the rows, or not at all.
+            db.flush()
+            dividends_from = portfolio_snapshot_service.shift_dividends_of_existing_rows(
+                db, dividends_before, portfolio_snapshot_service.dividend_flows(db)
+            )
         db.commit()
     result = checked.result
     result.dry_run, result.created, result.created_ids = False, len(new_rows), created_ids
     checked.block["snapshot_cash_from"] = cash_from.isoformat() if cash_from else None
+    checked.block["snapshot_dividends_from"] = dividends_from.isoformat() if dividends_from else None
     checked.block["symbol_fill"]["filled"] = len(checked.symbol_fills)
     logger.info(
         "firstrade_import.written new=%s held=%s symbols_filled=%s",

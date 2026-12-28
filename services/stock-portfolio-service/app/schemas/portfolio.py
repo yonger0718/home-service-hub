@@ -197,7 +197,38 @@ class DeductionsUpdate(BaseModel):
     revision: int = Field(ge=1)
 
 
+class DividendMatchLine(BaseModel):
+    """One line of ``dividend_match_service.match``: a share of a foreign estimate, a broker dividend row, or the
+    pair of them. ``amount`` (in ``currency``) is added to the dividend totals on ``day`` only when ``counted``."""
+
+    state: str  # matched | estimated | overdue | received_no_estimate | ambiguous | no_symbol | tax_without_dividend
+    # ambiguous: several_candidates | amount_mismatch | currency_mismatch | payment_may_be_among_later_rows |
+    # holder_unknown; tax_without_dividend: no_dividend_row | several_dividend_rows
+    reason: Optional[str] = None
+    counted: bool  # never true without a rate
+    rate_source: str  # broker | estimate | dividend_row | none: whose exchange rate the line counts at
+    broker: Optional[str] = None
+    symbol: Optional[str] = None
+    market: Optional[str] = None
+    currency: str
+    day: date
+    amount: Decimal
+    dividend_id: Optional[int] = None
+    ex_date: Optional[date] = None
+    estimate: Optional[Decimal] = None  # this broker's share of the estimate, before tax
+    cash_flow_id: Optional[int] = None
+    paid_date: Optional[date] = None
+    gross: Optional[Decimal] = None
+    tax: Optional[Decimal] = None
+    net: Optional[Decimal] = None
+    tax_row_ids: List[int] = Field(default_factory=list)
+
+    model_config = ConfigDict(from_attributes=True)
+
+
 class Dividend(DividendBase):
+    # Only GET /dividends fills it, and only for a foreign row: its shares, one per broker that held the symbol.
+    match_lines: List[DividendMatchLine] = Field(default_factory=list)
     receipt_status: str = "legacy_unknown"
     payment_date: Optional[date] = None
     payment_date_source: Optional[str] = None
@@ -314,6 +345,9 @@ class PagedTransactions(BaseModel):
 class PagedDividends(BaseModel):
     items: List[Dividend]
     total: int
+    # Broker dividend and tax rows that are on no item: received without an estimate, ambiguous, without a
+    # symbol, or tax no dividend row answers for. All of them, whatever the filters and the page.
+    broker_only_lines: List[DividendMatchLine] = Field(default_factory=list)
 
 
 class BrokerCashFlowIn(BaseModel):

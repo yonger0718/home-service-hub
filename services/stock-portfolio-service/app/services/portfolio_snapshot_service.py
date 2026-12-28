@@ -7,8 +7,9 @@ the same calendar day via ``Session.merge``.
 from __future__ import annotations
 
 import logging
+from collections import Counter
 from datetime import date as dt_date, datetime, timedelta, timezone
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Optional
 
 from sqlalchemy.orm import Session
@@ -49,6 +50,9 @@ def write_today_snapshot(
     The shared futures lock (spec §6.2) is taken after the stock summary (its own futures value is not used here, and
     anything it might commit cannot release the lock) and before the cash and futures reads, so the series written is
     the committed one; it is held until the commit below.
+
+    ``total_dividends`` is not the summary's figure, which is rounded to cents for display: it is
+    ``dividends_counted_to`` of the day, the figure a replay of the day writes, at the column's scale.
     """
     target = today or _today_tw()
     summary = portfolio_service.get_portfolio_summary(db)
@@ -64,7 +68,7 @@ def write_today_snapshot(
         total_market_value=summary.total_market_value,
         total_cost=summary.total_cost,
         total_unrealized_pnl=summary.total_unrealized_pnl,
-        total_dividends=summary.total_dividends,
+        total_dividends=dividends_counted_to(dividend_flows(db), target),
         total_realized_pnl=_snapshot_realized_pnl(db),
         total_cash_twd=cash_total_twd,
         futures_equity_twd=futures.total_equity if futures is not None else Decimal("0"),
@@ -180,6 +184,122 @@ def refresh_cash_of_existing_rows(db: Session, start_date: dt_date) -> int:
             continue
         row.total_cash_twd = cash_total_twd
     return len(rows)
+
+
+def dividend_flows(db: Session) -> list[tuple[dt_date, Decimal]]:
+    """Every dividend the totals count as the ledger now has it: ``networth_backfill_service.dividend_flows``."""
+    from .networth_backfill_service import dividend_flows as flows
+
+    return flows(db)
+
+
+def dividends_counted_to(flows: list[tuple[dt_date, Decimal]], day: dt_date) -> Decimal:
+    """``total_dividends`` of ``day`` as a snapshot row stores it: ``networth_backfill_service.dividends_counted_to``."""
+    from .networth_backfill_service import dividends_counted_to as counted_to
+
+    return counted_to(flows, day)
+
+
+def _cumulative(flows: list[tuple[dt_date, Decimal]], days: list[dt_date]) -> list[Decimal]:
+    """The running total of ``flows`` (oldest first) on each of ``days`` (ascending), unrounded."""
+    out: list[Decimal] = []
+    total = Decimal("0")
+    index = 0
+    for day in days:
+        while index < len(flows) and flows[index][0] <= day:
+            total += flows[index][1]
+            index += 1
+        out.append(total)
+    return out
+
+
+_CENT = Decimal("0.01")
+
+
+def shift_dividends_of_existing_rows(
+    db: Session, before: list[tuple[dt_date, Decimal]], after: list[tuple[dt_date, Decimal]]
+) -> Optional[dt_date]:
+    """Move ``total_dividends`` of the stored snapshot rows by what a change of the ledger did to the dividends
+    counted up to each day; returns the first day whose row changed, or ``None``.
+
+    ``before`` and ``after`` are ``dividend_flows`` read before and after the change, in the same transaction. A
+    broker's dividend row arriving for a past day replaces the estimate it pairs with: counted before tax on the
+    ex-date until now, after tax on the broker's day from now on.
+
+    Every figure is taken at the column's scale, where the replay and the daily snapshot round too. Of the rows
+    dated from the first day the change reaches: a row that holds the figure of before holds the figure of after
+    afterwards, what a replay of that day writes. So does a row that holds the figure of before rounded to cents,
+    as the daily snapshot wrote it until this rule, also on a day whose own figure the change leaves as it was.
+    Any other row moves by the difference of the two figures, so whatever else its stored total holds is kept;
+    ``refresh_dividends_of_existing_rows`` is what sets such a row right, and the rows dated earlier, which are
+    not read here.
+
+    Which of the two a row is, is told from its number alone: a total that is off for another reason and happens
+    to equal the cents of the figure is put on the replay's figure too. No row is added or removed, no other
+    column is read or written, and a row that only carries cash (every stock column 0) keeps its 0. The caller
+    commits.
+    """
+    from .networth_backfill_service import _snapshot_amount
+
+    # Counted, not as sets: two dividends of one day and amount are two flows.
+    counts_before, counts_after = Counter(before), Counter(after)
+    changed_days = [
+        day for (day, amount) in counts_before.keys() | counts_after.keys()
+        if counts_before[(day, amount)] != counts_after[(day, amount)]
+    ]
+    if not changed_days:
+        return None
+    rows = (
+        db.query(PortfolioSnapshot)
+        .filter(PortfolioSnapshot.date >= min(changed_days))
+        .order_by(PortfolioSnapshot.date)
+        .all()
+    )
+    days = [row.date for row in rows]
+    first: Optional[dt_date] = None
+    for row, old, new in zip(rows, _cumulative(before, days), _cumulative(after, days)):
+        if _is_cash_only_row(row):
+            continue
+        old_figure, new_figure = _snapshot_amount(old), _snapshot_amount(new)
+        stored = Decimal(row.total_dividends)
+        # The cents are looked for before anything is skipped: a day the change leaves alone may still hold them.
+        if stored in (old_figure, old.quantize(_CENT, rounding=ROUND_HALF_UP)):
+            moved = new_figure
+        else:
+            moved = stored + (new_figure - old_figure)
+        if moved != stored:
+            row.total_dividends = moved
+            first = first or row.date
+    return first
+
+
+def refresh_dividends_of_existing_rows(db: Session, start_date: dt_date) -> list[tuple[dt_date, Decimal, Decimal]]:
+    """Set ``total_dividends`` of every snapshot row dated ``start_date`` or later to the dividends counted up to
+    that day as the ledger now has them, the figure a replay of that day writes; returns ``(day, old, new)`` of
+    each row it changed.
+
+    Run by hand (``scripts/refresh_snapshot_dividends.py``) after dividend rows were changed outside an import.
+    Unlike ``shift_dividends_of_existing_rows`` it replaces the stored figure, so running it twice changes nothing
+    the second time, and a row whose stored total was off for another reason is put right too. No row is added
+    or removed, no other column is read or written, a cash-only row keeps its 0. The caller commits.
+    """
+    from .networth_backfill_service import _snapshot_amount
+
+    rows = (
+        db.query(PortfolioSnapshot)
+        .filter(PortfolioSnapshot.date >= start_date)
+        .order_by(PortfolioSnapshot.date)
+        .all()
+    )
+    changed: list[tuple[dt_date, Decimal, Decimal]] = []
+    for row, total in zip(rows, _cumulative(dividend_flows(db), [row.date for row in rows])):
+        amount = _snapshot_amount(total)
+        old = Decimal(row.total_dividends)
+        if old == amount or _is_cash_only_row(row):
+            continue
+        row.total_dividends = amount
+        changed.append((row.date, old, amount))
+    return changed
 
 
 def refresh_snapshot_futures_range(

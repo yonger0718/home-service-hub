@@ -504,7 +504,8 @@ def test_foreign_realized_pnl_requires_frozen_fx(db_session) -> None:
         raise AssertionError("expected missing-FX ValueError")
 
 
-def test_usd_dividend_is_excluded_from_tw_only_summary_total_dividends(db_session) -> None:
+def test_usd_dividend_of_a_symbol_not_held_now_counts_in_summary_total_dividends(db_session) -> None:
+    # Money of a position that is sold counts, as for TW and as the replayed history always counted it.
     db_session.add(
         models.Dividend(
             symbol="AAPL",
@@ -521,7 +522,8 @@ def test_usd_dividend_is_excluded_from_tw_only_summary_total_dividends(db_sessio
 
     summary = portfolio_service.get_portfolio_summary(db_session)
 
-    assert summary.total_dividends == Decimal("0.00")
+    assert summary.total_dividends == Decimal("1625.00")
+    assert summary.holdings == [] and "US" not in summary.market_totals
 
 
 def test_realized_events_emit_originating_broker(db_session) -> None:
