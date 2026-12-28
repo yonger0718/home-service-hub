@@ -473,7 +473,8 @@ def dividend_flows(db: Session) -> list[tuple[dt_date, Decimal]]:
     TW rows count as stored, on their receipt day when confirmed and their ex-date otherwise. Foreign rows are
     estimates and go through ``dividend_match_service``: a broker's row replaces the estimate it pairs with (its
     gross less the tax withheld, on the broker's day at the broker's rate). The live summary counts the same
-    lines, so a replayed day and the daily snapshot agree.
+    lines up to its day, and the daily snapshot stores ``dividends_counted_to`` of its day, so a replayed day, the
+    summary and the daily snapshot agree.
     """
     flows: list[tuple[dt_date, Decimal]] = []
     for dividend in (
@@ -488,10 +489,16 @@ def dividend_flows(db: Session) -> list[tuple[dt_date, Decimal]]:
             (Decimal(dividend.amount) / _pence_divisor(dividend.currency)) * Decimal(dividend.fx_rate_to_twd or 1),
         ))
     for line in dividend_match_service.lines(db, as_of=dt_date.today()):
-        if line.counted:
-            # A foreign line without a rate counts at 1, as a stored row without one always did here.
-            flows.append((line.day, dividend_match_service.twd(line, rate_if_missing=Decimal("1"))))
+        if line.counted:  # a line without a rate is not counted, here as in the summary
+            flows.append((line.day, dividend_match_service.twd(line)))
     return sorted(flows, key=lambda flow: flow[0])
+
+
+def dividends_counted_to(flows: list[tuple[dt_date, Decimal]], day: dt_date) -> Decimal:
+    """``total_dividends`` of ``day`` as a snapshot row stores it: the flows up to that day, added up unrounded and
+    rounded once, to the column's scale. The figure ``replay_snapshots_range`` writes for the day, which keeps a
+    running total of the same flows and rounds it the same way."""
+    return _snapshot_amount(sum((amount for flow_day, amount in flows if flow_day <= day), Decimal("0")))
 
 
 def _load_price_map(

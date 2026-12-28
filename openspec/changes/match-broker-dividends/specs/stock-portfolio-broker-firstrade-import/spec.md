@@ -24,9 +24,9 @@ A real import that writes tax rows SHALL, in the same transaction, set `total_ca
 
 ## ADDED Requirements
 
-### Requirement: Dividend rows move the dividend total of the stored snapshots
+### Requirement: An import moves the dividend total of the stored snapshots
 
-A real import that writes a dividend or tax row, or fills a symbol, SHALL read the counted dividends before and after its writes, in its transaction, and add the difference of their running totals to `total_dividends` of every stored snapshot row from the first day that differs. It SHALL NOT add or remove a row or change another column; a row whose stock columns are all 0 keeps its 0. `import_check.snapshot_dividends_from` SHALL name the first changed row's day, or be null.
+A real import that writes any row or fills a symbol SHALL read the counted dividends before its first write and after its last, under the ledger lock, and move `total_dividends` of the stored snapshot rows from the first day whose figure differs, in its transaction. A trade counts too: it changes who held a symbol. No row SHALL be added or removed and no other column changed; a row with every stock column 0 keeps its 0. `import_check.snapshot_dividends_from` SHALL name the first changed day.
 
 #### Scenario: The paid row of an estimate
 - **GIVEN** an estimate worth 300 TWD on its ex-date, stored snapshot rows around it, and a file with its dividend of 10.00 less 3.00 tax at a rate of 30 on the next day
@@ -38,10 +38,34 @@ A real import that writes a dividend or tax row, or fills a symbol, SHALL read t
 - **WHEN** a file that states the row's symbol is imported
 - **THEN** the row of the ex-date SHALL be 300 lower, the rows from the next day on SHALL be 10 higher, and `symbol_fill.filled` SHALL be 1
 
-#### Scenario: No dividend row
-- **WHEN** an import writes trades and deposits only
-- **THEN** no snapshot row SHALL change and `snapshot_dividends_from` SHALL be null
+#### Scenario: Trades alone
+- **GIVEN** an estimate of 10.00 the ledger places wholly at IB, a stored Firstrade dividend row of 5.00 less 1.50 tax, and stored snapshot rows that hold a replay's figures
+- **WHEN** a file with nothing but a Firstrade purchase dated before the ex-date is imported
+- **THEN** the rows from the ex-date on SHALL be 150 TWD lower, each SHALL be the figure a replay writes, and `snapshot_dividends_from` SHALL be the ex-date
 
-#### Scenario: Refused import
-- **WHEN** the import fails after its rows were written
+#### Scenario: Nothing counted changes
+- **WHEN** an import writes rows that change no counted dividend
+- **THEN** no `total_dividends` SHALL change and `snapshot_dividends_from` SHALL be null
+
+#### Scenario: Failure after the totals moved
+- **WHEN** the import fails after the stored totals were moved in its transaction
 - **THEN** no snapshot row and no ledger row SHALL have changed
+
+#### Scenario: Two imports at the same moment
+- **GIVEN** two files, each with the broker's row of another estimated dividend, imported at the same moment on Postgres
+- **WHEN** the second has waited for the first
+- **THEN** both SHALL be written and every stored total SHALL be the figure a replay writes; with one file imported twice, the second SHALL be refused and the totals SHALL have moved once
+
+### Requirement: A moved total stays the figure a replay writes
+
+The move SHALL be made at the four decimals of the column, where the daily snapshot and the replay round. A stored row that holds the figure of before SHALL hold the figure of after, the one a replay of that day writes; so SHALL a row that holds the figure of before rounded to cents, as the daily snapshot stored it until this change. Any other row SHALL move by the difference of the two figures, keeping whatever else it held; `scripts/refresh_snapshot_dividends.py` sets such a row right.
+
+#### Scenario: A payment moved a day later
+- **GIVEN** a dividend of 1.00 at a rate of 30.1234, one stored row holding 30.1234 and one holding 30.12
+- **WHEN** the dividend moves to a later day than both rows
+- **THEN** both rows SHALL hold 0, not a fraction of a cent
+
+#### Scenario: Many rows, many changes
+- **GIVEN** 150 stored rows, a third holding a replay's figure, a third that figure in cents and a third off by 5, and flows at rates with four decimals
+- **WHEN** 25 changes of the flows are applied one after another
+- **THEN** after each, every row of the first kind SHALL be the replay's figure, every row of the third kind SHALL be off by 5, and a row of the second kind SHALL be the replay's figure once a change has reached it

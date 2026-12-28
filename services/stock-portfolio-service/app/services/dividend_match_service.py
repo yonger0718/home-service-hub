@@ -3,20 +3,24 @@
 ``dividends`` holds one estimated row per foreign symbol and ex-date (gross, across every broker); the brokers'
 files bring what was paid as ``broker_cash_flows`` rows carrying the symbol. Nothing links the two in the database.
 ``match`` pairs them every time it is read, from the stored values alone, so the same rows always give the same
-pairs whatever order they arrive in. Every reader that counts foreign dividends takes its figures from here.
+pairs whatever order they arrive in and whatever ids they carry. Every reader that counts foreign dividends takes
+its figures from here.
 
-The rule, per broker and symbol:
+Money is counted from one side only: a broker dividend row carrying a symbol always counts, and a share counts as
+its estimate only when no broker row could be its payment. The rule, per broker and symbol:
 
 * An estimate is split into one share per broker that held the symbol before the ex-date, by quantity.
-* A broker dividend row belongs to the latest ex-date on or before its day, if that is at most
-  ``MATCH_WINDOW_DAYS`` back. A row without a symbol belongs nowhere and is never paired.
+* A broker dividend row stands under the latest ex-date on or before its day, if that is at most
+  ``MATCH_WINDOW_DAYS`` back. A row without a symbol stands nowhere and is never paired.
 * Under one ex-date, exactly one row whose gross is within the tolerance of the share is the match: the line
-  counts the broker's gross less the tax withheld on it, on the broker's day. No row: the share counts as the
-  estimate. A row outside the tolerance, or several inside it: nothing is chosen, the rows count and the share
-  does not.
+  counts the broker's gross less the tax withheld on it, on the broker's day. A row outside the tolerance, or
+  several inside it: nothing is chosen, the rows count and the share does not.
+* A share with no row under its own ex-date counts as its estimate, unless a row that stands elsewhere may be its
+  payment (``_may_be_its_payment``): then nothing is chosen either, and the share does not count.
 * A broker row with no estimate to stand against counts as received.
+* A line that has no exchange rate is listed and not counted, by every reader.
 
-Each share and each broker row is on exactly one line, and money is counted from one side of a pair only.
+Each share and each broker row is on exactly one line.
 """
 
 from __future__ import annotations
@@ -46,17 +50,30 @@ _TW = timezone(timedelta(hours=8))
 
 # States of a line.
 MATCHED = "matched"  # one share, one broker row: the broker's net counts
-ESTIMATED = "estimated"  # a share no broker row stands against yet: the estimate counts, before tax
+ESTIMATED = "estimated"  # a share no broker row could be the payment of: the estimate counts, before tax
 OVERDUE = "overdue"  # the same, and the day a row was due by has passed
 RECEIVED = "received_no_estimate"  # a broker row with no estimate: the broker's net counts
 AMBIGUOUS = "ambiguous"  # nothing could be chosen: the broker rows count, the share does not
 NO_SYMBOL = "no_symbol"  # a broker dividend row without a symbol: paired with nothing, counted nowhere
-TAX_ONLY = "tax_without_dividend"  # a withheld-tax row no single dividend row answers for: counted nowhere
+TAX_ONLY = "tax_without_dividend"  # a withheld-tax row no single dividend row answers for
 
 # Why a line is ambiguous.
-SEVERAL_CANDIDATES = "several_candidates"
+SEVERAL_CANDIDATES = "several_candidates"  # more rows (or shares) under one ex-date than can be paired
 AMOUNT_MISMATCH = "amount_mismatch"
 CURRENCY_MISMATCH = "currency_mismatch"
+# A share with no row under its own ex-date, and a row of its broker under a later ex-date that may be its payment.
+PAYMENT_AMONG_LATER_ROWS = "payment_may_be_among_later_rows"
+# A share no broker is known to have held, and a broker's row of the symbol that may be its payment.
+HOLDER_UNKNOWN = "holder_unknown"
+
+# Why a withheld-tax row stands by itself.
+NO_DIVIDEND_ROW = "no_dividend_row"  # no dividend row carrying the symbol beside it: counted nowhere
+SEVERAL_DIVIDEND_ROWS = "several_dividend_rows"  # several beside it and none singled out: it counts by itself
+
+# Where the rate of a line comes from.
+RATE_BROKER = "broker"  # the broker row's own
+RATE_ESTIMATE = "estimate"  # the estimate's: a share, or a pair whose broker row has none
+RATE_NONE = "none"  # there is none: the line is listed and not counted
 
 
 @dataclass(frozen=True)
@@ -107,6 +124,7 @@ class Line:
 
     ``amount`` is what the line stands for in ``currency`` (the estimate's own token for a share or a pair, so a
     pence estimate stays in pence); it is added to a total only when ``counted``. ``day`` is the day it counts on.
+    ``rate_source`` says whose ``fx_rate_to_twd`` the line carries; a line with none is never ``counted``.
     """
 
     state: str
@@ -119,6 +137,7 @@ class Line:
     day: date
     amount: Decimal
     fx_rate_to_twd: Optional[Decimal]
+    rate_source: str
     # The share of an estimate on this line, if any.
     dividend_id: Optional[int] = None
     ex_date: Optional[date] = None
@@ -155,19 +174,34 @@ def _major(currency: Optional[str]) -> tuple[str, Decimal]:
     return token.upper(), Decimal("1")
 
 
-def twd(line: Line, *, rate_if_missing: Optional[Decimal] = None) -> Decimal:
-    """The line's amount in TWD at its own rate. A foreign amount without a rate is an error, as for a dividend,
-    unless the caller names the rate to use then."""
+def _rate(
+    currency: Optional[str], own: Optional[Decimal], own_source: str, spare: Optional[Decimal] = None
+) -> tuple[Optional[Decimal], str]:
+    """The rate a line carries and where it comes from. The one place that says what happens without a rate.
+
+    The line's own rate when it has one (a TWD amount needs none). ``spare`` is the estimate's rate, offered only
+    for a pair: the money is the broker's, the day's rate is missing, and the line says the rate is the
+    estimate's. Otherwise there is no rate, and the line is listed but not counted.
+    """
+    if own is not None or _major(currency)[0] == "TWD":
+        return own, own_source
+    if spare is not None:
+        return spare, RATE_ESTIMATE
+    return None, RATE_NONE
+
+
+def twd(line: Line) -> Decimal:
+    """The line's amount in TWD at the rate it carries. A line without a rate is never counted, so no reader that
+    adds up counted lines gets here with one; asking for it is an error."""
     name, per_major = _major(line.currency)
     if name == "TWD":
         return line.amount
-    rate = line.fx_rate_to_twd if line.fx_rate_to_twd is not None else rate_if_missing
-    if rate is None:
+    if line.fx_rate_to_twd is None:
         raise ValueError(
             f"missing fx_rate_to_twd for a foreign dividend line "
             f"(dividend_id={line.dividend_id!r}, cash_flow_id={line.cash_flow_id!r}, symbol={line.symbol!r})"
         )
-    return line.amount / per_major * Decimal(rate)
+    return line.amount / per_major * Decimal(line.fx_rate_to_twd)
 
 
 def _is_tax_row(row: CashRow) -> bool:
@@ -180,6 +214,57 @@ def _is_tax_row(row: CashRow) -> bool:
 def _within_tolerance(gross: Decimal, share: Decimal) -> bool:
     difference = abs(gross - share)
     return difference <= TOLERANCE_ABSOLUTE or difference <= abs(share) * TOLERANCE_RATIO
+
+
+def _comparable(row: CashRow, share: "_Share") -> bool:
+    return _major(row.currency)[0] == _major(share.estimate.currency)[0]
+
+
+def _fits(row: CashRow, share: "_Share") -> bool:
+    """The row's gross is in the share's currency and within the tolerance of the share's gross."""
+    return _comparable(row, share) and _within_tolerance(row.amount, share.gross / _major(share.estimate.currency)[1])
+
+
+def _may_be_its_payment(share: "_Share", row: CashRow, paired_with: Optional["_Share"]) -> bool:
+    """Whether ``row`` may be what was paid on ``share``, which has no row under its own ex-date.
+
+    The one place that decides when such a share is not counted as its estimate. The caller hands in only dividend
+    rows of the share's symbol (at its broker, if it has one) dated from its ex-date to ``MATCH_WINDOW_DAYS``
+    after. Nothing is chosen between rows: the row may be the payment when it is paired with no share, and also
+    when it is the one match of another share but is within the tolerance of this one as well, because which of
+    the two it paid cannot be told from the stored values.
+    """
+    return paired_with is None or _fits(row, share)
+
+
+def _opt(value: object) -> tuple:
+    """A sort key for a value that may be missing: missing ones last."""
+    return (value is None, value)
+
+
+def _row_order(row: CashRow) -> tuple:
+    """Broker rows by what they say, then by id: two rows alike in every field are the same row to every rule."""
+    return (
+        row.day, _symbol(row.symbol), row.broker, row.type, row.amount, row.currency, row.note or "",
+        _opt(row.fx_rate_to_twd), row.id,
+    )
+
+
+def _estimate_order(estimate: Estimate) -> tuple:
+    return (
+        estimate.ex_date, _symbol(estimate.symbol), estimate.market, estimate.currency, estimate.amount,
+        estimate.gross, _opt(estimate.fx_rate_to_twd), estimate.count_day, _opt(estimate.payment_date), estimate.id,
+    )
+
+
+def _line_order(line: Line) -> tuple:
+    """Lines by every value they show, and by ids last: ids order only lines that show the same values."""
+    return (
+        line.day, line.symbol or "", line.broker or "", _opt(line.ex_date), line.state, line.reason or "",
+        line.currency, line.amount, _opt(line.estimate), _opt(line.gross), _opt(line.tax), _opt(line.net),
+        _opt(line.paid_date), line.market or "", _opt(line.fx_rate_to_twd), line.rate_source,
+        _opt(line.dividend_id), _opt(line.cash_flow_id), line.tax_row_ids,
+    )
 
 
 def _shares(estimates: list[Estimate], trades: list[Trade]) -> list[_Share]:
@@ -218,19 +303,24 @@ def _shares(estimates: list[Estimate], trades: list[Trade]) -> list[_Share]:
     return out
 
 
-def _taxes(dividend_rows: list[CashRow], tax_rows: list[CashRow]) -> tuple[dict[int, list[CashRow]], list[CashRow]]:
-    """Tax rows by the dividend row they were withheld on, and the ones no single dividend row answers for.
+def _taxes(
+    dividend_rows: list[CashRow], tax_rows: list[CashRow]
+) -> tuple[dict[int, list[CashRow]], list[tuple[CashRow, list[CashRow]]]]:
+    """Tax rows by the dividend row they were withheld on, and the ones that stand by themselves, each with the
+    dividend rows beside it.
 
-    A tax row belongs to the dividend row of its broker, symbol, day and currency. Several such dividend rows: to
-    the one whose description the tax row repeats, if there is exactly one.
+    A tax row stands beside the dividend rows of its broker, symbol, day and currency. One such row: the tax is
+    withheld on it. Several: on the one whose description the tax row repeats, if exactly one has it. Otherwise it
+    is given to none of them, whatever their ids, and stands by itself.
     """
     by_place: dict[tuple, list[CashRow]] = defaultdict(list)
     for row in dividend_rows:
         by_place[(row.broker, _symbol(row.symbol), row.day, _major(row.currency)[0])].append(row)
     owned: dict[int, list[CashRow]] = defaultdict(list)
-    orphans: list[CashRow] = []
+    loose: list[tuple[CashRow, list[CashRow]]] = []
     for tax in tax_rows:
-        candidates = by_place.get((tax.broker, _symbol(tax.symbol), tax.day, _major(tax.currency)[0]), [])
+        beside = by_place.get((tax.broker, _symbol(tax.symbol), tax.day, _major(tax.currency)[0]), [])
+        candidates = beside
         if len(candidates) > 1:
             note = tax.note or ""
             named = note[len(_TAX_NOTE_PREFIX):] if note.upper().startswith(_TAX_NOTE_PREFIX) else None
@@ -238,8 +328,8 @@ def _taxes(dividend_rows: list[CashRow], tax_rows: list[CashRow]) -> tuple[dict[
         if len(candidates) == 1:
             owned[candidates[0].id].append(tax)
         else:
-            orphans.append(tax)
-    return owned, orphans
+            loose.append((tax, beside))
+    return owned, loose
 
 
 def _market_of(broker: str, symbol: str, trades: list[Trade], estimates: list[Estimate]) -> Optional[str]:
@@ -261,21 +351,22 @@ def match(
     """Every share and every broker dividend row on exactly one line, in a fixed order.
 
     Reads nothing but its arguments. ``as_of`` only tells an estimate that is still waited for (``estimated``) from
-    one whose broker row is late (``overdue``); it changes no amount.
+    one whose broker row is late (``overdue``); it changes no amount. Ids name the rows on the lines and decide
+    nothing: rows are told apart by what they say.
     """
-    estimates = sorted(estimates, key=lambda e: (e.ex_date, _symbol(e.symbol), e.market, e.id))
+    estimates = sorted(estimates, key=_estimate_order)
     trades = list(trades)
-    cash_rows = sorted(cash_rows, key=lambda r: (r.day, r.id))
+    cash_rows = sorted(cash_rows, key=_row_order)
     dividend_type = models.BrokerCashFlowType.DIVIDEND_CASH.value
     dividend_rows = [row for row in cash_rows if row.type == dividend_type]
     named_rows = [row for row in dividend_rows if _symbol(row.symbol)]
-    taxes, orphan_taxes = _taxes(named_rows, [row for row in cash_rows if _is_tax_row(row)])
+    taxes, loose_taxes = _taxes(named_rows, [row for row in cash_rows if _is_tax_row(row)])
 
     shares_by_key: dict[tuple[Optional[str], str], dict[date, list[_Share]]] = defaultdict(lambda: defaultdict(list))
     for share in _shares(estimates, trades):
         shares_by_key[(share.broker, _symbol(share.estimate.symbol))][share.estimate.ex_date].append(share)
 
-    # Each broker row goes to the latest ex-date on or before its day, within the window; else it stands alone.
+    # Each broker row stands under the latest ex-date on or before its day, within the window; else it stands alone.
     rows_of: dict[tuple, list[CashRow]] = defaultdict(list)
     alone: list[CashRow] = []
     for row in named_rows:
@@ -292,36 +383,51 @@ def match(
         """A broker row counted by itself: its gross less the tax withheld on it, on its own day."""
         tax_rows = taxes.get(row.id, [])
         tax = -sum((tax_row.amount for tax_row in tax_rows), Decimal("0"))
-        counted = state != NO_SYMBOL
         symbol = _symbol(row.symbol) or None
+        rate, rate_source = _rate(row.currency, row.fx_rate_to_twd, RATE_BROKER)
         return Line(
-            state=state, reason=reason, counted=counted, broker=row.broker, symbol=symbol,
+            state=state, reason=reason, counted=state != NO_SYMBOL and rate_source != RATE_NONE, broker=row.broker,
+            symbol=symbol,
             market=(share.estimate.market if share else _market_of(row.broker, symbol, trades, estimates))
             if symbol else None,
-            currency=row.currency, day=row.day, amount=row.amount - tax, fx_rate_to_twd=row.fx_rate_to_twd,
+            currency=row.currency, day=row.day, amount=row.amount - tax, fx_rate_to_twd=rate,
+            rate_source=rate_source,
             dividend_id=share.estimate.id if share else None, ex_date=share.estimate.ex_date if share else None,
             cash_flow_id=row.id, paid_date=row.day, gross=row.amount, tax=tax, net=row.amount - tax,
             tax_row_ids=tuple(sorted(tax_row.id for tax_row in tax_rows)),
         )
 
+    def pair_line(row: CashRow, share: _Share) -> Line:
+        """The one match of a share: the broker's money, in the estimate's own token so a pence holding keeps one
+        currency. A broker row without a rate counts at the estimate's, and the line says so."""
+        paid = broker_line(row, MATCHED, share=share)
+        rate, rate_source = _rate(row.currency, row.fx_rate_to_twd, RATE_BROKER, spare=share.estimate.fx_rate_to_twd)
+        return replace(
+            paid, currency=share.estimate.currency, amount=paid.amount * _major(share.estimate.currency)[1],
+            fx_rate_to_twd=rate, rate_source=rate_source, counted=rate_source != RATE_NONE, estimate=share.amount,
+        )
+
     def share_line(share: _Share, state: str, reason: Optional[str] = None) -> Line:
         estimate = share.estimate
+        rate, rate_source = _rate(estimate.currency, estimate.fx_rate_to_twd, RATE_ESTIMATE)
         return Line(
-            state=state, reason=reason, counted=state in (ESTIMATED, OVERDUE), broker=share.broker,
-            symbol=_symbol(estimate.symbol), market=estimate.market, currency=estimate.currency,
-            day=estimate.count_day, amount=share.amount, fx_rate_to_twd=estimate.fx_rate_to_twd,
-            dividend_id=estimate.id, ex_date=estimate.ex_date, estimate=share.amount,
+            state=state, reason=reason, counted=state in (ESTIMATED, OVERDUE) and rate_source != RATE_NONE,
+            broker=share.broker, symbol=_symbol(estimate.symbol), market=estimate.market,
+            currency=estimate.currency, day=estimate.count_day, amount=share.amount, fx_rate_to_twd=rate,
+            rate_source=rate_source, dividend_id=estimate.id, ex_date=estimate.ex_date, estimate=share.amount,
         )
 
     def waiting(share: _Share) -> str:
         due = share.estimate.payment_date or share.estimate.ex_date + timedelta(days=MATCH_WINDOW_DAYS)
         return OVERDUE if share.broker in PAYING_BROKERS and as_of > due else ESTIMATED
 
+    paired: dict[int, _Share] = {}  # the share a row is the one match of, by the row's id
+    without_rows: list[_Share] = []  # shares with no row under their own ex-date
     for key, by_ex_date in shares_by_key.items():
         for ex_date, shares in by_ex_date.items():
             rows = rows_of.get((key, ex_date), [])
             if not rows:
-                lines.extend(share_line(share, waiting(share)) for share in shares)
+                without_rows.extend(shares)
                 continue
             if len(shares) > 1:
                 # Two estimates of one symbol and day at one broker: no row can be given to either.
@@ -329,21 +435,11 @@ def match(
                 lines.extend(broker_line(row, AMBIGUOUS, SEVERAL_CANDIDATES) for row in rows)
                 continue
             share = shares[0]
-            name, per_major = _major(share.estimate.currency)
-            comparable = [row for row in rows if _major(row.currency)[0] == name]
-            passing = [row for row in comparable if _within_tolerance(row.amount, share.gross / per_major)]
+            comparable = [row for row in rows if _comparable(row, share)]
+            passing = [row for row in comparable if _fits(row, share)]
             if len(passing) == 1:
-                paid = broker_line(passing[0], MATCHED, share=share)
-                lines.append(
-                    replace(
-                        paid,
-                        # In the estimate's own token, so a pence holding keeps one currency.
-                        currency=share.estimate.currency,
-                        amount=paid.amount * per_major,
-                        fx_rate_to_twd=paid.fx_rate_to_twd or share.estimate.fx_rate_to_twd,
-                        estimate=share.amount,
-                    )
-                )
+                paired[passing[0].id] = share
+                lines.append(pair_line(passing[0], share))
                 lines.extend(broker_line(row, RECEIVED) for row in rows if row is not passing[0])
                 continue
             if passing:
@@ -358,24 +454,47 @@ def match(
                     row_reason = reason if row in comparable else CURRENCY_MISMATCH
                     lines.append(broker_line(row, AMBIGUOUS, row_reason, share=share))
 
+    # A share with no row of its own counts as its estimate only when no row that stands elsewhere may be its
+    # payment. The rows count whatever is decided here.
+    rows_by_symbol: dict[str, list[CashRow]] = defaultdict(list)
+    for row in named_rows:
+        rows_by_symbol[_symbol(row.symbol)].append(row)
+    for share in without_rows:
+        first = share.estimate.ex_date
+        last = first + timedelta(days=MATCH_WINDOW_DAYS)
+        unsettled = any(
+            _may_be_its_payment(share, row, paired.get(row.id))
+            for row in rows_by_symbol.get(_symbol(share.estimate.symbol), [])
+            if (share.broker is None or row.broker == share.broker) and first <= row.day <= last
+        )
+        if not unsettled:
+            lines.append(share_line(share, waiting(share)))
+        elif share.broker is None:
+            lines.append(share_line(share, AMBIGUOUS, HOLDER_UNKNOWN))
+        else:
+            lines.append(share_line(share, AMBIGUOUS, PAYMENT_AMONG_LATER_ROWS))
+
     lines.extend(broker_line(row, RECEIVED) for row in alone)
     lines.extend(broker_line(row, NO_SYMBOL) for row in dividend_rows if not _symbol(row.symbol))
-    for tax in orphan_taxes:
+    for tax, beside in loose_taxes:
+        # Withheld on one of the dividend rows beside it, which all count: the total is the same whichever it
+        # was, so the tax counts by itself. With no dividend row beside it, the money it was withheld on is not
+        # counted from the broker's side, and neither is the tax.
         symbol = _symbol(tax.symbol)
+        rate, rate_source = _rate(tax.currency, tax.fx_rate_to_twd, RATE_BROKER)
+        rated = rate_source != RATE_NONE and all(
+            _rate(row.currency, row.fx_rate_to_twd, RATE_BROKER)[1] != RATE_NONE for row in beside
+        )
         lines.append(
             Line(
-                state=TAX_ONLY, reason=None, counted=False, broker=tax.broker, symbol=symbol,
+                state=TAX_ONLY, reason=SEVERAL_DIVIDEND_ROWS if beside else NO_DIVIDEND_ROW,
+                counted=bool(beside) and rated, broker=tax.broker, symbol=symbol,
                 market=_market_of(tax.broker, symbol, trades, estimates), currency=tax.currency, day=tax.day,
-                amount=tax.amount, fx_rate_to_twd=tax.fx_rate_to_twd, cash_flow_id=tax.id, paid_date=tax.day,
-                tax=-tax.amount, tax_row_ids=(tax.id,),
+                amount=tax.amount, fx_rate_to_twd=rate, rate_source=rate_source, cash_flow_id=tax.id,
+                paid_date=tax.day, tax=-tax.amount, tax_row_ids=(tax.id,),
             )
         )
-    return sorted(
-        lines,
-        key=lambda line: (
-            line.day, line.symbol or "", line.broker or "", line.dividend_id or 0, line.cash_flow_id or 0, line.state
-        ),
-    )
+    return sorted(lines, key=_line_order)
 
 
 def _day(value: object) -> date:
@@ -445,3 +564,8 @@ def lines(db: Session, *, as_of: date) -> list[Line]:
     """The lines of the ledger as it is stored now."""
     estimates, trades, cash_rows = load(db)
     return match(estimates, trades, cash_rows, as_of=as_of)
+
+
+def counted_until(db: Session, day: date) -> list[Line]:
+    """The lines a total of ``day`` adds up: counted, and dated on or before that day."""
+    return [line for line in lines(db, as_of=day) if line.counted and line.day <= day]

@@ -1,4 +1,5 @@
-"""Two imports of one Firstrade file at the same moment, on a real Postgres: its rows are written once.
+"""Two imports of one Firstrade file at the same moment, on a real Postgres: its rows are written once, and the
+stored dividend totals move once. Two files at the same moment: both are written and neither move is lost.
 
 Runs only when ``FIRSTRADE_PG_TEST_URL`` names a throwaway Postgres server. The module creates its own database
 there (schema built with ``create_all``) and drops it afterwards; the URL's own database is never touched, and the
@@ -23,8 +24,9 @@ from sqlalchemy.pool import NullPool
 
 from app.database import Base
 from app.models.fx_rate import FXRate
-from app.models.portfolio import BrokerCashFlow, Transaction
-from app.services import firstrade_import_check, import_service
+from app.models.portfolio import BrokerCashFlow, Dividend, PositionSide, Transaction, TransactionType
+from app.models.portfolio_snapshot import PortfolioSnapshot
+from app.services import firstrade_import_check, import_service, networth_backfill_service, portfolio_snapshot_service
 from app.services.cash_flow_service import cash_flow_fingerprint
 from tests.firstrade_files import buy, csv, deposit, dividend, dividend_note
 
@@ -65,20 +67,18 @@ def engine():
         admin.dispose()
 
 
-def test_two_imports_at_once_write_the_rows_once(engine, monkeypatch):
-    """The first import is paused after its check, with the lock held and nothing written yet. The second must be
-    seen waiting for the ledger lock before the first goes on: without the lock it would check the same ledger,
-    find the same value and write too."""
-    monkeypatch.setattr(firstrade_import_check, "_now", lambda: NOW)
-    monkeypatch.setattr(import_service, "_fetch_fx_history", lambda *a: pytest.fail("a rate source was asked"))
-    raw = csv(buy(), buy(day="2026/3/3", symbol="YYYT"), deposit(day="2026/3/4"))
+def _dry_run(engine, raw) -> str:
     with Session(engine) as db:
-        for n in range(10):
-            db.add(FXRate(currency="USD", date=date(2026, 2, 25) + timedelta(days=n), rate_to_twd=Decimal("30"), source="test"))
-        db.commit()
         value = firstrade_import_check.run(db, raw, dry_run=True, confirmation="").block["confirmation"]
         db.rollback()
+    return value
 
+
+def _two_at_once(engine, monkeypatch, first_file, second_file) -> tuple[bool, dict[str, str]]:
+    """Two imports at the same moment, each a file with the value of its dry run. The first is paused after its
+    check, with the lock held and nothing written yet; the second is started and watched for in ``pg_locks``
+    before the first goes on. Returns whether the second was seen waiting for the ledger lock, and how each
+    ended."""
     first_is_writing, go_on = threading.Event(), threading.Event()
     write = firstrade_import_check._write
 
@@ -91,7 +91,7 @@ def test_two_imports_at_once_write_the_rows_once(engine, monkeypatch):
     monkeypatch.setattr(firstrade_import_check, "_write", paused_write)
     results: dict[str, str] = {}
 
-    def run(name):
+    def run(name, raw, value):
         with Session(engine) as db:
             try:
                 firstrade_import_check.run(db, raw, dry_run=False, confirmation=value)
@@ -99,13 +99,13 @@ def test_two_imports_at_once_write_the_rows_once(engine, monkeypatch):
             except firstrade_import_check.ImportRefused as refused:
                 results[name] = refused.code
 
-    first = threading.Thread(target=run, args=("first",))
-    second = threading.Thread(target=run, args=("second",))
+    first = threading.Thread(target=run, args=("first", *first_file))
+    second = threading.Thread(target=run, args=("second", *second_file))
+    waiting = False
     first.start()
     try:
         assert first_is_writing.wait(timeout=WAIT_SECONDS)
         second.start()
-        waiting = False
         deadline = time.monotonic() + WAIT_SECONDS
         with engine.connect() as watch:
             while not waiting and time.monotonic() < deadline:
@@ -121,11 +121,123 @@ def test_two_imports_at_once_write_the_rows_once(engine, monkeypatch):
         first.join(timeout=60)
         if second.is_alive() or second.ident is not None:
             second.join(timeout=60)
+    return waiting, results
+
+
+def test_two_imports_at_once_write_the_rows_once(engine, monkeypatch):
+    """The first import is paused after its check, with the lock held and nothing written yet. The second must be
+    seen waiting for the ledger lock before the first goes on: without the lock it would check the same ledger,
+    find the same value and write too."""
+    monkeypatch.setattr(firstrade_import_check, "_now", lambda: NOW)
+    monkeypatch.setattr(import_service, "_fetch_fx_history", lambda *a: pytest.fail("a rate source was asked"))
+    raw = csv(buy(), buy(day="2026/3/3", symbol="YYYT"), deposit(day="2026/3/4"))
+    with Session(engine) as db:
+        for n in range(10):
+            db.add(FXRate(currency="USD", date=date(2026, 2, 25) + timedelta(days=n), rate_to_twd=Decimal("30"), source="test"))
+        db.commit()
+    value = _dry_run(engine, raw)
+
+    waiting, results = _two_at_once(engine, monkeypatch, (raw, value), (raw, value))
 
     assert waiting, "the second import did not wait for the ledger lock"
     assert results == {"first": "written", "second": "preview_changed"}
     with Session(engine) as db:
         assert (db.query(Transaction).count(), db.query(BrokerCashFlow).count()) == (2, 1)
+
+
+SNAPSHOT_DAYS = [date(2026, 2, 23), date(2026, 2, 24), date(2026, 2, 25), date(2026, 2, 26), date(2026, 2, 27)]
+
+
+def _held_with_an_estimate(db, symbol, *, ex, amount):
+    """Ten shares at Firstrade since January and an estimated dividend of the symbol, at 30."""
+    db.add(Transaction(
+        symbol=symbol, market="US", name="Invented Test Corp", type=TransactionType.BUY,
+        position_side=PositionSide.LONG, quantity=Decimal("10"), price=Decimal("11.00"), currency="USD",
+        fx_rate_to_twd=Decimal("30"), fee=Decimal("0"), tax=Decimal("0"),
+        trade_date=datetime(2026, 1, 7, tzinfo=timezone.utc), broker="FIRSTRADE",
+    ))
+    when = datetime(ex.year, ex.month, ex.day, tzinfo=timezone.utc)
+    db.add(Dividend(
+        symbol=symbol, market="US", amount=Decimal(amount), currency="USD", fx_rate_to_twd=Decimal("30"),
+        ex_dividend_date=when, received_date=when, fee=Decimal("0"), tax=Decimal("0"), source="yfinance",
+    ))
+
+
+def _snapshots_as_replayed(db) -> list[Decimal]:
+    """Fresh snapshot rows on ``SNAPSHOT_DAYS`` whose dividend total is the figure a replay writes; returns it."""
+    db.query(PortfolioSnapshot).delete()
+    for day in SNAPSHOT_DAYS:
+        db.merge(FXRate(currency="USD", date=day, rate_to_twd=Decimal("30"), source="test"))
+        db.add(PortfolioSnapshot(
+            date=day, total_market_value=Decimal("5000"), total_cost=Decimal("4000"),
+            total_unrealized_pnl=Decimal("1000"), total_dividends=Decimal("0"), total_realized_pnl=Decimal("0"),
+            total_cash_twd=Decimal("0"), futures_equity_twd=Decimal("0"), portfolio_xirr=None,
+        ))
+    db.flush()
+    portfolio_snapshot_service.refresh_dividends_of_existing_rows(db, SNAPSHOT_DAYS[0])
+    db.commit()
+    return _stored_totals(db)
+
+
+def _stored_totals(db) -> list[Decimal]:
+    return [total for (total,) in db.query(PortfolioSnapshot.total_dividends).order_by(PortfolioSnapshot.date)]
+
+
+def _replay_figures(db) -> list[Decimal]:
+    flows = portfolio_snapshot_service.dividend_flows(db)
+    return [networth_backfill_service.dividends_counted_to(flows, day) for day in SNAPSHOT_DAYS]
+
+
+def _paid_line(symbol, day, amount, tax):
+    name = f"{symbol} Invented Test Corp"
+    return dividend(day, amount=amount, tax=tax, symbol=symbol, note=dividend_note(tax=tax, name=name))
+
+
+def test_two_imports_of_one_file_at_once_move_the_stored_dividend_totals_once(engine, monkeypatch):
+    """The file brings the broker's row of an estimated dividend. Whichever import writes it moves the stored
+    totals; the other is refused and moves nothing, so the totals moved once and are what a replay writes."""
+    monkeypatch.setattr(firstrade_import_check, "_now", lambda: NOW)
+    monkeypatch.setattr(import_service, "_fetch_fx_history", lambda *a: pytest.fail("a rate source was asked"))
+    raw = csv(_paid_line("AAAT", "2026/2/26", "8.00", "2.40000"))
+    with Session(engine) as db:
+        _held_with_an_estimate(db, "AAAT", ex=date(2026, 2, 24), amount="8.00")
+        before = _snapshots_as_replayed(db)
+    value = _dry_run(engine, raw)
+
+    waiting, results = _two_at_once(engine, monkeypatch, (raw, value), (raw, value))
+
+    assert waiting, "the second import did not wait for the ledger lock"
+    assert results == {"first": "written", "second": "preview_changed"}
+    with Session(engine) as db:
+        after = _stored_totals(db)
+        # The estimate's 240 leaves on the ex-date, (8.00 - 2.40) at 30 arrives on the broker's day: once.
+        assert [new - old for new, old in zip(after, before)] == [0, -240, -240, -72, -72]
+        assert after == _replay_figures(db)
+
+
+def test_two_imports_of_two_files_at_once_both_move_the_stored_dividend_totals(engine, monkeypatch):
+    """Two files, each with the broker's row of another estimated dividend. The second import waits for the
+    first, reads what the totals count after it, and moves the stored totals by its own rows: neither move is
+    lost, and the totals are what a replay writes."""
+    monkeypatch.setattr(firstrade_import_check, "_now", lambda: NOW)
+    monkeypatch.setattr(import_service, "_fetch_fx_history", lambda *a: pytest.fail("a rate source was asked"))
+    one = csv(_paid_line("BBBT", "2026/2/26", "6.00", "1.80000"))
+    other = csv(_paid_line("CCCT", "2026/2/27", "4.00", "1.20000"))
+    with Session(engine) as db:
+        _held_with_an_estimate(db, "BBBT", ex=date(2026, 2, 24), amount="6.00")
+        _held_with_an_estimate(db, "CCCT", ex=date(2026, 2, 25), amount="4.00")
+        before = _snapshots_as_replayed(db)
+    values = _dry_run(engine, one), _dry_run(engine, other)
+
+    waiting, results = _two_at_once(engine, monkeypatch, (one, values[0]), (other, values[1]))
+
+    assert waiting, "the second import did not wait for the ledger lock"
+    assert results == {"first": "written", "second": "written"}
+    with Session(engine) as db:
+        after = _stored_totals(db)
+        # BBBT: -180 on the 24th, +126 on the 26th. CCCT: -120 on the 25th, +84 on the 27th.
+        assert [new - old for new, old in zip(after, before)] == [0, -180, -300, -174, -90]
+        assert after == _replay_figures(db)
 
 
 def test_an_import_fills_an_empty_symbol_and_nothing_else_of_the_row(engine, monkeypatch):

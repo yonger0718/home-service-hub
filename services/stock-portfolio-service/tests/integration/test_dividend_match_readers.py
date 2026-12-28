@@ -2,8 +2,9 @@
 daily snapshot, the replayed history, the stored snapshots after an import, and the dividends list. Invented rows
 only."""
 
+import random
 from datetime import date, datetime, timedelta, timezone
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from unittest.mock import patch
 
 import pytest
@@ -14,7 +15,8 @@ from app.models.portfolio_snapshot import PortfolioSnapshot
 from app.models.price_history import PriceHistory
 from app.routers import portfolio as portfolio_router
 from app.services import networth_backfill_service, portfolio_service, portfolio_snapshot_service
-from tests.firstrade_files import csv, dividend, dividend_note, import_file
+from tests.dividend_histories import SYMBOLS, generate
+from tests.firstrade_files import buy, csv, dividend, dividend_note, import_file
 
 D = Decimal
 BASE = "/api/portfolio"
@@ -35,6 +37,18 @@ def today(monkeypatch):
     monkeypatch.setattr(portfolio_router, "date_type", FrozenDate)
     with patch("app.services.portfolio_service.get_stock_quotes", return_value={}):
         yield
+
+
+def _on(monkeypatch, day: date) -> None:
+    """Make ``day`` today for the summary and the list."""
+
+    class Day(date):
+        @classmethod
+        def today(cls) -> date:
+            return day
+
+    monkeypatch.setattr(portfolio_service, "date_type", Day)
+    monkeypatch.setattr(portfolio_router, "date_type", Day)
 
 
 def _utc(day: date) -> datetime:
@@ -62,9 +76,9 @@ def _holding(db, *, symbol="ZZZT", broker="FIRSTRADE", sold=False):
     db.commit()
 
 
-def _estimate(db, *, symbol="ZZZT", amount="10.00", ex=EX):
+def _estimate(db, *, symbol="ZZZT", amount="10.00", ex=EX, fx="30"):
     row = models.Dividend(
-        symbol=symbol, market="US", amount=D(amount), currency="USD", fx_rate_to_twd=D("30"),
+        symbol=symbol, market="US", amount=D(amount), currency="USD", fx_rate_to_twd=D(fx) if fx is not None else None,
         ex_dividend_date=_utc(ex), received_date=_utc(ex), fee=D("0"), tax=D("0"), source="yfinance",
         quantity_at_record_date=D("10"),
     )
@@ -75,13 +89,14 @@ def _estimate(db, *, symbol="ZZZT", amount="10.00", ex=EX):
 
 def _paid(db, amount="10.01", *, tax="3.00", symbol="ZZZT", day=PAID, broker="FIRSTRADE", fx="31"):
     note = f"{symbol} INVENTED CASH DIV"
+    rate = D(fx) if fx is not None else None
     rows = [models.BrokerCashFlow(
-        broker=broker, date=day, type="dividend_cash", amount=D(amount), currency="USD", fx_rate_to_twd=D(fx),
+        broker=broker, date=day, type="dividend_cash", amount=D(amount), currency="USD", fx_rate_to_twd=rate,
         note=note, symbol=symbol,
     )]
     if tax is not None:
         rows.append(models.BrokerCashFlow(
-            broker=broker, date=day, type="fee", amount=-D(tax), currency="USD", fx_rate_to_twd=D(fx),
+            broker=broker, date=day, type="fee", amount=-D(tax), currency="USD", fx_rate_to_twd=rate,
             note=f"TAX WITHHELD ON: {note}", symbol=symbol,
         ))
     db.add_all(rows)
@@ -195,17 +210,85 @@ def test_tw_dividends_are_counted_as_before(db_session):
     assert _summary(db_session).total_dividends == D("337.31")
 
 
+def test_a_line_dated_after_today_is_not_in_the_summary_as_it_is_not_in_a_replay_of_today(db_session, monkeypatch):
+    _holding(db_session)
+    _estimate(db_session, ex=TODAY + timedelta(days=3))  # an ex-date that is announced and not reached
+
+    assert _summary(db_session).total_dividends == D("0.00")
+    assert [flow for flow in _xirr_flows(db_session, monkeypatch) if flow[1] == D("300.00")] == []
+    assert portfolio_snapshot_service.write_today_snapshot(db_session, today=TODAY).total_dividends == 0
+    totals = _replayed(db_session, first=TODAY - timedelta(days=1), last=TODAY)
+    assert totals[TODAY] == 0
+
+    _on(monkeypatch, TODAY + timedelta(days=3))
+    assert _summary(db_session).total_dividends == D("300.00")
+    assert (TODAY + timedelta(days=3), D("300.00")) in _xirr_flows(db_session, monkeypatch)
+
+
+# ---------- a line without a rate: the same in every reader ----------
+
+
+def _everywhere(db, monkeypatch):
+    """What each reader counts: the summary, its XIRR inflows of the dividend days, the daily snapshot and the
+    replayed days."""
+    summary = _summary(db).total_dividends
+    # The same inflow goes to the holding's XIRR and to the portfolio's: each (day, amount) once here.
+    inflows = sorted({(day, amount.quantize(D("0.01"))) for day, amount in _xirr_flows(db, monkeypatch) if day in (EX, PAID)})
+    snapshot = portfolio_snapshot_service.write_today_snapshot(db, today=TODAY).total_dividends
+    db.query(PortfolioSnapshot).delete()
+    db.commit()
+    totals = _replayed(db)
+    return summary, inflows, snapshot, (totals[EX], totals[PAID])
+
+
+def test_a_pair_whose_broker_row_has_no_rate_counts_at_the_estimates_rate_in_every_reader(client, db_session, monkeypatch):
+    _holding(db_session)
+    _estimate(db_session)
+    _paid(db_session, amount="10.00", fx=None)
+
+    # 10.00 less 3.00 at the estimate's 30, on the broker's day: nowhere 0, nowhere at a rate of 1, no error.
+    assert _everywhere(db_session, monkeypatch) == (D("210.00"), [(PAID, D("210.00"))], D("210"), (D("0"), D("210")))
+    line = _listed(client)["items"][0]["match_lines"][0]
+    assert (line["state"], line["counted"], line["rate_source"]) == ("matched", True, "estimate")
+
+
+@pytest.mark.parametrize(
+    "estimate_fx, paid_fx, state",
+    [
+        (None, None, "matched"),  # a pair with no rate on either side
+        ("skip", None, "received_no_estimate"),  # a broker row with no estimate to lend one
+        (None, "skip", "estimated"),  # an estimate without a rate, no broker row
+    ],
+)
+def test_a_line_with_no_rate_is_listed_and_counted_by_no_reader(client, db_session, monkeypatch, estimate_fx, paid_fx, state):
+    _holding(db_session)
+    if estimate_fx != "skip":
+        _estimate(db_session, fx=estimate_fx)
+    if paid_fx != "skip":
+        _paid(db_session, amount="10.00", fx=paid_fx)
+
+    assert _everywhere(db_session, monkeypatch) == (D("0.00"), [], D("0"), (D("0"), D("0")))
+    body = _listed(client)
+    lines = body["broker_only_lines"] + [line for item in body["items"] for line in item["match_lines"]]
+    assert [(line["state"], line["counted"], line["rate_source"]) for line in lines] == [(state, False, "none")]
+
+
 # ---------- snapshots ----------
 
 
-def test_the_daily_snapshot_stores_the_summarys_total(db_session):
+def test_the_daily_snapshot_stores_the_days_dividends_at_the_columns_scale_as_a_replay_does(db_session):
     _holding(db_session)
-    _estimate(db_session)
-    _paid(db_session)
+    _estimate(db_session, amount="1.00")
+    _paid(db_session, amount="1.00", tax=None, fx="30.1234")
 
     row = portfolio_snapshot_service.write_today_snapshot(db_session, today=TODAY)
 
-    assert row.total_dividends == D("217.31")
+    # The summary shows cents; the stored row keeps the four decimals of the column, the figure a replay writes.
+    assert _summary(db_session).total_dividends == D("30.12")
+    assert row.total_dividends == D("30.1234")
+    db_session.query(PortfolioSnapshot).delete()
+    db_session.commit()
+    assert _replayed(db_session)[PAID] == D("30.1234")
 
 
 def _replayed(db, first=date(2026, 2, 27), last=date(2026, 3, 5)):
@@ -306,6 +389,71 @@ def test_a_shift_tells_two_like_flows_from_one(db_session):
     assert [total for total, _other in _rows(db_session).values()] == [D("1000"), D("1001"), D("1072"), D("1073")]
 
 
+def test_a_payment_moved_to_a_later_day_leaves_no_fraction_of_a_cent_behind(db_session):
+    # 1.00 at 30.1234. One row holds the replay's figure, one the cents the daily snapshot stored before it kept
+    # the column's scale; the payment then moves a day later.
+    for day, total in ((EX, "30.1234"), (PAID, "30.12")):
+        _stored(db_session, day, total=total)
+    one = D("1.00") * D("30.1234")
+
+    portfolio_snapshot_service.shift_dividends_of_existing_rows(
+        db_session, [(EX, one)], [(date(2026, 3, 4), one)]
+    )
+    db_session.commit()
+
+    assert [total for total, _other in _rows(db_session).values()] == [D("0"), D("0")]
+
+
+def test_a_stored_total_that_was_the_replays_figure_is_the_replays_figure_after_a_shift(db_session):
+    """Over many rows and rates with more decimals than the column keeps. A third of the rows hold the replay's
+    figure, a third the same rounded to cents (the daily snapshot before it kept the column's scale), and a third
+    are off by 5 for a reason of their own, which a shift keeps."""
+    rng = random.Random(20260302)
+    days = [date(2026, 1, 1) + timedelta(days=n) for n in range(150)]
+
+    def flow():
+        return rng.choice(days), D(rng.randint(1, 500_000)) / D(100) * D(rng.randint(290_000, 330_000)) / D(10_000)
+
+    before = sorted((flow() for _ in range(60)), key=lambda item: item[0])
+    counted_to = networth_backfill_service.dividends_counted_to
+    kinds = {}
+    for day in days:
+        kinds[day] = rng.choice(("replay", "cents", "off"))
+        exact = sum((amount for flow_day, amount in before if flow_day <= day), D("0"))
+        total = {
+            "replay": counted_to(before, day),
+            "cents": exact.quantize(D("0.01"), rounding=ROUND_HALF_UP),
+            "off": counted_to(before, day) + 5,
+        }[kinds[day]]
+        _stored(db_session, day, total=str(total))
+
+    for _ in range(25):  # one change of the ledger after another: flows leave, arrive, and move to a later day
+        after = list(before)
+        for _ in range(rng.randint(1, 4)):
+            kind = rng.choice(("leave", "arrive", "move"))
+            if kind != "arrive" and after:
+                day, amount = after.pop(rng.randrange(len(after)))
+                if kind == "move":
+                    after.append((min(day + timedelta(days=rng.randint(1, 9)), days[-1]), amount * D("0.7")))
+            else:
+                after.append(flow())
+        after.sort(key=lambda item: item[0])
+        portfolio_snapshot_service.shift_dividends_of_existing_rows(db_session, before, after)
+        db_session.commit()
+        stored = {day: total for day, (total, _other) in _rows(db_session).items()}
+        for day in days:
+            figure = counted_to(after, day)
+            if kinds[day] == "off":
+                assert stored[day] == figure + 5, day
+            elif stored[day] != figure:
+                # Only a cents row the changes have not reached yet: still the cents of the figure.
+                exact = sum((amount for flow_day, amount in after if flow_day <= day), D("0"))
+                assert kinds[day] == "cents" and stored[day] == exact.quantize(D("0.01"), rounding=ROUND_HALF_UP), day
+        before = after
+
+    assert sum(1 for day in days if kinds[day] == "cents" and stored[day] == counted_to(before, day)) > 20
+
+
 def test_the_refresh_by_hand_sets_the_replays_figure_and_changes_nothing_the_second_time(db_session):
     _holding(db_session)
     _estimate(db_session)
@@ -347,6 +495,85 @@ def test_the_script_writes_only_with_apply(db_session, monkeypatch, capsys):
 
     assert script.main() == 0
     assert "nothing to change" in capsys.readouterr().out
+
+
+def test_the_script_refuses_to_run_without_a_start_day(db_session, monkeypatch, capsys):
+    from scripts import refresh_snapshot_dividends as script
+
+    _holding(db_session)
+    _estimate(db_session)
+    _paid(db_session)
+    _stored(db_session, *DAYS)
+    before = _rows(db_session)
+    monkeypatch.setattr(script, "SessionLocal", lambda: pytest.fail("a session was opened"))
+
+    for argv in (["refresh_snapshot_dividends"], ["refresh_snapshot_dividends", "--apply"], ["refresh_snapshot_dividends", "all"]):
+        monkeypatch.setattr("sys.argv", argv)
+        with pytest.raises(SystemExit) as stopped:
+            script.main()
+        assert stopped.value.code == 2
+    assert "start" in capsys.readouterr().err
+    assert _rows(db_session) == before
+
+
+def test_the_script_asks_nothing_outside_the_database(db_session, monkeypatch, capsys):
+    """No network, no broker, no price or rate source: the figures come from the stored rows alone."""
+    import socket
+
+    from app.services import fx_rate_service, import_service, market_data_service, twse_client
+    from app.services.broker_sync import plaid_source
+    from app.services.quotes import fx_rate_service as quote_rates, yfinance_fetcher
+    from scripts import refresh_snapshot_dividends as script
+
+    _holding(db_session)
+    _estimate(db_session)
+    _paid(db_session)
+    _stored(db_session, *DAYS)
+
+    def refuse(*_args, **_kwargs):
+        raise AssertionError("the script reached outside the database")
+
+    for target, name in (
+        (socket.socket, "connect"), (socket.socket, "connect_ex"), (socket, "create_connection"),
+        (socket, "getaddrinfo"), (portfolio_service, "get_stock_quotes"), (import_service, "_fetch_fx_history"),
+    ):
+        monkeypatch.setattr(target, name, refuse)
+    # Every function of the rate and price fetchers and of the Plaid client.
+    for module in (fx_rate_service, quote_rates, yfinance_fetcher, market_data_service, twse_client, plaid_source):
+        for name, value in vars(module).items():
+            if callable(value) and getattr(value, "__module__", None) == module.__name__ and not isinstance(value, type):
+                monkeypatch.setattr(module, name, refuse)
+    monkeypatch.setattr(script, "SessionLocal", lambda: db_session)
+    monkeypatch.setattr(db_session, "close", lambda: None)
+
+    for extra in ([], ["--apply"], ["--apply"]):
+        monkeypatch.setattr("sys.argv", ["refresh_snapshot_dividends", EX.isoformat(), *extra])
+        assert script.main() == 0
+    assert "nothing to change" in capsys.readouterr().out
+    assert [total for total, _other in _rows(db_session).values()] == [D("1000"), D("0"), D("217.31"), D("217.31")]
+
+
+def test_the_script_writes_every_row_or_none(db_session, monkeypatch):
+    from scripts import refresh_snapshot_dividends as script
+
+    _holding(db_session)
+    _estimate(db_session)
+    _paid(db_session)
+    _stored(db_session, *DAYS)
+    before = _rows(db_session)
+    monkeypatch.setattr(script, "SessionLocal", lambda: db_session)
+    monkeypatch.setattr(db_session, "close", lambda: None)
+
+    def fail():
+        raise RuntimeError("x")
+
+    monkeypatch.setattr(db_session, "commit", fail)
+    monkeypatch.setattr("sys.argv", ["refresh_snapshot_dividends", EX.isoformat(), "--apply"])
+    with pytest.raises(RuntimeError):
+        script.main()
+    monkeypatch.undo()
+
+    assert _rows(db_session) == before
 
 
 # ---------- the Firstrade import ----------
@@ -395,6 +622,82 @@ def test_an_import_that_fills_the_symbol_of_a_stored_row_moves_the_stored_totals
     assert (body["created"], check["symbol_fill"]["filled"], check["snapshot_dividends_from"]) == (0, 1, EX.isoformat())
     assert [total for total, _other in _rows(db_session).values()] == [D("300"), D("1"), D("312"), D("313")]
     assert _summary(db_session).total_dividends == D("310.00")
+
+
+def _stored_as_replayed(db, *days):
+    """Snapshot rows that hold, as their dividend total, the figure a replay writes for their day."""
+    _stored(db, *days)
+    portfolio_snapshot_service.refresh_dividends_of_existing_rows(db, days[0])
+    db.commit()
+
+
+def _replay_figures(db, *days):
+    flows = portfolio_snapshot_service.dividend_flows(db)
+    return [networth_backfill_service.dividends_counted_to(flows, day) for day in days]
+
+
+def test_an_import_of_trades_alone_moves_the_stored_totals_when_it_changes_who_held_the_symbol(client, db_session):
+    # The ledger knows IB to hold the symbol and has the estimate; Firstrade's dividend row is there, its
+    # purchase is not. The estimate is all IB's and the row is on its own: 300 and (5.00 - 1.50) at 31.
+    _holding(db_session, broker="IB")
+    _estimate(db_session)
+    _paid(db_session, amount="5.00", tax="1.50")
+    _stored_as_replayed(db_session, *DAYS)
+    assert [total for total, _other in _rows(db_session).values()] == [D("0"), D("300"), D("408.5"), D("408.5")]
+    assert _summary(db_session).total_dividends == D("408.50")
+
+    # The file brings nothing but Firstrade's purchase, dated before the ex-date.
+    body = import_file(client, csv(buy(day="2026/2/20", quantity="10"))).json()
+
+    # Half of the estimate is Firstrade's now and its row is the match of it; IB's half is still waited for.
+    assert (body["created"], body["import_check"]["snapshot_dividends_from"]) == (1, EX.isoformat())
+    assert _summary(db_session).total_dividends == D("258.50")
+    stored = [total for total, _other in _rows(db_session).values()]
+    assert stored == [D("0"), D("150"), D("258.5"), D("258.5")] == _replay_figures(db_session, *DAYS)
+
+
+def test_a_missing_purchase_before_the_ex_date_no_longer_makes_the_money_count_twice(client, db_session):
+    # Nobody is known to hold the symbol before the ex-date; the estimate is 10.00 and Firstrade paid 10.00 less
+    # 3.00. Counted once before the purchase is imported, and once after.
+    for n in range(90):
+        db_session.merge(FXRate(currency="USD", date=date(2026, 1, 1) + timedelta(days=n), rate_to_twd=D("30"), source="test"))
+    _estimate(db_session)
+    _paid(db_session, amount="10.00", fx="30")
+    _stored_as_replayed(db_session, *DAYS)
+    assert [total for total, _other in _rows(db_session).values()] == [D("0"), D("0"), D("210"), D("210")]
+    assert _summary(db_session).total_dividends == D("210.00")
+
+    body = import_file(client, csv(buy(day="2026/2/20", quantity="10"))).json()
+
+    assert body["created"] == 1
+    assert _summary(db_session).total_dividends == D("210.00")
+    stored = [total for total, _other in _rows(db_session).values()]
+    assert stored == [D("0"), D("0"), D("210"), D("210")] == _replay_figures(db_session, *DAYS)
+
+
+def test_an_import_that_fails_after_the_stored_totals_moved_puts_them_back(client, db_session, monkeypatch):
+    _holding(db_session)
+    _estimate(db_session)
+    _stored(db_session, *DAYS)
+    before = _rows(db_session)
+    shift = portfolio_snapshot_service.shift_dividends_of_existing_rows
+    moved = []
+
+    def shift_then_fail(db, flows_before, flows_after):
+        moved.append(shift(db, flows_before, flows_after))
+        db.flush()
+        seen = [row.total_dividends for row in db.query(PortfolioSnapshot).order_by(PortfolioSnapshot.date)]
+        moved.append(seen)
+        raise RuntimeError("x")
+
+    monkeypatch.setattr(portfolio_snapshot_service, "shift_dividends_of_existing_rows", shift_then_fail)
+    with pytest.raises(RuntimeError):
+        import_file(client, csv(dividend()))
+
+    # The totals had moved inside the transaction, and none of it is left.
+    assert moved[0] == EX and moved[1] != [total for total, _other in before.values()]
+    assert _rows(db_session) == before
+    assert db_session.query(models.BrokerCashFlow).count() == 0
 
 
 def test_a_refused_import_moves_no_stored_total(client, db_session, monkeypatch):
@@ -495,3 +798,64 @@ def test_a_dividend_written_or_changed_answers_without_match_lines(client, db_se
 
     assert response.status_code == 200, response.text
     assert response.json()["match_lines"] == []
+
+
+# ---------- every reader, every day ----------
+
+
+def _write_history(db, history):
+    """An invented history (``tests.dividend_histories``) as stored rows, with a price and a rate for every day."""
+    for trade in history.trades:
+        db.add(models.Transaction(
+            symbol=trade.symbol, market=trade.market, name="Invented Test Corp",
+            type=models.TransactionType.BUY if trade.quantity > 0 else models.TransactionType.SELL,
+            position_side=models.PositionSide.LONG, quantity=abs(trade.quantity), price=D("11.00"), currency="USD",
+            fx_rate_to_twd=D("30"), fee=D("0"), tax=D("0"), trade_date=_utc(trade.day), broker=trade.broker,
+        ))
+    for estimate in history.estimates:
+        db.add(models.Dividend(
+            symbol=estimate.symbol, market=estimate.market, amount=estimate.amount, currency=estimate.currency,
+            fx_rate_to_twd=estimate.fx_rate_to_twd, ex_dividend_date=_utc(estimate.ex_date),
+            received_date=_utc(estimate.ex_date), fee=D("0"), tax=D("0"), source="yfinance",
+        ))
+    for row in history.rows:
+        db.add(models.BrokerCashFlow(
+            broker=row.broker, date=row.day, type=row.type, amount=row.amount, currency=row.currency,
+            fx_rate_to_twd=row.fx_rate_to_twd, note=row.note, symbol=row.symbol,
+        ))
+    first = min(trade.day for trade in history.trades) if history.trades else history.as_of
+    for n in range((history.as_of - first).days + 2):
+        day = first + timedelta(days=n)
+        db.merge(FXRate(currency="USD", date=day, rate_to_twd=D("30"), source="test"))
+        for symbol in {trade.symbol for trade in history.trades}:
+            db.merge(PriceHistory(symbol=symbol, market="US", date=day, close=D("12.00"), currency="USD", source="test"))
+    db.commit()
+
+
+@pytest.mark.parametrize("seed", range(12))
+def test_the_summary_the_daily_snapshot_and_the_replay_count_the_same_on_every_day(db_session, monkeypatch, seed):
+    rng = random.Random(20260700 + seed)
+    history = generate(rng, symbols=[spec for spec in SYMBOLS if spec[1] == "US"])
+    while not (history.rows and history.trades):
+        history = generate(rng, symbols=[spec for spec in SYMBOLS if spec[1] == "US"])
+    _write_history(db_session, history)
+    flows = portfolio_snapshot_service.dividend_flows(db_session)
+    counted_to = networth_backfill_service.dividends_counted_to
+    flow_days = sorted({day for day, _amount in flows})
+    days = sorted({day + timedelta(days=step) for day in flow_days for step in (-1, 0)} | {history.as_of})
+
+    for day in days:
+        _on(monkeypatch, day)
+        exact = sum((amount for flow_day, amount in flows if flow_day <= day), D("0"))
+        # The summary shows the cents of what was counted up to its day; the daily snapshot stores the same
+        # money at the column's scale.
+        assert _summary(db_session).total_dividends == exact.quantize(D("0.01"), rounding=ROUND_HALF_UP), day
+        assert portfolio_snapshot_service.write_today_snapshot(db_session, today=day).total_dividends == counted_to(flows, day), day
+
+    db_session.query(PortfolioSnapshot).delete()
+    db_session.commit()
+    replayed = _replayed(db_session, first=days[0], last=days[-1])
+    # A replay writes no row before the first trade; every row it does write is checked.
+    assert replayed and max(replayed) >= flow_days[-1]
+    for day, total in replayed.items():
+        assert total == counted_to(flows, day), day

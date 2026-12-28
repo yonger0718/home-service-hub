@@ -18,19 +18,60 @@ A broker row belongs to the latest ex-date on or before its day, at most 60 days
 
 Two rows inside the tolerance under one ex-date, or one row outside it, give `ambiguous`. The broker rows count (that money arrived) and the share does not (it would be the same money a second time). First-come pairing would make the result depend on which row has the lower id.
 
+### A share with no row of its own counts only when no row may be its payment
+
+Rows stand under the latest ex-date before them, so when two ex-dates lie inside one window the later date can hold the earlier date's payment. Counting the earlier share as its estimate beside those rows counts that money twice. The rule is in one function, `_may_be_its_payment`: a share with no row under its own ex-date is held back (`ambiguous`, not counted) when a dividend row of its symbol and broker, dated inside the share's own window, stands under a later ex-date and is either paired with nothing there, or is that date's one match but within the tolerance of this share too. Nothing is chosen between rows; the rows count.
+
+The second half is needed, not a refinement: with three ex-dates of one size and the first payment dated between the second and the third, the first payment becomes the second date's match, the other two rows stay under the third date, and a rule that looked at unpaired rows only would count the first estimate beside three rows once those two are more than 60 days after the first ex-date. The generated histories fail without it.
+
+What it costs: while only the first of two such payments has arrived, the earlier share is not counted although one of the two shares is still unpaid, so the total is short by one estimate until the second row arrives. The bound is "never more than was received"; it is not "never less".
+
+The alternative that was not built: give the earliest surplus row, by day and then amount, to the earlier ex-date. It would pair more, and it guesses. Changing to it means changing that one function and the lines that build the earlier share's line.
+
+### A share of no broker
+
+An estimate nobody is known to have held before the ex-date (no trade yet, the first purchase on the ex-date, or trades that name no broker) is one share of no broker. A broker's dividend row of that symbol inside its window is then very likely its payment and has no share to stand against, so it counts as received. The share is held back by the same function, looking at every broker's rows, with reason `holder_unknown`.
+
+### A row at another broker than the share
+
+A share of broker P is never paired with or held back by a row of broker Q. The estimate is made from the quantity the ledger holds, and the ledger places it at P; a dividend Q pays is for a holding at Q that the ledger does not have, which is other money. If the ledger places a holding at the wrong broker, P's share turns `overdue` and Q's row shows as `received_no_estimate`: visible, and put right by correcting the trades, not by the match guessing across brokers.
+
 ### Shares per broker
 
 An estimate is cut by the quantity each broker held before the ex-date, from the stored trades. Splits are not applied (the trade table has none for foreign symbols); a split between two brokers' purchases makes the cut approximate, and the tolerance then reports a mismatch instead of hiding it.
 
 ### A row without a symbol counts nowhere
 
-It cannot be set against an estimate, so counting it would count the estimate's money twice. It is listed with `no_symbol`. The same holds for a tax row that no single dividend row answers for.
+It cannot be set against an estimate, so counting it would count the estimate's money twice. It is listed with `no_symbol`, and a tax row with no dividend row carrying a symbol beside it is listed with `no_dividend_row` and not counted either: the money it was withheld on is not counted from the broker's side.
+
+### A tax row that cannot be given to one dividend row counts by itself
+
+Two dividend rows of one broker, symbol, day and currency with the same description cannot be told apart, and giving the tax to "the first" would make the lines depend on ids. All such dividend rows count, so the total is the same whichever one the tax was withheld on: the tax row is its own counted line (`several_dividend_rows`) and lowers no row.
+
+### Ids name rows and decide nothing
+
+Rows are sorted by what they say before any rule runs, and lines by every value they show; an id is the last key in both. Two lines can then differ in place only when they show the same values. The tests deal ids out at random, not in an order-keeping way.
+
+### One policy for a missing rate, inside the match
+
+Every line carries `rate_source`. A broker row counts at its own rate. A pair whose broker row has none counts at the estimate's rate and says `estimate`: the money is certain, only the day's rate is missing, and the reader can see it. Any other foreign line without a rate is `none` and not counted. `counted` is the only thing a reader looks at, so the summary, the XIRR flows, the daily snapshot and the replay cannot differ, and none of them raises or falls back to 1. Production has no such row today (counted, read-only).
 
 ### Stored snapshot rows: a shift in the import, a replacement by hand
 
-The import reads the counted dividends before and after its own writes and adds the difference to each stored row. That is exact, changes nothing the import did not cause, and cannot be applied twice. The script replaces the stored figure by the one a replay writes: it can be run again safely and is for rows changed outside an import.
+The import reads the counted dividends before its first write and after its last, whatever it writes: a trade before an ex-date changes the shares, so no kind of row is singled out, and a file that changes nothing counted moves nothing. The script replaces the stored figure by the one a replay writes: it can be run again safely and is for rows changed outside an import.
+
+### One precision for the stored total
+
+`total_dividends` is rounded once, to the four decimals of the column, from the unrounded sum of the flows up to the day. The daily snapshot and the shift take it from `dividends_counted_to` and `_snapshot_amount`; the replay keeps its running total of the same flows and rounds it with the same `_snapshot_amount` when it writes a row. The summary keeps showing cents. Until this change the daily snapshot stored the summary's cents. The shift therefore treats a stored row in three ways: a row that holds the figure of before (at four decimals, or in cents as the old daily snapshot wrote it) is set to the figure of after, so it is exactly what a replay writes; any other row moves by the difference of the two figures and keeps what else it held. A difference a row had before is thus kept by an import, on purpose, and removed by the script.
+
+### The summary stops at its day
+
+The summary adds the lines dated up to today, as a replay of today does. A foreign estimate whose ex-date is announced and not reached is in neither. TW rows are counted as before this change, by their own loop, which has no such limit; the two can differ only for a TW row dated in the future.
 
 ## Risks
 
 - A broker file that is imported late leaves `overdue` estimates counted before tax until it arrives. That is what the state is for.
+- Two ex-dates of one symbol inside 60 days whose payments both arrive after the second stay `ambiguous` for good: the rows count, so the total is right, but the page shows no pair.
+- A payment dated more than 60 days after its ex-date, or outside the tolerance of its share, is outside what the rule can see: the share stays `overdue` and counted beside the row.
+- Only the Firstrade import moves stored snapshot rows. Rows written another way (IB file, by hand) change what the summary counts at once and the stored rows only through the script or a replay, as before this change.
 - The summary now reads the foreign trades and the dividend and fee cash rows on every call: three small queries.

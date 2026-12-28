@@ -202,8 +202,11 @@ class DividendMatchLine(BaseModel):
     pair of them. ``amount`` (in ``currency``) is added to the dividend totals on ``day`` only when ``counted``."""
 
     state: str  # matched | estimated | overdue | received_no_estimate | ambiguous | no_symbol | tax_without_dividend
-    reason: Optional[str] = None  # ambiguous only: several_candidates | amount_mismatch | currency_mismatch
-    counted: bool
+    # ambiguous: several_candidates | amount_mismatch | currency_mismatch | payment_may_be_among_later_rows |
+    # holder_unknown; tax_without_dividend: no_dividend_row | several_dividend_rows
+    reason: Optional[str] = None
+    counted: bool  # never true without a rate
+    rate_source: str  # broker | estimate | none: whose exchange rate the line counts at
     broker: Optional[str] = None
     symbol: Optional[str] = None
     market: Optional[str] = None

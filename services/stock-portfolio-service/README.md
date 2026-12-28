@@ -35,32 +35,56 @@ links them. `dividend_match_service.match` pairs them every time it is read, fro
 rows always give the same lines. The summary (`total_dividends`, holdings, XIRR inflows), the daily snapshot, the
 replayed history and `GET /dividends` all take their figures from it.
 
-- An estimate is cut into one share per broker that held the symbol before the ex-date.
-- A broker dividend row belongs to the latest ex-date on or before its day, at most 60 days back, of its own broker
-  and symbol. A row without a symbol is paired with nothing.
+Money is counted from one side only: a broker dividend row that carries a symbol always counts, and a share counts
+as its estimate only when no broker row could be its payment.
+
+- An estimate is cut into one share per broker that held the symbol before the ex-date; an estimate nobody is known
+  to have held is one share of no broker.
+- A broker dividend row stands under the latest ex-date on or before its day, at most 60 days back, of its own
+  broker and symbol. A row without a symbol is paired with nothing.
 - One row whose amount before tax is within 2 % or 0.02 of the share is the match.
+- A share with no row under its own ex-date is not counted when a row that stands elsewhere may be its payment: a
+  row of its broker (of any broker, for a share of no broker) dated from its ex-date to 60 days after, that is
+  paired with nothing or is another share's match but within the tolerance of this share too. Nothing is chosen
+  between rows. A share of one broker is never held back by a row of another broker.
+- Ids name the rows on a line and decide nothing: rows are told apart by what they say, lines are ordered by the
+  values they show.
 
 | `state` | Meaning | Counted |
 |---|---|---|
 | `matched` | one share, one broker row | the broker's amount after tax, on the broker's day at its rate |
-| `estimated` | a share no broker row stands against | the estimate, before tax, on the ex-date |
+| `estimated` | a share no broker row could be the payment of | the estimate, before tax, on the ex-date |
 | `overdue` | the same, at Firstrade or IB, past the payment date (or 60 days after the ex-date) | the estimate |
 | `received_no_estimate` | a broker row with no estimate | the broker's amount after tax |
-| `ambiguous` | no row or several rows fit; `reason` is `amount_mismatch`, `currency_mismatch` or `several_candidates` | the broker rows; the share is not |
+| `ambiguous` | nothing could be chosen; see `reason` below | the broker rows; the share is not |
 | `no_symbol` | a broker dividend row without a symbol | no |
-| `tax_without_dividend` | a withheld-tax row no single dividend row answers for | no |
+| `tax_without_dividend` | a withheld-tax row that is given to no dividend row | by itself when dividend rows stand beside it (`several_dividend_rows`), not otherwise (`no_dividend_row`) |
 
-A line has `state`, `reason`, `counted`, `broker`, `symbol`, `market`, `currency`, `day`, `amount` (what it stands
-for, in `currency`; added to a total only when `counted`), `dividend_id`, `ex_date`, `estimate` (the share),
-`cash_flow_id`, `paid_date`, `gross`, `tax`, `net`, `tax_row_ids`. In `GET /dividends`, `match_lines` of an item are
-the lines of its shares (empty for a TW row); `broker_only_lines` of the answer are the lines with no share on them,
-all of them whatever the filters and the page.
+| `reason` of an `ambiguous` line | Meaning |
+|---|---|
+| `amount_mismatch`, `currency_mismatch` | the rows under the share's ex-date are outside the tolerance, or in another currency |
+| `several_candidates` | more rows (or shares) under one ex-date than can be paired |
+| `payment_may_be_among_later_rows` | the share has no row of its own, and a row under a later ex-date may be its payment |
+| `holder_unknown` | a share of no broker, and a broker's row of its symbol may be its payment |
 
-Stored snapshot rows: a Firstrade import that writes a dividend or tax row, or fills a symbol, moves
-`total_dividends` of the stored rows by what that changed and names the first changed day in
-`import_check.snapshot_dividends_from`. After dividend rows were changed any other way, set the stored totals by
-hand: `python -m scripts.refresh_snapshot_dividends <YYYY-MM-DD>` (dry run; `--apply` writes, `--list` prints every
-changed row). Only `total_dividends` is written.
+A line has `state`, `reason`, `counted`, `rate_source`, `broker`, `symbol`, `market`, `currency`, `day`, `amount`
+(what it stands for, in `currency`; added to a total only when `counted`), `dividend_id`, `ex_date`, `estimate` (the
+share), `cash_flow_id`, `paid_date`, `gross`, `tax`, `net`, `tax_row_ids`. `rate_source` is `broker` (the broker
+row's own rate), `estimate` (the estimate's: a share, or a pair whose broker row has no rate) or `none`; a line with
+`none` is listed and never counted, by any reader. In `GET /dividends`, `match_lines` of an item are the lines of
+its shares (empty for a TW row); `broker_only_lines` of the answer are the lines with no share on them, all of them
+whatever the filters and the page.
+
+Totals: the summary adds the counted lines dated up to today and shows cents. `total_dividends` of a snapshot row
+is the same sum up to the row's day, unrounded, rounded once to the four decimals of the column; the daily snapshot
+and the replay add up the same flows and round them the same way, so they store the same figure.
+
+Stored snapshot rows: a Firstrade import that writes anything (a trade too: it changes who held a symbol before an
+ex-date) or fills a symbol reads what is counted before and after, moves `total_dividends` of the stored rows by
+the change, and names the first changed day in `import_check.snapshot_dividends_from`. A row that held the figure a
+replay writes holds it afterwards; a row that was off keeps being off by as much. After dividend rows were changed
+any other way, or to set such a row right, use `python -m scripts.refresh_snapshot_dividends <YYYY-MM-DD>` (dry
+run; `--apply` writes, `--list` prints every changed row). Only `total_dividends` is written.
 
 ## API auth (#117)
 

@@ -995,10 +995,9 @@ def get_portfolio_summary(db: Session) -> schemas.PortfolioSummary:
             cashflows_map.setdefault(key, []).append((cf_date, amount_twd))
         # Foreign dividends: what the broker paid (less the tax withheld, on the broker's day) where a broker
         # row pairs with the estimate, the estimate elsewhere. Sold positions count too, as for TW. A line
-        # whose market is not known has no holding to sit under and is in the totals only.
-        for line in dividend_match_service.lines(db, as_of=today):
-            if not line.counted:
-                continue
+        # whose market is not known has no holding to sit under and is in the totals only. Only lines dated up to
+        # today are added, as a replay of today adds them.
+        for line in dividend_match_service.counted_until(db, today):
             key = (
                 _normalize_symbol_for_market(line.symbol, line.market) if line.market else line.symbol,
                 line.market,

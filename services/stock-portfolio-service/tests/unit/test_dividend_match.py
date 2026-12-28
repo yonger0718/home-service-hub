@@ -121,15 +121,185 @@ def test_a_row_belongs_to_an_ex_date_on_or_before_its_day_and_at_most_sixty_days
 def test_a_row_goes_to_the_latest_ex_date_before_it():
     january, february = date(2031, 1, 2), date(2031, 2, 3)
     lines = match(
-        [estimate(1, ex=january, amount="5.00"), estimate(2, ex=february, amount="5.00")],
+        [estimate(1, ex=january, amount="9.00"), estimate(2, ex=february, amount="5.00")],
         [trade()],
         [paid(7, date(2031, 2, 6), "5.00")],
         as_of=date(2031, 2, 10),
     )
 
+    # The row is February's and is too far from January's amount to be its payment: January is still waited for.
     assert [(line.dividend_id, line.state, line.cash_flow_id) for line in lines] == [
         (1, dm.ESTIMATED, None),
         (2, dm.MATCHED, 7),
+    ]
+
+
+# ---------- a share with no row of its own, and rows that stand elsewhere ----------
+
+
+def _counted_twd(lines):
+    return sum(dm.twd(line) for line in lines if line.counted)
+
+
+def test_two_ex_dates_inside_the_window_are_not_counted_twice():
+    # One holder, two ex-dates three days apart, both paid after the second: 600 was received.
+    first, second = date(2031, 1, 2), date(2031, 1, 5)
+    lines = match(
+        [estimate(1, ex=first), estimate(2, ex=second)],
+        [trade()],
+        [paid(7, date(2031, 1, 7), "10.00", fx="30"), paid(8, date(2031, 1, 8), "10.00", fx="30")],
+        as_of=date(2031, 1, 20),
+    )
+
+    assert [(line.dividend_id, line.cash_flow_id, line.state, line.reason, line.counted) for line in lines] == [
+        (1, None, dm.AMBIGUOUS, dm.PAYMENT_AMONG_LATER_ROWS, False),
+        (2, None, dm.AMBIGUOUS, dm.SEVERAL_CANDIDATES, False),
+        (2, 7, dm.AMBIGUOUS, dm.SEVERAL_CANDIDATES, True),
+        (2, 8, dm.AMBIGUOUS, dm.SEVERAL_CANDIDATES, True),
+    ]
+    assert _counted_twd(lines) == D("600.00")
+
+
+def test_three_ex_dates_paid_after_the_third_count_the_three_rows_and_no_estimate():
+    days = [date(2031, 1, 2), date(2031, 1, 5), date(2031, 1, 9)]
+    lines = match(
+        [estimate(n + 1, ex=day) for n, day in enumerate(days)],
+        [trade()],
+        [paid(7 + n, date(2031, 1, 12 + n), "10.00", fx="30") for n in range(3)],
+        as_of=date(2031, 1, 20),
+    )
+
+    assert [(line.dividend_id, line.reason) for line in lines if line.estimate is not None] == [
+        (1, dm.PAYMENT_AMONG_LATER_ROWS), (2, dm.PAYMENT_AMONG_LATER_ROWS), (3, dm.SEVERAL_CANDIDATES),
+    ]
+    assert _counted_twd(lines) == D("900.00")
+
+
+def test_a_row_that_is_the_one_match_of_a_later_ex_date_but_fits_the_earlier_share_too_leaves_it_uncounted():
+    # The first import after two ex-dates carries one payment. It stands under the later date and is its one
+    # match, but it may as well be the earlier date's: the earlier share is not counted beside it.
+    first, second = date(2031, 1, 2), date(2031, 1, 5)
+    estimates = [estimate(1, ex=first), estimate(2, ex=second, amount="10.10")]
+    one = [paid(7, date(2031, 1, 7), "10.00", fx="30")]
+    both = one + [paid(8, date(2031, 1, 9), "10.10", fx="30")]
+
+    early = match(estimates, [trade()], one, as_of=date(2031, 1, 8))
+    late = match(estimates, [trade()], both, as_of=date(2031, 1, 20))
+
+    assert [(line.dividend_id, line.cash_flow_id, line.state, line.reason) for line in early] == [
+        (1, None, dm.AMBIGUOUS, dm.PAYMENT_AMONG_LATER_ROWS),
+        (2, 7, dm.MATCHED, None),
+    ]
+    assert _counted_twd(early) == D("300.00")  # the one row, and no estimate beside it
+    assert [line.state for line in late] == [dm.AMBIGUOUS] * 4
+    assert _counted_twd(late) == D("603.00")  # the two rows
+
+
+@pytest.mark.parametrize(
+    "earlier_amount, row_day, state",
+    [
+        ("10.00", date(2031, 2, 6), dm.AMBIGUOUS),  # within the tolerance of the earlier share as well
+        ("10.21", date(2031, 2, 6), dm.OVERDUE),  # outside it: the row is the later date's alone
+        ("10.00", date(2031, 3, 3), dm.AMBIGUOUS),  # the last day of the earlier share's window
+        ("10.00", date(2031, 3, 4), dm.OVERDUE),  # a day past it
+    ],
+)
+def test_a_matched_row_holds_back_an_earlier_share_only_inside_its_window_and_tolerance(earlier_amount, row_day, state):
+    lines = match(
+        [estimate(1, ex=date(2031, 1, 2), amount=earlier_amount), estimate(2, ex=date(2031, 2, 3))],
+        [trade()],
+        [paid(7, row_day, "10.00")],
+        as_of=date(2031, 3, 10),
+    )
+
+    assert [(line.dividend_id, line.state, line.counted) for line in lines] == [
+        (1, state, state == dm.OVERDUE), (2, dm.MATCHED, True),
+    ]
+
+
+@pytest.mark.parametrize(
+    "rows, later",
+    [
+        ([("3.00",)], dm.AMOUNT_MISMATCH),  # one row that fits neither share
+        ([("10.00",), ("3.00",)], None),  # the later date's match, and a row left over beside it
+    ],
+)
+def test_any_row_left_unpaired_under_a_later_ex_date_holds_back_the_earlier_share(rows, later):
+    lines = match(
+        [estimate(1, ex=date(2031, 1, 2)), estimate(2, ex=date(2031, 1, 5))],
+        [trade()],
+        [paid(7 + n, date(2031, 1, 7), amount) for n, (amount,) in enumerate(rows)],
+        as_of=date(2031, 1, 20),
+    )
+
+    shares = {line.dividend_id: line for line in lines if line.cash_flow_id is None or line.state == dm.MATCHED}
+    assert (shares[1].state, shares[1].reason, shares[1].counted) == (dm.AMBIGUOUS, dm.PAYMENT_AMONG_LATER_ROWS, False)
+    assert shares[2].reason == later
+    assert all(line.counted for line in lines if line.gross is not None)
+
+
+def test_a_payment_that_arrives_before_the_next_ex_date_pairs_both_dates():
+    first, second = date(2031, 1, 2), date(2031, 1, 12)
+    estimates = [estimate(1, ex=first), estimate(2, ex=second)]
+    rows = [paid(7, date(2031, 1, 6), "10.00"), paid(8, date(2031, 1, 15), "10.00")]
+
+    waited = match(estimates, [trade()], rows[:1], as_of=date(2031, 1, 13))
+    paid_both = match(estimates, [trade()], rows, as_of=date(2031, 1, 20))
+
+    assert [(line.dividend_id, line.state) for line in waited] == [(1, dm.MATCHED), (2, dm.ESTIMATED)]
+    assert [(line.dividend_id, line.state) for line in paid_both] == [(1, dm.MATCHED), (2, dm.MATCHED)]
+
+
+def test_a_share_is_held_back_only_by_rows_of_its_own_broker():
+    # Two brokers hold the symbol. IB's two rows cannot be told apart; Firstrade's share has no row at Firstrade.
+    lines = match(
+        [estimate(1, ex=date(2031, 1, 2), amount="20.00"), estimate(2, ex=date(2031, 1, 5), amount="20.00")],
+        [trade("FIRSTRADE"), trade("IB")],
+        [paid(7, date(2031, 1, 7), "10.00", broker="IB"), paid(8, date(2031, 1, 8), "10.00", broker="IB")],
+        as_of=date(2031, 1, 20),
+    )
+
+    at = {(line.broker, line.dividend_id): line for line in lines if line.cash_flow_id is None}
+    assert [at[("FIRSTRADE", id_)].state for id_ in (1, 2)] == [dm.ESTIMATED, dm.ESTIMATED]
+    assert [at[("IB", id_)].reason for id_ in (1, 2)] == [dm.PAYMENT_AMONG_LATER_ROWS, dm.SEVERAL_CANDIDATES]
+    # Firstrade's two estimates, IB's two rows: four payments, none twice.
+    assert sum(line.amount for line in lines if line.counted) == D("40.00")
+
+
+@pytest.mark.parametrize(
+    "trades",
+    [
+        [],  # no trade at all
+        [trade(day=EX)],  # the first buy on the ex-day
+        [trade(broker=None)],  # held, at a broker the trades do not name
+    ],
+)
+def test_a_share_of_no_broker_is_not_counted_beside_a_brokers_row_of_its_symbol(trades):
+    day = EX + timedelta(days=3)
+    lines = match([estimate()], trades, [paid(7, day, "10.00", fx="30"), tax(8, day, "3.00")])
+
+    assert [(line.dividend_id, line.cash_flow_id, line.state, line.reason, line.counted) for line in lines] == [
+        (1, None, dm.AMBIGUOUS, dm.HOLDER_UNKNOWN, False),
+        (None, 7, dm.RECEIVED, None, True),
+    ]
+    assert _counted_twd(lines) == D("210.00")  # 10 less 3 at 30, once
+
+
+@pytest.mark.parametrize("days, state", [(-1, dm.ESTIMATED), (0, dm.AMBIGUOUS), (60, dm.AMBIGUOUS), (61, dm.ESTIMATED)])
+def test_a_share_of_no_broker_is_held_back_only_by_a_row_inside_its_window(days, state):
+    lines = match([estimate()], [], [paid(7, EX + timedelta(days=days), "3.00")], as_of=EX + timedelta(days=70))
+
+    assert [line.state for line in lines if line.estimate is not None] == [state]
+
+
+def test_a_share_at_one_broker_and_a_row_at_another_are_two_payments():
+    # The ledger says Firstrade held the symbol before the ex-date; IB, which it does not know to hold it, paid
+    # a dividend. The estimate is Firstrade's money and the row is IB's: neither stands for the other.
+    lines = match([estimate()], [trade("FIRSTRADE")], [paid(7, EX + timedelta(days=3), "10.00", broker="IB")])
+
+    assert [(line.broker, line.state, line.counted) for line in lines] == [
+        ("FIRSTRADE", dm.ESTIMATED, True),
+        ("IB", dm.RECEIVED, True),
     ]
 
 
@@ -260,9 +430,10 @@ def test_tax_rows_lower_the_dividend_row_they_were_withheld_on():
 
     lines = match([], [trade()], rows)
 
+    # Lines of one day, symbol and broker are in the order of what they count, not of their ids.
     assert [(line.cash_flow_id, line.gross, line.tax, line.net, line.tax_row_ids) for line in lines] == [
-        (7, D("10.00"), D("3.10"), D("6.90"), (11, 12)),
         (9, D("4.00"), D("1.20"), D("2.80"), (10,)),
+        (7, D("10.00"), D("3.10"), D("6.90"), (11, 12)),
     ]
 
 
@@ -283,25 +454,67 @@ def test_only_a_fee_whose_description_says_tax_is_tax(note, is_tax):
     assert (line.tax, line.net, line.tax_row_ids) == ((D("1.50"), D("8.50"), (8,)) if is_tax else (D("0"), D("10.00"), ()))
 
 
-def test_a_tax_row_no_single_dividend_row_answers_for_is_listed_and_counted_nowhere():
+def test_a_tax_row_with_no_dividend_row_beside_it_is_listed_and_counted_nowhere():
     day = EX + timedelta(days=1)
     rows = [
         paid(7, day, "10.00"),
-        paid(9, day, "10.00"),  # the same description twice: the tax rows cannot be told apart
-        tax(10, day, "3.00"),
         tax(11, day + timedelta(days=1), "3.00"),  # another day than any dividend row
         tax(12, day, "1.00", symbol="YYYT"),  # no dividend row of that symbol
         tax(13, day, "2.00", symbol=None),  # no symbol: not looked at
+        paid(14, day, "6.00", symbol=None), tax(15, day, "1.80", symbol="AAAT"),  # its dividend row has no symbol
     ]
 
     lines = match([], [trade()], rows)
 
-    assert [(line.cash_flow_id, line.state, line.counted, line.tax) for line in lines if line.state == dm.TAX_ONLY] == [
-        (12, dm.TAX_ONLY, False, D("1.00")),  # lines are in day, symbol, broker order
-        (10, dm.TAX_ONLY, False, D("3.00")),
-        (11, dm.TAX_ONLY, False, D("3.00")),
+    assert [(line.cash_flow_id, line.reason, line.counted, line.tax) for line in lines if line.state == dm.TAX_ONLY] == [
+        (15, dm.NO_DIVIDEND_ROW, False, D("1.80")),  # lines are in day, symbol, broker order
+        (12, dm.NO_DIVIDEND_ROW, False, D("1.00")),
+        (11, dm.NO_DIVIDEND_ROW, False, D("3.00")),
     ]
-    assert [(line.cash_flow_id, line.tax) for line in lines if line.state != dm.TAX_ONLY] == [(7, D("0")), (9, D("0"))]
+    assert sum(line.amount for line in lines if line.counted) == D("10.00")
+
+
+def test_a_tax_row_beside_several_like_dividend_rows_is_given_to_none_and_counts_by_itself():
+    day = EX + timedelta(days=1)
+    # The same description twice: nothing says which of the two the tax was withheld on, and their ids must not.
+    rows = [paid(7, day, "10.00"), paid(9, day, "10.00"), tax(10, day, "3.00")]
+
+    lines = match([], [trade()], rows)
+
+    assert [(line.cash_flow_id, line.state, line.reason, line.counted, line.amount) for line in lines] == [
+        (7, dm.RECEIVED, None, True, D("10.00")),
+        (9, dm.RECEIVED, None, True, D("10.00")),
+        (10, dm.TAX_ONLY, dm.SEVERAL_DIVIDEND_ROWS, True, D("-3.00")),
+    ]
+    # Whichever row it was withheld on, 17 was received.
+    assert sum(line.amount for line in lines if line.counted) == D("17.00")
+
+
+def _swapped(rows, a, b):
+    """The same rows with the ids of two of them exchanged."""
+    other = {a: b, b: a}
+    return [replace(row, id=other.get(row.id, row.id)) for row in rows]
+
+
+def test_exchanging_the_ids_of_two_rows_of_one_day_changes_no_value_on_any_line():
+    day = EX + timedelta(days=1)
+    # Two dividends of 10 on one day and a tax that names the first; one estimate neither can be given to.
+    rows = [
+        paid(7, day, "10.00", note="ZZZT FIRST INVENTED DIV"),
+        paid(9, day, "10.00", note="ZZZT SECOND INVENTED DIV"),
+        tax(10, day, "3.00", of="ZZZT FIRST INVENTED DIV"),
+    ]
+
+    def values(lines):
+        return [replace(line, cash_flow_id=None, tax_row_ids=()) for line in lines]
+
+    as_given = match([estimate()], [trade()], rows)
+    exchanged = match([estimate()], [trade()], _swapped(rows, 7, 9))
+
+    assert [(line.cash_flow_id, line.net) for line in as_given if line.gross is not None] == [(7, D("7.00")), (9, D("10.00"))]
+    # The tax follows the description, so the row it lowers now carries the other id; nothing else moved.
+    assert [(line.cash_flow_id, line.net) for line in exchanged if line.gross is not None] == [(9, D("7.00")), (7, D("10.00"))]
+    assert values(exchanged) == values(as_given)
 
 
 def test_a_pence_estimate_pairs_with_a_row_in_pounds_and_stays_in_pence():
@@ -345,8 +558,63 @@ def test_twd_of_a_line():
     assert dm.twd(only(match([estimate(currency="GBp", fx="40", market="LSE")], [trade(market="LSE")]))) == D("4.00")
     with pytest.raises(ValueError, match="missing fx_rate_to_twd"):
         dm.twd(only(match([estimate(fx=None)], [trade()])))
-    # A matched row without a rate of its own takes the estimate's.
-    assert dm.twd(only(match([estimate()], [trade()], [paid(7, EX, "10.00", fx=None)]))) == D("300.00")
+
+
+# ---------- a line without a rate ----------
+
+
+def test_every_line_says_whose_rate_it_carries():
+    day = EX + timedelta(days=2)
+
+    share = only(match([estimate()], [trade()]))
+    pair = only(match([estimate()], [trade()], [paid(7, day, "10.00")]))
+    received = only(match([], [trade()], [paid(7, day, "10.00")]))
+
+    assert [(line.rate_source, line.fx_rate_to_twd) for line in (share, pair, received)] == [
+        (dm.RATE_ESTIMATE, D("30")), (dm.RATE_BROKER, D("31")), (dm.RATE_BROKER, D("31")),
+    ]
+
+
+def test_a_pair_whose_broker_row_has_no_rate_counts_at_the_estimates_rate_and_says_so():
+    line = only(match([estimate()], [trade()], [paid(7, EX + timedelta(days=2), "10.00", fx=None), tax(8, EX + timedelta(days=2), "3.00")]))
+
+    assert (line.state, line.counted, line.rate_source, line.fx_rate_to_twd) == (dm.MATCHED, True, dm.RATE_ESTIMATE, D("30"))
+    assert dm.twd(line) == D("210.00")
+
+
+@pytest.mark.parametrize(
+    "estimates, rows, states",
+    [
+        ([dict(fx=None)], [], [dm.ESTIMATED]),  # a share whose estimate has no rate
+        ([], [dict(fx=None)], [dm.RECEIVED]),  # a broker row with no estimate to lend one
+        ([dict(fx=None)], [dict(fx=None)], [dm.MATCHED]),  # a pair with no rate on either side
+        ([dict(amount="50.00")], [dict(fx=None)], [dm.AMBIGUOUS, dm.AMBIGUOUS]),  # not a pair: nothing is lent
+    ],
+)
+def test_a_line_without_a_rate_is_listed_and_not_counted(estimates, rows, states):
+    lines = match(
+        [estimate(**values) for values in estimates],
+        [trade()],
+        [paid(7, EX + timedelta(days=2), "10.00", **values) for values in rows],
+    )
+
+    assert [line.state for line in lines] == states
+    without = [line for line in lines if line.fx_rate_to_twd is None]
+    assert without and all((line.rate_source, line.counted) == (dm.RATE_NONE, False) for line in without)
+    assert not any(line.counted for line in lines)  # the share of a pair that cannot be counted is not counted instead
+
+
+def test_a_twd_amount_needs_no_rate():
+    line = only(match([estimate(currency="TWD", fx=None)], [trade()]))
+
+    assert (line.counted, line.rate_source, dm.twd(line)) == (True, dm.RATE_ESTIMATE, D("10.00"))
+
+
+def test_a_tax_that_stands_by_itself_is_not_counted_when_a_row_beside_it_has_no_rate():
+    day = EX + timedelta(days=1)
+    lines = match([], [trade()], [paid(7, day, "10.00"), paid(9, day, "10.00", fx=None), tax(10, day, "3.00")])
+
+    assert [(line.cash_flow_id, line.counted) for line in lines] == [(7, True), (9, False), (10, False)]
 
 
 def _scene():
@@ -387,6 +655,7 @@ def test_every_share_and_every_broker_dividend_row_is_on_exactly_one_line():
     assert sorted(line.state for line in lines) == sorted(
         [dm.MATCHED] * 3 + [dm.AMBIGUOUS] * 8 + [dm.OVERDUE] + [dm.ESTIMATED] + [dm.RECEIVED] + [dm.NO_SYMBOL] + [dm.TAX_ONLY]
     )
+    assert all(line.rate_source != dm.RATE_NONE for line in lines)
     paid_ids = sorted(line.cash_flow_id for line in lines if line.gross is not None)
     assert paid_ids == sorted(row.id for row in rows if row.type == "dividend_cash")
     for item in estimates:  # the shares of an estimate add up to it
@@ -409,28 +678,41 @@ def test_the_lines_do_not_depend_on_the_order_the_rows_arrive_in():
         assert dm.match(*shuffled, as_of=date(2031, 6, 1)) == expected
 
 
-def test_the_lines_do_not_depend_on_gaps_between_ids():
+def _without_ids(line):
+    return replace(line, dividend_id=None, cash_flow_id=None, tax_row_ids=())
+
+
+def test_the_lines_do_not_depend_on_which_row_carries_which_id():
     estimates, trades, rows = _scene()
     expected = dm.match(estimates, trades, rows, as_of=date(2031, 6, 1))
-    # The same rows numbered otherwise, in the same order: every id times seven, plus a thousand.
-    renumber = lambda id_: id_ * 7 + 1000  # noqa: E731
+    rng = random.Random(20310602)
 
-    moved = dm.match(
-        [replace(item, id=renumber(item.id)) for item in estimates],
-        trades,
-        [replace(row, id=renumber(row.id)) for row in rows],
-        as_of=date(2031, 6, 1),
-    )
-
-    def back(line):
-        return replace(
-            line,
-            dividend_id=line.dividend_id and (line.dividend_id - 1000) // 7,
-            cash_flow_id=line.cash_flow_id and (line.cash_flow_id - 1000) // 7,
-            tax_row_ids=tuple((id_ - 1000) // 7 for id_ in line.tax_row_ids),
+    for _ in range(50):
+        # The same rows with their ids dealt out anew, in any order: not a renumbering that keeps the order.
+        new_ids = rng.sample(range(1, 500), len(estimates) + len(rows))
+        estimate_ids = dict(zip([item.id for item in estimates], new_ids))
+        row_ids = dict(zip([row.id for row in rows], new_ids[len(estimates):]))
+        moved = dm.match(
+            [replace(item, id=estimate_ids[item.id]) for item in estimates],
+            trades,
+            [replace(row, id=row_ids[row.id]) for row in rows],
+            as_of=date(2031, 6, 1),
         )
+        estimate_back = {new: old for old, new in estimate_ids.items()}
+        row_back = {new: old for old, new in row_ids.items()}
 
-    assert [back(line) for line in moved] == expected
+        def back(line):
+            return replace(
+                line,
+                dividend_id=line.dividend_id and estimate_back[line.dividend_id],
+                cash_flow_id=line.cash_flow_id and row_back[line.cash_flow_id],
+                tax_row_ids=tuple(sorted(row_back[id_] for id_ in line.tax_row_ids)),
+            )
+
+        # Every line comes back with its own rows; ids order only the lines that say the same thing (the two
+        # like estimates of the scene), so without the ids the lines are in the same places.
+        assert sorted(map(repr, (back(line) for line in moved))) == sorted(map(repr, expected))
+        assert [_without_ids(line) for line in moved] == [_without_ids(line) for line in expected]
 
 
 def test_what_is_counted_is_the_estimates_left_alone_plus_the_net_of_every_named_broker_row():
