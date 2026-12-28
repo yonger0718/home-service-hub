@@ -1087,6 +1087,67 @@ def test_a_release_preview_never_carries_the_flag(client, seed, db_session, run)
     assert (shown["reads_as_group"], [match["reads_as_group"] for match in shown["matches"]]) == (0, [False])
 
 
+# --- what a row of a match is ------------------------------------------------------------------------------------
+
+def _children_of(match: dict) -> list[str | None]:
+    return [row["child"] for row in match["rows"]]
+
+
+@pytest.mark.parametrize("children, total, expected", [
+    ((), 580, [None, None]),
+    ((("fee", "-9"),), 589, [None, None, "fee"]),
+    ((("discount", "5"),), 575, [None, None, "discount"]),
+    ((("fee", "-9"), ("discount", "5")), 584, [None, None, "fee", "discount"]),
+], ids=["no child", "a fee", "a discount", "a fee and a discount"])
+def test_the_rows_of_a_match_say_which_are_fee_or_discount_children(client, seed, db_session, run, written, children,
+                                                                     total, expected):
+    """A group of two records printed as one line that also covers the first member's children: the members' rows
+    carry `child` null and each child's row its kind. The count of matches and the code do not depend on it."""
+    card = _card(seed, db_session)
+    members = [seed.entry(card, "-300", day=DAY).id, seed.entry(card, "-280", day=DAY).id]
+    kids = [seed.entry(card, amount, kind=kind, day=DAY, parent_entry_id=members[0]).id for kind, amount in children]
+    db_session.commit()
+    group_id = merge(client, *members).json()["group_id"]
+    db_session.expire_all()
+    stmt, (line,), _ = _submit(db_session, run, card, [_line(1, DAY, "測試餐廳", total)])
+    statement_id, line_id = stmt.id, line.id
+    covered = sorted(c.entry_id for c in _active(db_session, statement_id))
+    assert covered == sorted(members + kids)
+    before = state(db_session)
+
+    with written() as sent:
+        shown = preview(client, group_id).json()["matches"]
+        asked = unconfirmed(release(client, group_id))
+
+    (match,) = shown["matches"]
+    assert sorted(_children_of(match), key=str) == sorted(expected, key=str)
+    assert {row["entry_id"]: row["child"] for row in match["rows"]} == \
+        {**dict.fromkeys(members), **{kid: kind for kid, (kind, _) in zip(kids, children)}}
+    assert asked == shown and shown["count"] == 1
+    assert shown["confirm_token"] == code("release", group_id, [
+        (statement_id, line_id, row["entry_id"], row["group_id"] or 0) for row in match["rows"]])
+    assert sent == [] and state(db_session) == before
+
+
+def test_a_fee_record_of_its_own_is_not_a_child(client, seed, db_session, run):
+    """A record whose kind is fee but that has no parent is a record: `child` is about the parent link."""
+    card = _card(seed, db_session)
+    a = seed.entry(card, "-300", day=DAY).id
+    own = seed.entry(card, "-45", kind="fee", day=DAY).id
+    lone = seed.entry(card, "-90", day=DAY).id
+    db_session.commit()
+    stmt, _, _ = _submit(db_session, run, card, [_line(1, DAY, "測試商店", 90)])
+    (claim,) = _active(db_session, stmt.id)
+    assert claim.entry_id == lone
+    db_session.execute(update(StatementCoverage).where(StatementCoverage.id == claim.id).values(entry_id=own))
+    db_session.commit()  # the same shape as a line that holds the fee record
+
+    lines = entry_grouping._matched_lines(db_session, [a, own])
+    shown = entry_grouping._preview(db_session, lines, ANY_CODE)
+
+    assert [match["rows"] for match in shown["matches"]] == [[{"entry_id": own, "group_id": None, "child": None}]]
+
+
 # --- accounts with a settlement source ----------------------------------------------------------------------------
 
 SETTLE_DAY = date(2026, 9, 14)

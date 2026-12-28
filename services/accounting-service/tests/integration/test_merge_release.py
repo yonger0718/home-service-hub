@@ -716,7 +716,7 @@ def test_merge_of_an_automatically_matched_entry_asks_first(client, db_session, 
                      "line_id": s["line"], "line_date": DAY.isoformat(), "amount": "-90.0000", "currency": "TWD",
                      "group_level": False, "back_to_inbox": False, "no_group_hint": False, "outside_period": False,
                      "reads_as_group": False,
-                     "rows": [{"entry_id": s["other"], "group_id": None}]}],
+                     "rows": [{"entry_id": s["other"], "group_id": None, "child": None}]}],
         "rematch_may_differ": True, "back_to_inbox": 0, "no_group_hint": 0, "confirmed_statements": 0,
         "outside_period": 0, "reads_as_group": 0, "would_fill": [], "confirm": "release_matches",
         "confirm_token": code("merge", sorted([s["a"], s["other"]]), [(s["statement"], s["line"], s["other"], 0)]),
@@ -764,7 +764,8 @@ def test_a_matched_child_is_previewed_and_released_with_its_parent_merge(client,
     with written() as sent:
         preview = unconfirmed(merge(client, a_id, parent_id))
 
-    assert [match["rows"] for match in preview["matches"]] == [[{"entry_id": child_id, "group_id": None}]]
+    assert [match["rows"] for match in preview["matches"]] == \
+        [[{"entry_id": child_id, "group_id": None, "child": "fee"}]]
     assert sent == [] and state(db_session) == before
 
     response = merge(client, a_id, parent_id, confirmed=True)
@@ -796,7 +797,7 @@ def test_release_after_a_member_got_a_statement_match(client, seed, db_session, 
                      "line_id": line.id, "line_date": DAY.isoformat(), "amount": "-300.0000", "currency": "TWD",
                      "group_level": False, "back_to_inbox": False, "no_group_hint": False, "outside_period": False,
                      "reads_as_group": False,
-                     "rows": [{"entry_id": a, "group_id": None}]}],
+                     "rows": [{"entry_id": a, "group_id": None, "child": None}]}],
         "rematch_may_differ": True, "back_to_inbox": 0, "no_group_hint": 0, "confirmed_statements": 0,
         "outside_period": 0, "reads_as_group": 0, "would_fill": [], "confirm": "release_matches",
         "confirm_token": code("release", group_id, [(stmt.id, line.id, a, 0)]), "changed": False}
@@ -843,8 +844,8 @@ def test_release_of_a_group_printed_as_one_line_asks_first(client, db_session, p
                      "line_id": s["line"], "line_date": DAY.isoformat(), "amount": "-580.0000", "currency": "TWD",
                      "group_level": True, "back_to_inbox": True, "no_group_hint": False, "outside_period": False,
                      "reads_as_group": False,
-                     "rows": [{"entry_id": s["a"], "group_id": s["group"]},
-                              {"entry_id": s["b"], "group_id": s["group"]}]}],
+                     "rows": [{"entry_id": s["a"], "group_id": s["group"], "child": None},
+                              {"entry_id": s["b"], "group_id": s["group"], "child": None}]}],
         "rematch_may_differ": True, "back_to_inbox": 1, "no_group_hint": 0, "confirmed_statements": 0,
         "outside_period": 0, "reads_as_group": 0, "would_fill": [], "confirm": "release_matches",
         "confirm_token": code("release", s["group"], [(s["statement"], s["line"], s["a"], s["group"]),
@@ -897,7 +898,7 @@ def test_a_group_line_matched_to_one_record_is_not_promised_to_the_inbox(client,
     preview = unconfirmed(release(client, s["group"]))
 
     assert [(m["group_level"], m["back_to_inbox"], m["rows"]) for m in preview["matches"]] == \
-        [(True, False, [{"entry_id": s["a"], "group_id": s["group"]}])]
+        [(True, False, [{"entry_id": s["a"], "group_id": s["group"], "child": None}])]
     assert preview["back_to_inbox"] == 0
 
 
@@ -1387,7 +1388,8 @@ def test_an_unconfirmed_call_previews_a_match_that_lands_while_it_waits(pg_engin
 
     assert isinstance(result, CodedConflictError) and result.code == "matches_unconfirmed"
     preview = json.loads(str(result)[len("matches_unconfirmed: "):])
-    assert [match["rows"] for match in preview["matches"]] == [[{"entry_id": s["target"], "group_id": None}]]
+    assert [match["rows"] for match in preview["matches"]] == \
+        [[{"entry_id": s["target"], "group_id": None, "child": "fee" if target == "child" else None}]]
     after = state(db_session)
     assert {k: v for k, v in after.items() if k != "statement_coverage"} == \
         {k: v for k, v in before.items() if k != "statement_coverage"}  # only the other transaction's claim moved
@@ -1407,7 +1409,8 @@ def test_a_confirmed_call_asks_again_on_a_late_match_of_a_statement_it_does_not_
     assert isinstance(result, CodedConflictError) and result.code == "matches_unconfirmed"
     preview = json.loads(str(result)[len("matches_unconfirmed: "):])
     assert (preview["changed"], preview["confirm_token"]) == (True, s["code"]((s["target"], s["line"])))
-    assert [match["rows"] for match in preview["matches"]] == [[{"entry_id": s["target"], "group_id": None}]]
+    assert [match["rows"] for match in preview["matches"]] == \
+        [[{"entry_id": s["target"], "group_id": None, "child": "fee" if target == "child" else None}]]
     assert not grouped(db_session, s)
     assert [(c.entry_id, c.status) for c in db_session.scalars(select(StatementCoverage))] == \
         [(s["target"], "active")]

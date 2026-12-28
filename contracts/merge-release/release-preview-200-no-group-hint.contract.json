@@ -39,15 +39,18 @@
           "rows": [
             {
               "entry_id": 1,
-              "group_id": 1
+              "group_id": 1,
+              "child": null
             },
             {
               "entry_id": 2,
-              "group_id": 1
+              "group_id": 1,
+              "child": null
             },
             {
               "entry_id": 3,
-              "group_id": 1
+              "group_id": 1,
+              "child": "fee"
             }
           ]
         }

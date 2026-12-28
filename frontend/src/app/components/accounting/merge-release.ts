@@ -46,8 +46,12 @@ export interface MatchPreviewItem {
   backToInbox: boolean;
   /** Such a line whose records the inbox cannot offer to put together again (`併入拆帳`). */
   noGroupHint: boolean;
-  /** How many records the line is matched to. */
+  /** How many records the line is matched to, not counting their fee / discount children. */
   records: number;
+  /** How many fee children of records the line covers too. */
+  fees: number;
+  /** How many discount children of records the line covers too. */
+  discounts: number;
   /** The owner already confirmed this statement (已確認): it stays confirmed and is marked 需重新檢查. */
   statementConfirmed: boolean;
   /** A matched record's posting date lies outside the statement's period: a 差額 can show until the line is matched again. */
@@ -102,6 +106,7 @@ const STATEMENT_STATUSES: readonly string[] = ['open', 'reconciled'];
 const isBool = (value: unknown): value is boolean => typeof value === 'boolean';
 const isCount = (value: unknown): value is number => typeof value === 'number' && Number.isInteger(value) && value >= 0;
 const isIdOrNull = (value: unknown): value is number | null => value === null || isId(value);
+const isChildKind = (value: unknown): value is 'fee' | 'discount' => value === 'fee' || value === 'discount';
 
 /**
  * Which call a `matches_unconfirmed` detail belongs to. The two differ in what they can carry: a merge has no group
@@ -134,8 +139,16 @@ function matchItem(value: unknown, of: PreviewOf): ParsedItem | null {
   }
   const rows = item['rows'] as Record<string, unknown>[];
   const entryIds: number[] = [];
+  const children = { fee: 0, discount: 0 };
   for (const row of rows) {
     if (!row || !isIdOrNull(row['entry_id']) || !isIdOrNull(row['group_id']) || (row['entry_id'] === null && row['group_id'] === null)) {
+      return null;
+    }
+    // `child`: null for a record, else which child of a record the row is; a child is always a ledger row.
+    const child = row['child'];
+    if (isChildKind(child) && row['entry_id'] !== null) {
+      children[child]++;
+    } else if (child !== null) {
       return null;
     }
     if (row['entry_id'] !== null) {
@@ -164,7 +177,9 @@ function matchItem(value: unknown, of: PreviewOf): ParsedItem | null {
       statementId: item['statement_id'], accountId: item['account_id'], statementDate: item['statement_date'],
       lineId: item['line_id'], lineDate: item['line_date'], amount: item['amount'], currency: item['currency'],
       groupLevel: item['group_level'], backToInbox: item['back_to_inbox'], noGroupHint: item['no_group_hint'],
-      records: rows.length,
+      records: rows.length - children.fee - children.discount,
+      fees: children.fee,
+      discounts: children.discount,
       statementConfirmed: item['statement_status'] === 'reconciled',
       outsidePeriod: item['outside_period'],
       readsAsGroup: item['reads_as_group'],
@@ -184,6 +199,7 @@ function matchItem(value: unknown, of: PreviewOf): ParsedItem | null {
  * - per line: `no_group_hint` only with `back_to_inbox`; `back_to_inbox` only on a line matched to the group as a
  *   whole and to two or more records;
  * - a record is matched to one line: no record is named twice in the list;
+ * - a row says what it is: `child` is null (a record), `fee` or `discount` (a child of a record, always a ledger row);
  * - merge: no group-level line (so no line back to the inbox), and nothing to fill;
  * - release: no line reads as a group; `group_level` exactly when a row of the line is the released group's; the
  *   members to fill are members of the group (`memberIds`);
@@ -469,7 +485,7 @@ export interface MatchRowView {
   lineId: number;
   /** `帳單日 2026/12/05`. */
   statement: string;
-  /** `入帳日 2026/11/28 · 對到 2 筆記錄`. */
+  /** `入帳日 2026/11/28 · 對到 2 筆記錄與 1 筆手續費`. */
   sub: string;
   amount: string;
   /** Text marks (never colour alone): 整組對一行, 會回到收件匣, 會被當成整組金額, 帳單已確認, 不在帳單期間內. */
@@ -487,6 +503,24 @@ export interface MatchPreviewView {
 export const REMATCH_NOTE = '重新配對的結果可能和現在不同。';
 export const BACK_TO_INBOX_NOTE = '帳單印成一行的群組，分開後那一行會回到收件匣。';
 const NO_GROUP_HINT_TAIL = '收件匣可能不會提示「併入拆帳」；如果這個商家有自動記帳規則，下次對帳可能會再記一筆。';
+
+/**
+ * What one statement line is matched to, when that is more than one ledger row: records first, then the fee and the
+ * discount children the line covers too, each named only when there is one. `對到 2 筆記錄`,
+ * `對到 2 筆記錄與 1 筆手續費`, `對到 2 筆記錄、1 筆手續費與 1 筆折扣`. Null for a line matched to a single row.
+ */
+export function matchedRowsText(match: Pick<MatchPreviewItem, 'records' | 'fees' | 'discounts'>): string | null {
+  if (match.records + match.fees + match.discounts < 2) {
+    return null;
+  }
+  const parts = [
+    match.records > 0 ? `${match.records} 筆記錄` : null,
+    match.fees > 0 ? `${match.fees} 筆手續費` : null,
+    match.discounts > 0 ? `${match.discounts} 筆折扣` : null,
+  ].filter((part): part is string => part !== null);
+  const last = parts.pop();
+  return `對到 ${parts.length > 0 ? `${parts.join('、')}與 ` : ''}${last}`;
+}
 
 /** The confirm dialog's text for the matches a merge / release frees: one row per statement line and the fixed sentences. */
 export function matchPreviewView(preview: MatchPreview, action: GroupAction): MatchPreviewView {
@@ -521,7 +555,7 @@ export function matchPreviewView(preview: MatchPreview, action: GroupAction): Ma
     rows: preview.matches.map(match => ({
       lineId: match.lineId,
       statement: `帳單日 ${slashDate(match.statementDate)}`,
-      sub: [`入帳日 ${slashDate(match.lineDate)}`, match.records > 1 ? `對到 ${match.records} 筆記錄` : null]
+      sub: [`入帳日 ${slashDate(match.lineDate)}`, matchedRowsText(match)]
         .filter((part): part is string => part !== null)
         .join(' · '),
       amount: formatMoney(match.amount, match.currency, { sign: true }),
