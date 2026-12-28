@@ -940,3 +940,39 @@ def test_a_held_rebate_is_not_warned_about_and_each_line_is_named(client, db_ses
 
     assert check["counts"] == _counts(new=2, held=1)
     assert check["warnings"] == [_zero_tax_warning(1, "2026-03-03", "0.00001"), _zero_tax_warning(2, "2026-03-05", "0")]
+
+
+@pytest.mark.parametrize(
+    "note",
+    [
+        "FULLYPAID LENDING REBATE CORRECTION NON-RES TAX WITHHELD DUE 12/31/2040 0.000 $0.06",
+        "FULLYPAID LENDING REBATE Feb2026 REBATE REFUND NON-RES TAX WITHHELD DUE 12/31/2040 0.000 $0.06000",
+    ],
+    ids=["correction", "refund"],
+)
+def test_a_lending_line_with_correction_wording_is_unsupported_and_nothing_of_it_is_written(client, db_session, rates, note):
+    lines = deposit(), lending_rebate(note=note), lending_rebate("2026/3/5")
+
+    body = import_file(client, csv(*lines)).json()
+
+    check = body["import_check"]
+    assert check["counts"] == _counts(new=3, unsupported=1)
+    assert check["withholding"] == {"rows": 1, "new": 1, "new_amount": "0.06", "currency": "USD"}  # the 3rd line's
+    assert check["warnings"] == []
+    assert [(e["row_index"], e["code"]) for e in body["errors"]] == [(2, "tax_refund")]
+    assert all("LENDING" not in e["message"] for e in body["errors"])
+    assert _interest(db_session) == [("2026-03-05", Decimal("0.2000"))]
+    assert _fees(db_session) == [("2026-03-05", Decimal("-0.0600"))]
+
+
+@pytest.mark.parametrize("amount", ["-0.20", "0"], ids=["taken back", "nothing"])
+@pytest.mark.parametrize("tax", ["0", "0.00001"], ids=["zero", "rounds to zero"])
+def test_a_rebate_not_above_zero_that_states_a_tax_of_nothing_is_flagged_and_not_warned_about(client, db_session, rates, amount, tax):
+    lines = deposit(), lending_rebate(amount=amount, tax=tax)
+
+    body = import_file(client, csv(*lines)).json()
+
+    assert body["import_check"]["counts"] == _counts(new=1, flagged=1)
+    assert body["import_check"]["warnings"] == []
+    assert [(e["row_index"], e["code"]) for e in body["errors"]] == [(2, "tax_unreadable")]
+    assert (_interest(db_session), _fees(db_session)) == ([], [])

@@ -1141,18 +1141,19 @@ _PLAIN = lending_note(tax=None)
         (lending_note(tax="0.0.6"), "0.20"),
         (lending_note(tax="0.06000."), "0.20"),
         (lending_note().replace("REBATE NON-RES", "REBATE NON-RES TAX WITHHELD $0.01000 NON-RES"), "0.20"),
+        (lending_note().replace("REBATE NON-RES", "REBATE $0.50 NON-RES"), "0.20"),
         (lending_note().replace("Feb2026", "Feb2026 $0.50"), "0.20"),
         (_PLAIN + " TAX DEDUCTED 0.06", "0.20"),
         (_PLAIN + " NRA WITHHOLDING 0.06", "0.20"),
         (_PLAIN + " FED W/H", "0.20"),
         (_PLAIN + " $0.06000", "0.20"),
-        (_PLAIN + " TAX ADJUSTMENT", "0.20"),
     ],
     ids=[
         "no amount", "the dividend form", "no rate", "another date form", "no dollar sign", "dollar sign only",
         "words after the amount", "all of it", "more than it", "a negative rebate", "a rebate of nothing",
         "comma in the wrong place", "two points", "trailing point", "stated twice", "another dollar amount",
-        "deducted", "another wording", "abbreviated", "an amount without words", "an adjustment",
+        "an amount after the month",
+        "deducted", "another wording", "abbreviated", "an amount without words",
     ],
 )
 def test_lending_tax_that_cannot_be_used_flags_the_line_and_books_nothing_of_it(note, amount) -> None:
@@ -1240,3 +1241,165 @@ def test_plain_interest_is_booked_and_fingerprinted_as_before() -> None:
     (row,) = parsed.rows
     assert (row.payload["cash_flow_type"], row.payload["amount"]) == ("interest", Decimal("0.11"))
     assert row.fingerprint == _interest_fingerprint("0.11", note)
+
+
+# --- review round 1: correction wording, non-positive rebates, the exact form -----------------------------------
+
+_REFUSED = "a tax refund, correction or other tax row is not booked automatically; enter it by hand"
+_SUFFIX = "NON-RES TAX WITHHELD DUE 12/31/2040 0.000 $0.06000"
+
+
+@pytest.mark.parametrize(
+    "note",
+    [
+        "FULLYPAID LENDING REBATE CORRECTION NON-RES TAX WITHHELD DUE 12/31/2040 0.000 $0.06",
+        f"FULLYPAID LENDING REBATE Feb2026 REBATE CORRECTION {_SUFFIX}",
+        f"FULLYPAID LENDING REBATE Feb2026 REBATE REFUND {_SUFFIX}",
+        f"FULLYPAID LENDING REBATE REFUND {_SUFFIX}",
+        f"FULLYPAID LENDING REBATE Feb2026 REBATE REVERSAL {_SUFFIX}",
+        f"FULLYPAID LENDING REBATE Feb2026 REBATE ADJ {_SUFFIX}",
+        f"FULLYPAID LENDING REBATE Feb2026 REBATE ADJUSTMENT {_SUFFIX}",
+        f"FULLYPAID LENDING REBATE Feb2026 REBATE RECLAIM {_SUFFIX}",
+        f"FULLYPAID LENDING REBATE Feb2026 REBATE RETURNED {_SUFFIX}",
+        f"FULLYPAID LENDING REBATE Feb2026 REBATE REIMBURSEMENT {_SUFFIX}",
+        f"FULLYPAID LENDING REBATE Feb2026 REBATE REBATE {_SUFFIX}",
+        f"FULLYPAID LENDING REBATE Feb2026 REBATES {_SUFFIX}",
+        f"FULLYPAID LENDING REBATE Feb2026 REBATE-CORRECTION {_SUFFIX}",
+        f"FULLYPAID LENDING REBATE CORRECTION REBATE {_SUFFIX}",
+        f"FULLYPAID LENDING REBATE Feb2026 REBATE {_SUFFIX} CORRECTED",
+        f"FULLYPAID LENDING REBATE Feb2026 REBATE {_SUFFIX} REFUND",
+        f"fullypaid lending rebate feb2026 rebate correction {_SUFFIX.lower()}",
+        "FULLYPAID LENDING REBATE Feb2026 REBATE DUE 12/31/2040 0.000 TAX ADJUSTMENT",
+        "FULLYPAID LENDING REBATE Feb2026 REBATE NON-RES TAX WITHHELD REVERSED",
+    ],
+    ids=[
+        "the review's line", "correction before the statement", "refund before the statement", "refund for the month",
+        "reversal", "adj", "adjustment", "reclaim", "returned", "reimbursement", "a third rebate word",
+        "rebates for the second word", "correction joined to the second word",
+        "correction for the month", "corrected after the amount", "refund after the amount", "lower case",
+        "an adjustment without the statement", "reversed without an amount",
+    ],
+)
+@pytest.mark.parametrize("amount", ["0.20", "-0.20"], ids=["paid", "taken back"])
+def test_a_lending_line_with_correction_wording_is_refused_as_before_the_lending_rule(note, amount) -> None:
+    parsed = broker_firstrade_service.parse(csv(deposit(), lending_rebate(note=note, amount=amount)))
+
+    assert [row.row_index for row in parsed.rows] == [1]  # neither interest nor tax is booked
+    (error,) = parsed.errors
+    assert (error.row_index, error.code, error.message) == (2, import_service.TAX_REFUND, _REFUSED)
+
+
+@pytest.mark.parametrize(
+    "note",
+    [
+        "FULLYPAID LENDING REBATE Feb2026 REBATE CORRECTION DUE 12/31/2040 0.000",
+        "FULLYPAID LENDING REBATE Feb2026 REBATE CORRECTION $0.06",
+        "FULLYPAID LENDING REBATE REFUND",
+    ],
+    ids=["correction", "correction with a dollar amount", "refund"],
+)
+def test_correction_wording_without_a_tax_word_is_booked_by_its_category_as_before(note) -> None:
+    # What the importer did with such a line before the lending rule, and still does: no word of tax, so interest.
+    parsed = broker_firstrade_service.parse(csv(lending_rebate(note=note, amount="-0.20")))
+
+    assert parsed.errors == []
+    (row,) = parsed.rows
+    assert (row.payload["cash_flow_type"], row.payload["amount"]) == ("interest", Decimal("-0.20"))
+    assert row.fingerprint == _interest_fingerprint("-0.20", note)
+    assert "tax_rounds_to_zero" not in row.payload
+
+
+@pytest.mark.parametrize("amount", ["-0.20", "0", "0.00", "0.00004"], ids=["negative", "nothing", "nothing in cents", "nothing as stored"])
+@pytest.mark.parametrize("tax", ["0", "0.00000", "0.00001", "0.06000"], ids=["zero", "zero with decimals", "rounds to zero", "above zero"])
+def test_a_rebate_that_is_not_above_zero_and_states_tax_is_flagged_whatever_the_tax(amount, tax) -> None:
+    parsed = broker_firstrade_service.parse(csv(deposit(), lending_rebate(amount=amount, tax=tax)))
+
+    assert [row.row_index for row in parsed.rows] == [1]  # no interest row, so no warning either
+    (error,) = parsed.errors
+    assert (error.row_index, error.code) == (2, import_service.TAX_UNREADABLE)
+
+
+def test_a_rebate_taken_back_that_states_no_tax_is_the_interest_row_it_always_was() -> None:
+    parsed = broker_firstrade_service.parse(csv(lending_rebate(amount="-0.20", tax=None)))
+
+    assert parsed.errors == []
+    assert [(r.payload["cash_flow_type"], r.payload["amount"]) for r in parsed.rows] == [("interest", Decimal("-0.20"))]
+
+
+_HEAD = "FULLYPAID LENDING REBATE Feb2026 REBATE"
+
+
+@pytest.mark.parametrize(
+    ("note", "amount"),
+    [
+        (f"{_HEAD} {_SUFFIX} $0.01000", "0.20"),
+        (f"{_HEAD} NON-RES TAX WITHHELD DUE 12/31/2040 $0.01000 $0.06000", "0.20"),
+        (f"{_HEAD} NON-RES TAX WITHHELD DUE 12/31/2040 0.000 $0.06000$0.01000", "0.20"),
+        (f"{_HEAD} NON-RES TAX WITHHELD DUE 12/31/2040 0.000 $ $0.06000", "0.20"),
+        (f"{_HEAD} NON-RES TAX WITHHELD DUE 12/31/2040 0.000% $0.06000", "0.20"),
+        (f"{_HEAD} NON-RES TAX WITHHELD DUE 12/31/2040 0.000 0.300 $0.06000", "0.20"),
+        (f"{_HEAD} NON-RES TAX WITHHELD DUE 12/31/2040 .5 $0.06000", "0.20"),
+        (f"{_HEAD} NON-RES TAX WITHHELD ESTIMATED DUE 12/31/2040 0.000 $0.06000", "0.20"),
+        (f"{_HEAD} NON-RES TAX WITHHELD DUE 12/31/2040 0.000 USD $0.06000", "0.20"),
+        (f"{_HEAD} PRIOR MONTH {_SUFFIX}", "0.20"),
+        (f"{_HEAD} DUE 12/31/2040 0.000 {_SUFFIX}", "0.20"),
+        (f"FULLYPAID LENDING REBATE {_SUFFIX}", "0.20"),
+        (f"FULLYPAID LENDING REBATE Feb 2026 REBATE {_SUFFIX}", "0.20"),
+        (f"FULLYPAID LENDING REBATE $5 REBATE {_SUFFIX}", "0.20"),
+        (f"FULLYPAID LENDING REBATE TAX REBATE {_SUFFIX}", "0.20"),
+        (f"FULLYPAID LENDING REBATE W/H REBATE {_SUFFIX}", "0.20"),
+        (f"{_HEAD} NON-RES TAX WITHHELD DUE 12/31/2040 0.000 $0.19999", "0.20"),
+        (f"{_HEAD} NON-RES TAX WITHHELD DUE 12/31/2040 0.000 $0.20001", "0.20004"),
+        (f"{_HEAD} NON-RES TAX WITHHELD DUE 1/5/2040 0.000 $0.06000", "0.20"),
+        (f"{_HEAD} NON-RES TAX WITHHELD DUE 12/31/2040 0.000 $-0.06000", "0.20"),
+    ],
+    ids=[
+        "a second amount after it", "an amount where the rate stands", "two amounts run together", "two dollar signs",
+        "a rate with a percent sign", "two rates", "a rate without a whole part", "a word inside the statement",
+        "a word before the amount", "words before the statement", "both forms", "no month", "a month of two words",
+        "an amount for the month", "tax for the month", "w/h for the month", "equal to the rebate at four decimals",
+        "equal to the rebate as stored", "a short date", "a negative tax",
+    ],
+)
+def test_a_lending_description_that_is_not_exactly_the_form_is_flagged(note, amount) -> None:
+    line = f'"2026/3/3","利息收入","0","{note}","","現金","0.00","{amount}"'
+    parsed = broker_firstrade_service.parse(csv(deposit(), line, deposit("2026/3/4")))
+
+    assert [row.row_index for row in parsed.rows] == [1, 3]
+    (error,) = parsed.errors
+    assert (error.row_index, error.code) == (2, import_service.TAX_UNREADABLE)
+    assert "LENDING" not in error.message and "0.06" not in error.message and "0.20" not in error.message
+
+
+@pytest.mark.parametrize(
+    "note",
+    [
+        "FULLYPAID  LENDING   REBATE Feb2026  REBATE NON-RES  TAX WITHHELD  DUE 12/31/2040   0.000  $0.06000",
+        "FULLYPAID LENDING REBATE Feb2026 REBATE NON-RES TAX WITHHELD DUE 12/31/2040 0.000 $ 0.06000",
+        "Fullypaid Lending Rebate FEB2026 Rebate Non-Res Tax Withheld Due 12/31/2040 0 $0.06",
+        "FULLYPAID LENDING REBATE Sept2026 REBATE NON-RES TAX WITHHELD DUE 12/31/2040 30.000 $0.06000",
+    ],
+    ids=["more blanks", "a blank after the dollar sign", "mixed case and a whole rate", "a month of another length"],
+)
+def test_blanks_and_case_do_not_change_what_the_form_states(note) -> None:
+    parsed = broker_firstrade_service.parse(csv(lending_rebate(note=note)))
+
+    assert parsed.errors == []
+    paid, tax = parsed.rows
+    assert (paid.payload["cash_flow_type"], paid.payload["amount"], paid.payload["note"]) == ("interest", Decimal("0.20"), note)
+    assert paid.fingerprint == _interest_fingerprint(note=note)  # the description as the file has it
+    assert (tax.payload["cash_flow_type"], tax.payload["amount"]) == ("fee", Decimal("-0.0600"))
+    assert tax.payload["note"] == "TAX WITHHELD ON: " + note
+
+
+@pytest.mark.parametrize(
+    "note",
+    ["FULLYPAID LENDING REBATE Feb2026 REBATE", "FULLYPAID LENDING REBATE", "FULLYPAID LENDING REBATE Feb2026 REBATE PAID LATE"],
+    ids=["no due date", "the name only", "other words"],
+)
+def test_a_lending_description_without_tax_words_or_an_amount_is_interest_as_before(note) -> None:
+    parsed = broker_firstrade_service.parse(csv(lending_rebate(note=note)))
+
+    assert parsed.errors == []
+    (row,) = parsed.rows
+    assert (row.payload["cash_flow_type"], row.fingerprint) == ("interest", _interest_fingerprint(note=note))
