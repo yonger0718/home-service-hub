@@ -6,6 +6,7 @@ The two amounts are the source of truth; `fx_consistent` is the only allowed con
 """
 
 from decimal import ROUND_HALF_UP, Decimal
+from typing import Collection
 from uuid import UUID, uuid4
 
 from sqlalchemy import select
@@ -20,6 +21,7 @@ from .entry_write_service import (
     check_project,
     check_rules,
     display_quantum,
+    kept_rules_checked,
     locked_with_legs,
     remember_defaults,
     sync_children,
@@ -191,10 +193,16 @@ def _locked_legs(db: Session, group_id: UUID) -> tuple[LedgerEntry, LedgerEntry]
     return _out_and_in(legs, group_id)
 
 
-def update_transfer(db: Session, group_id: UUID, payload: TransferIn, *, drop_children: bool = False) -> None:
+def update_transfer(db: Session, group_id: UUID, payload: TransferIn, *, drop_children: bool = False,
+                    keep: Collection[str] = ()) -> None:
     """Replace both legs' fields, children and rule links in place (the leg ids stay). A leg's stored fee / discount
     child the payload does not carry is dropped only with `drop_children` (#396; else `children_unconfirmed`, raised
     by `sync_children` after the out leg is written: the caller's rollback takes that back).
+
+    `keep` (`entry_write_service.omitted_keepable`, the HTTP route's): the fields the body left out whose stored
+    value stays, read from the locked legs. `reward_rule_ids`: the out leg's links, checked against the update's
+    source account (422 `reward_rule_ids` when they no longer belong to it, before anything is written). `tags`:
+    each leg keeps its own.
 
     Lock order: no FX lookup happens here (the rates derive from the two amounts, nothing commits the session),
     so both legs are locked first, together, then validated and written; remember_defaults runs after the locks.
@@ -203,9 +211,13 @@ def update_transfer(db: Session, group_id: UUID, payload: TransferIn, *, drop_ch
     assert_entry_editable(db, out_leg)
     assert_entry_editable(db, in_leg)
     source = "schedule" if out_leg.source == "schedule" else "manual"
-    out_values, in_values = _leg_values(
-        db, payload, frozenset(attached_rule_ids(db, out_leg.id)), entry_source=source
-    )
+    attached = frozenset(attached_rule_ids(db, out_leg.id))
+    if "reward_rule_ids" in keep:
+        payload = payload.model_copy(update={"reward_rule_ids": sorted(attached)})
+    with kept_rules_checked(keep):
+        out_values, in_values = _leg_values(db, payload, attached, entry_source=source)
+    if "tags" in keep:
+        out_values["tags"], in_values["tags"] = list(out_leg.tags or []), list(in_leg.tags or [])
     before = {
         leg.id: (reward_engine.financial_key(leg, attached_rule_ids(db, leg.id)), leg.project_id,
                  (leg.needs_review, leg.review_reason))

@@ -115,10 +115,15 @@ def post_entry(payload: EntryIn, db: Session = Depends(get_db)):
 def put_entry(entry_id: int, payload: EntryUpdateIn, request: Request, drop_children: bool = False,
               db: Session = Depends(get_db)):
     """A stored fee / discount child the payload does not carry is dropped only with `?drop_children=true`
-    (409 `children_unconfirmed`, #396); the parameter needs the admin scope."""
+    (409 `children_unconfirmed`, #396); the parameter needs the admin scope.
+
+    `reward_rule_ids` and `tags` keep their stored value when the body does not send them; `[]` clears. Kept rule
+    links that do not fit the update (the account changed) answer 422 `reward_rule_ids` and nothing is written.
+    Every other optional field is written as sent, its default when left out."""
     require_admin_to_confirm(request, drop_children)
     with service_errors():
-        entry_write_service.update_entry(db, entry_id, payload, drop_children=drop_children)
+        entry_write_service.update_entry(db, entry_id, payload, drop_children=drop_children,
+                                         keep=entry_write_service.omitted_keepable(payload))
     db.commit()
     return _written(db, entry_id)
 
@@ -185,12 +190,14 @@ def post_reward_reprice(entry_id: int, payload: RewardRepriceIn, db: Session = D
 def put_entry_split(entry_id: int, payload: SplitIn, request: Request, drop_children: bool = False,
                     db: Session = Depends(get_db)):
     """Convert a single entry into a split; the entry keeps its id (split rework §1.6). `drop_children`: as on
-    PUT /entries/{entry_id} (#396)."""
+    PUT /entries/{entry_id} (#396). The converted entry keeps its stored `reward_rule_ids` and `tags` when its
+    member does not send them, as on PUT /entries/{entry_id}."""
     require_admin_to_confirm(request, drop_children)
     with service_errors():
         payload, inferred = split_service.with_default_split_reward_rules(db, payload)
         with entry_write_service.default_rules_confirmed(db, inferred):
-            result = split_service.convert_to_split(db, entry_id, payload, drop_children=drop_children)
+            result = split_service.convert_to_split(db, entry_id, payload, drop_children=drop_children,
+                                                    keep_omitted=True)
         skipped = entry_write_service.skipped_split_defaults(db, inferred)
     db.commit()
     return {**result.out(), "default_rules_skipped": skipped}

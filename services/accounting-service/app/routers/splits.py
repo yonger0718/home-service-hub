@@ -130,12 +130,18 @@ def put_split(group_id: int, payload: SplitIn, request: Request, drop_children: 
               db: Session = Depends(get_db)):
     """A rewritten member's stored fee / discount child the payload does not carry is dropped only with
     `?drop_children=true` (409 `children_unconfirmed`, #396; the parameter needs the admin scope); a member left
-    out of the payload goes with its children as before."""
+    out of the payload goes with its children as before.
+
+    An existing member sent in the full form keeps its stored `reward_rule_ids` and `tags` when its body does not
+    send them; `[]` clears. A new member is as on POST: the group's tags, the card's basic rule. Kept links a
+    member no longer fits (it moved to another account) answer 422 `members.{i}.reward_rule_ids` and nothing is
+    written."""
     require_admin_to_confirm(request, drop_children)
     with service_errors():
         payload, inferred = split_service.with_default_split_reward_rules(db, payload)
         with entry_write_service.default_rules_confirmed(db, inferred):
-            result = split_service.update_split(db, group_id, payload, drop_children=drop_children)
+            result = split_service.update_split(db, group_id, payload, drop_children=drop_children,
+                                                keep_omitted=True)
         skipped = entry_write_service.skipped_split_defaults(db, inferred)
     db.commit()
     return {**result.out(), "default_rules_skipped": skipped}

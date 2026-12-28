@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 from ..auth import method_scope, require_admin_to_confirm
 from ..database import get_db
 from ..schemas.writes import TransferIn, TransferOut
-from ..services import transfer_service
+from ..services import entry_write_service, transfer_service
 from .errors import service_errors
 
 router = APIRouter(prefix="/transfers", tags=["Transfers"], dependencies=[Depends(method_scope())])
@@ -30,9 +30,14 @@ def post_transfer(payload: TransferIn, db: Session = Depends(get_db)):
 def put_transfer(group_id: UUID, payload: TransferIn, request: Request, drop_children: bool = False,
                  db: Session = Depends(get_db)):
     """A leg's stored fee / discount child the payload does not carry is dropped only with `?drop_children=true`
-    (409 `children_unconfirmed`, #396); the parameter needs the admin scope."""
+    (409 `children_unconfirmed`, #396); the parameter needs the admin scope.
+
+    `reward_rule_ids` (the out leg's links) and `tags` (each leg its own) keep their stored value when the body
+    does not send them; `[]` clears. Kept links that no longer belong to the source account answer 422
+    `reward_rule_ids` and nothing is written."""
     require_admin_to_confirm(request, drop_children)
     with service_errors():
-        transfer_service.update_transfer(db, group_id, payload, drop_children=drop_children)
+        transfer_service.update_transfer(db, group_id, payload, drop_children=drop_children,
+                                         keep=entry_write_service.omitted_keepable(payload))
     db.commit()
     return _out(db, group_id)

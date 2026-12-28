@@ -6,10 +6,12 @@ lookup before anything is written, so a multi-entry write (split) inserts all of
 
 import json
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date
 from decimal import ROUND_CEILING, ROUND_FLOOR, ROUND_HALF_UP, Decimal
 from typing import Collection, Iterable
+
+from pydantic import BaseModel
 
 from sqlalchemy import and_, delete, func, inspect, or_, select, update
 from sqlalchemy.orm import Session
@@ -374,6 +376,56 @@ def check_rules(
         if not active:
             raise ValidationError("reward_rule_ids", f"rule {rule_id} is not enabled on {on.isoformat()}")
     return unique
+
+
+KEEPABLE_FIELDS = frozenset({"reward_rule_ids", "tags"})
+
+
+def omitted_keepable(payload: BaseModel) -> frozenset[str]:
+    """The fields of `KEEPABLE_FIELDS` an update's HTTP body did not send: the update keeps their stored value.
+    Sent, `[]` included, the value replaces the stored one. Every other optional field is still written as the
+    body has it, its default when left out.
+
+    Called at the HTTP boundary only. A payload built in code has set only what its constructor was given, and for
+    such a caller a field left out keeps meaning its default."""
+    return KEEPABLE_FIELDS - payload.model_fields_set
+
+
+@contextmanager
+def kept_rules_checked(kept: Collection[str], field: str = "reward_rule_ids"):
+    """Around the rule check of an update that keeps the stored links (`"reward_rule_ids" in kept`): a link the
+    update no longer fits (the entry moved to another account) is the caller's to decide, never dropped for them.
+    The 422 keeps its field and says how to go on; nothing has been written. `field`: the name the error carries
+    on the way out of the wrapped call."""
+    try:
+        yield
+    except ValidationError as exc:
+        if "reward_rule_ids" not in kept or exc.field != field:
+            raise
+        raise ValidationError(
+            exc.field,
+            f"{exc.message}; reward_rule_ids was not sent, so the stored rule links would be kept: "
+            "send reward_rule_ids with the links this entry should have ([] for none)",
+        ) from exc
+
+
+def with_kept_fields(db: Session, entry: LedgerEntry, prepared: PreparedEntry, keep: Collection[str]) -> PreparedEntry:
+    """`prepared` with the stored value of every field in `keep` (`omitted_keepable`) in place of its default.
+    `entry` is the row the caller holds FOR UPDATE, so the values are the ones the write replaces: every writer of
+    an entry's tags or rule links locks the entry first. The kept links are checked against the update's account
+    here (`prepare_entry` saw an empty list); as current links they pass a disabled or expired rule, as they do
+    when a caller sends them back."""
+    if not keep:
+        return prepared
+    kept: dict = {}
+    if "tags" in keep:
+        kept["tags"] = list(entry.tags or [])
+    if "reward_rule_ids" in keep:
+        stored = sorted(attached_rule_ids(db, entry.id))
+        with kept_rules_checked(keep):
+            check_rules(db, stored, prepared.account.id, prepared.payload.entry_date, stored)
+        kept["reward_rule_ids"] = stored
+    return replace(prepared, payload=prepared.payload.model_copy(update=kept))
 
 
 def _check_counterparty(db: Session, kind: str, counterparty_id: int | None) -> None:
@@ -825,7 +877,7 @@ def _assert_form_kind(entry: LedgerEntry) -> None:
 
 
 def update_entry(db: Session, entry_id: int, payload: EntryUpdateIn, *, http_get=None,
-                 drop_children: bool = False) -> None:
+                 drop_children: bool = False, keep: Collection[str] = ()) -> None:
     """Settlement entries (`is_settlement`, with or without a settles_entry_id: the link is NULL after the
     original was deleted and imported collections may never have had one) and refund entries are never re-signed
     here: `signed(kind, amount)` would flip a +200 collection to −200. They are edited by deleting and
@@ -840,6 +892,9 @@ def update_entry(db: Session, entry_id: int, payload: EntryUpdateIn, *, http_get
     `drop_children` (#396): a stored fee / discount child the payload does not carry is dropped only with it; else
     `children_unconfirmed`, raised by `sync_children` after the entry's own columns are rewritten (the caller's
     rollback takes that back).
+
+    `keep` (`omitted_keepable`, the HTTP route's): the fields the body left out whose stored value stays. They are
+    read from the locked row (`with_kept_fields`), after every guard and before the first write.
     """
     prepared = prepare_entry(db, payload, http_get=http_get, attached_rules=attached_rule_ids(db, entry_id))
     entry = locked_entry(db, entry_id)
@@ -849,6 +904,7 @@ def update_entry(db: Session, entry_id: int, payload: EntryUpdateIn, *, http_get
         raise ValidationError(field, "transfer legs keep kind and account; edit them with PUT /transfers/{transfer_group_id}")
     _assert_form_kind(entry)
     _check_linked_original(db, entry, prepared)
+    prepared = with_kept_fields(db, entry, prepared, keep)
     apply_prepared_update(db, entry, prepared, drop_children=drop_children)
     remember_defaults(db, payload.category_id, prepared.account.id, payload.project_id)
 
