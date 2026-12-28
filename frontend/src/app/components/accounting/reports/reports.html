@@ -34,8 +34,8 @@
   </app-page-header>
   @if (isPhone()) { <ng-container [ngTemplateOutlet]="periodControl" /> }
 
-  @if (sample()) {
-    <p class="rp-sample" role="status">報表 API 尚未就緒，目前顯示的是示範資料（手稿的 2026 年 10 月範例），不是帳本。</p>
+  @if (sampleNotice(); as notice) {
+    <p class="rp-sample" role="status">{{ notice }}</p>
   }
 
   <nav class="rp-tabs" role="tablist" aria-label="報表類型">

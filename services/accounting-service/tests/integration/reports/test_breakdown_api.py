@@ -182,6 +182,112 @@ def test_compare_last_year_days_pair_by_position(client, db_session, ledger):
     assert Decimal(rows["2026-10-06"]["compare_amount"]) == 40
 
 
+def _spend(db_session, ledger, days: dict[date, str]) -> None:
+    wallet = db_session.get(Account, ledger.wallet)
+    for day, amount in days.items():
+        make_entry(db_session, wallet, amount, entry_date=day)
+    db_session.commit()
+
+
+def _compared(body) -> dict:
+    return {key: None if row["compare_amount"] is None else Decimal(row["compare_amount"])
+            for key, row in _rows(body).items()}
+
+
+def test_compare_last_year_days_shift_by_one_after_feb_29_of_the_requested_range(client, db_session, ledger):
+    """#253: days pair by position, so the 5 days from 2024-02-27 meet the 4 days from 2023-02-27 one by one."""
+    _spend(db_session, ledger, {date(2024, 2, day): "-1" for day in (27, 28, 29)}
+           | {date(2024, 3, 1): "-1", date(2024, 3, 2): "-1"}
+           | {date(2023, 2, 27): "-11", date(2023, 2, 28): "-12", date(2023, 3, 1): "-13", date(2023, 3, 2): "-14"})
+
+    body = _breakdown(client, date_from="2024-02-27", date_to="2024-03-02", group_by="day", compare="last_year")
+
+    assert (body["compare"]["date_from"], body["compare"]["date_to"]) == ("2023-02-27", "2023-03-02")
+    assert _compared(body) == {"2024-02-27": 11, "2024-02-28": 12, "2024-02-29": 13, "2024-03-01": 14,
+                               "2024-03-02": None}
+    assert [row["label"] for row in body["rows"]] == list(_rows(body))  # a day row is named by its own date
+    assert Decimal(body["compare"]["totals"]["expense"]) == 50
+
+
+def test_compare_last_year_days_shift_by_one_after_feb_29_of_the_comparison_window(client, db_session, ledger):
+    """#253: the 4 days from 2025-02-27 meet the first 4 of the 5 days from 2024-02-27; the fifth goes to no row."""
+    _spend(db_session, ledger, {date(2025, 2, 27): "-1", date(2025, 2, 28): "-1", date(2025, 3, 1): "-1",
+                                date(2025, 3, 2): "-1"}
+           | {date(2024, 2, 27): "-11", date(2024, 2, 28): "-12", date(2024, 2, 29): "-13", date(2024, 3, 1): "-14",
+              date(2024, 3, 2): "-15"})
+
+    body = _breakdown(client, date_from="2025-02-27", date_to="2025-03-02", group_by="day", compare="last_year")
+
+    assert (body["compare"]["date_from"], body["compare"]["date_to"]) == ("2024-02-27", "2024-03-02")
+    assert _compared(body) == {"2025-02-27": 11, "2025-02-28": 12, "2025-03-01": 13, "2025-03-02": 14}
+    assert Decimal(body["compare"]["totals"]["expense"]) == 65  # 2024-03-02 counts in the window, in no row
+
+
+def test_compare_last_year_days_of_a_range_starting_or_ending_on_feb_29(client, db_session, ledger):
+    """#253: Feb 29 a year earlier is Feb 28, so a range starting on Feb 29 has as many days as its window."""
+    _spend(db_session, ledger, {date(2024, 2, 28): "-1", date(2024, 2, 29): "-1", date(2024, 3, 1): "-1",
+                                date(2024, 3, 2): "-1",
+                                date(2023, 2, 28): "-11", date(2023, 3, 1): "-12", date(2023, 3, 2): "-13"})
+
+    body = _breakdown(client, date_from="2024-02-29", date_to="2024-03-02", group_by="day", compare="last_year")
+
+    assert (body["compare"]["date_from"], body["compare"]["date_to"]) == ("2023-02-28", "2023-03-02")
+    assert _compared(body) == {"2024-02-29": 11, "2024-03-01": 12, "2024-03-02": 13}
+
+    # a range ending on Feb 29 is one day longer than its window: the 29th has no counterpart
+    ending = _breakdown(client, date_from="2024-02-01", date_to="2024-02-29", group_by="day", compare="last_year")
+
+    assert (ending["compare"]["date_from"], ending["compare"]["date_to"]) == ("2023-02-01", "2023-02-28")
+    assert _compared(ending) == {"2024-02-28": 11, "2024-02-29": None}
+
+
+def test_compare_previous_days_past_the_shorter_month_have_no_counterpart(client, db_session, ledger):
+    """#253: March has 31 days and February 2025 has 28, so 03-29 to 03-31 pair with nothing; a February day
+    whose March day has no row is in no row either."""
+    _spend(db_session, ledger, {date(2025, 3, 7): "-1", date(2025, 3, 28): "-1", date(2025, 3, 29): "-1",
+                                date(2025, 3, 31): "-1",
+                                date(2025, 2, 7): "-25", date(2025, 2, 10): "-20", date(2025, 2, 28): "-30"})
+
+    whole = _breakdown(client, date_from="2025-03-01", date_to="2025-03-31", group_by="day", compare="previous")
+
+    assert (whole["compare"]["date_from"], whole["compare"]["date_to"]) == ("2025-02-01", "2025-02-28")
+    assert _compared(whole) == {"2025-03-07": 25, "2025-03-28": 30, "2025-03-29": None, "2025-03-31": None}
+    assert Decimal(whole["compare"]["totals"]["expense"]) == 75  # 02-10 is in the window; 03-10 has no row
+
+    to_date = _breakdown(client, date_from="2025-03-01", date_to="2025-03-30", group_by="day", compare="previous")
+
+    assert (to_date["compare"]["date_from"], to_date["compare"]["date_to"]) == ("2025-02-01", "2025-02-28")
+    assert _compared(to_date) == {"2025-03-07": 25, "2025-03-28": 30, "2025-03-29": None}
+
+    # a period to date against a month that is long enough: the same days, nothing unpaired
+    week = _breakdown(client, date_from="2025-03-01", date_to="2025-03-10", group_by="day", compare="previous")
+    assert (week["compare"]["date_from"], week["compare"]["date_to"]) == ("2025-02-01", "2025-02-10")
+    assert _compared(week) == {"2025-03-07": 25}
+    assert Decimal(week["compare"]["totals"]["expense"]) == 45  # 02-10 counts in the window, in no row
+
+
+def test_compare_previous_last_day_of_the_longer_month_goes_to_no_row(client, db_session, ledger):
+    """#253: September has 30 days and August has 31, so 08-31 pairs with no September day."""
+    _spend(db_session, ledger, {date(2025, 9, 30): "-1", date(2025, 8, 30): "-40", date(2025, 8, 31): "-50"})
+
+    body = _breakdown(client, date_from="2025-09-01", date_to="2025-09-30", group_by="day", compare="previous")
+
+    assert (body["compare"]["date_from"], body["compare"]["date_to"]) == ("2025-08-01", "2025-08-31")
+    assert _compared(body) == {"2025-09-30": 40}
+    assert Decimal(body["compare"]["totals"]["expense"]) == 90
+
+
+def test_compare_previous_days_of_a_range_not_starting_on_the_1st_all_pair(client, db_session, ledger):
+    """#253: such a range and its window have the same day count: day i meets the day that many days earlier."""
+    _spend(db_session, ledger, {date(2025, 5, 5): "-1", date(2025, 5, 14): "-1",
+                                date(2025, 4, 25): "-60", date(2025, 5, 4): "-70"})
+
+    body = _breakdown(client, date_from="2025-05-05", date_to="2025-05-14", group_by="day", compare="previous")
+
+    assert (body["compare"]["date_from"], body["compare"]["date_to"]) == ("2025-04-25", "2025-05-04")
+    assert _compared(body) == {"2025-05-05": 60, "2025-05-14": 70}
+
+
 def test_compare_weekday_matches_by_key(client, ledger):
     # 2025-10: 晚餐 520 on Saturday 10-11, 午餐 150 on Monday 10-20, salary on Sunday 10-05
     rows = _rows(_breakdown(client, **OCTOBER, group_by="weekday", compare="last_year"))

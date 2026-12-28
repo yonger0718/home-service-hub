@@ -868,12 +868,18 @@ $holdings-cols: minmax(0, 2.2fr) minmax(0, 1fr) minmax(0, 1.2fr) minmax(0, 1.2fr
     text-overflow: ellipsis;
   }
 
-  // The day percent goes; the PnL keeps its percent (spec) at a smaller size so the meta line is not squeezed.
-  .day-pct { display: none; }
+  // The day change is the percent alone (#162); the per-share amount stays on wider screens.
+  // The amount and the brackets go; the percent takes the colour of what it prints, not the amount's.
+  .day-amt,
+  .day-paren { display: none; }
+  .day-pct.pct-up { color: var(--app-trend-positive); }
+  .day-pct.pct-down { color: var(--app-trend-negative); }
+  .day-pct.pct-flat { color: var(--app-text-muted); }
 
+  // The separator before the day change belongs to the percent, so it takes the percent's colour.
   .stock-qty::after { content: ' 股'; }
   .stock-price::before,
-  .stock-day::before { content: '· '; }
+  .day-pct::before { content: '· '; }
 
   .stock-sym {
     align-items: baseline;

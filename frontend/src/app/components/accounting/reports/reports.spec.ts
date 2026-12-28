@@ -702,15 +702,52 @@ describe('AccountingReportsComponent', () => {
     expect(phone.el.querySelector('.rp-saved-chip')?.getAttribute('href')).toBe('/accounting/reports/custom/1');
   });
 
-  it('falls back to the sample month when the report API is not there yet, and says so', async () => {
+  it('falls back to the sample month when the report API is not there yet, and names the blocks on it (#258)', async () => {
     const { harness, el } = await open('/accounting/reports?month=2026-10');
     for (const request of http.match(() => true)) request.flush({ detail: 'Not Found' }, { status: 404, statusText: 'Not Found' });
     harness.detectChanges();
 
     expect(TestBed.inject(ReportsService).sample()).toBe(true);
-    expect(el.querySelector('.rp-sample')?.textContent).toContain('示範資料');
+    // The saved list answered for itself in `open`, and the overview reads no budgets: only the two it fell back on.
+    const banner = el.querySelector('.rp-sample');
+    expect(banner?.textContent?.trim()).toBe('報表 API 尚未就緒：收支統計、趨勢目前顯示的是示範資料（手稿的 2026 年 10 月範例），不是帳本。');
+    expect(banner?.getAttribute('role')).toBe('status');
     expect(texts(el, '.rp-figure-value')[0]).toBe('$41,890');
     expect(el.querySelector('app-report-overview')).not.toBeNull();
+  });
+
+  it('names only the block on the sample over live figures, in a fixed order, and goes when the last one answers (#258)', async () => {
+    const { harness, el } = await open('/accounting/reports?month=2026-10');
+    flushSample();
+    harness.detectChanges();
+    expect(el.querySelector('.rp-sample')).toBeNull();
+
+    const SAVED = '/api/accounting/reports/saved';
+    const missing = { status: 404, statusText: 'Not Found' };
+    const trendQueryOf = { date_from: '2026-10-01', date_to: '2026-10-31', metric: 'expense', granularity: 'month' } as const;
+    const banner = () => el.querySelector('.rp-sample')?.textContent?.trim();
+    const reports = TestBed.inject(ReportsService);
+
+    reports.listSaved().subscribe();
+    http.expectOne(SAVED).flush({ detail: 'Not Found' }, missing);
+    harness.detectChanges();
+    expect(banner()).toBe('報表 API 尚未就緒：自訂報表目前顯示的是示範資料（手稿的 2026 年 10 月範例），不是帳本。');
+
+    // A second family falling back later still comes first: the order is fixed, not the order of arrival.
+    reports.getTrend(trendQueryOf).subscribe();
+    http.expectOne(r => r.url === TREND).flush({ detail: 'Not Found' }, missing);
+    harness.detectChanges();
+    expect(banner()).toBe('報表 API 尚未就緒：趨勢、自訂報表目前顯示的是示範資料（手稿的 2026 年 10 月範例），不是帳本。');
+
+    // The saved route answering takes its name out; the last family answering takes the banner down.
+    reports.listSaved().subscribe();
+    http.expectOne(SAVED).flush([]);
+    harness.detectChanges();
+    expect(banner()).toBe('報表 API 尚未就緒：趨勢目前顯示的是示範資料（手稿的 2026 年 10 月範例），不是帳本。');
+    reports.getTrend(trendQueryOf).subscribe();
+    http.expectOne(r => r.url === TREND).flush(sampleTrend(trendQueryOf));
+    harness.detectChanges();
+    expect(el.querySelector('.rp-sample')).toBeNull();
   });
 
   it('重試 keeps the banner through the read (same node, button disabled, a double press reads once); a second failure keeps it; success removes it and focus stays in the page', async () => {
