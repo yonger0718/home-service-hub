@@ -36,7 +36,8 @@ from tests.helpers import race
 from tests.integration.statement_fixtures import OCT, _active, _card, _cases, _line, _submit, run  # noqa: F401
 
 DAY = date(2026, 9, 5)
-WRITE = {"Authorization": "Bearer wr-token"}
+OWNER = {"Authorization": "Bearer ow-token"}  # read, write, admin
+WRITE = {"Authorization": "Bearer wr-token"}  # read, write: what an agent token holds at most
 READ = {"Authorization": "Bearer rd-token"}
 # every table a merge or a release could touch besides ledger_entry and entry_group
 SIDE_TABLES = {"entry_reward_rule": "entry_id, rule_id", "reward_accrual": "id", "einvoice_link": "invoice_id",
@@ -68,8 +69,8 @@ def written(pg_engine):
 
 @pytest.fixture
 def scoped(monkeypatch):
-    monkeypatch.setenv(auth.TOKENS_ENV, "wr:wr-token,rd:rd-token")
-    monkeypatch.setenv(auth.SCOPES_ENV, "wr=read,write; rd=read")
+    monkeypatch.setenv(auth.TOKENS_ENV, "ow:ow-token,wr:wr-token,rd:rd-token")
+    monkeypatch.setenv(auth.SCOPES_ENV, "ow=read,write,admin; wr=read,write; rd=read")
 
 
 def entries(db) -> list[dict]:
@@ -677,10 +678,12 @@ def test_merge_of_an_automatically_matched_entry_asks_first(client, db_session, 
     assert unconfirmed(response) == {
         "count": 1,
         "matches": [{"statement_id": s["statement"], "account_id": s["card"], "statement_date": "2026-09-30",
+                     "statement_status": "open",
                      "line_id": s["line"], "line_date": DAY.isoformat(), "amount": "-90.0000", "currency": "TWD",
-                     "group_level": False, "back_to_inbox": False, "no_group_hint": False,
+                     "group_level": False, "back_to_inbox": False, "no_group_hint": False, "outside_period": False,
                      "rows": [{"entry_id": s["other"], "group_id": None}]}],
-        "rematch_may_differ": True, "back_to_inbox": 0, "no_group_hint": 0, "confirm": "release_matches"}
+        "rematch_may_differ": True, "back_to_inbox": 0, "no_group_hint": 0, "confirmed_statements": 0,
+        "outside_period": 0, "would_fill": [], "confirm": "release_matches"}
     assert sent == [] and state(db_session) == before
 
 
@@ -752,10 +755,12 @@ def test_release_after_a_member_got_a_statement_match(client, seed, db_session, 
     assert preview == {
         "count": 1,
         "matches": [{"statement_id": stmt.id, "account_id": card_id, "statement_date": "2026-09-30",
+                     "statement_status": "open",
                      "line_id": line.id, "line_date": DAY.isoformat(), "amount": "-300.0000", "currency": "TWD",
-                     "group_level": False, "back_to_inbox": False, "no_group_hint": False,
+                     "group_level": False, "back_to_inbox": False, "no_group_hint": False, "outside_period": False,
                      "rows": [{"entry_id": a, "group_id": None}]}],
-        "rematch_may_differ": True, "back_to_inbox": 0, "no_group_hint": 0, "confirm": "release_matches"}
+        "rematch_may_differ": True, "back_to_inbox": 0, "no_group_hint": 0, "confirmed_statements": 0,
+        "outside_period": 0, "would_fill": [], "confirm": "release_matches"}
     assert sent == [] and state(db_session) == before
 
     response = release(client, group_id, confirmed=True)
@@ -795,11 +800,13 @@ def test_release_of_a_group_printed_as_one_line_asks_first(client, db_session, p
     assert unconfirmed(response) == {
         "count": 1,
         "matches": [{"statement_id": s["statement"], "account_id": s["card"], "statement_date": "2026-09-30",
+                     "statement_status": "open",
                      "line_id": s["line"], "line_date": DAY.isoformat(), "amount": "-580.0000", "currency": "TWD",
-                     "group_level": True, "back_to_inbox": True, "no_group_hint": False,
+                     "group_level": True, "back_to_inbox": True, "no_group_hint": False, "outside_period": False,
                      "rows": [{"entry_id": s["a"], "group_id": s["group"]},
                               {"entry_id": s["b"], "group_id": s["group"]}]}],
-        "rematch_may_differ": True, "back_to_inbox": 1, "no_group_hint": 0, "confirm": "release_matches"}
+        "rematch_may_differ": True, "back_to_inbox": 1, "no_group_hint": 0, "confirmed_statements": 0,
+        "outside_period": 0, "would_fill": [], "confirm": "release_matches"}
     assert sent == [] and state(db_session) == before
 
 
@@ -1056,24 +1063,26 @@ def test_every_released_match_is_logged_with_ids_and_the_caller_label(client, db
     monkeypatch.setattr(splits_router.logger, "disabled", False)  # alembic's fileConfig disables earlier loggers
 
     with caplog.at_level(logging.INFO, logger="app.routers.splits"):
-        assert client.post(f"/splits/{s['group']}/release", headers=WRITE).status_code == 409  # preview: no line
-        response = client.post(f"/splits/{s['group']}/release", params=CONFIRM, headers=WRITE)
+        assert client.post(f"/splits/{s['group']}/release", headers=OWNER).status_code == 409  # preview: no line
+        response = client.post(f"/splits/{s['group']}/release", params=CONFIRM, headers=OWNER)
 
     assert response.status_code == 200, response.text
     lines = [record.getMessage() for record in caplog.records if record.name == "app.routers.splits"]
     assert lines == [
         f"statement match released: by=release entry={entry_id} group={s['group']} statement={s['statement']} "
-        f"line={s['line']} label=wr" for entry_id in (s["a"], s["b"])]
+        f"line={s['line']} label=ow" for entry_id in (s["a"], s["b"])]
     assert not any("580" in line for line in lines)  # ids only: no amount, no name
 
 
-def test_the_confirmation_needs_no_more_than_the_write_scope(scoped, client, db_session, matched_alone):
+def test_the_confirmation_needs_no_more_than_the_route_itself(scoped, client, db_session, matched_alone):
+    """The route is the owner's as a whole, so the confirming parameter asks for nothing further."""
     s = matched_alone
     body = {"entry_ids": [s["a"], s["other"]]}
 
-    denied = client.post("/splits/merge", json=body, params=CONFIRM, headers=READ)
-    assert (denied.status_code, denied.json()["message"]) == (403, "scope")
-    assert client.post("/splits/merge", json=body, params=CONFIRM, headers=WRITE).status_code == 201
+    for headers in (READ, WRITE):
+        denied = client.post("/splits/merge", json=body, params=CONFIRM, headers=headers)
+        assert (denied.status_code, denied.json()["message"]) == (403, "scope")
+    assert client.post("/splits/merge", json=body, params=CONFIRM, headers=OWNER).status_code == 201
 
 
 def test_a_group_match_on_a_historical_statement_does_not_go_to_the_inbox(client, seed, db_session, run):
@@ -1132,20 +1141,22 @@ def test_a_moze_reward_row_is_neither_merged_nor_released(client, seed, db_sessi
 
 # --- scopes ---------------------------------------------------------------------------------------------------------
 
-def test_both_routes_need_the_write_scope(scoped, client, seed, db_session):
+def test_both_routes_need_the_admin_scope(scoped, client, seed, db_session):
     _, a, b = two(seed, db_session)
     body = {"entry_ids": [a, b]}
 
     assert client.post("/splits/merge", json=body).status_code == 401
-    denied = client.post("/splits/merge", json=body, headers=READ)
-    assert (denied.status_code, denied.json()["message"]) == (403, "scope")
-    merged = client.post("/splits/merge", json=body, headers=WRITE)
+    for headers in (READ, WRITE):
+        denied = client.post("/splits/merge", json=body, headers=headers)
+        assert (denied.status_code, denied.json()["message"]) == (403, "scope")
+    merged = client.post("/splits/merge", json=body, headers=OWNER)
     assert merged.status_code == 201, merged.text
     group_id = merged.json()["group_id"]
-    denied = client.post(f"/splits/{group_id}/release", headers=READ)
-    assert (denied.status_code, denied.json()["message"]) == (403, "scope")
+    for headers in (READ, WRITE):
+        denied = client.post(f"/splits/{group_id}/release", headers=headers)
+        assert (denied.status_code, denied.json()["message"]) == (403, "scope")
     assert len(groups(db_session)) == 1
-    assert client.post(f"/splits/{group_id}/release", headers=WRITE).status_code == 200
+    assert client.post(f"/splits/{group_id}/release", headers=OWNER).status_code == 200
     assert groups(db_session) == []
 
 

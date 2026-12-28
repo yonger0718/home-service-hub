@@ -2,7 +2,7 @@
 
 ### Requirement: Merging existing entries into a split
 
-`POST /splits/merge` (`write`) SHALL put 2 to 50 distinct existing top-level entries into one new `entry_group` of kind `split` and answer HTTP 201 with `group_id`, `member_ids` (ascending), the group's `name`, `merchant` and `description`, and `released_matches`. The entries MAY be on different accounts. An omitted `name` or `merchant` SHALL take the lowest-id entry's; an omitted `description` SHALL be null.
+`POST /splits/merge` SHALL put 2 to 50 distinct existing top-level entries into one new `entry_group` of kind `split` and answer HTTP 201 with `group_id`, `member_ids` (ascending), the group's `name`, `merchant` and `description`, and `released_matches`. The entries MAY be on different accounts. An omitted `name` or `merchant` SHALL take the lowest-id entry's; an omitted `description` SHALL be null.
 
 #### Scenario: Two entries merged
 - **GIVEN** two ungrouped expenses of one day on two accounts in one currency
@@ -92,7 +92,7 @@ A merge SHALL answer HTTP 409 and write nothing when an entry is already in a gr
 
 ### Requirement: Releasing a split
 
-`POST /splits/{group_id}/release` (`write`) SHALL take every member out of a `split` group, delete the group row and answer HTTP 200 with the former `group_id`, `member_ids` (ascending), `name`, `merchant`, `description`, `remergeable`, `filled` and `released_matches`. A merge of those members with those three fields SHALL build an equal group under a new id. `remergeable` SHALL be false when that merge would be refused for currency, date span or member count.
+`POST /splits/{group_id}/release` SHALL take every member out of a `split` group, delete the group row and answer HTTP 200 with the former `group_id`, `member_ids` (ascending), `name`, `merchant`, `description`, `remergeable`, `filled` and `released_matches`. A merge of those members with those three fields SHALL build an equal group under a new id. `remergeable` SHALL be false when that merge would be refused for currency, date span or member count.
 
 #### Scenario: Split built by the form
 - **GIVEN** a split of two members made by `POST /splits`, one member without a name or merchant
@@ -191,7 +191,7 @@ Each previewed match SHALL carry `no_group_hint`, and the detail its count. It S
 
 ### Requirement: Confirmed merge and release free automatic matches in one transaction
 
-With `release_matches=true` (`write`) both routes SHALL release the automatic matches found under their locks and write the group in one transaction; a failure at any step SHALL leave nothing written. Each released line's coverage rows SHALL go `stale` and its statement SHALL be flagged `needs_recheck` and recounted; no reconciliation run SHALL start in the request. The answer SHALL list `released_matches`; the API log SHALL get one line per released row, ids and caller label only.
+With `release_matches=true` both routes SHALL release the automatic matches found under their locks and write the group in one transaction; a failure at any step SHALL leave nothing written. Each released line's coverage rows SHALL go `stale` and its statement SHALL be flagged `needs_recheck` and recounted; no reconciliation run SHALL start in the request. The answer SHALL list `released_matches`; the API log SHALL get one line per released row, ids and caller label only.
 
 #### Scenario: Confirmed merge
 - **GIVEN** an entry the run matched to a statement line
@@ -236,7 +236,7 @@ A release after a confirmed merge, and a merge after a confirmed release, SHALL 
 
 ### Requirement: Merge and release locks, cutover lock and scope
 
-Both routes SHALL refuse an imported entry or group before the cutover with 409 `locked_until_cutover`, and SHALL need the `write` scope. A merge SHALL lock its entries in one `SELECT … FOR UPDATE` by ascending id and run every refusal again under the locks; a release SHALL lock the group row, then its entries, and answer 409 `retry` when the member set changed since its unlocked read. An entry deleted while a merge waited SHALL answer 409 `retry`.
+Both routes SHALL refuse an imported entry or group before the cutover with 409 `locked_until_cutover`, and SHALL need the scope of the requirement "Merge and release are the owner's". A merge SHALL lock its entries in one `SELECT … FOR UPDATE` by ascending id and run every refusal again under the locks; a release SHALL lock the group row, then its entries, and answer 409 `retry` when the member set changed since its unlocked read. An entry deleted while a merge waited SHALL answer 409 `retry`.
 
 #### Scenario: Two merges of one entry
 - **WHEN** two merges that share an entry run at the same time
@@ -253,6 +253,129 @@ Both routes SHALL refuse an imported entry or group before the cutover with 409 
 #### Scenario: Read scope
 - **WHEN** a caller holding only `read` calls either route
 - **THEN** the answer SHALL be 403
+
+### Requirement: Merge and release are the owner's
+
+In this first version `POST /splits/merge` and `POST /splits/{group_id}/release`, with or without `release_matches=true`, SHALL need the `admin` scope beside `write`, or `legacy` (the app's token). Any other token SHALL get HTTP 403 before the body is read and before any row is read, locked or written. If the routes are later opened to an agent token, the plain merge and release that touch no statement match SHALL be opened first.
+
+#### Scenario: Agent token
+- **GIVEN** a token holding `read`, `propose` and `write`
+- **WHEN** it calls the merge or the release, with or without `release_matches=true`
+- **THEN** each answer SHALL be 403
+- **AND** no statement SHALL reach the database
+
+#### Scenario: Invalid body from an agent token
+- **WHEN** such a token sends a merge whose body is not valid
+- **THEN** the answer SHALL be 403, not 422
+
+#### Scenario: App and admin tokens
+- **WHEN** a `legacy` token, or one holding `read`, `write` and `admin`, calls either route
+- **THEN** the call SHALL run as specified
+
+### Requirement: Release preview
+
+`GET /splits/{group_id}/release-preview` (`read`) SHALL answer what the release would do, without a lock and without a write: `group_id`, `member_ids`, `name`, `merchant`, `description`, `remergeable`, `would_fill` and `matches` (null, or the detail a 409 `matches_unconfirmed` of the release carries). Every other refusal of the release SHALL answer here with the same status and message. A group that changed while it was read SHALL answer 409 `retry`.
+
+#### Scenario: Nothing in the way
+- **GIVEN** a split no statement line is matched to
+- **WHEN** its preview is read
+- **THEN** `matches` SHALL be null
+- **AND** only SELECT statements without a row lock SHALL have been sent
+
+#### Scenario: Automatic match in the way
+- **GIVEN** a split with a line the run matched to it or to a member
+- **WHEN** its preview is read and the release is then confirmed with nothing changed in between
+- **THEN** `matches` SHALL equal the detail of the unconfirmed release
+- **AND** the release's `released_matches` SHALL be the previewed rows
+
+#### Scenario: Refusals
+- **WHEN** the preview is read for an unknown group, another group kind, a scheduled group, a group with a transfer leg, an e-invoice on the group, an imported group before the cutover, or a match the owner made
+- **THEN** the status and the message SHALL be those of the release
+
+#### Scenario: Reader tokens
+- **WHEN** a token holding `read` reads the preview, also one the release refuses with 403
+- **THEN** the answer SHALL be 200
+
+#### Scenario: Released meanwhile
+- **WHEN** the group is released by another request while the preview is being read
+- **THEN** the preview SHALL answer 409 `retry`
+
+### Requirement: The preview lists the members a release would fill
+
+`would_fill` SHALL list, by ascending entry id, each member whose blank `name` or `merchant` the release would fill, as `{entry_id, fields}` with `fields` out of `name`, `merchant` in that order. The detail of a 409 `matches_unconfirmed` SHALL carry the same list for a release and an empty list for a merge. With nothing changed in between, the release's `filled` SHALL equal it.
+
+#### Scenario: Blank name, missing merchant, both
+- **GIVEN** a named split with a member whose name is spaces, one without a merchant and one with neither
+- **WHEN** its preview is read
+- **THEN** `would_fill` SHALL list the three with `["name"]`, `["merchant"]` and `["name", "merchant"]`
+- **AND** the release SHALL answer the same list as `filled`
+
+#### Scenario: Group without a name
+- **WHEN** the preview of a split with no name and a blank merchant is read
+- **THEN** `would_fill` SHALL be empty
+
+#### Scenario: Merge
+- **WHEN** a merge answers 409 `matches_unconfirmed`
+- **THEN** its `would_fill` SHALL be empty
+
+### Requirement: The preview states the statement's status and matches outside its period
+
+Each previewed match SHALL carry `statement_status` (`open` or `reconciled`) and `outside_period` (a matched record is posted outside the statement's period); the detail SHALL carry `confirmed_statements` (distinct `reconciled` statements) and the count `outside_period`.
+
+#### Scenario: Confirmed statement
+- **GIVEN** a split whose two members a statement the owner confirmed prints as two lines
+- **WHEN** its preview is read
+- **THEN** both matches SHALL carry `statement_status` `reconciled` and `confirmed_statements` SHALL be 1
+
+#### Scenario: Record posted after the period end
+- **GIVEN** a member posted the day after the period end, matched to a line of that statement
+- **WHEN** the preview is read
+- **THEN** that match SHALL carry `outside_period` true and the count SHALL be 1
+
+### Requirement: A released match leaves the statement's status and bill figures
+
+Releasing a match SHALL NOT change the statement's `status`, total, due date or open cases, nor the account's period summary (charges, statement total, balance). It SHALL flag `needs_recheck` and lower `matched_count`. The next run SHALL clear the flag and MAY open a case; the status SHALL stay as it was. Only the balance gap reads matches: it SHALL differ only for a match outside the period, until the line is matched again.
+
+#### Scenario: Confirmed statement, members printed alone
+- **GIVEN** a confirmed statement that prints both members of a split alone
+- **WHEN** the split is released with the confirmation
+- **THEN** the status SHALL stay `reconciled`, the flag SHALL be set and `matched_count` SHALL be 0
+- **AND** the period summary and the balance gap SHALL be unchanged
+- **AND** after the next run the statement row SHALL be as before the release
+
+#### Scenario: Confirmed statement, group printed as one line
+- **GIVEN** a confirmed statement that prints a split as one line
+- **WHEN** the split is released with the confirmation and the next run has finished
+- **THEN** the status SHALL still be `reconciled`, with open cases, and the total and the period summary SHALL be unchanged
+
+#### Scenario: Match outside the period
+- **GIVEN** a matched member posted after the period end
+- **WHEN** its match is released
+- **THEN** the statement's balance gap SHALL differ by that record's amount until the next run matches the line again
+
+### Requirement: Matches the portfolio feed stands behind are not released
+
+Both routes and the preview SHALL answer 409 `settlement_matched`, with or without the confirmation, and release nothing, when an automatic match in the way is on a settlement or dividend line of a bank statement of an account with a settlement source (`reason` `settlement_line`, `dividend_line`), or its record would without the match be the owner twin of a booked dividend (`dividend_twin`). The JSON detail SHALL carry `matches` (ids and `reason`) and `how`.
+
+#### Scenario: Group recorded for a settlement line
+- **GIVEN** a split of two records that the run matched to a settlement line of such an account
+- **WHEN** it is released, with or without the confirmation, or its preview is read
+- **THEN** each answer SHALL be 409 `settlement_matched` naming both records with `reason` `settlement_line`
+- **AND** nothing SHALL be written
+
+#### Scenario: Merge of a record matched to a settlement or dividend line
+- **WHEN** a record the run matched to such a line is named in a merge
+- **THEN** the answer SHALL be 409 `settlement_matched` with `reason` `settlement_line` or `dividend_line`
+
+#### Scenario: Ordinary line of the same account
+- **GIVEN** a split whose member the run matched to a purchase line of such an account
+- **WHEN** it is released with the confirmation
+- **THEN** the release SHALL go through and the next run SHALL match the line again
+
+#### Scenario: Record beside a booked dividend
+- **GIVEN** an owner income matched to its own line, and a dividend of the same amount booked from the feed two days later
+- **WHEN** that income is named in a merge
+- **THEN** the answer SHALL be 409 `settlement_matched` with `reason` `dividend_twin`
 
 ### Requirement: Confirmed calls hold the statements of the matches they release
 

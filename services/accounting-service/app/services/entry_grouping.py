@@ -16,17 +16,19 @@ from __future__ import annotations
 import json
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import timedelta
 
 from psycopg2.errors import LockNotAvailable
 from sqlalchemy import delete, exists, or_, select, update
 from sqlalchemy.exc import OperationalError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
 from app.models import (
-    AccountStatement, EinvoiceLink, EntryGroup, LedgerEntry, ReconciliationAction, StatementCoverage, StatementLine,
+    Account, AccountStatement, EinvoiceLink, EntryGroup, LedgerEntry, ReconciliationAction, SettlementBooking,
+    StatementCoverage, StatementLine,
 )
 from app.schemas.writes import MAX_SPLIT_MEMBERS
-from app.services import coverage_service, schedule_entry_hooks
+from app.services import coverage_service, schedule_entry_hooks, settings_service
 from app.services import entry_write_service as ews
 from app.services.edit_lock import assert_editable
 from app.services.errors import (
@@ -37,6 +39,7 @@ from app.services.errors import (
     NOT_MERGEABLE,
     NOT_RELEASABLE,
     RETRY,
+    SETTLEMENT_MATCHED,
     STATEMENT_MATCHED,
     CodedConflictError,
     CodedValidationError,
@@ -45,7 +48,7 @@ from app.services.errors import (
     ValidationError,
 )
 from app.services.reconciliation_actions.base import NotRevertable, schedule_rows
-from app.services.statements import retired
+from app.services.statements import matching, retired
 from app.services.statements.matching import GROUP_SET_SIZES
 
 
@@ -129,6 +132,13 @@ RELEASE_BY_ACTION = (
 )
 RELEASE_NOT_FOUND = (
     "A match of that kind whose action cannot be found (action_id is null) has no release route and no screen today."
+)
+FEED_LINE = (
+    "These matches belong to the securities settlements and dividends the system books from the portfolio feed. "
+    "reason settlement_line / dividend_line: without its match the next reconciliation run reads the feed for that "
+    "line and may book it by itself, beside the records it was matched to. reason dividend_twin: without its match "
+    "the record would be taken for the owner's own record of a dividend the system booked, and that booking would "
+    "be deleted. Neither route releases such a match."
 )
 UNLINK_INVOICE = (
     "Unlink the e-invoice first with POST /einvoices/{invoice_id}/unlink (in the app: 解除連結 on the e-invoice "
@@ -229,7 +239,7 @@ def _matched_lines(db: Session, entry_ids: Sequence[int], group_id: int | None =
     ) for (statement_id, account_id, line_id), found in by_line.items()]
 
 
-def _preview(db: Session, lines: Sequence[MatchedLine]) -> dict:
+def _preview(db: Session, lines: Sequence[MatchedLine], would_fill: Sequence[dict] = ()) -> dict:
     """The body of 409 `matches_unconfirmed`: the automatic matches a confirmed call releases, one item per
     statement line (`count` of them), with the statement's date (its closing date, else the end of its period), the
     line's posting date and its signed amount (the ledger's sign: a purchase is negative) in the statement's
@@ -244,11 +254,27 @@ def _preview(db: Session, lines: Sequence[MatchedLine]) -> dict:
     records have the shape the hint needs, not that a hint will appear (the matcher's other conditions are not
     run here).
     `rematch_may_differ` is always true: the next run matches from the ledger as it then is, and may match another
-    record or none."""
+    record or none.
+
+    What the release does to the statement, for the owner's dialog: `statement_status` is the statement's status
+    now, and the release does not change it (`reconciled` = confirmed; the release only flags `needs_recheck` and
+    lowers `matched_count`, and the next run may open a case); `confirmed_statements` counts the different
+    confirmed statements. `outside_period`: a record of the match was posted outside the statement's period. The
+    balance gap is the one figure of a statement that reads coverage (`reconciliation_service.held_balance`: a row
+    posted after the period end counts for the statement that covers it, and a row a later statement covers does
+    not count for the earlier one), so until such a line is matched again the gap of this statement or of the one
+    before it can differ at their next reconcile; a match inside the period leaves every gap as it is.
+    `would_fill`: the members a release would fill (`_would_fill`; always empty for a merge). Reads only; a
+    statement or a line that is gone since the matches were read is 409 `retry`."""
     statements = {row.id: row for row in db.scalars(
         select(AccountStatement).where(AccountStatement.id.in_({line.statement_id for line in lines})))}
     printed = {row.id: row for row in db.scalars(
         select(StatementLine).where(StatementLine.id.in_({line.line_id for line in lines})))}
+    if any(line.statement_id not in statements or line.line_id not in printed for line in lines):
+        raise CodedConflictError(RETRY, "the statement matches of these records changed concurrently; try again")
+    matched = sorted({row["entry_id"] for line in lines for row in line.rows if row["entry_id"] is not None})
+    posted = {row.id: row.posted_date for row in db.execute(
+        select(LedgerEntry.id, LedgerEntry.posted_date).where(LedgerEntry.id.in_(matched)))} if matched else {}
     member_ids = sorted({entry_id for line in lines if line.group_level for entry_id in line.member_ids})
     shape = {row.id: (row.account_id, row.entry_date) for row in db.execute(
         select(LedgerEntry.id, LedgerEntry.account_id, LedgerEntry.entry_date)
@@ -261,28 +287,110 @@ def _preview(db: Session, lines: Sequence[MatchedLine]) -> dict:
         back = line.group_level and len(line.member_ids) > 1 and statement.mode == "live"
         offered = (len(line.member_ids) in GROUP_SET_SIZES and len({shape.get(i) for i in line.member_ids}) == 1
                    and not parents & set(line.member_ids))
+        days = [posted[item["entry_id"]] for item in line.rows if item["entry_id"] in posted]
         matches.append({
             "statement_id": statement.id, "account_id": statement.account_id,
             "statement_date": (statement.closing_date or statement.period_end).isoformat(),
+            "statement_status": statement.status,
             "line_id": row.id, "line_date": row.posted_date.isoformat(), "amount": str(row.flow_amount),
             "currency": statement.currency, "group_level": line.group_level,
             "back_to_inbox": back, "no_group_hint": back and not offered,
+            "outside_period": any(day < statement.period_start or day > statement.period_end for day in days),
             "rows": [{"entry_id": item["entry_id"], "group_id": item["group_id"]} for item in line.rows],
         })
+    confirmed = {match["statement_id"] for match in matches if match["statement_status"] == "reconciled"}
     return {"count": len(matches), "matches": matches, "rematch_may_differ": True,
             "back_to_inbox": sum(1 for match in matches if match["back_to_inbox"]),
-            "no_group_hint": sum(1 for match in matches if match["no_group_hint"]), "confirm": CONFIRM}
+            "no_group_hint": sum(1 for match in matches if match["no_group_hint"]),
+            "confirmed_statements": len(confirmed),
+            "outside_period": sum(1 for match in matches if match["outside_period"]),
+            "would_fill": list(would_fill), "confirm": CONFIRM}
 
 
-def _releasable(db: Session, entry_ids: Sequence[int], group_id: int | None, *, confirmed: bool) -> list[MatchedLine]:
+def _feed_lines(db: Session, lines: Sequence[MatchedLine]) -> dict[int, str]:
+    """Line id → `settlement_line` / `dividend_line` for the matched lines the system books by itself from the
+    portfolio feed: a settlement or dividend line (`matching.is_settlement_line`, `is_dividend_line`, under the
+    rules of the statement's period, as reconcile classifies them) of a bank statement whose account has a
+    `settlement_source` (`trade_settlement_service.applies`, `dividend_service.applies`), live or historical."""
+    from app.services import reconciliation_service as rec  # local: its action modules import this module
+
+    statements = {row.id: row for row in db.scalars(select(AccountStatement).where(
+        AccountStatement.id.in_({line.statement_id for line in lines}), AccountStatement.kind == "bank"))}
+    sourced = {row.id for row in db.scalars(select(Account).where(
+        Account.id.in_({row.account_id for row in statements.values()}))) if row.settlement_source} \
+        if statements else set()
+    wanted = [line for line in lines
+              if line.statement_id in statements and statements[line.statement_id].account_id in sourced]
+    if not wanted:
+        return {}
+    printed = {row.id: row for row in db.scalars(
+        select(StatementLine).where(StatementLine.id.in_({line.line_id for line in wanted})))}
+    stored = settings_service.reconciliation_rules(db)
+    out: dict[int, str] = {}
+    for line in wanted:
+        row = printed.get(line.line_id)
+        if row is None:
+            continue
+        rules = rec.rules_for(stored, statements[line.statement_id].period_end)
+        seen = rec._as_line(row)
+        if matching.is_settlement_line(seen, rules):
+            out[line.line_id] = "settlement_line"
+        elif matching.is_dividend_line(seen, rules):
+            out[line.line_id] = "dividend_line"
+    return out
+
+
+def _dividend_twins(db: Session, lines: Sequence[MatchedLine]) -> set[int]:
+    """The matched entries that, without their match, the next run would take for the owner's own record of a
+    dividend the system booked, and so delete that booking (`dividend_service.retire_twins_for_statement`: an
+    unclaimed top-level income entry, not the system's, of the booked entry's amount on its account, dated within
+    `settlement.twin_window_days` of it; `trade_settlement_service.find_twins`). A matched entry is not such a
+    twin while the booking's own entry is matched too, which is what a release of the match would change. The
+    other retirements are not moved by a release: a settlement pair's twin is a transfer leg (never a member), and
+    the auto-pay twin search reads neither matches nor groups."""
+    from app.services import dividend_service  # local: both import the action modules, which import this module
+    from app.services import trade_settlement_service as tss
+
+    ids = sorted({row["entry_id"] for line in lines for row in line.rows if row["entry_id"] is not None})
+    owners = db.execute(
+        select(LedgerEntry.id, LedgerEntry.account_id, LedgerEntry.amount, LedgerEntry.entry_date)
+        .where(LedgerEntry.id.in_(ids), LedgerEntry.kind == "income", LedgerEntry.parent_entry_id.is_(None),
+               LedgerEntry.source != ews.STATEMENT_SOURCE)).all() if ids else []
+    if not owners:
+        return set()
+    window = timedelta(days=tss.twin_window_days(db))
+    booked = aliased(LedgerEntry)
+    out = set()
+    for owner in owners:
+        twin = db.scalar(
+            select(SettlementBooking.id).join(booked, booked.id == SettlementBooking.in_entry_id)
+            .where(SettlementBooking.kind == dividend_service.KIND, SettlementBooking.status == "booked",
+                   SettlementBooking.account_id == owner.account_id, booked.source == ews.STATEMENT_SOURCE,
+                   booked.amount == owner.amount,
+                   booked.entry_date.between(owner.entry_date - window, owner.entry_date + window)).limit(1))
+        if twin is not None:
+            out.add(owner.id)
+    return out
+
+
+def _releasable(db: Session, entry_ids: Sequence[int], group_id: int | None, *, confirmed: bool,
+                would_fill: Sequence[dict] = ()) -> list[MatchedLine]:
     """The matched lines a merge or a release has to release first, or a refusal. Changing `group_id` makes a match
     stale at the next sweep, so no match is left to go silently:
 
     - a line the owner or the policy matched (any row not `automatic`) → 409 `statement_matched`: JSON with those
       rows (`matches`: entry, group, account, statement, line, action), `also_automatic` (how many other lines an
       automatic match holds) and `how`. Nothing is released, whether confirmed or not;
-    - only automatic matches and no confirmation → 409 `matches_unconfirmed` with the preview (`_preview`);
-    - only automatic matches and `confirmed` → the lines, for `_release_lines`."""
+    - an automatic match on a line the system books from the portfolio feed (`_feed_lines`) → 409
+      `settlement_matched`: JSON with those rows and `reason`. Without its match the next run would read the feed
+      for the line and could book the settlement or the dividend by itself: the owner-twin guard of those bookings
+      knows a group whose members add up to the line, not the same records apart. The same code, `reason`
+      `dividend_twin`, for a matched entry that without its match would retire a booked dividend
+      (`_dividend_twins`). Nothing is released, whether confirmed or not;
+    - only automatic matches and no confirmation → 409 `matches_unconfirmed` with the preview (`_preview`, which
+      carries `would_fill`);
+    - only automatic matches and `confirmed` → the lines, for `_release_lines` (the release preview reads them
+      this way too)."""
     lines = _matched_lines(db, entry_ids, group_id)
     owned = [line for line in lines if not line.automatic]
     if owned:
@@ -297,8 +405,17 @@ def _releasable(db: Session, entry_ids: Sequence[int], group_id: int | None, *, 
         raise CodedConflictError(STATEMENT_MATCHED, json.dumps(
             {"matches": matches, "also_automatic": len(lines) - len(owned), "how": " ".join(how)},
             ensure_ascii=False))
+    feed, twins = _feed_lines(db, lines), _dividend_twins(db, lines)
+    if feed or twins:
+        matches = [{"entry_id": row["entry_id"], "group_id": row["group_id"], "account_id": line.account_id,
+                    "statement_id": line.statement_id, "line_id": line.line_id,
+                    "reason": feed.get(line.line_id, "dividend_twin")}
+                   for line in lines for row in line.rows if line.line_id in feed or row["entry_id"] in twins]
+        raise CodedConflictError(SETTLEMENT_MATCHED, json.dumps({"matches": matches, "how": FEED_LINE},
+                                                                ensure_ascii=False))
     if lines and not confirmed:
-        raise CodedConflictError(MATCHES_UNCONFIRMED, json.dumps(_preview(db, lines), ensure_ascii=False))
+        raise CodedConflictError(MATCHES_UNCONFIRMED, json.dumps(_preview(db, lines, would_fill),
+                                                                 ensure_ascii=False))
     return lines
 
 
@@ -511,7 +628,62 @@ def _refuse_release(db: Session, group: EntryGroup, rows: Sequence[LedgerEntry],
     if invoice_id is not None:
         raise CodedConflictError(INVOICE_LINKED, json.dumps(
             {"group_id": group.id, "invoice_id": invoice_id, "how": UNLINK_INVOICE}, ensure_ascii=False))
-    return _releasable(db, [row.id for row in rows], group.id, confirmed=confirmed)
+    return _releasable(db, [row.id for row in rows], group.id, confirmed=confirmed,
+                       would_fill=_would_fill(group, rows))
+
+
+def _would_fill(group: EntryGroup, rows: Sequence[LedgerEntry]) -> list[dict]:
+    """The members a release writes a name or a merchant on, `{"entry_id", "fields"}` by ascending id: `name` where
+    the member's own is blank (None or spaces) and the group's is not, `merchant` the same way. The one rule the
+    preview, the unconfirmed answer and the release itself read."""
+    filled: dict[int, list[str]] = {}
+    for field in ("name", "merchant"):
+        if ews.is_blank(getattr(group, field)):
+            continue
+        for row in rows:
+            if ews.is_blank(getattr(row, field)):
+                filled.setdefault(row.id, []).append(field)
+    return [{"entry_id": entry_id, "fields": fields} for entry_id, fields in sorted(filled.items())]
+
+
+def _split_group(db: Session, group_id: int) -> EntryGroup:
+    """The group of a release or of its preview, read without a lock: 404 for a missing group and for any kind but
+    `split`; 409 `group_scheduled` before the kind check, as every split route."""
+    group = db.get(EntryGroup, group_id)
+    if group is None:
+        raise NotFoundError(f"split {group_id} not found")
+    _refuse_scheduled_group(db, group_id)
+    if group.kind != "split":
+        raise NotFoundError(f"split {group_id} not found")
+    return group
+
+
+def _remergeable(rows: Sequence[LedgerEntry]) -> bool:
+    return 2 <= len(rows) <= MAX_SPLIT_MEMBERS and _set_refusal(rows) is None
+
+
+def preview_release(db: Session, group_id: int) -> dict:
+    """GET /splits/{group_id}/release-preview: what `release_group` would do, read without a lock and without a
+    write, for the owner's confirm dialog. The same refusals in the same order as the release's unlocked read (404,
+    `group_scheduled`, `locked_until_cutover`, `not_releasable`, `invoice_linked`, `statement_matched`,
+    `settlement_matched`); automatic matches are not a refusal here: they are `matches`, the body a 409
+    `matches_unconfirmed` of the release carries, else None. `would_fill`: `_would_fill`. The reads are separate
+    statements, so the member set is read again at the end: a group that changed or went meanwhile is 409 `retry`.
+    The release decides again under its locks; with no change in between it answers `filled` equal to `would_fill`
+    and releases exactly the previewed matches."""
+    group = _split_group(db, group_id)
+    rows = _group_rows(db, group_id, lock=False)
+    seen = [row.id for row in rows]
+    lines = _refuse_release(db, group, rows, confirmed=True)
+    fill = _would_fill(group, rows)
+    out = {"group_id": group_id, "name": group.name, "merchant": group.merchant, "description": group.description,
+           "member_ids": seen, "remergeable": _remergeable(rows), "would_fill": fill,
+           "matches": _preview(db, lines, fill) if lines else None}
+    still = db.scalar(select(EntryGroup.id).where(EntryGroup.id == group_id))
+    now = list(db.scalars(select(LedgerEntry.id).where(LedgerEntry.group_id == group_id).order_by(LedgerEntry.id)))
+    if still is None or now != seen:
+        raise CodedConflictError(RETRY, f"split {group_id} changed while it was read; ask again")
+    return out
 
 
 def release_group(db: Session, group_id: int, *, release_matches: bool = False) -> Released:
@@ -525,18 +697,14 @@ def release_group(db: Session, group_id: int, *, release_matches: bool = False) 
     released); 409 `group_scheduled`; 409 `locked_until_cutover`; 409 `not_releasable` when a row of the group is a
     transfer leg, a system kind or a child (a merge could not take such a row back, so the release would not be
     reversible); 409 `invoice_linked` when an e-invoice is linked to the group (the link is ON DELETE CASCADE:
-    deleting the group would drop it silently); 409 `statement_matched` / `matches_unconfirmed` for a line matched
+    deleting the group would drop it silently); 409 `statement_matched` / `settlement_matched` /
+    `matches_unconfirmed` for a line matched
     to the group, a member or a member's child (`_releasable`). Phases: unlocked read and refusals → with matches to
     release, their statement rows NOWAIT → the group row FOR UPDATE → its rows FOR UPDATE by ascending id → their
     fee / discount children the same way (`_lock_children`) → every refusal again under the locks; a member set
     that moved since the unlocked read is 409 `retry`. The group lock
     also keeps a new e-invoice link or group match from landing before the commit (both reference the row)."""
-    group = db.get(EntryGroup, group_id)
-    if group is None:
-        raise NotFoundError(f"split {group_id} not found")
-    _refuse_scheduled_group(db, group_id)  # before the kind check, as every split route
-    if group.kind != "split":
-        raise NotFoundError(f"split {group_id} not found")
+    group = _split_group(db, group_id)
     unlocked = _group_rows(db, group_id, lock=False)
     seen = [row.id for row in unlocked]
     lines = _refuse_release(db, group, unlocked, confirmed=release_matches)
@@ -551,19 +719,15 @@ def release_group(db: Session, group_id: int, *, release_matches: bool = False) 
     lines = _refuse_release(db, group, rows, confirmed=release_matches)
     released = _release_lines(db, lines, statements, "split:release")
     name, merchant, description = group.name, group.merchant, group.description
-    remergeable = 2 <= len(rows) <= MAX_SPLIT_MEMBERS and _set_refusal(rows) is None
-    filled: dict[int, list[str]] = {}
-    for field, value in (("name", name), ("merchant", merchant)):
-        if ews.is_blank(value):
-            continue
-        for row in rows:
-            if ews.is_blank(getattr(row, field)):
-                setattr(row, field, value)
-                filled.setdefault(row.id, []).append(field)
+    remergeable = _remergeable(rows)
+    filled = _would_fill(group, rows)
+    members = {row.id: row for row in rows}
+    for item in filled:
+        for field in item["fields"]:
+            setattr(members[item["entry_id"]], field, getattr(group, field))
     db.flush()
     db.execute(update(LedgerEntry).where(LedgerEntry.group_id == group_id).values(group_id=None)
                .execution_options(synchronize_session=False))
     db.execute(delete(EntryGroup).where(EntryGroup.id == group_id))
     db.expire_all()
-    return Released(group_id, seen, name, merchant, description, remergeable,
-                    [{"entry_id": entry_id, "fields": fields} for entry_id, fields in sorted(filled.items())], released)
+    return Released(group_id, seen, name, merchant, description, remergeable, filled, released)

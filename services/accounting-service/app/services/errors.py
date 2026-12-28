@@ -39,6 +39,7 @@ NOT_MERGEABLE = "not_mergeable"  # "<reason>: <detail>": child, transfer, schedu
 NOT_RELEASABLE = "not_releasable"  # "<reason>: <detail>": child, transfer, kind
 STATEMENT_MATCHED = "statement_matched"  # JSON detail: the owner's / policy's matches and how each is released
 MATCHES_UNCONFIRMED = "matches_unconfirmed"  # JSON detail: the automatic matches `?release_matches=true` releases
+SETTLEMENT_MATCHED = "settlement_matched"  # JSON detail: matches on settlement / dividend lines the feed books
 INVOICE_LINKED = "invoice_linked"  # JSON detail: the group, the e-invoice and how it is unlinked
 
 

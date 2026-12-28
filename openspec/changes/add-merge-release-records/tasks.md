@@ -30,6 +30,15 @@
 - [x] Preview flag `no_group_hint` per line and as a count (one-sided, from the records' shape)
 - [x] What a release writes on a member stated (design 9) and listed in the answer (`filled`)
 
-## 5. After merge
+## 5. Preview, confirmed statements, settlement accounts, owner-only (2026-12-28)
+
+- [x] `GET /splits/{group_id}/release-preview` (`read`): no lock, no write, the release's refusals with the same codes, `retry` when the group changed while it was read; one rule (`_would_fill`) for the preview, the unconfirmed answer and the release
+- [x] `would_fill` in the preview and in `409 matches_unconfirmed` (always empty for a merge); no merge-side preview route (design 10)
+- [x] Preview fields `statement_status`, `outside_period`, `confirmed_statements`; tests that a release on a confirmed statement changes no status, total, due date, case or period summary, and that the balance gap moves only for a match outside the period
+- [x] `409 settlement_matched` on both routes and the preview for a match on a settlement / dividend line of an account with a settlement source, and for a record that would become the owner twin of a booked dividend; tests of the refusals and of what happens with each check switched off
+- [x] Both write routes need `admin` (or `legacy`); tests with the production labels: the agent token is refused on merge, release and each with the confirmation before any statement is sent; app and admin tokens pass; every reader may read the preview
+- [x] README, route docs
+
+## 6. After merge
 
 - [ ] Screens: 分開 on the group page, 與其他記錄合併 on the record page, the confirm dialog for `matches_unconfirmed`, the owner's sentences for the coded refusals
