@@ -55,6 +55,11 @@ export function childFromDetail(
       isSettlement: detail.is_settlement,
       kind: detail.kind,
       currency: detail.currency,
+      mozeRewards: (detail.moze_rewards ?? []).map(ref => ({
+        ref,
+        reward: detail.rewards.find(reward => reward.id === ref.entry_id) ?? null,
+        ruleName: detail.rules.find(rule => rule.id === ref.rule_id)?.name ?? null,
+      })),
     },
   };
 }

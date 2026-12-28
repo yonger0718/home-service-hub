@@ -387,6 +387,9 @@
         @if ((kind() !== 'transfer' || childScope()) && !scheduling() && excludedBasicRuleHint(); as hint) {
           <small class="rule-excluded-hint">{{ hint }}</small>
         }
+        @if ((kind() !== 'transfer' || childScope()) && !scheduling() && mozeRuleNotice(); as notice) {
+          <small class="moze-rule-notice" [class.blocked]="notice.kind === 'blocked'" role="status">{{ notice.text }}</small>
+        }
 
         <textarea class="note" placeholder="備註" aria-label="備註" [value]="description()" (input)="description.set($any($event.target).value)"></textarea>
         @if (childMerchant(); as shop) {

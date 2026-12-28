@@ -2119,6 +2119,110 @@ describe('EntryFormComponent', () => {
     expect(left()).toBe(true);
   });
 
+  // #509: a purchase MOZE already booked a reward for keeps that rule; the form says so with count and total.
+  describe('a purchase with a MOZE-era reward (#509)', () => {
+    const POINTS = makeAccount({ id: 6, name: '測試點數' });
+    const rules = [makeRule({ id: 11, account_id: 2, name: '規則甲' }), makeRule({ id: 12, account_id: 2, name: '規則乙' })];
+    const reward = makeEntry({ id: 71, kind: 'reward', account_id: 6, account_name: '測試點數', amount: '200.0000', name: '測試回饋' });
+    const notice = (el: HTMLElement) => el.querySelector<HTMLElement>('.moze-rule-notice');
+    const BOOKED = '這筆消費在 MOZE 已經入帳回饋 1 筆，共 200 測試點數（規則甲 200 測試點數）。' +
+      '要換規則，請先到這筆消費的明細，從回饋卡片打開那筆回饋記錄並刪除。';
+
+    const HELD = '「規則甲」在 MOZE 已經入帳回饋（1 筆，共 200 測試點數），取消後無法儲存；要換規則，請先刪除那筆回饋記錄。';
+
+    async function openPurchase(fields: Record<string, unknown> = {}) {
+      const opened = await open('/accounting/entries/9/edit', 'phone', [...ACCOUNTS, POINTS]);
+      respond('/api/accounting/entries/9', makeEntryDetail({
+        id: 9, account_id: 2, amount: '-3000.0000', rules: [rules[0]], rewards: [reward],
+        moze_rewards: [{ entry_id: 71, rule_id: 11 }], ...fields,
+      }));
+      respond('/api/accounting/categories', [FOOD]);
+      respond('/api/accounting/accounts/2', makeAccountDetail({ id: 2, reward_rules: rules }));
+      return { ...opened, form: harness.routeDebugElement!.componentInstance as EntryFormComponent };
+    }
+
+    it('says nothing while the rules are as stored', async () => {
+      const { el } = await openPurchase();
+      expect(notice(el)).toBeNull();
+    });
+
+    it('reminds that a rule added beside the booked one earns a second reward, and still saves it', async () => {
+      const { el, form, left } = await openPurchase();
+      tap(el, '.rule-chip', '規則乙');
+      expect(text(notice(el))).toBe('這筆消費已有 MOZE 入帳的回饋，新加的規則會另外再算一筆。');
+      expect(notice(el)!.classList.contains('blocked')).toBe(false);
+
+      form.save(false);
+      settle();
+      const put = httpMock.expectOne(r => r.method === 'PUT' && r.url === '/api/accounting/entries/9/reward-rules');
+      expect(put.request.body).toEqual({ reward_rule_ids: [11, 12] });
+      put.flush(makeEntryDetail({ id: 9, account_id: 2, rules }));
+      settle();
+      expect(left()).toBe(true);
+    });
+
+    it('says how many rewards and how much stand in the way once the booked rule is unticked', async () => {
+      const { el } = await openPurchase();
+      tap(el, '.rule-chip', '規則甲');
+      expect(text(notice(el))).toBe(HELD);
+      expect(notice(el)!.classList.contains('blocked')).toBe(true);
+      tap(el, '.rule-chip', '規則甲');
+      expect(notice(el)).toBeNull();
+    });
+
+    it('shows the refusal of a rule swap with the count and total, and stays on the form', async () => {
+      const { el, form, left } = await openPurchase();
+      tap(el, '.rule-chip', '規則甲');
+      tap(el, '.rule-chip', '規則乙');
+      form.save(false);
+      settle();
+      const put = httpMock.expectOne(r => r.method === 'PUT' && r.url === '/api/accounting/entries/9/reward-rules');
+      expect(put.request.body).toEqual({ reward_rule_ids: [12] });
+      put.flush(
+        { code: 409, message: 'moze_reward_booked: {"rewards": [{"entry_id": 71, "rule_id": 11}]}', trace_id: 't-1' },
+        { status: 409, statusText: 'Conflict' },
+      );
+      settle();
+
+      expect(text(el.querySelector('.form-error'))).toBe(BOOKED);
+      expect(text(notice(el))).toBe(HELD);
+      expect(left()).toBe(false);
+      expect(form.saving()).toBe(false);
+    });
+
+    it('counts a booked row the detail did not load, without inventing its amount', async () => {
+      const { el } = await openPurchase({ rewards: [] });
+      tap(el, '.rule-chip', '規則甲');
+      expect(text(notice(el))).toContain('「規則甲」在 MOZE 已經入帳回饋（1 筆）');
+    });
+
+    it('holds nothing for a reward booked under a rule the entry is no longer linked to', async () => {
+      // legal state: the purchase is linked only to 規則乙, the MOZE reward was booked under 規則甲
+      const { el, form } = await openPurchase({ rules: [rules[1]] });
+      expect(form.ruleIds()).toEqual([12]);
+      expect(notice(el)).toBeNull();           // opened unchanged: the API's removed set is empty
+      tap(el, '.rule-chip', '規則乙');           // unticking the stored rule removes no booked link either
+      expect(notice(el)).toBeNull();
+      tap(el, '.rule-chip', '規則乙');
+      expect(notice(el)).toBeNull();
+    });
+
+    it('does not promise a second reward for ticking the rule MOZE booked under', async () => {
+      const { el, form } = await openPurchase({ rules: [rules[1]] });
+      tap(el, '.rule-chip', '規則甲');           // the engine keeps skipping 規則甲 for this purchase
+      expect(form.ruleIds()).toEqual([12, 11]);
+      expect(notice(el)).toBeNull();
+    });
+
+    it('a purchase without a MOZE-era reward gets neither line', async () => {
+      const { el } = await openPurchase({ moze_rewards: [], rewards: [] });
+      tap(el, '.rule-chip', '規則乙');
+      expect(notice(el)).toBeNull();
+      tap(el, '.rule-chip', '規則甲');
+      expect(notice(el)).toBeNull();
+    });
+  });
+
   it('preserves the new-form distinction between automatic basic rules and a manual selection', async () => {
     const rules = [makeRule({ id: 11, name: '規則 A', is_basic: true }), makeRule({ id: 12, name: '規則 B', is_basic: true })];
     const { el } = await open('/accounting/entry');

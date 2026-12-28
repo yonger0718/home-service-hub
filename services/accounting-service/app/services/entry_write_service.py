@@ -4,6 +4,7 @@ Services never commit; routers commit after a successful call. `prepare_entry` r
 lookup before anything is written, so a multi-entry write (split) inserts all of its rows or none.
 """
 
+import json
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import date
@@ -13,8 +14,11 @@ from typing import Collection, Iterable
 from sqlalchemy import and_, delete, func, inspect, or_, select, update
 from sqlalchemy.orm import Session
 
-from ..models import Account, Category, Counterparty, EntryGroup, EntryRewardRule, LedgerEntry, Project, RewardRule
+from ..models import (
+    MOZE_SOURCES, Account, Category, Counterparty, EntryGroup, EntryRewardRule, LedgerEntry, Project, RewardRule,
+)
 from ..models.einvoice import Einvoice, EinvoiceLink
+from ..models.statements import StatementCoverage
 from ..schemas.writes import EDITABLE_KINDS, MAX_ABS_AMOUNT, BalanceAdjustmentIn, ChildIn, EntryIn, EntryUpdateIn
 from . import category_keys, coverage_service, fx_rate_service, ledger_service, reward_engine
 from . import schedule_entry_hooks
@@ -577,9 +581,31 @@ def _set_if_changed(row: LedgerEntry, attr: str, value, source: str) -> None:
         row.source = source
 
 
+MOZE_REWARD_BOOKED = "moze_reward_booked"  # 409: the write would unlink a rule MOZE already booked a reward for (#509)
+MOZE_REWARD_UNCONFIRMED = "moze_reward_unconfirmed"  # 409: the preview of a MOZE-era reward row's delete (#509)
+REWARD_NOT_DELETABLE = "reward_not_deletable"  # 409: a reward row without an accrual that the delete never takes
+REWARD_NOT_ALONE = "reward_not_alone"  # 409: the delete would take a reward row together with other rows (#509)
+NOT_MOZE_REWARD = "not_moze_reward"  # 409: the delete preview was asked for a row that is no MOZE-era reward row
+
+
 def write_rule_links(db: Session, entry_id: int, rule_ids: Iterable[int]) -> None:
+    """Replace the entry's rule links: the one place a link is written (entry and split member updates, the
+    link-only PUT, both transfer legs and every insert go through it).
+
+    #509: a link that goes away is refused with 409 `moze_reward_booked` while the entry still has a MOZE-era
+    reward row (no accrual) booked under that rule. The engine skips a rule only where such a row exists for the
+    same (purchase, rule) (`reward_engine._has_moze_reward`); once the link moves to another rule the engine prices
+    the purchase again under the new one and the reward is booked twice. The owner deletes the old reward row
+    first (`DELETE /entries/{id}?moze_reward=true`). Unchanged links, an added rule and the removal of a rule
+    without such a row pass. Raised before anything of the link set is written; the caller's request rolls back."""
+    wanted = list(dict.fromkeys(rule_ids))
+    removed = attached_rule_ids(db, entry_id) - set(wanted)
+    booked = reward_engine.moze_rewards(db, entry_id, removed) if removed else []
+    if booked:
+        raise CodedConflictError(MOZE_REWARD_BOOKED, json.dumps(
+            {"rewards": [{"entry_id": reward_id, "rule_id": rule_id} for reward_id, rule_id in booked]}))
     db.execute(delete(EntryRewardRule).where(EntryRewardRule.entry_id == entry_id))
-    for rule_id in dict.fromkeys(rule_ids):
+    for rule_id in wanted:
         db.add(EntryRewardRule(entry_id=entry_id, rule_id=rule_id))
     db.flush()
 
@@ -1035,10 +1061,185 @@ def affected_set(db: Session, entry: LedgerEntry) -> AffectedSet:
     return AffectedSet(tuple(sorted(targets)), entry.transfer_group_id, tuple(group_ids), split_members)
 
 
+@dataclass(frozen=True)
+class MozeRewardPlan:
+    """What deleting one MOZE-era reward row does besides removing the row (#509): `unlink` is whether the
+    purchase's link to the rule goes with it (the purchase is linked and no other MOZE-era reward row of the same
+    purchase and rule is left); `others` counts those other rows."""
+
+    purchase_id: int
+    rule_id: int
+    linked: bool
+    others: int
+
+    @property
+    def unlink(self) -> bool:
+        return self.linked and self.others == 0
+
+
+@dataclass(frozen=True)
+class DeleteResult:
+    """`delete_entry_result`'s answer: every row removed and, for a MOZE-era reward row (#509), `moze` (the
+    purchase id and rule id it was booked for) and `unlinked` (the same pair when the purchase's link to the rule
+    was removed with it, else None)."""
+
+    rows: list[DeletedRow]
+    moze: tuple[int, int] | None = None
+    unlinked: tuple[int, int] | None = None
+
+
+def is_moze_era_reward(db: Session, entry: LedgerEntry) -> bool:
+    """A reward row `DELETE /entries/{id}?moze_reward=true` takes (#509): MOZE-sourced, booked for a purchase
+    under a rule, and no accrual points at it (an engine row has one and is deleted without the parameter). A
+    reward row without a purchase or without a rule, and a statement-booked one, are not: no rule is skipped
+    because of them, so they stay refused."""
+    return (
+        entry.kind == "reward" and entry.reward_source_entry_id is not None and entry.reward_rule_id is not None
+        and (entry.moze_id is not None or entry.source in MOZE_SOURCES)
+        and reward_engine.is_moze_reward(db, entry.id)
+    )
+
+
+def _moze_reward_plan(db: Session, entry: LedgerEntry) -> MozeRewardPlan:
+    """The plan for a reward row without an accrual; 409 `reward_not_deletable` for a row the delete never takes
+    (see `is_moze_era_reward`) or one a statement line is matched to (its own active coverage or its group's: the
+    owner releases the match first, so no claim is left pointing at a deleted row). The delete calls it with the
+    row held FOR UPDATE; the preview route holds no lock, so there the plan is a snapshot the delete recomputes."""
+    if not is_moze_era_reward(db, entry):
+        raise CodedConflictError(
+            REWARD_NOT_DELETABLE,
+            "a reward entry without an accrual is deleted only when MOZE booked it for a purchase under a rule")
+    claimed = StatementCoverage.entry_id == entry.id
+    if entry.group_id is not None:
+        claimed = or_(claimed, StatementCoverage.group_id == entry.group_id)
+    if db.scalar(select(StatementCoverage.id).where(StatementCoverage.status == "active", claimed).limit(1)):
+        raise CodedConflictError(
+            REWARD_NOT_DELETABLE, "a statement line is matched to this reward entry or its group; release the match first")
+    purchase_id, rule_id = entry.reward_source_entry_id, entry.reward_rule_id
+    others = sum(1 for reward_id, _ in reward_engine.moze_rewards(db, purchase_id, [rule_id]) if reward_id != entry.id)
+    linked = rule_id in attached_rule_ids(db, purchase_id)
+    return MozeRewardPlan(purchase_id=purchase_id, rule_id=rule_id, linked=linked, others=others)
+
+
+def _moze_reward_preview(db: Session, entry: LedgerEntry, plan: MozeRewardPlan, report: list[DeletedRow],
+                         cascade: bool) -> dict:
+    """The body of 409 `moze_reward_unconfirmed` and of the preview route (#509): what the confirmed delete
+    removes. `rows` are the report's rows (the reward row first, then any child deleted with it); `cascade` says
+    the confirming call also needs `?cascade=true` (a child on another account, #390). The unconfirmed delete holds
+    the reward row (not the purchase or the rule), the preview route holds nothing: a purchase or a rule another
+    transaction removed since the plan was read is a 409 retry, never a body with a part missing."""
+    purchase = db.get(LedgerEntry, plan.purchase_id)
+    rule = db.get(RewardRule, plan.rule_id)
+    if purchase is None or rule is None:
+        raise CodedConflictError(RETRY, f"entry {entry.id} changed concurrently; read the preview again")
+    group = db.get(EntryGroup, entry.group_id) if entry.group_id is not None else None
+    members_left = None
+    if group is not None:
+        members_left = db.scalar(select(func.count()).select_from(LedgerEntry).where(
+            LedgerEntry.group_id == group.id, LedgerEntry.parent_entry_id.is_(None), LedgerEntry.id != entry.id))
+    return {
+        "count": len(report),
+        "rows": [
+            {"id": row.id, "role": row.role, "kind": row.kind, "name": row.name, "amount": str(row.amount),
+             "currency": row.currency, "account_id": row.account_id, "account_name": row.account_name,
+             "entry_date": row.entry_date.isoformat()}
+            for row in report
+        ],
+        "purchase": {"id": purchase.id, "name": purchase.name, "merchant": purchase.merchant,
+                     "amount": str(purchase.amount), "currency": purchase.currency,
+                     "entry_date": purchase.entry_date.isoformat()},
+        "rule": {"id": rule.id, "name": rule.name},
+        "unlink": plan.unlink,
+        "linked": plan.linked,
+        "others_remaining": plan.others,
+        "group": None if group is None else {"id": group.id, "kind": group.kind, "members_left": members_left},
+        "cascade": cascade,
+    }
+
+
+def _foreign_children(report: list[DeletedRow]) -> list[DeletedRow]:
+    """The cascaded children on another account than their own parent (#390). `child` rows are the cascaded ones,
+    so their parent is a target and in the report; the row asked for is never held, also when it is itself a child
+    on another account than its parent (deleting it is the repair)."""
+    accounts = {row.id: row.account_id for row in report}
+    return [row for row in report if row.role == "child" and row.account_id != accounts[row.parent_entry_id]]
+
+
+def _assert_reward_alone(entry_id: int, report: list[DeletedRow], *, no_accrual: bool) -> None:
+    """A reward row is deleted only by its own id, and one without an accrual only alone with its own children
+    (#509 review). `DELETE /entries/{id}` also takes the other top-level rows of the entry's `transfer_group_id`
+    and every child of a target; the reward checks (the MOZE-era eligibility, the statement match, the preview and
+    its confirmation, the rule link, an engine row's forfeit) look at the row named in the URL only. Nothing
+    writes a reward row into a transfer or under a parent, but nothing forbids it either (the backup import pairs
+    the two records of a MOZE transfer without looking at their kind), so both shapes are refused here, under the
+    target locks and before anything is written, with 409 `reward_not_alone` naming the other rows:
+
+    - the row asked for is a reward row without an accrual (`no_accrual`) and another top-level row would go with
+      it: a preview would under-report and the second row would skip every check;
+    - any other row of the delete (a transfer leg or a child) is a reward row, with or without an accrual: a
+      MOZE-era one would go without its confirmation, an engine one without its accrual being forfeited."""
+    others = [row for row in report if row.id != entry_id]
+    legs = [row.id for row in others if row.role == "transfer_leg"]
+    if no_accrual and legs:
+        raise CodedConflictError(
+            REWARD_NOT_ALONE,
+            f"reward entry {entry_id} has no accrual and shares a transfer with {_entries(legs)}, which would be "
+            "deleted with it; such a reward entry is deleted only alone")
+    rewards = [row.id for row in others if row.kind == "reward"]
+    if rewards:
+        raise CodedConflictError(
+            REWARD_NOT_ALONE,
+            f"deleting entry {entry_id} would also delete reward {_entries(rewards)}; "
+            "a reward entry is deleted only by its own id")
+
+
+def _entries(ids: list[int]) -> str:
+    return ("entry " if len(ids) == 1 else "entries ") + ", ".join(str(row_id) for row_id in ids)
+
+
+def moze_reward_delete_preview(db: Session, entry_id: int) -> dict:
+    """What `DELETE /entries/{id}?moze_reward=true` would remove, for `GET /entries/{id}/moze-reward-delete-preview`
+    (#509 review): the same body as the 409 `moze_reward_unconfirmed` of the unconfirmed delete, from a route that
+    cannot delete whatever the row is.
+
+    Read-only: plain SELECTs, no row lock, nothing flushed. A lock would be released with the answer, long before
+    the owner confirms, so it would not make the preview any truer; the confirmed delete repeats every check under
+    its own locks and removes only the row in the URL with its children. 404 unknown id; 409 `not_moze_reward` for
+    every row that is no reward row or has an accrual, whatever the delete of that row would answer (it has no
+    preview); for a reward row without an accrual the delete's refusals in its order: 409 `reward_not_deletable`,
+    `locked_until_cutover`, `reward_not_alone`.
+
+    Without a lock the rows can change between the reads (each statement sees what is committed by then): the row
+    deleted meanwhile is a 404 like an unknown id, a purchase or a rule gone meanwhile a 409 `retry`
+    (`_moze_reward_preview`). The answer always holds the row itself first, never an empty list."""
+    entry = get_entry(db, entry_id)
+    if entry.kind != "reward" or not reward_engine.is_moze_reward(db, entry.id):
+        raise CodedConflictError(
+            NOT_MOZE_REWARD, f"entry {entry_id} is not a reward entry without an accrual; it has no delete preview")
+    plan = _moze_reward_plan(db, entry)
+    target_ids = affected_set(db, entry).target_ids
+    targets = list(db.scalars(select(LedgerEntry).where(LedgerEntry.id.in_(target_ids)).order_by(LedgerEntry.id)))
+    if entry_id not in {target.id for target in targets}:
+        # deleted by another transaction since the first read; with the row among the targets the report below
+        # is never empty and starts with it (`_delete_report` puts the entry first)
+        raise NotFoundError(f"entry {entry_id} not found")
+    for target in targets:
+        assert_entry_editable(db, target)
+    report = _delete_report(db, entry_id, targets)
+    _assert_reward_alone(entry_id, report, no_accrual=True)
+    return _moze_reward_preview(db, entry, plan, report, bool(_foreign_children(report)))
+
+
 def delete_entry(db: Session, entry_id: int, *, cascade: bool = False) -> list[DeletedRow]:
+    """`delete_entry_result` without the MOZE-era confirmation: the rows removed."""
+    return delete_entry_result(db, entry_id, cascade=cascade).rows
+
+
+def delete_entry_result(db: Session, entry_id: int, *, cascade: bool = False,
+                        moze_reward: bool = False) -> DeleteResult:
     """Deleting needs no FX, so the locks are taken straight away, in the shared order (D32, split rework §1.7):
     the period's schedule rows (lock_for_entry_delete) → every affected entry_group row (lock_group, ascending id)
-    → for an engine reward row, its source purchase FOR UPDATE (its `reward_posted` flag cleared) and then its
+    → for an engine reward row, its source purchase FOR UPDATE and then its
     accrual window in ONE SELECT … ORDER BY id FOR UPDATE (reward_engine.prepare_reward_delete, P12) → the targets, their transfer legs, every member of an affected split
     group and the refunds of the targets in ONE statement by ascending id (locked_with_legs; the refunds are tier-1
     rows because the reward job locks a refund before its accrual window, and the cascade below nulls their
@@ -1047,10 +1248,23 @@ def delete_entry(db: Session, entry_id: int, *, cascade: bool = False) -> list[D
     dependant rows outside this lock set; safe, as no path locks those rows before a group or member row). The affected set is read before the locks and again
     under them; any difference (a member added or dropped by a split PUT, a convert that grouped the entry, a group
     dissolved by a concurrent delete) is a 409 retry; a target already gone is a 404. Today's refusals stay
-    (referenced loan, reward rows without an accrual, cutover lock); an engine reward row is deleted, its accrual
+    (referenced loan, cutover lock); an engine reward row is deleted, its accrual
     forfeited and its window recomputed (spec 5.4, P1). After the delete every affected group of any kind left
     empty is removed, and a split group left with exactly one member is dissolved into it (installment / reward
     groups are not).
+
+    #509: a reward row without an accrual is deleted only when it is a MOZE-era row (`is_moze_era_reward`) no
+    statement line is matched to, and only with `moze_reward` (the owner's confirmation; the route asks for the
+    admin scope). Without it the answer is 409 `moze_reward_unconfirmed` whose detail is the preview
+    (`_moze_reward_preview`): nothing is written. With it, in the P12 order, the source purchase and the window of
+    its date under the rule are locked before the reward row (`reward_engine.prepare_moze_reward_delete`); the row
+    goes, the purchase's link to that rule goes with it when no other MOZE-era row of the same purchase and rule
+    is left (the engine would otherwise price the purchase under that rule at its next write), and the window is
+    recomputed (the row no longer uses its cap). Only the row named in the URL is deleted, whatever a preview
+    showed earlier. Any other reward row without an accrual stays refused (409 `reward_not_deletable`). The
+    unconfirmed call holds the schedule, group and target row locks while it reads the preview, not the purchase
+    or the window (only the confirmed call takes those). A delete whose rows hold a reward row besides the one in
+    the URL, or a no-accrual reward row together with a transfer leg, is refused (`_assert_reward_alone`).
 
     #390: returns every row removed (`DeletedRow`). A child on another account than its own parent is not the
     parent's own fee (only the MOZE imports write that shape): without `cascade` the delete is refused with
@@ -1062,9 +1276,15 @@ def delete_entry(db: Session, entry_id: int, *, cascade: bool = False) -> list[D
     before = affected_set(db, target)
     for group_id in before.group_ids:
         lock_group(db, group_id)
-    # P1 / P12: for an engine reward row, its purchase (tier 1, flag cleared) and then its accrual window (tier 2)
-    # are locked here, after the groups and before the reward row's own ledger locks.
+    # P1 / P12: for an engine reward row, its purchase (tier 1) and then its accrual window (tier 2) are locked
+    # here, after the groups and before the reward row's own ledger locks. Locks only: nothing is written before
+    # the refusals below have passed (the purchase's flag is cleared with the forfeit).
     accrual = reward_engine.prepare_reward_delete(db, entry_id) if target.kind == "reward" else None
+    # #509: the confirmed delete of a MOZE-era reward row takes its purchase (tier 1) and that window (tier 2) here
+    moze_key = (target.reward_source_entry_id, target.reward_rule_id)
+    moze_window = None
+    if target.kind == "reward" and accrual is None and moze_reward and None not in moze_key:
+        moze_window = reward_engine.prepare_moze_reward_delete(db, *moze_key)
     refund_ids = list(db.scalars(select(LedgerEntry.id).where(LedgerEntry.refunds_entry_id.in_(before.target_ids))))
     locked = locked_with_legs(db, entry_id, before.transfer_group_id, [*before.lock_ids(), *refund_ids])
     entry = next((row for row in locked if row.id == entry_id), None)
@@ -1072,17 +1292,24 @@ def delete_entry(db: Session, entry_id: int, *, cascade: bool = False) -> list[D
         raise NotFoundError(f"entry {entry_id} not found")
     if affected_set(db, entry) != before:
         raise CodedConflictError(RETRY, f"entry {entry_id} changed concurrently; retry the delete")
-    if entry.kind == "reward" and accrual is None:  # P1: MOZE-era reward rows (no accrual) stay history
-        raise ConflictError("reward entries cannot be deleted in phase 2a")
+    plan = None
+    if entry.kind == "reward" and accrual is None:  # P1: a reward row without an accrual; #509 takes MOZE-era ones
+        plan = _moze_reward_plan(db, entry)
+        if moze_reward and (moze_window is None or (plan.purchase_id, plan.rule_id) != moze_key):
+            # the purchase or the rule went away, or the row changed, between the unlocked read and the locks
+            raise CodedConflictError(RETRY, f"entry {entry_id} changed concurrently; retry the delete")
     by_id = {row.id: row for row in locked}
     for target_id in before.target_ids:
         assert_entry_editable(db, by_id[target_id])
     target_ids = list(before.target_ids)  # read before the cascade expires (and deletes) the rows
     report = _delete_report(db, entry_id, [by_id[target_id] for target_id in target_ids])
-    # `child` rows are the cascaded ones, so their parent is a target and in the report; the row asked for is never
-    # held, also when it is itself a child on another account than its parent (deleting it is the repair)
-    accounts = {row.id: row.account_id for row in report}
-    foreign = [row for row in report if row.role == "child" and row.account_id != accounts[row.parent_entry_id]]
+    # #509 review: no reward row rides along with another row's delete, and one without an accrual goes only alone
+    _assert_reward_alone(entry_id, report, no_accrual=plan is not None)
+    foreign = _foreign_children(report)
+    if plan is not None and not moze_reward:
+        raise CodedConflictError(
+            MOZE_REWARD_UNCONFIRMED, json.dumps(_moze_reward_preview(db, entry, plan, report, bool(foreign)),
+                                                ensure_ascii=False))
     if foreign and not cascade:
         listed = ", ".join(f"entry {row.id} ({row.kind}, account {row.account_id})" for row in foreign)
         raise CodedConflictError(
@@ -1090,10 +1317,19 @@ def delete_entry(db: Session, entry_id: int, *, cascade: bool = False) -> list[D
             f"deleting entry {entry_id} also deletes children on another account: {listed}; "
             "the owner confirms this delete in the app",
         )
+    # every refusal has passed: the first write (an engine row: the purchase's flag cleared, the accrual forfeited)
     forfeited = reward_engine.forfeit_for_delete(db, accrual) if accrual is not None else None
     delete_entries_cascade(db, target_ids)
     if forfeited is not None:
         reward_engine.recompute_locked(db, [forfeited])
+    unlinked = None
+    if plan is not None:
+        if plan.unlink:  # the purchase is held FOR UPDATE: no rule-link write of it can run beside this
+            db.execute(delete(EntryRewardRule).where(
+                EntryRewardRule.entry_id == plan.purchase_id, EntryRewardRule.rule_id == plan.rule_id))
+            unlinked = (plan.purchase_id, plan.rule_id)
+        db.flush()
+        reward_engine.recompute_locked(db, [moze_window])  # the row no longer counts as external cap use
     for group_id in before.group_ids:  # every kind: an emptied group goes (unchanged)
         remaining = db.scalar(select(func.count()).select_from(LedgerEntry).where(LedgerEntry.group_id == group_id))
         if remaining == 0:
@@ -1109,7 +1345,8 @@ def delete_entry(db: Session, entry_id: int, *, cascade: bool = False) -> list[D
             dissolve_group(db, group_id, left[0], name=group.name, merchant=group.merchant, description=group.description)
     if instance is not None:
         schedule_entry_hooks.after_entries_deleted(db, instance, set(target_ids))
-    return report
+    return DeleteResult(rows=report, moze=None if plan is None else (plan.purchase_id, plan.rule_id),
+                        unlinked=unlinked)
 
 
 def _plain(value: Decimal) -> str:

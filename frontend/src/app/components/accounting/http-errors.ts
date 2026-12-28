@@ -50,6 +50,15 @@ const CONFLICT_MESSAGES: Record<string, string> = {
   children_unconfirmed: '這筆記錄的手續費或折扣是在你開啟後才加上的；請重新載入後再編輯',
   // #390: the delete dialog did not list this child (added since the load, or under the other transfer leg)
   cascade_unconfirmed: '附帶的手續費或折扣記在別的帳戶；請重新載入後再刪，或先刪那筆附帶記錄',
+  // #509: the pages that know the purchase's reward rows say how many and how much (`mozeBookedText`); this is
+  // the line for the ones that do not (a transfer leg, an answer that names no row)
+  moze_reward_booked: '這筆消費在 MOZE 已經入帳回饋；要換規則，請先到這筆消費的明細，從回饋卡片打開那筆回饋記錄並刪除',
+  // #509: a delete sent without the confirmation (a page that loaded the row before it counted as a MOZE reward)
+  moze_reward_unconfirmed: '這是 MOZE 匯入的回饋記錄；請重新載入這一頁再刪除，刪除前會先列出內容',
+  reward_not_deletable: '這筆回饋記錄不能刪除（沒有對應的消費或規則，或帳單已對到它；已對帳的請先在對帳取消對應）',
+  // #509: a reward row tied to another row (same transfer, or a child of it); neither is deleted through the other
+  reward_not_alone: '這筆記錄和一筆回饋記錄綁在一起（同一組轉帳，或是它的子項），一起刪除會跳過回饋的檢查，所以不能刪除',
+  not_moze_reward: '這筆不是 MOZE 匯入的回饋記錄；請重新載入這一頁再試',
 };
 
 /** The owner's wording of a 409 conflict code, or `null` when the code is not one the app maps. */

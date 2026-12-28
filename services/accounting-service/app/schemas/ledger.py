@@ -385,6 +385,60 @@ class DebtReviewPage(BaseModel):
     total: int
 
 
+class MozeRewardDeleteRowOut(BaseModel):
+    id: int
+    role: str  # `entry` for the reward row itself (always first), `child` for a row deleted with it
+    kind: str
+    name: str | None
+    amount: str
+    currency: str
+    account_id: int
+    account_name: str
+    entry_date: date
+
+
+class MozeRewardDeletePurchaseOut(BaseModel):
+    id: int
+    name: str | None
+    merchant: str | None
+    amount: str
+    currency: str
+    entry_date: date
+
+
+class MozeRewardDeleteRuleOut(BaseModel):
+    id: int
+    name: str
+
+
+class MozeRewardDeleteGroupOut(BaseModel):
+    id: int
+    kind: str
+    members_left: int
+
+
+class MozeRewardDeletePreviewOut(BaseModel):
+    """`GET /entries/{id}/moze-reward-delete-preview` (#509): what the confirmed delete of a MOZE-era reward row
+    removes. The same body is the detail of the unconfirmed delete's 409 `moze_reward_unconfirmed`."""
+
+    count: int
+    rows: list[MozeRewardDeleteRowOut]
+    purchase: MozeRewardDeletePurchaseOut
+    rule: MozeRewardDeleteRuleOut
+    unlink: bool  # the purchase's link to `rule` goes with the row
+    linked: bool  # the purchase is linked to `rule`
+    others_remaining: int  # other MOZE-era rows of the same purchase and rule; the link stays until the last
+    group: MozeRewardDeleteGroupOut | None
+    cascade: bool  # a child sits on another account: the confirmed call also needs `cascade=true`
+
+
+class MozeRewardRefOut(BaseModel):
+    """A MOZE-era reward row (no accrual) booked for an entry under a rule (#509)."""
+
+    entry_id: int
+    rule_id: int
+
+
 class EntryDetailOut(EntryOut):
     invoice_random: str | None
     children: list[EntryOut]
@@ -396,6 +450,10 @@ class EntryDetailOut(EntryOut):
     refunded_by: list[EntryOut]
     rules: list[RewardRuleOut]
     rewards: list[EntryOut]
+    # #509: MOZE-era reward rows booked for this entry; the entry's link to one of their rules cannot be removed
+    moze_rewards: list[MozeRewardRefOut] = []
+    # #509: this row is a MOZE-era reward row, deleted only with `DELETE /entries/{id}?moze_reward=true`
+    moze_reward: bool = False
     is_settled: bool | None
     refunded_amount: Decimal
     loan_schedule: LoanScheduleOut | None = None
@@ -421,6 +479,8 @@ class DeletedEntryOut(BaseModel):
 
 class EntryDeleteOut(BaseModel):
     deleted: list[DeletedEntryOut]
+    # #509: the rule link a MOZE-era reward row's delete removed from its purchase (`entry_id`); null otherwise
+    unlinked: MozeRewardRefOut | None = None
 
 
 class CategoryExpenseOut(BaseModel):

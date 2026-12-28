@@ -73,6 +73,7 @@ import { weekdayLabel } from '../dates';
 import { currencyDecimals, formatMoney, formatNumber } from '../format';
 import { FxSheetComponent, FxValue } from '../fx-sheet/fx-sheet';
 import { fieldErrors, writeErrorMessage } from '../http-errors';
+import { MOZE_ADD_BESIDE_HINT, mozeBookedText, mozeHeldText, parseMozeBooked, rewardFigure } from '../moze-reward';
 import { AccountingShortcutsService } from '../keyboard-shortcuts';
 import { LockBannerComponent } from '../lock-banner/lock-banner';
 import { IMPORT_RUNNING_TOAST, isImportRunning } from '../schedule-math';
@@ -661,6 +662,52 @@ export class EntryFormComponent implements OnInit, OnDestroy, DirtyAware {
         : [];
     return [...own, ...attached];
   });
+  /**
+   * #509, for a stored entry MOZE already booked a reward for: `blocked` once the draft no longer carries one of
+   * those rules (unticked, or dropped by a change of account), naming the held rules with the count and total;
+   * `beside` once a rule is added next to them (allowed, but it earns a second reward). Null otherwise.
+   */
+  readonly mozeRuleNotice = computed((): { kind: 'blocked' | 'beside'; text: string } | null => {
+    const child = this.current();
+    const booked = child?.loaded?.mozeRewards ?? [];
+    if (!child || !child.loaded || booked.length === 0) {
+      return null;
+    }
+    // as the API counts it: a link the stored entry has and the draft no longer carries. A reward MOZE booked
+    // under a rule the entry is not linked to (any more) holds nothing.
+    const stored = child.loaded.attachedRuleIds;
+    const missing = booked.filter(item => stored.includes(item.ref.rule_id) && !child.ruleIds.includes(item.ref.rule_id));
+    if (missing.length > 0) {
+      return { kind: 'blocked', text: this.mozeLine(mozeHeldText, missing.map(item => item.ref), child) };
+    }
+    // a rule MOZE booked under earns nothing more when ticked again: the engine keeps skipping it
+    const added = child.ruleIds.some(id => !stored.includes(id) && !booked.some(item => item.ref.rule_id === id));
+    return added ? { kind: 'beside', text: MOZE_ADD_BESIDE_HINT } : null;
+  });
+
+  /** `build`'s line for these MOZE reward rows, with the amounts and rule names `child` (or any child) loaded. */
+  private mozeLine(
+    build: typeof mozeBookedText,
+    refs: readonly { entry_id: number; rule_id: number }[],
+    child?: ChildDraft,
+  ): string {
+    const children = child ? [child] : this.children();
+    const booked = children.flatMap(row => row.loaded?.mozeRewards ?? []);
+    const rewards = booked.flatMap(item => (item.reward ? [item.reward] : []));
+    // the name as loaded first: the offered rules change with the account, the booked rule's name does not
+    const rules = [
+      ...booked.flatMap(item => (item.ruleName === null ? [] : [{ id: item.ref.rule_id, name: item.ruleName }])),
+      ...children.flatMap(row => row.availableRules),
+    ];
+    return build(refs, rewards, rules, rewardFigure(this.accounts()));
+  }
+
+  /** One line for a failed save: a 409 `moze_reward_booked` (#509) in the owner's words with count and total. */
+  private saveErrorText(error: unknown): string {
+    const refs = parseMozeBooked(error);
+    return refs === null ? writeErrorMessage(error) : this.mozeLine(mozeBookedText, refs);
+  }
+
   /** Untouched child whose category skipped at least one eligible basic rule: explain why it was not auto-ticked. */
   readonly excludedBasicRuleHint = computed((): string | null => {
     const child = this.current();
@@ -2201,7 +2248,7 @@ export class EntryFormComponent implements OnInit, OnDestroy, DirtyAware {
           } else if (error instanceof Error) {
             this.error.set(error.message);
           } else {
-            this.error.set(writeErrorMessage(error));
+            this.error.set(this.saveErrorText(error));
           }
         },
       });
@@ -2440,7 +2487,7 @@ export class EntryFormComponent implements OnInit, OnDestroy, DirtyAware {
       },
       error: (error: unknown) => {
         this.saving.set(false);
-        this.error.set(writeErrorMessage(error));
+        this.error.set(this.saveErrorText(error));
       },
     });
   }

@@ -2,6 +2,7 @@ import { HttpClient, HttpErrorResponse, HttpParams } from '@angular/common/http'
 import { Injectable, inject, signal } from '@angular/core';
 import { AsyncSubject, Observable, catchError, map, of, shareReplay, tap, throwError } from 'rxjs';
 import { AutoPayRow, AutoPaySwitch, AutoPaySwitchChange } from '../components/accounting/billing/auto-pay';
+import { MozeDeletePreview, parseMozeDeletePreview } from '../components/accounting/moze-reward';
 
 import {
   AccountDetail,
@@ -311,6 +312,30 @@ export class AccountingService {
   deleteEntry(id: number, cascade = false): Observable<void> {
     const options = cascade ? { params: { cascade: 'true' } } : {};
     return this.bump(this.http.delete<void>(`${this.apiUrl}/entries/${id}`, options));
+  }
+
+  /**
+   * #509: what deleting the MOZE-era reward row `id` would remove, as the server reads it
+   * (`GET /entries/{id}/moze-reward-delete-preview`). The route only reads: it cannot delete, whatever the row
+   * is. A refusal (a row that is no deletable MOZE-era reward, the cutover lock) and an answer that does not hold
+   * together are errors; only `deleteMozeReward` deletes.
+   */
+  previewMozeRewardDelete(id: number): Observable<MozeDeletePreview> {
+    return this.http.get<unknown>(`${this.apiUrl}/entries/${id}/moze-reward-delete-preview`).pipe(
+      map(answer => {
+        const preview = parseMozeDeletePreview(answer, id);
+        if (preview === null) {
+          throw new Error('moze reward delete preview: the answer does not hold together');
+        }
+        return preview;
+      }),
+    );
+  }
+
+  /** #509: the confirmed delete of a MOZE-era reward row; `cascade` when the preview listed a child on another account. */
+  deleteMozeReward(id: number, cascade = false): Observable<void> {
+    const params: Record<string, string> = cascade ? { moze_reward: 'true', cascade: 'true' } : { moze_reward: 'true' };
+    return this.bump(this.http.delete<void>(`${this.apiUrl}/entries/${id}`, { params }));
   }
 
   settleEntry(id: number, input: SettleInput): Observable<EntryDetail> {

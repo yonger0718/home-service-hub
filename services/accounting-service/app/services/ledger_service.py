@@ -1018,6 +1018,13 @@ def get_entry_detail(db: Session, entry_id: int) -> dict | None:
         )
     ]
     detail["rewards"] = rows(LedgerEntry.reward_source_entry_id == entry.id)
+    from . import entry_write_service, reward_engine  # lazy: both import this module
+
+    # #509: the MOZE-era reward rows (no accrual) booked for this entry under a rule: a link to such a rule is not
+    # removed while its row exists. For a reward row itself: whether it is one the owner may delete.
+    detail["moze_rewards"] = [
+        {"entry_id": reward_id, "rule_id": rule_id} for reward_id, rule_id in reward_engine.moze_rewards(db, entry.id)]
+    detail["moze_reward"] = entry_write_service.is_moze_era_reward(db, entry)
     # `open_amount` comes with the row (`_entry_rows`); `is_settled` follows from it.
     open_amount = detail["open_amount"]
     detail["is_settled"] = None if open_amount is None else open_amount == 0
