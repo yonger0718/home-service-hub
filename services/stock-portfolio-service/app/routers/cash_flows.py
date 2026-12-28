@@ -56,6 +56,36 @@ def get_broker_cash_flows(
     return cash_flow_service.list_balances(db, as_of_date=as_of_date)
 
 
+@router.get("/broker-cash-flows/rows", response_model=schemas.BrokerCashFlowRowsPage)
+def get_broker_cash_flow_rows(
+    broker: schemas.Broker | None = Query(default=None),
+    date_from: date | None = Query(default=None),
+    date_to: date | None = Query(default=None),
+    type: schemas.BrokerCashFlowType | None = Query(default=None),
+    offset: int = Query(default=0, ge=0),
+    limit: int = Query(default=50, ge=1, le=200),
+    db: Session = Depends(get_db),
+) -> dict[str, object]:
+    """The stored ``broker_cash_flows`` rows, newest first (date, then id), so a caller can check an import row by
+    row. Reads only. ``date_from`` / ``date_to`` are inclusive.
+
+    ``TW_CATHAY`` answers an empty list: its cash is in the legacy ledger
+    (``GET /accounts/{account_id}/cash-transactions``).
+    """
+    if date_from is not None and date_to is not None and date_from > date_to:
+        raise HTTPException(status_code=422, detail="date_from must be <= date_to")
+    rows, total = cash_flow_service.list_rows(
+        db,
+        broker=broker.value if broker is not None else None,
+        date_from=date_from,
+        date_to=date_to,
+        type_=type.value if type is not None else None,
+        offset=offset,
+        limit=limit,
+    )
+    return {"items": rows, "total": total, "offset": offset, "limit": limit}
+
+
 @router.post(
     "/broker-cash-flows",
     response_model=schemas.BrokerCashBalance,

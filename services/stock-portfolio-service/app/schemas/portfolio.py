@@ -1,4 +1,4 @@
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_serializer, model_validator
 from datetime import datetime, date
 from typing import List, Literal, Optional, Self
 from enum import Enum
@@ -337,6 +337,34 @@ class BrokerCashFlowOut(BrokerCashFlowIn):
     created_at: datetime
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class BrokerCashFlowRow(BaseModel):
+    """One stored broker cash row as ``GET /broker-cash-flows/rows`` lists it. The import fingerprint and the
+    rate columns are left out on purpose."""
+
+    id: int
+    broker: Broker
+    date: date
+    type: BrokerCashFlowType
+    amount: Decimal
+    currency: str
+    note: Optional[str] = None
+    created_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
+
+    @field_serializer("amount")
+    def _amount_as_stored(self, value: Decimal) -> str:
+        # Signed, with the four decimals of the column, whatever the database driver hands back.
+        return format(value.quantize(Decimal("0.0001")), "f")
+
+
+class BrokerCashFlowRowsPage(BaseModel):
+    items: List[BrokerCashFlowRow]
+    total: int
+    offset: int
+    limit: int
 
 
 class BrokerCashBalance(BaseModel):
