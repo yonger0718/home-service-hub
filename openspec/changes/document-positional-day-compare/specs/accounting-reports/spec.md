@@ -27,7 +27,7 @@ With `compare` and `group_by=day`, `GET /reports/breakdown` SHALL pair the i-th 
 - **THEN** each September day SHALL pair with the same day of August, and the amount of `2025-08-31` SHALL be in no row and SHALL count in `compare.totals`
 
 #### Scenario: Period to date
-- **WHEN** a range starting on the 1st and ending before its month's last day is read by day with `compare=previous`
+- **WHEN** a range inside one calendar month, starting on the 1st and ending before the month's last day, is read by day with `compare=previous`
 - **THEN** the days SHALL pair with the same days of the earlier month: `2025-03-01..2025-03-10` with `2025-02-01..2025-02-10`
 - **AND** where the earlier month is shorter than the range, the days past its end SHALL have a null `compare_amount`: of `2025-03-01..2025-03-30` (window `2025-02-01..2025-02-28`), 03-29 and 03-30
 

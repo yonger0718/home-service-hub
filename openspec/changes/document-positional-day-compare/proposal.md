@@ -1,6 +1,6 @@
 ## Why
 
-Issue #253: with a comparison, the day rows of a report pair with the comparison window's days by position, not by calendar date. Around Feb 29, and between months of different length, this gives pairings a reader would not guess: every day after Feb 29 meets the day one later (or one earlier) of the other year, and the days past the shorter window have no counterpart. The spec states the rule in one general scenario ("Time buckets pair by position") and says nothing about these cases.
+Issue #253: with a comparison, the day rows of a report pair with the comparison window's days by position, not by calendar date. Around Feb 29, and between months of different length, this gives pairings a reader would not guess: in a range that starts before Feb 29, every day after it meets the day one later (or one earlier) of the other year, and the days past the shorter window have no counterpart. The spec states the rule in one general scenario ("Time buckets pair by position") and says nothing about these cases.
 
 Owner ruling 2026-12-27: option 1 of the issue. Keep the behaviour, write it into the spec, close the issue. Pairing by calendar date (option 2) is not done.
 
