@@ -255,7 +255,7 @@
               <text class="cr-donut-total" x="100" y="120" text-anchor="middle">{{ figures()[0].value }}</text>
             </svg>
             @if (ringBase(); as base) {
-              <!-- #256: tag rows overlap, so the ring's 100 % is the rows added up, not the centre's 合計 -->
+              <!-- #256: tag rows overlap, so the ring's 100 % is the rows drawn on it added up, not the centre's 合計 -->
               <div class="cr-donut-side">
                 <span class="cr-ring-base" [id]="ringBaseId">{{ base }}</span>
                 <span class="cr-hint">圓環只在單一分組、沒有細分時可用。</span>

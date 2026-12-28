@@ -25,6 +25,8 @@ import {
   compareTitle,
   customPeriod,
   donutArcs,
+  donutBase,
+  donutShare,
   drillText,
   noProjectDrillText,
   elapsedDays,
@@ -269,6 +271,28 @@ describe('report charts', () => {
       expect(donutArcs([{ value: 0, color: 'a' }, { value: 0, color: 'b' }])).toEqual([]);
       expect(donutArcs([{ value: -50, color: 'a' }])).toEqual([]);
       expect(donutArcs([{ value: Number.NaN, color: 'a' }, { value: 10, color: 'b' }]).every(arc => !/NaN/.test(arc.dasharray + arc.dashoffset))).toBe(true);
+    });
+
+    it('has one base, the values drawn on the ring added up, for arcs and shares alike', () => {
+      // 800, −200, 200: the base is 1,000 (not the net 800)
+      expect(donutBase([800, -200, 200])).toBe(1000);
+      expect([800, -200, 200].map(value => donutShare(value, 1000))).toEqual(['80.0%', '—', '20.0%']);
+      const mixed = lengths(donutArcs([{ value: 800, color: 'a' }, { value: -200, color: 'b' }, { value: 200, color: 'c' }]));
+      expect(mixed[0] / circumference).toBeCloseTo(0.8, 3);
+      expect(mixed[2] / circumference).toBeCloseTo(0.2, 3);
+      // 100, −100: the base is 100, the positive row is the whole ring
+      expect(donutBase([100, -100])).toBe(100);
+      expect([100, -100].map(value => donutShare(value, 100))).toEqual(['100.0%', '—']);
+      expect(lengths(donutArcs([{ value: 100, color: 'a' }, { value: -100, color: 'b' }]))[0]).toBeCloseTo(circumference, 0);
+      // all positive: the base is the plain sum, the shares what they always were
+      expect(donutBase([600, 300, 100])).toBe(1000);
+      expect(donutShare(600, 1000)).toBe('60.0%');
+      // nothing drawn: no base, every share reads —
+      expect(donutBase([])).toBe(0);
+      expect(donutBase([0, -5])).toBe(0);
+      expect(donutShare(0, 0)).toBe('—');
+      expect(donutShare(-5, 0)).toBe('—');
+      expect(donutShare(0, 1000)).toBe('—');
     });
 
     it('gives a zero or negative row no share: the others still fill the circle', () => {
