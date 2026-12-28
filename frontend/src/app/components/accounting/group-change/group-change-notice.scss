@@ -1,0 +1,67 @@
+:host {
+  display: block;
+}
+
+/* As the info banner (ui/banner): primary-soft fill, text ink, the icon in primary. */
+.group-change-notice {
+  align-items: flex-start;
+  background: var(--app-primary-soft);
+  border-radius: var(--radius-lg);
+  color: var(--app-text);
+  display: flex;
+  gap: 12px;
+  margin: 8px 0 12px;
+  padding: 12px 48px 12px 14px;
+  position: relative;
+}
+
+.notice-icon {
+  color: var(--app-primary);
+  flex: none;
+  font-size: var(--fs-h2);
+  line-height: 1;
+}
+
+.notice-body {
+  display: flex;
+  flex: 1 1 180px;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.notice-title {
+  font-size: var(--fs-md);
+  font-weight: 800;
+}
+
+.notice-line {
+  font-size: var(--fs-xs);
+  line-height: 1.5;
+}
+
+.notice-close {
+  align-items: center;
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-ctl);
+  color: var(--app-text-muted);
+  cursor: pointer;
+  display: inline-flex;
+  height: 34px;
+  justify-content: center;
+  position: absolute;
+  right: 8px;
+  top: 6px;
+  width: 34px;
+}
+
+@media (max-width: 759.98px) {
+  .notice-close {
+    height: 44px;
+    right: 2px;
+    top: 0;
+    width: 44px;
+  }
+}

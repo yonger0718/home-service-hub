@@ -163,6 +163,9 @@ const CASES: Case[] = [
     method: 'PUT', url: `${API}/entries/7/split`, body: SPLIT_INPUT,
   },
   { name: 'deleteSplit', call: s => s.deleteSplit(4), method: 'DELETE', url: `${API}/splits/4` },
+  { name: 'mergeEntries', call: s => s.mergeEntries({ entry_ids: [7, 8] }), method: 'POST', url: `${API}/splits/merge`, body: { entry_ids: [7, 8] } },
+  { name: 'releaseSplit', call: s => s.releaseSplit(4), method: 'POST', url: `${API}/splits/4/release`, body: {} },
+  { name: 'getReleasePreview', call: s => s.getReleasePreview(4), method: 'GET', url: `${API}/splits/4/release-preview` },
   { name: 'settleEntry', call: s => s.settleEntry(9, SETTLE_INPUT), method: 'POST', url: `${API}/entries/9/settle`, body: SETTLE_INPUT },
   { name: 'refundEntry', call: s => s.refundEntry(9, REFUND_INPUT), method: 'POST', url: `${API}/entries/9/refund`, body: REFUND_INPUT },
   { name: 'reopenDebt', call: s => s.reopenDebt(9), method: 'POST', url: `${API}/entries/9/reopen`, body: {} },
@@ -332,6 +335,8 @@ describe('AccountingService', () => {
     ['updateSplit', (s: AccountingService, on?: boolean) => s.updateSplit(4, SPLIT_INPUT, on), `${API}/splits/4`, 'drop_children'],
     ['convertEntryToSplit', (s: AccountingService, on?: boolean) => s.convertEntryToSplit(7, SPLIT_INPUT, on), `${API}/entries/7/split`, 'drop_children'],
     ['deleteEntry', (s: AccountingService, on?: boolean) => s.deleteEntry(9, on), `${API}/entries/9`, 'cascade'],
+    ['mergeEntries', (s: AccountingService, on?: boolean) => s.mergeEntries({ entry_ids: [7, 8] }, on), `${API}/splits/merge`, 'release_matches'],
+    ['releaseSplit', (s: AccountingService, on?: boolean) => s.releaseSplit(4, on), `${API}/splits/4/release`, 'release_matches'],
   ] as const)('%s sends its confirming parameter only when asked', (_name, call, url, key) => {
     for (const [asked, keys] of [[undefined, []], [false, []], [true, [key]]] as const) {
       call(service, asked).subscribe();

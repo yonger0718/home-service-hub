@@ -662,6 +662,40 @@ export interface SplitResult {
   members: Array<{ id: number; client_key: string | null }>;
 }
 
+/** `POST /splits/merge`: 2 to 50 existing entries; the three fields are the group's (the undo of a release sends
+ * back what the release answered; omitted `name` / `merchant` take the lowest-id entry's). */
+export interface SplitMergeInput {
+  entry_ids: number[];
+  name?: string | null;
+  merchant?: string | null;
+  description?: string | null;
+}
+
+/** One statement match a confirmed merge / release freed (ids only); the next reconciliation matches the line again. */
+export interface ReleasedMatch {
+  entry_id: number | null;
+  group_id: number | null;
+  account_id: number;
+  statement_id: number;
+  line_id: number;
+}
+
+export interface SplitMergeResult {
+  group_id: number;
+  member_ids: number[];
+  name: string | null;
+  merchant: string | null;
+  description: string | null;
+  released_matches: ReleasedMatch[];
+}
+
+/** `POST /splits/{id}/release`. `remergeable` false: a merge of `member_ids` would be refused, so there is no undo.
+ * `filled`: the members whose blank name / merchant took the group's value. */
+export interface SplitReleaseResult extends SplitMergeResult {
+  remergeable: boolean;
+  filled: Array<{ entry_id: number; fields: string[] }>;
+}
+
 export interface SettleInput {
   account_id: number;
   amount: string;

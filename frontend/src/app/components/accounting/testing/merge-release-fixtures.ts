@@ -1,0 +1,81 @@
+import { HttpErrorResponse } from '@angular/common/http';
+
+/**
+ * Invented server bodies of 合併 / 分開 for specs. Every field name of the preview contract is written here and
+ * nowhere else in the specs, so a rename is a change to this file and to the parser block in `merge-release.ts`.
+ */
+
+/** One item of `matches_unconfirmed.matches`: a line of statement 7 (account 3) matched to entry 42. */
+export function matchItemBody(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    statement_id: 7,
+    account_id: 3,
+    statement_date: '2026-11-05',
+    statement_status: 'open',
+    line_id: 31,
+    line_date: '2026-10-28',
+    amount: '-500.0000',
+    currency: 'TWD',
+    group_level: false,
+    back_to_inbox: false,
+    no_group_hint: false,
+    outside_period: false,
+    rows: [{ entry_id: 42, group_id: null }],
+    ...overrides,
+  };
+}
+
+/** The detail of `matches_unconfirmed` (and the `matches` of the release preview); the counts follow the items. */
+export function matchesBody(items: Record<string, unknown>[] = [matchItemBody()], overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    count: items.length,
+    matches: items,
+    rematch_may_differ: true,
+    back_to_inbox: items.filter(item => item['back_to_inbox'] === true).length,
+    no_group_hint: items.filter(item => item['no_group_hint'] === true).length,
+    confirmed_statements: new Set(items.filter(item => item['statement_status'] === 'reconciled').map(item => item['statement_id'])).size,
+    outside_period: items.filter(item => item['outside_period'] === true).length,
+    would_fill: [],
+    confirm: 'release_matches',
+    ...overrides,
+  };
+}
+
+/** A line matched to group 4 as a whole (two records), which goes back to the inbox when the group is released. */
+export function groupLineBody(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return matchItemBody({
+    line_id: 32,
+    amount: '-1500.0000',
+    group_level: true,
+    back_to_inbox: true,
+    rows: [{ entry_id: 42, group_id: 4 }, { entry_id: 43, group_id: 4 }],
+    ...overrides,
+  });
+}
+
+/** `GET /splits/4/release-preview` of a two-member group with nothing to fill and no match. */
+export function releasePreviewBody(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    group_id: 4,
+    name: '東京旅行',
+    merchant: '成田機場',
+    description: null,
+    member_ids: [42, 43],
+    remergeable: true,
+    would_fill: [],
+    matches: null,
+    ...overrides,
+  };
+}
+
+/** shared_lib's 409 body: `message` is `<code>` or `<code>: <detail>` (a JSON detail is serialised). */
+export function conflictBody(code: string, detail?: unknown): { code: string; message: string } {
+  const text = detail === undefined ? code : `${code}: ${typeof detail === 'string' ? detail : JSON.stringify(detail)}`;
+  return { code: 'conflict', message: text };
+}
+
+export function conflictError(code: string, detail?: unknown): HttpErrorResponse {
+  return new HttpErrorResponse({ status: 409, statusText: 'Conflict', error: conflictBody(code, detail) });
+}
+
+export const CONFLICT = { status: 409, statusText: 'Conflict' };

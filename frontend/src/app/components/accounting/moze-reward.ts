@@ -55,7 +55,7 @@ export const MOZE_ADD_BESIDE_HINT = '這筆消費已有 MOZE 入帳的回饋，�
 export const MOZE_PREVIEW_FAILED_TEXT = '讀不到這筆回饋的刪除內容，現在不能刪除。請稍後再試。';
 
 /** `<code>: <json>` of a 409 body (shared_lib `message`, or a string `detail`) → the parsed JSON, else null. */
-function codedJson(err: unknown, code: string): unknown {
+export function codedJson(err: unknown, code: string): unknown {
   const e = err as { status?: number; error?: { message?: unknown; detail?: unknown } | null } | null;
   if (!e || e.status !== 409) {
     return null;
@@ -74,10 +74,10 @@ function codedJson(err: unknown, code: string): unknown {
 
 /** A server decimal: digits with at most four decimals (the ledger's scale), no padding, sign optional. */
 const DECIMAL = /^(-?)(\d+)(?:\.(\d{1,4}))?$/;
-const isId = (value: unknown): value is number => typeof value === 'number' && Number.isInteger(value) && value > 0;
-const isDecimal = (value: unknown): value is string => typeof value === 'string' && DECIMAL.test(value);
-const isDate = (value: unknown): value is string => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value);
-const isText = (value: unknown): value is string => typeof value === 'string' && value !== '';
+export const isId = (value: unknown): value is number => typeof value === 'number' && Number.isInteger(value) && value > 0;
+export const isDecimal = (value: unknown): value is string => typeof value === 'string' && DECIMAL.test(value);
+export const isDate = (value: unknown): value is string => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value);
+export const isText = (value: unknown): value is string => typeof value === 'string' && value !== '';
 const isNullableText = (value: unknown): value is string | null => value === null || typeof value === 'string';
 
 /** A 409 `moze_reward_booked: {"rewards": [{"entry_id", "rule_id"}, …]}` → the rows in the way; anything else → null. */

@@ -1,0 +1,77 @@
+<div class="overlay" data-overlay (click)="cancel()">
+  <div
+    class="sheet merge-sheet"
+    tabindex="-1"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="merge-sheet-title"
+    (click)="$event.stopPropagation()"
+  >
+    <div class="grab" aria-hidden="true" appSheetPull (pulled)="cancel()"></div>
+    <h3 id="merge-sheet-title">與其他記錄合併</h3>
+
+    @if (preview(); as matches) {
+      <app-match-preview class="merge-matches" [preview]="matches" action="merge" />
+      @if (problem(); as refused) {
+        <p class="merge-problem" role="alert">{{ refused.text }}</p>
+        @for (link of refused.links; track link.label) {
+          <a class="merge-link" [routerLink]="link.commands">{{ link.label }}</a>
+        }
+      }
+      <div class="btnrow">
+        <button type="button" class="sheet-back" [disabled]="busy()" (click)="backToRows()">{{ cancelLabel }}</button>
+        <button type="button" class="pri sheet-confirm" [disabled]="busy()" (click)="confirm()">{{ confirmLabel }}</button>
+      </div>
+    } @else {
+      <p class="merge-anchor">
+        <span class="merge-anchor-name">{{ anchorText().name }}</span>
+        <span class="merge-anchor-amount">{{ anchorText().amount }}</span>
+        <span class="merge-anchor-sub">{{ anchorText().sub }}</span>
+      </p>
+      <p class="merge-hint">勾選要和這筆放進同一組（多類別）的記錄。每一筆都會保留，金額、帳戶、日期和分類都不變。</p>
+
+      @if (state().status === 'loading') {
+        <p class="muted" role="status">讀取中</p>
+      } @else if (state().status === 'error') {
+        <p class="muted merge-load-error" role="alert">讀取失敗</p>
+        <button type="button" class="merge-retry" (click)="load()">重試</button>
+      } @else {
+        <div class="targets merge-rows" role="group" aria-label="可以合併的記錄">
+          @for (row of rows(); track row.entry.id) {
+            <label class="target-row merge-row" [class.merge-row--off]="full() && !isPicked(row.entry.id)">
+              <input
+                type="checkbox"
+                [checked]="isPicked(row.entry.id)"
+                [disabled]="busy() || (full() && !isPicked(row.entry.id))"
+                (change)="toggle(row.entry.id)"
+              />
+              <span class="target-body">
+                <span class="target-name">{{ row.name }}</span>
+                <span class="target-sub">{{ row.sub }}</span>
+              </span>
+              <span class="target-amount">{{ row.amount }}</span>
+            </label>
+          } @empty {
+            <p class="muted merge-empty">前後 7 天內沒有可以合併的記錄。</p>
+          }
+        </div>
+        <p class="muted merge-scope">{{ scopeText }}@if (more()) { 記錄很多，只列出最近的 500 筆裡符合的。}</p>
+      }
+
+      @if (spanTooWide()) {
+        <p class="merge-warning" role="status"><i class="pi pi-exclamation-triangle" aria-hidden="true"></i><span>{{ spanText }}</span></p>
+      }
+      @if (problem(); as refused) {
+        <p class="merge-problem" role="alert">{{ refused.text }}</p>
+        @for (link of refused.links; track link.label) {
+          <a class="merge-link" [routerLink]="link.commands">{{ link.label }}</a>
+        }
+      }
+
+      <div class="btnrow">
+        <button type="button" class="sheet-cancel" [disabled]="busy()" (click)="cancel()">取消</button>
+        <button type="button" class="pri sheet-merge" [disabled]="!canMerge()" (click)="merge()">{{ mergeLabel() }}</button>
+      </div>
+    }
+  </div>
+</div>

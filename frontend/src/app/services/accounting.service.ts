@@ -46,6 +46,9 @@ import {
   ScheduleStatus,
   SettleInput,
   SplitInput,
+  SplitMergeInput,
+  SplitMergeResult,
+  SplitReleaseResult,
   SplitResult,
   TransferInput,
   DebtsSummary,
@@ -79,6 +82,11 @@ export function toParams(query: object): HttpParams {
 /** The query of an update that confirms dropping a stored fee / discount (#396); none when not asked. */
 function dropOptions(dropChildren: boolean): { params?: Record<string, string> } {
   return dropChildren ? { params: { drop_children: 'true' } } : {};
+}
+
+/** The query of a merge / release the owner confirmed after the preview of the matches it frees; none otherwise. */
+function releaseOptions(releaseMatches: boolean): { params?: Record<string, string> } {
+  return releaseMatches ? { params: { release_matches: 'true' } } : {};
 }
 
 @Injectable({
@@ -396,6 +404,28 @@ export class AccountingService {
 
   deleteSplit(groupId: number): Observable<void> {
     return this.bump(this.http.delete<void>(`${this.apiUrl}/splits/${groupId}`));
+  }
+
+  /**
+   * 與其他記錄合併: existing entries become one new 多類別 group (only the group link is written). `releaseMatches`
+   * is the owner's confirmation of a 409 `matches_unconfirmed` preview, never sent before the owner saw it.
+   */
+  mergeEntries(input: SplitMergeInput, releaseMatches = false): Observable<SplitMergeResult> {
+    return this.bump(this.http.post<SplitMergeResult>(`${this.apiUrl}/splits/merge`, input, releaseOptions(releaseMatches)));
+  }
+
+  /**
+   * What 分開 would do, read before the owner confirms (`GET /splits/{id}/release-preview`, a route that writes
+   * nothing): the members that take the group's name / merchant, the statement matches it frees, whether a merge
+   * can undo it. Parsed by `parseReleasePreview`.
+   */
+  getReleasePreview(groupId: number): Observable<unknown> {
+    return this.http.get<unknown>(`${this.apiUrl}/splits/${groupId}/release-preview`);
+  }
+
+  /** 分開: the group's members become separate entries and the group row goes; no entry is deleted. */
+  releaseSplit(groupId: number, releaseMatches = false): Observable<SplitReleaseResult> {
+    return this.bump(this.http.post<SplitReleaseResult>(`${this.apiUrl}/splits/${groupId}/release`, {}, releaseOptions(releaseMatches)));
   }
 
   // ---- settings ----------------------------------------------------------

@@ -1,0 +1,83 @@
+:host {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+p {
+  margin: 0;
+}
+
+.match-preview-rows {
+  display: flex;
+  flex-direction: column;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.match-preview-row {
+  align-items: flex-start;
+  border-bottom: 1px solid var(--app-border);
+  display: flex;
+  font-variant-numeric: tabular-nums;
+  gap: 10px;
+  padding: 8px 0;
+
+  &:last-child {
+    border-bottom: 0;
+  }
+}
+
+.match-preview-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.match-preview-sub {
+  color: var(--app-text-muted);
+  font-size: var(--fs-sm);
+}
+
+.match-preview-marks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 2px;
+}
+
+/* A state mark with its words: warning ink on its soft fill, as the inbox's 日期差 / 金額差 marks. */
+.match-preview-mark {
+  background: var(--app-state-warning-bg);
+  border-radius: var(--radius-pill);
+  color: var(--app-warning);
+  font-size: var(--fs-label);
+  font-weight: 800;
+  padding: 2px 8px;
+}
+
+/* The line's amount is a statement figure, not a market move: text ink. */
+.match-preview-amount {
+  flex: none;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.match-preview-warning {
+  align-items: flex-start;
+  color: var(--app-warning);
+  display: flex;
+  font-size: var(--fs-sm);
+  font-weight: 700;
+  gap: 6px;
+  line-height: 1.5;
+
+  i {
+    flex: none;
+    line-height: 1.5;
+  }
+}

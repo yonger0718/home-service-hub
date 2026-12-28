@@ -8,6 +8,7 @@ import {
   OnInit,
   afterNextRender,
   computed,
+  effect,
   inject,
   signal,
 } from '@angular/core';
@@ -24,11 +25,16 @@ import {
   LedgerEntry,
   ScheduleDefinitionDetail,
   ScheduleLineKind,
+  SplitMergeResult,
 } from '../../../models/accounting.model';
 import { AccountingService } from '../../../services/accounting.service';
 import { LayoutModeService } from '../../../services/layout-mode.service';
 import { injectToasts } from '../../../services/toast.service';
+import { GroupChangeNoticeComponent } from '../group-change/group-change-notice';
+import { GroupChangeService } from '../group-change.service';
 import { knownWriteReason, scheduleActionError } from '../http-errors';
+import { mergeable } from '../merge-release';
+import { MergeSheetComponent } from '../merge-sheet/merge-sheet';
 import { MOZE_PREVIEW_FAILED_TEXT, MozeDeletePreview, countAndTotal, rewardFigure } from '../moze-reward';
 import { NO_ENTER_SAVE_TAGS, textOn, colorOf, fxConversionLine, iconOf, isHandledKey } from '../accounting-ui';
 import {
@@ -108,7 +114,10 @@ interface Chip {
 @Component({
   selector: 'app-entry-detail',
   standalone: true,
-  imports: [BannerComponent, HeaderBellComponent, NgTemplateOutlet, RouterLink, LockBannerComponent, AppEntryEinvoiceCardComponent, AppEntryRewardRepriceCardComponent, AppEntryRewardSectionComponent],
+  imports: [
+    BannerComponent, HeaderBellComponent, NgTemplateOutlet, RouterLink, LockBannerComponent, AppEntryEinvoiceCardComponent,
+    AppEntryRewardRepriceCardComponent, AppEntryRewardSectionComponent, GroupChangeNoticeComponent, MergeSheetComponent,
+  ],
   templateUrl: './entry-detail.html',
   styleUrl: './entry-detail.scss',
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -130,6 +139,25 @@ export class EntryDetailComponent implements OnInit {
   private layoutMode = inject(LayoutModeService);
   private host = inject<ElementRef<HTMLElement>>(ElementRef);
   private injector = inject(Injector);
+  private readonly groupChanges = inject(GroupChangeService);
+
+  /** 與其他記錄合併: the sheet is open. */
+  readonly merging = signal(false);
+
+  constructor() {
+    // A 復原 of a merge or a release changed this record's group: read it again.
+    let seen = this.groupChanges.undone();
+    effect(() => {
+      const count = this.groupChanges.undone();
+      if (count !== seen) {
+        seen = count;
+        const id = this.detail()?.id;
+        if (id !== undefined) {
+          this.load(id, true);
+        }
+      }
+    });
+  }
 
   /** Entry id of the route (`:eid` under a passbook, else `:id`). */
   readonly routeEntryId = signal<number | null>(null);
@@ -370,6 +398,14 @@ export class EntryDetailComponent implements OnInit {
     const detail = this.detail();
     return !!detail && !this.locked() && (detail.group?.kind === 'split' || !detail.is_settlement || !!detail.schedule);
   });
+  /**
+   * 與其他記錄合併 is offered for a record the server would take into a merge (`mergeable`: a top-level 支出 / 收入 /
+   * 應收 / 應付 row in no group, no transfer leg, not written by a schedule, not locked).
+   */
+  readonly canMerge = computed(() => {
+    const detail = this.detail();
+    return !!detail && mergeable(detail);
+  });
   /** Every member of the opened split, the opened one included, in group order. */
   readonly splitMembers = computed(() => (this.detail()?.group?.kind === 'split' ? this.detail()!.group_members : []));
   readonly splitNet = computed(() => storedGroupNet(this.splitMembers()));
@@ -575,6 +611,7 @@ export class EntryDetailComponent implements OnInit {
       const passbook = params.get('eid') !== null;
       const id = Number(passbook ? params.get('eid') : params.get('id'));
       this.panel.set(null);
+      this.merging.set(false);
       this.mozePreviewRequest++; // #509: a preview read for the previous entry is dropped
       this.mozeDelete.set(null);
       this.busy.set(false);
@@ -753,6 +790,25 @@ export class EntryDetailComponent implements OnInit {
           }
         },
       });
+  }
+
+  /** 與其他記錄合併: opens the sheet (closing an inline panel first). */
+  openMerge(): void {
+    if (!this.canMerge() || this.busy()) {
+      return;
+    }
+    this.panel.set(null);
+    this.merging.set(true);
+  }
+
+  /** The sheet merged: the record now belongs to a group; the notice and 復原 live in `GroupChangeService`. */
+  onMerged(result: SplitMergeResult): void {
+    this.merging.set(false);
+    this.groupChanges.merged(result);
+    const id = this.detail()?.id;
+    if (id !== undefined) {
+      this.load(id, true);
+    }
   }
 
   kindLabel(kind: EntryKind): string {
