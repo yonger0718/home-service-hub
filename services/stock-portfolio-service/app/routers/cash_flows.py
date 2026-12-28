@@ -77,6 +77,12 @@ def create_broker_cash_flow(
         if hasattr(payload.broker, "value")
         else str(payload.broker)
     )
+    if (payload.symbol or "").strip():
+        # A symbol is stored as given or not at all: it is never cut or changed to fit.
+        if cash_flow_service.cash_flow_symbol(payload.symbol) is None:
+            raise HTTPException(status_code=422, detail="symbol is not a plain symbol")
+        if broker_value == portfolio_models.Broker.TW_CATHAY.value:
+            raise HTTPException(status_code=422, detail="a symbol is stored with a foreign broker's cash row only")
     if broker_value == portfolio_models.Broker.TW_CATHAY.value:
         account_id = (
             db.query(BrokerAccount.id)
@@ -126,6 +132,7 @@ def create_broker_cash_flow(
                     fx_rate_to_twd=payload.fx_rate_to_twd,
                     note=payload.note,
                     import_fingerprint=fingerprint,
+                    symbol=payload.symbol,
                 )
             ],
         )

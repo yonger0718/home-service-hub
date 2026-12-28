@@ -24,7 +24,8 @@ from app.database import Base
 from app.models.fx_rate import FXRate
 from app.models.portfolio import BrokerCashFlow, Transaction
 from app.services import firstrade_import_check, import_service
-from tests.firstrade_files import buy, csv, deposit
+from app.services.cash_flow_service import cash_flow_fingerprint
+from tests.firstrade_files import buy, csv, deposit, dividend, dividend_note
 
 PG_URL = os.environ.get("FIRSTRADE_PG_TEST_URL")
 
@@ -124,3 +125,47 @@ def test_two_imports_at_once_write_the_rows_once(engine, monkeypatch):
     assert results == {"first": "written", "second": "preview_changed"}
     with Session(engine) as db:
         assert (db.query(Transaction).count(), db.query(BrokerCashFlow).count()) == (2, 1)
+
+
+def test_an_import_fills_an_empty_symbol_and_nothing_else_of_the_row(engine, monkeypatch):
+    """The fill on a real Postgres: the row is found by its fingerprint under the lock, its symbol is set, every
+    other column stays, and the value of that dry run cannot be used a second time."""
+    monkeypatch.setattr(firstrade_import_check, "_now", lambda: NOW)
+    monkeypatch.setattr(import_service, "_fetch_fx_history", lambda *a: pytest.fail("a rate source was asked"))
+    day, raw = date(2026, 3, 5), csv(dividend("2026/3/5"))
+    columns = [column for column in BrokerCashFlow.__table__.columns if column.name != "symbol"]
+
+    def rows(db):
+        return sorted(map(repr, db.execute(BrokerCashFlow.__table__.select().with_only_columns(*columns)).all()))
+
+    with Session(engine) as db:
+        db.merge(FXRate(currency="USD", date=day, rate_to_twd=Decimal("30"), source="test"))
+        # The dividend as an older import stored it, without a fingerprint: it is known by its own fields. The tax
+        # row under the fingerprint the file gives.
+        for type_, amount, note, own in (
+            ("dividend_cash", "10.00", dividend_note(), False),
+            ("fee", "-3.00", "TAX WITHHELD ON: " + dividend_note(), True),
+        ):
+            db.add(BrokerCashFlow(
+                broker="FIRSTRADE", date=day, type=type_, amount=Decimal(amount), currency="USD",
+                fx_rate_to_twd=Decimal("30"), note=note,
+                import_fingerprint=cash_flow_fingerprint(
+                    broker="FIRSTRADE", date_=day, type_=type_, amount=Decimal(amount), currency="USD", note=note,
+                ) if own else None,
+            ))
+        db.commit()
+        before = rows(db)
+        dry = firstrade_import_check.run(db, raw, dry_run=True, confirmation="").block
+        db.rollback()
+        assert dry["symbol_fill"] == {"fill": 2, "differ": 0, "not_identified": 0}
+        assert {symbol for (symbol,) in db.query(BrokerCashFlow.symbol).filter(BrokerCashFlow.date == day)} == {None}
+
+        written = firstrade_import_check.run(db, raw, dry_run=False, confirmation=dry["confirmation"])
+        assert written.block["symbol_fill"]["filled"] == 2 and written.result.created == 0
+
+    with Session(engine) as db:
+        assert {symbol for (symbol,) in db.query(BrokerCashFlow.symbol).filter(BrokerCashFlow.date == day)} == {"ZZZT"}
+        assert rows(db) == before
+        with pytest.raises(firstrade_import_check.ImportRefused) as refused:
+            firstrade_import_check.run(db, raw, dry_run=False, confirmation=dry["confirmation"])
+        assert refused.value.code == "preview_changed"

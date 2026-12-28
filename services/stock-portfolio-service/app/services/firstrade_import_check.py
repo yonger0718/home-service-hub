@@ -15,7 +15,7 @@ import logging
 from collections import Counter
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, time, timezone
 from decimal import Decimal
 from hashlib import sha256
@@ -29,7 +29,7 @@ from ..models.portfolio import Broker, BrokerCashFlow, Transaction
 from . import broker_firstrade_service, import_service, portfolio_snapshot_service
 from .broker_sync.locks import LedgerBusy, lock_ledger_for_write
 from .broker_sync.us_market_calendar import CalendarNotCovered, is_market_day, next_market_day, previous_market_day
-from .cash_flow_service import cash_flow_model
+from .cash_flow_service import cash_flow_fingerprint, cash_flow_model
 from .portfolio_service import _recompute_day_trade_flags, _trade_calendar_date
 
 logger = logging.getLogger(__name__)
@@ -63,6 +63,7 @@ class Checked:
     parsed: import_service.ParseResult  # every row of the file with its outcome; ``errors`` without held rows
     result: import_service.ImportResult
     block: dict                         # ``import_check`` of the answer
+    symbol_fills: list = field(default_factory=list)  # stored rows an import gives their symbol, see ``_symbol_fills``
 
     @property
     def new_rows(self) -> list[import_service.ParsedRow]:
@@ -120,9 +121,91 @@ def _latest_ledger_day(db: Session) -> date | None:
     return max((day for day in (_trade_calendar_date(trade) if trade else None, flow) if day), default=None)
 
 
-def _confirmation(file_sha256: str, held_from: date, rows: list[tuple]) -> str:
-    canonical = json.dumps([file_sha256, held_from.isoformat(), rows], separators=(",", ":"))
+def _confirmation(file_sha256: str, held_from: date, rows: list[tuple], fills: list[tuple]) -> str:
+    """One value for the file, the hold day, every row's outcome and every symbol that would be filled. A file with
+    nothing to fill gets the value it had before symbols were stored."""
+    named = [file_sha256, held_from.isoformat(), rows]
+    if fills:
+        named.append(fills)
+    canonical = json.dumps(named, separators=(",", ":"))
     return sha256(canonical.encode("utf-8")).hexdigest()
+
+
+@dataclass(frozen=True)
+class SymbolFill:
+    """A stored cash row without a symbol, and the symbol the file states for it."""
+
+    row_id: int
+    fingerprint: str                # of the file's row
+    symbol: str
+    stored_fingerprint: str | None  # what the stored row carries; an older import may have computed another
+
+
+def _stored_by_fields(db: Session, wanted: set[str], claimed: set[str]) -> dict[str, list[tuple]]:
+    """Stored rows whose own day, type, amount, currency and description give one of the ``wanted`` fingerprints,
+    though they are stored under another: an import before the present fingerprint wrote them. A row a file row
+    owns by its stored fingerprint (``claimed``) is nobody else's."""
+    found: dict[str, list[tuple]] = {}
+    query = db.query(
+        BrokerCashFlow.id, BrokerCashFlow.date, BrokerCashFlow.type, BrokerCashFlow.amount, BrokerCashFlow.currency,
+        BrokerCashFlow.note, BrokerCashFlow.import_fingerprint, BrokerCashFlow.symbol,
+    ).filter(BrokerCashFlow.broker == BROKER)
+    for row_id, day, type_, amount, currency, note, stored_fingerprint, symbol in query:
+        if stored_fingerprint in claimed:
+            continue
+        fingerprint = cash_flow_fingerprint(
+            broker=BROKER, date_=day, type_=type_, amount=Decimal(amount), currency=currency, note=note,
+        )
+        if fingerprint in wanted:
+            found.setdefault(fingerprint, []).append((row_id, stored_fingerprint, symbol))
+    return found
+
+
+def _symbol_fills(db: Session, rows: list[import_service.ParsedRow]) -> tuple[list[SymbolFill], int, int]:
+    """(fills, differ, not_identified) for the cash rows of the file the ledger already has.
+
+    A stored row is the file's row when it carries the row's fingerprint, or when no row does and exactly one
+    stored row has the day, type, amount, currency and description the fingerprint is made of. A duplicate that is
+    recognised by day and amount only, or that two stored rows answer to, names no single row: it is counted in
+    ``not_identified`` and left alone. An identified row whose symbol is empty gets the file's; one that has a
+    symbol keeps it, and a file that states another is counted in ``differ``. Reads only.
+    """
+    # A fingerprint the file itself writes is repeated in the file, not held by the ledger.
+    written = {row.fingerprint for row in rows if row.status == NEW and row.payload["_kind"] == "cash_flow"}
+    stated: dict[str, set[str]] = {}
+    for row in rows:
+        symbol = row.payload.get("symbol")
+        if row.status == DUPLICATE and row.payload["_kind"] == "cash_flow" and symbol:
+            if row.fingerprint not in written:
+                stated.setdefault(row.fingerprint, set()).add(symbol)
+    if not stated:
+        return [], 0, 0
+    stored = {
+        fingerprint: (row_id, fingerprint, symbol)
+        for row_id, fingerprint, symbol in db.query(
+            BrokerCashFlow.id, BrokerCashFlow.import_fingerprint, BrokerCashFlow.symbol
+        ).filter(BrokerCashFlow.broker == BROKER, BrokerCashFlow.import_fingerprint.in_(sorted(stated)))
+    }
+    unnamed = set(stated) - set(stored)
+    if unnamed:
+        claimed = {row.fingerprint for row in rows if row.payload["_kind"] == "cash_flow"}
+        for fingerprint, alike in _stored_by_fields(db, unnamed, claimed).items():
+            if len(alike) == 1:
+                stored[fingerprint] = alike[0]
+    fills: list[SymbolFill] = []
+    differ = not_identified = 0
+    for fingerprint in sorted(stated):
+        symbols = stated[fingerprint]
+        if fingerprint not in stored:
+            not_identified += 1
+            continue
+        row_id, stored_fingerprint, has = stored[fingerprint]
+        has = (has or "").strip()
+        if len(symbols) > 1 or (has and has not in symbols):
+            differ += 1  # the file states another symbol, or two for one row: nothing is written
+        elif not has:
+            fills.append(SymbolFill(row_id, fingerprint, next(iter(symbols)), stored_fingerprint))
+    return sorted(fills, key=lambda fill: fill.row_id), differ, not_identified
 
 
 def check(db: Session, raw: bytes, *, held_from: date) -> Checked:
@@ -166,9 +249,11 @@ def check(db: Session, raw: bytes, *, held_from: date) -> Checked:
             "code": "coverage_gap", "previous_end": previous_end.isoformat(), "first_day": first_day.isoformat(),
         })
     file_sha256 = sha256(raw).hexdigest()
+    fills, differ, not_identified = _symbol_fills(db, rest.rows)
     return Checked(
         parsed=import_service.ParseResult(rows=parsed.rows, errors=open_errors),
         result=result,
+        symbol_fills=fills,
         block={
             "file_sha256": file_sha256,
             "held_from": held_from.isoformat(),
@@ -176,8 +261,13 @@ def check(db: Session, raw: bytes, *, held_from: date) -> Checked:
             "coverage_end": last_day.isoformat() if last_day else None,
             "counts": {outcome: counts[outcome] for outcome in OUTCOMES},
             "withholding": _withholding(parsed.rows),
+            # Rows the ledger already has, not counted above a second time: ``fill`` of them have no symbol and
+            # get the file's, ``differ`` have another symbol and keep it, ``not_identified`` name no single row.
+            "symbol_fill": {"fill": len(fills), "differ": differ, "not_identified": not_identified},
             "warnings": warnings,
-            "confirmation": _confirmation(file_sha256, held_from, named),
+            "confirmation": _confirmation(
+                file_sha256, held_from, named, [(fill.row_id, fill.fingerprint, fill.symbol) for fill in fills]
+            ),
         },
     )
 
@@ -220,6 +310,7 @@ def run(db: Session, raw: bytes, *, dry_run: bool, confirmation: str) -> Checked
         if any(row.fx_pending for row in new_rows):
             raise ImportRefused("fx_missing", "an exchange rate could not be found; no ledger entries were written")
         created_ids = _write(db, new_rows)
+        _fill_symbols(db, checked.symbol_fills)
         # Withheld tax written for a past day lowers the cash of every day since. Only the cash of the snapshots
         # is set again, in this transaction: with the rows, or not at all.
         tax_days = [_row_day(row) for row in new_rows if _is_withholding(row)]
@@ -230,7 +321,11 @@ def run(db: Session, raw: bytes, *, dry_run: bool, confirmation: str) -> Checked
     result = checked.result
     result.dry_run, result.created, result.created_ids = False, len(new_rows), created_ids
     checked.block["snapshot_cash_from"] = cash_from.isoformat() if cash_from else None
-    logger.info("firstrade_import.written new=%s held=%s", len(new_rows), checked.block["counts"][HELD])
+    checked.block["symbol_fill"]["filled"] = len(checked.symbol_fills)
+    logger.info(
+        "firstrade_import.written new=%s held=%s symbols_filled=%s",
+        len(new_rows), checked.block["counts"][HELD], len(checked.symbol_fills),
+    )
     return checked
 
 
@@ -253,6 +348,31 @@ def _whole_or_nothing(db: Session) -> Iterator[None]:
     except BaseException:
         db.rollback()
         raise
+
+
+def _fill_symbols(db: Session, fills: list[SymbolFill]) -> None:
+    """Give each named row its symbol, and change nothing else of it. The caller holds the ledger lock and commits.
+
+    The statement itself only touches a row that still has no symbol; a row that got one since the check under the
+    lock, or is gone, refuses the whole import.
+    """
+    for fill in fills:
+        changed = (
+            db.query(BrokerCashFlow)
+            .filter(
+                BrokerCashFlow.id == fill.row_id,
+                BrokerCashFlow.broker == BROKER,
+                BrokerCashFlow.import_fingerprint.is_not_distinct_from(fill.stored_fingerprint),
+                func.coalesce(func.trim(BrokerCashFlow.symbol), "") == "",
+            )
+            .update({BrokerCashFlow.symbol: fill.symbol}, synchronize_session=False)
+        )
+        if changed != 1:
+            logger.error("firstrade_import.symbol_fill_refused row_id=%s", fill.row_id)
+            raise ImportRefused(
+                "preview_changed",
+                "a ledger row is not what the dry run saw; no ledger entries were written, do the dry run again",
+            )
 
 
 def _write(db: Session, rows: list[import_service.ParsedRow]) -> list[int]:

@@ -325,6 +325,8 @@ class BrokerCashFlowIn(BaseModel):
     fx_rate_to_twd: Optional[Decimal] = None
     note: Optional[str] = None
     import_fingerprint: Optional[str] = None
+    # The security the row is about; optional. Stored for a foreign broker's row, upper case.
+    symbol: Optional[str] = Field(default=None, max_length=32)
 
     @model_validator(mode="after")
     def normalize_currency(self) -> Self:

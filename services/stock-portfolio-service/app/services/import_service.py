@@ -1023,6 +1023,7 @@ def broker_cash_flow(row: ParsedRow, fx_rate: Decimal | None) -> CashFlowRow:
         fx_rate_to_twd=fx_rate,
         note=payload.get("note"),
         import_fingerprint=row.fingerprint,
+        symbol=payload.get("symbol"),
     )
 
 
