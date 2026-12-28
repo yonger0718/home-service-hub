@@ -130,7 +130,8 @@ def test_two_imports_at_once_write_the_rows_once(engine, monkeypatch):
 
 def test_an_import_fills_an_empty_symbol_and_nothing_else_of_the_row(engine, monkeypatch):
     """The fill on a real Postgres: the row is found by its fingerprint under the lock, its symbol is set, every
-    other column stays, and the value of that dry run cannot be used a second time."""
+    other column stays, and the value of that dry run cannot be used a second time. A row with the same fields
+    under no fingerprint is left alone."""
     monkeypatch.setattr(firstrade_import_check, "_now", lambda: NOW)
     monkeypatch.setattr(import_service, "_fetch_fx_history", lambda *a: pytest.fail("a rate source was asked"))
     day, raw = date(2026, 3, 5), csv(dividend("2026/3/5"))
@@ -141,11 +142,12 @@ def test_an_import_fills_an_empty_symbol_and_nothing_else_of_the_row(engine, mon
 
     with Session(engine) as db:
         db.merge(FXRate(currency="USD", date=day, rate_to_twd=Decimal("30"), source="test"))
-        # The dividend as an older import stored it, without a fingerprint: it is known by its own fields. The tax
-        # row under the fingerprint the file gives.
+        # The dividend and its tax under the fingerprints the file gives, and a deposit of the same day entered by
+        # hand, without a fingerprint.
         for type_, amount, note, own in (
-            ("dividend_cash", "10.00", dividend_note(), False),
+            ("dividend_cash", "10.00", dividend_note(), True),
             ("fee", "-3.00", "TAX WITHHELD ON: " + dividend_note(), True),
+            ("deposit", "10.00", dividend_note(), False),
         ):
             db.add(BrokerCashFlow(
                 broker="FIRSTRADE", date=day, type=type_, amount=Decimal(amount), currency="USD",
@@ -163,7 +165,7 @@ def test_an_import_fills_an_empty_symbol_and_nothing_else_of_the_row(engine, mon
 
         # The statement's own conditions, on this database: a row that is not as the check read it is not touched.
         fills = firstrade_import_check.check(db, raw, held_from=firstrade_import_check.held_from_day(NOW)).symbol_fills
-        assert [fill.stored.fingerprint is None for fill in fills] == [True, False]
+        assert [fill.stored.type for fill in fills] == ["dividend_cash", "fee"]
         for fill in fills:
             for other in (
                 {"note": "another description"}, {"amount": fill.stored.amount + 1}, {"day": date(2026, 3, 4)},
@@ -181,7 +183,8 @@ def test_an_import_fills_an_empty_symbol_and_nothing_else_of_the_row(engine, mon
         assert written.block["symbol_fill"]["filled"] == 2 and written.result.created == 0
 
     with Session(engine) as db:
-        assert {symbol for (symbol,) in db.query(BrokerCashFlow.symbol).filter(BrokerCashFlow.date == day)} == {"ZZZT"}
+        symbols = dict(db.query(BrokerCashFlow.type, BrokerCashFlow.symbol).filter(BrokerCashFlow.date == day))
+        assert symbols == {"dividend_cash": "ZZZT", "fee": "ZZZT", "deposit": None}
         assert rows(db) == before
         with pytest.raises(firstrade_import_check.ImportRefused) as refused:
             firstrade_import_check.run(db, raw, dry_run=False, confirmation=dry["confirmation"])

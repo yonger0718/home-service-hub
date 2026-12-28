@@ -127,14 +127,10 @@ def _cash_flow_type(action: str, note: str | None, amount: Decimal) -> tuple[str
     Raises ``UnsupportedRow`` for a row we do not know how to book, ``TaxRefundRow`` for one that gives
     withheld tax back or corrects it.
     """
+    text = note or ""
     # Never booked as the deposit, interest or dividend its category would make of it.
-    if _is_tax_row(action, note or ""):
+    if _is_tax_row(action, text):
         raise TaxRefundRow("a tax refund, correction or other tax row is not booked automatically; enter it by hand")
-    return _by_category(action, note, amount)
-
-
-def _by_category(action: str, note: str | None, amount: Decimal) -> tuple[str, Decimal] | None:
-    """What the line's category alone makes of it. Raises ``UnsupportedRow`` for a category that is not booked."""
     if action == "存款":
         return models.BrokerCashFlowType.DEPOSIT.value, abs(amount)
     if action == "提款":
@@ -151,16 +147,6 @@ def _by_category(action: str, note: str | None, amount: Decimal) -> tuple[str, D
         # Firstrade refunds the incoming-wire fee; book it as money in.
         return models.BrokerCashFlowType.DEPOSIT.value, abs(amount)
     raise UnsupportedRow(f"unsupported Firstrade row: {action} {note or ''}".strip())
-
-
-def _booked_as(action: str, day, amount: Decimal, note: str | None) -> str | None:
-    """The fingerprint a release booked the line under before tax in a description was read: by its category, whole.
-    ``None`` for a line no release booked. The ledger may hold that row although the line is refused today."""
-    try:
-        mapped = _by_category(action, note, amount)
-    except UnsupportedRow:
-        return None
-    return mapped and _cash_row(0, day, *mapped, note).fingerprint
 
 
 def _place(likes: Counter, taken: set, day, type_: str, amount: Decimal, note: str | None) -> str:
@@ -222,7 +208,7 @@ def parse(raw_bytes: bytes) -> ParseResult:
     likes: Counter[tuple] = Counter()
     taken: set[tuple] = set()
     for row_index, raw in enumerate(reader, start=1):
-        date_only = booked_as = None
+        date_only = None
         try:
             action = (raw.get("交易類別") or "").strip()
             date_value = _trade_date((raw.get("日期") or "").strip())
@@ -291,8 +277,6 @@ def parse(raw_bytes: bytes) -> ParseResult:
                     )
                 )
                 continue
-            # Should the line be refused below, the error still says which stored row would be its own.
-            booked_as = _booked_as(action, date_only, amount, note)
             mapped = _cash_flow_type(action, note, amount)
             if mapped is None:
                 log.debug("broker.firstrade.skip", row_index=row_index)
@@ -328,9 +312,7 @@ def parse(raw_bytes: bytes) -> ParseResult:
                 )
         except (ValueError, InvalidOperation) as exc:
             code = next((code for kind, code in _ERROR_CODES if isinstance(exc, kind)), PARSE_ERROR)
-            errors.append(
-                ParseError(row_index=row_index, message=str(exc), code=code, day=date_only, fingerprint=booked_as)
-            )
+            errors.append(ParseError(row_index=row_index, message=str(exc), code=code, day=date_only))
     # One name per symbol: a plain description elsewhere in the file beats a
     # stripped ticket line (newest first, the export's order), so holdings do
     # not flip between spellings.

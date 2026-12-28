@@ -177,20 +177,22 @@ def test_a_row_with_the_symbol_of_the_file_is_neither_filled_nor_counted(client,
     assert _check(client, dividend())["symbol_fill"] == NOTHING
 
 
-@pytest.mark.parametrize("fingerprint", [None, "0000" + "a" * 60], ids=["no fingerprint", "an older fingerprint"])
-def test_a_row_an_older_import_stored_is_known_by_its_own_fields(client, db_session, fingerprint):
-    """Its day, type, amount, currency and description are the file row's, and no other stored row has them."""
+@pytest.mark.parametrize("fingerprint", [None, "0000" + "a" * 60], ids=["no fingerprint", "another fingerprint"])
+def test_a_row_that_does_not_carry_the_fingerprint_of_the_line_is_not_filled(client, db_session, fingerprint):
+    """Its day, type, amount, currency and description are the file row's and no other stored row has them. That
+    does not make it the line's row: an import fills a row only under the line's own fingerprint."""
     dividend_id = _stored(db_session, fingerprint=fingerprint)
     tax_id = _stored(db_session, "fee", "-3.00", TAX_NOTE)
     rest = _flows(db_session, symbol=False)
 
     check = _check(client, dividend())
     assert check["counts"]["duplicate"] == 2
-    assert check["symbol_fill"] == {"fill": 2, "differ": 0, "not_identified": 0}
-    import_file(client, csv(dividend()))
+    assert check["symbol_fill"] == {"fill": 1, "differ": 0, "not_identified": 1}
+    body = import_file(client, csv(dividend())).json()
 
-    assert _symbols(db_session) == {dividend_id: "ZZZT", tax_id: "ZZZT"}
-    assert _flows(db_session, symbol=False) == rest  # the fingerprint it was stored under included
+    assert body["import_check"]["symbol_fill"]["filled"] == 1
+    assert _symbols(db_session) == {dividend_id: None, tax_id: "ZZZT"}
+    assert _flows(db_session, symbol=False) == rest
 
 
 def test_a_duplicate_known_by_day_and_amount_only_is_not_named_and_not_filled(client, db_session):
@@ -206,19 +208,7 @@ def test_a_duplicate_known_by_day_and_amount_only_is_not_named_and_not_filled(cl
     assert _tables(db_session) == before
 
 
-def test_two_stored_rows_alike_under_other_fingerprints_name_no_single_row(client, db_session):
-    _stored(db_session, note=dividend_note(None), fingerprint="0000" + "a" * 60)
-    _stored(db_session, note=dividend_note(None), fingerprint="0000" + "b" * 60)
-    before = _tables(db_session)
-
-    check = _check(client, dividend(tax=None))
-    assert check["symbol_fill"] == {"fill": 0, "differ": 0, "not_identified": 1}
-    import_file(client, csv(dividend(tax=None)))
-
-    assert _tables(db_session) == before
-
-
-def test_a_row_another_line_of_the_file_owns_is_not_taken_by_its_fields(client, db_session):
+def test_the_second_of_two_like_lines_names_the_row_stored_under_its_place(client, db_session):
     """The second of two like dividends is stored under its place; its fields alone give the first one's
     fingerprint. With the first gone from the ledger the file's first line is new, and the stored row stays the
     second's."""
@@ -241,12 +231,6 @@ PLAIN = dividend_note(None)  # the description of a dividend that states no tax
 LIKE = (dividend(tax=None, symbol="AAAT"), dividend(tax=None, symbol="BBBT"))  # alike but for the symbol
 
 
-def _fingerprint(note, *, type_="dividend_cash", amount="10.00", day=DAY):
-    return cash_flow_fingerprint(
-        broker="FIRSTRADE", date_=day, type_=type_, amount=Decimal(amount), currency="USD", note=note,
-    )
-
-
 def _nothing_named(client, db, *lines, rows=2):
     before = _tables(db)
     check = _check(client, *lines)
@@ -255,15 +239,6 @@ def _nothing_named(client, db, *lines, rows=2):
     body = import_file(client, csv(*lines)).json()
     assert body["import_check"]["symbol_fill"]["filled"] == 0
     assert _tables(db) == before
-
-
-def test_like_lines_with_distinct_symbols_fill_no_older_row(client, db_session):
-    """Two older rows of one day and amount, described `X` and `X #2`. The file has two lines `X` for two
-    securities; the second line's fingerprint is made from `X #2`, which is no description of the file."""
-    _stored(db_session, note=PLAIN, fingerprint="0000" + "a" * 60)
-    _stored(db_session, note=PLAIN + " #2", fingerprint="0000" + "b" * 60)
-
-    _nothing_named(client, db_session, *LIKE)
 
 
 def test_like_lines_with_distinct_symbols_fill_no_row_stored_under_their_fingerprints(client, db_session):
@@ -298,28 +273,6 @@ def test_a_row_stored_under_the_fingerprint_with_another_description_is_not_name
     import_file(client, csv(*lines))
 
     assert _symbols(db_session) == {first: "ZZZT", literal: None}
-
-
-def test_two_lines_that_name_the_same_older_row_fill_nothing(client, db_session):
-    _stored(db_session, note=PLAIN, fingerprint="0000" + "a" * 60)
-    _stored(db_session, note=PLAIN + " #2", fingerprint="0000" + "b" * 60)
-
-    _nothing_named(client, db_session, dividend(tax=None), dividend(tax=None))
-
-
-def test_stored_rows_alike_are_counted_before_one_of_them_is_left_to_its_line(client, db_session):
-    """One older row and one stored as the second of two like lines. The second line owns its row; the first
-    line finds two rows with its fields and names neither."""
-    older = _stored(db_session, note=PLAIN, fingerprint="0000" + "a" * 60)
-    second = _stored(db_session, note=PLAIN, fingerprint=_fingerprint(PLAIN + " #2"))
-    lines = (dividend(tax=None), dividend(tax=None))
-
-    check = _check(client, *lines)
-    assert check["counts"]["duplicate"] == 2
-    assert check["symbol_fill"] == {"fill": 1, "differ": 0, "not_identified": 1}
-    import_file(client, csv(*lines))
-
-    assert _symbols(db_session) == {older: None, second: "ZZZT"}
 
 
 def test_a_held_row_is_not_filled(client, db_session):
@@ -407,11 +360,14 @@ def _refused_with_nothing_written(client, db, value, *lines):
 
 
 def test_a_stored_fingerprint_that_changed_after_the_dry_run_refuses_the_import(client, db_session):
-    """The row is still the only one with its fields, so it is named again; it is not the row the dry run showed."""
-    dividend_id = _stored(db_session, fingerprint=None)
-    value = _check(client, buy(), dividend())["confirmation"]
+    """The row no longer carries the line's fingerprint, so nothing names it; the fills are not those the dry run
+    showed."""
+    dividend_id = _stored(db_session)
+    check = _check(client, buy(), dividend())
+    assert check["symbol_fill"]["fill"] == 1
 
     _change(db_session, dividend_id, import_fingerprint="0000" + "c" * 60)
+    value = check["confirmation"]
 
     _refused_with_nothing_written(client, db_session, value, buy(), dividend())
     assert _symbols(db_session)[dividend_id] is None
@@ -443,7 +399,7 @@ def test_a_row_whose_fields_are_not_the_lines_is_not_named_though_it_has_the_fin
 
 
 def test_a_line_whose_fingerprint_a_changed_row_carries_takes_no_other_row_by_its_fields(client, db_session):
-    """The row stored under the line's fingerprint was moved to another day. An older row has the line's fields:
+    """The row stored under the line's fingerprint was moved to another day. Another row has the line's fields:
     it is not taken in its place."""
     moved = _stored(db_session, note=PLAIN)
     older = _stored(db_session, note=PLAIN, fingerprint="0000" + "a" * 60)
@@ -457,17 +413,17 @@ def test_a_line_whose_fingerprint_a_changed_row_carries_takes_no_other_row_by_it
     assert _symbols(db_session) == {moved: None, older: None}
 
 
-# --- a row another line of the file owns ------------------------------------------------------------------------
+# --- a row moved onto the fields of another line ------------------------------------------------------------------
 
 MARCH_3 = dividend("2026/3/3", tax=None, symbol="AAAT", note="DIV")
 MARCH_4 = dividend("2026/3/4", tax=None, symbol="BBBT", note="DIV")
 
 
-def _moved_to_march_4(db, note="DIV", *, type_="dividend_cash", day=DAY, fingerprint=OWN):
-    """A row stored for a line of ``day``, then moved by hand to the 4th: it now has the fields of the line of the
+def _moved_to_march_4(db):
+    """A row stored for the line of the 3rd, then moved by hand to the 4th: it now has the fields of the line of the
     4th, and still carries the fingerprint of its own line."""
-    row_id = _stored(db, type_, note=note, day=day, fingerprint=fingerprint)
-    _change(db, row_id, date=date(2026, 3, 4), type="dividend_cash", note="DIV")
+    row_id = _stored(db, note="DIV")
+    _change(db, row_id, date=date(2026, 3, 4))
     return row_id
 
 
@@ -483,67 +439,6 @@ def test_a_row_another_line_owns_is_not_given_to_the_line_whose_fields_it_has(cl
 
     assert body["import_check"]["symbol_fill"]["filled"] == 0
     assert _tables(db_session) == before and _symbols(db_session) == {moved: None}
-
-
-def test_a_row_a_held_line_owns_is_not_given_to_another_line(client, db_session):
-    held = dividend("2026/3/10", tax=None, symbol="AAAT", note="DIV")
-    moved = _moved_to_march_4(db_session, day=date(2026, 3, 10))
-
-    check = _check(client, held, MARCH_4)
-
-    assert (check["counts"]["held"], check["counts"]["duplicate"]) == (1, 1)
-    assert check["symbol_fill"] == {"fill": 0, "differ": 0, "not_identified": 1}
-    import_file(client, csv(held, MARCH_4))
-    assert _symbols(db_session) == {moved: None}
-
-
-def test_a_row_a_line_without_a_symbol_owns_is_not_given_to_another_line(client, db_session):
-    plain = dividend("2026/3/3", tax=None, symbol="", note="DIV")
-    moved = _moved_to_march_4(db_session)
-
-    check = _check(client, plain, MARCH_4)
-
-    assert check["counts"]["duplicate"] == 2
-    assert check["symbol_fill"] == {"fill": 0, "differ": 0, "not_identified": 1}
-    import_file(client, csv(plain, MARCH_4))
-    assert _symbols(db_session) == {moved: None}
-
-
-UNREADABLE = "DIV NON-RES TAX WITHHELD $1.2.3"
-GIVEN_BACK = "INTEREST NON-RES TAX WITHHELD $1.00"
-
-
-@pytest.mark.parametrize(
-    "refused, type_, note, outcome",
-    [
-        (dividend("2026/3/3", symbol="AAAT", note=UNREADABLE), "dividend_cash", UNREADABLE, "flagged"),
-        (f'"2026/3/3","利息收入","0","{GIVEN_BACK}","","現金","0.00","10.00"', "interest", GIVEN_BACK, "unsupported"),
-    ],
-    ids=["a dividend with unreadable tax", "interest that speaks of tax"],
-)
-def test_a_row_a_refused_line_owns_is_not_given_to_another_line(client, db_session, refused, type_, note, outcome):
-    """A release before tax was read booked the line whole, by its category. The present one refuses it and makes
-    no row of it; the stored row still carries what that line was stored under."""
-    moved = _moved_to_march_4(db_session, note, type_=type_)
-
-    check = _check(client, refused, MARCH_4)
-
-    assert (check["counts"][outcome], check["counts"]["duplicate"]) == (1, 1)
-    assert check["symbol_fill"] == {"fill": 0, "differ": 0, "not_identified": 1}
-    import_file(client, csv(refused, MARCH_4))
-    assert _symbols(db_session) == {moved: None}
-
-
-def test_a_row_under_a_fingerprint_of_no_line_of_the_file_is_still_known_by_its_fields(client, db_session):
-    """The same row entered by hand: nothing says it is another line's."""
-    by_hand = _moved_to_march_4(db_session, fingerprint="0000" + "a" * 60)
-
-    check = _check(client, MARCH_3, MARCH_4)
-
-    assert (check["counts"]["new"], check["counts"]["duplicate"]) == (1, 1)
-    assert check["symbol_fill"] == {"fill": 1, "differ": 0, "not_identified": 0}
-    import_file(client, csv(MARCH_3, MARCH_4))
-    assert _symbols(db_session)[by_hand] == "BBBT"
 
 
 # --- the stored row exactly as it was read ------------------------------------------------------------------------
@@ -578,11 +473,13 @@ def test_a_change_that_reads_the_same_after_folding_still_refuses_the_import(cli
     _refused_with_nothing_written(client, db_session, check["confirmation"], buy(), line)
 
 
-def test_the_value_names_the_stored_row_as_it_was_read(client, db_session):
-    dividend_id = _stored(db_session, fingerprint=None)
+def test_the_value_names_the_stored_row_itself(client, db_session):
+    """The same fingerprint and the same fields under another id are another row."""
+    dividend_id = _stored(db_session)
     values = {_check(client, dividend())["confirmation"]}
-    for fingerprint in ("0000" + "c" * 60, "0000" + "d" * 60):
-        _change(db_session, dividend_id, import_fingerprint=fingerprint)
+    for other in (dividend_id + 10, dividend_id + 20):
+        _change(db_session, dividend_id, id=other)
+        dividend_id = other
         check = _check(client, dividend())
         assert check["symbol_fill"]["fill"] == 1
         values.add(check["confirmation"])

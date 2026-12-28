@@ -21,7 +21,7 @@ from decimal import Decimal
 from hashlib import sha256
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import func, or_
+from sqlalchemy import func
 from sqlalchemy.exc import DataError, IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -138,7 +138,7 @@ class StoredRow:
     ``stated_symbol``, which say whether the row is a line's and whether it has a symbol, read them loosely."""
 
     row_id: int
-    fingerprint: str | None
+    fingerprint: str
     day: date
     type: str
     amount: Decimal
@@ -191,38 +191,30 @@ def _fields(payload: dict) -> tuple:
     )
 
 
-def _stored_rows(db: Session, days: set[date], fingerprints: set[str]) -> list[StoredRow]:
-    """The broker's stored cash rows of those days, and whichever rows carry those fingerprints on any day: a row
-    that carries a line's fingerprint is that line's or nobody's, wherever its fields have gone since."""
+def _stored_rows(db: Session, fingerprints: set[str]) -> dict[str, StoredRow]:
+    """The broker's stored cash rows that carry those fingerprints, by fingerprint. No two rows carry the same."""
     query = db.query(
         BrokerCashFlow.id, BrokerCashFlow.import_fingerprint, BrokerCashFlow.date, BrokerCashFlow.type,
         BrokerCashFlow.amount, BrokerCashFlow.currency, BrokerCashFlow.note, BrokerCashFlow.symbol,
-    ).filter(
-        BrokerCashFlow.broker == BROKER,
-        or_(BrokerCashFlow.date.in_(sorted(days)), BrokerCashFlow.import_fingerprint.in_(sorted(fingerprints))),
-    )
-    return [StoredRow(*row) for row in query.order_by(BrokerCashFlow.id)]
+    ).filter(BrokerCashFlow.broker == BROKER, BrokerCashFlow.import_fingerprint.in_(sorted(fingerprints)))
+    return {row.fingerprint: row for row in (StoredRow(*values) for values in query)}
 
 
-def _symbol_fills(
-    db: Session, rows: list[import_service.ParsedRow], of_the_file: set[str],
-) -> tuple[list[SymbolFill], int, int]:
+def _symbol_fills(db: Session, rows: list[import_service.ParsedRow]) -> tuple[list[SymbolFill], int, int]:
     """(fills, differ, not_identified) for the cash rows of the file the ledger already has and the file states a
-    symbol for. ``rows`` are the rows of the file that are not held; ``of_the_file`` are the fingerprints of every
-    line of the file, whatever became of the line. Reads only.
+    symbol for. ``rows`` are the rows of the file that are not held. Reads only.
 
-    A line names a stored row only by what both really are: day, type, amount, currency and description.
+    A line names the stored row that carries its fingerprint, and only if that row also has the line's day, type,
+    amount, currency and description. No other row is ever taken in its place: a row stored under another
+    fingerprint or under none is not filled by an import, whatever its fields are.
 
-    - Lines of the file alike in those five fields that do not all state the same symbol name nothing: which of
-      them comes first in an export is not known.
-    - Otherwise the line names the stored row that carries its fingerprint, if that row has the line's five fields.
-    - When no stored row carries the fingerprint, it names the stored row with its five fields if there is exactly
-      one. Every such row is counted; the one that is left is then refused if it carries the fingerprint of another
-      line of the file, because that row is the other line's or nobody's, whether or not that line took it.
-    - A stored row two lines name is named by neither.
+    Lines of the file alike in those five fields that do not all state the same symbol name nothing: their
+    fingerprints differ only by their place among them, and which comes first in an export is not known.
 
-    A line that names no row is counted in ``not_identified`` and nothing is written for it. A named row whose
-    symbol is empty gets the line's; one that has another symbol keeps it and is counted in ``differ``.
+    A line that names no row is counted in ``not_identified`` and nothing is written for it: the ledger has the
+    line by its day and amount only, or its row has other fields by now, or the line is one of such like lines. A
+    named row whose symbol is empty gets the line's; one that has another symbol keeps it and is counted in
+    ``differ``.
     """
     flows = [row for row in rows if row.payload["_kind"] == "cash_flow"]
     # A fingerprint the file itself writes is repeated in the file, not held by the ledger.
@@ -236,41 +228,21 @@ def _symbol_fills(
     symbols_of: dict[tuple, set] = {}
     for row in flows:  # every line counts here, new ones and ones without a symbol too
         symbols_of.setdefault(_fields(row.payload), set()).add(row.payload.get("symbol") or None)
-    stored = _stored_rows(db, {row.payload["date"] for row in lines}, {row.fingerprint for row in lines})
-    by_fingerprint = {row.fingerprint: row for row in stored if row.fingerprint}
-    by_fields: dict[tuple, list[StoredRow]] = {}
-    for row in stored:
-        by_fields.setdefault(row.fields, []).append(row)
-
-    named: dict[int, list[tuple[import_service.ParsedRow, StoredRow]]] = {}
-    not_identified = 0
-    for line in lines:
-        fields = _fields(line.payload)
-        target = None
-        if len(symbols_of[fields]) == 1:
-            if line.fingerprint in by_fingerprint:
-                owner = by_fingerprint[line.fingerprint]
-                target = owner if owner.fields == fields else None
-            elif len(by_fields.get(fields, ())) == 1:  # counted first, with the rows other lines own
-                alike = by_fields[fields][0]
-                target = None if alike.fingerprint in of_the_file else alike
-        if target is None:
-            not_identified += 1
-        else:
-            named.setdefault(target.row_id, []).append((line, target))
+    # Only a dividend and its tax carry a symbol, and no two of those get the same fingerprint in a file, so a
+    # stored row is named by one line at most.
+    stored = _stored_rows(db, {row.fingerprint for row in lines})
     fills: list[SymbolFill] = []
-    differ = 0
-    for row_id in sorted(named):
-        if len(named[row_id]) > 1:
-            not_identified += len(named[row_id])
-            continue
-        line, target = named[row_id][0]
-        symbol = line.payload["symbol"]
-        if not target.stated_symbol:
-            fills.append(SymbolFill(target, line.fingerprint, symbol))
-        elif target.stated_symbol != symbol:
+    differ = not_identified = 0
+    for line in lines:
+        fields, symbol = _fields(line.payload), line.payload["symbol"]
+        owner = stored.get(line.fingerprint)
+        if owner is None or owner.fields != fields or len(symbols_of[fields]) != 1:
+            not_identified += 1
+        elif not owner.stated_symbol:
+            fills.append(SymbolFill(owner, line.fingerprint, symbol))
+        elif owner.stated_symbol != symbol:
             differ += 1  # the row keeps the symbol it has
-    return fills, differ, not_identified
+    return sorted(fills, key=lambda fill: fill.stored.row_id), differ, not_identified
 
 
 def check(db: Session, raw: bytes, *, held_from: date) -> Checked:
@@ -314,11 +286,7 @@ def check(db: Session, raw: bytes, *, held_from: date) -> Checked:
             "code": "coverage_gap", "previous_end": previous_end.isoformat(), "first_day": first_day.isoformat(),
         })
     file_sha256 = sha256(raw).hexdigest()
-    # Held lines and lines the parser refused are lines of the file too: the stored row of one is not another's.
-    of_the_file = {row.fingerprint for row in parsed.rows} | {
-        error.fingerprint for error in parsed.errors if error.fingerprint
-    }
-    fills, differ, not_identified = _symbol_fills(db, rest.rows, of_the_file)
+    fills, differ, not_identified = _symbol_fills(db, rest.rows)
     return Checked(
         parsed=import_service.ParseResult(rows=parsed.rows, errors=open_errors),
         result=result,
@@ -331,7 +299,8 @@ def check(db: Session, raw: bytes, *, held_from: date) -> Checked:
             "counts": {outcome: counts[outcome] for outcome in OUTCOMES},
             "withholding": _withholding(parsed.rows),
             # Rows the ledger already has, not counted above a second time: ``fill`` of them have no symbol and
-            # get the file's, ``differ`` have another symbol and keep it, ``not_identified`` name no single row.
+            # get the file's, ``differ`` have another symbol and keep it, ``not_identified`` have no stored row
+            # under their fingerprint with their fields and are left as they are.
             "symbol_fill": {"fill": len(fills), "differ": differ, "not_identified": not_identified},
             "warnings": warnings,
             "confirmation": _confirmation(file_sha256, held_from, named, [fill.named for fill in fills]),
