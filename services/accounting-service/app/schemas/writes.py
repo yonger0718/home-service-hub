@@ -384,6 +384,71 @@ class SplitOut(BaseModel):
     default_rules_skipped: list[SplitDefaultRuleSkippedOut] = []
 
 
+class SplitMergeIn(BaseModel):
+    """POST /splits/merge: the existing entries to put into one new split group. `name`, `merchant` and
+    `description` are the group's; an omitted `name` / `merchant` takes the lowest-id entry's. The undo of a release
+    sends back what the release answered."""
+
+    entry_ids: Annotated[list[Int32], Field(min_length=2, max_length=MAX_SPLIT_MEMBERS)]
+    name: ShortText | None = None
+    merchant: ShortText | None = None
+    description: str | None = None
+
+    @model_validator(mode="after")
+    def _distinct(self):
+        if len(set(self.entry_ids)) != len(self.entry_ids):
+            raise ValueError("entry_ids: an entry is listed twice")
+        return self
+
+
+class ReleasedMatchOut(BaseModel):
+    """One statement match a confirmed merge / release released (ids only). Neither route brings it back: the next
+    reconciliation run (the daily batch, or `POST /accounts/{account_id}/statements/{statement_id}/reconcile`)
+    matches the line again from the ledger."""
+
+    entry_id: int | None
+    group_id: int | None
+    account_id: int
+    statement_id: int
+    line_id: int
+
+
+class SplitFilledOut(BaseModel):
+    """One member a release wrote a name or merchant on: `fields` holds `name`, `merchant` or both."""
+
+    entry_id: int
+    fields: list[str]
+
+
+class SplitMergeOut(BaseModel):
+    """POST /splits/merge: the new group and its members (ascending id). `POST /splits/{group_id}/release` undoes
+    it. `released_matches` is empty unless the call carried `?release_matches=true`."""
+
+    group_id: int
+    member_ids: list[int]
+    name: str | None
+    merchant: str | None
+    description: str | None
+    released_matches: list[ReleasedMatchOut] = []
+
+
+class SplitReleaseOut(BaseModel):
+    """POST /splits/{group_id}/release: the group that is gone, with what `POST /splits/merge` needs to build it
+    again (`entry_ids` = `member_ids`, and the three fields). `remergeable` is false when that merge would be
+    refused: several currencies, dates more than 7 days apart, or more than 50 members. `filled`: the members
+    whose blank `name` or `merchant` took the group's value (the only member columns a release writes besides
+    `group_id`); a merge does not blank them again."""
+
+    group_id: int
+    member_ids: list[int]
+    name: str | None
+    merchant: str | None
+    description: str | None
+    remergeable: bool
+    filled: list[SplitFilledOut] = []
+    released_matches: list[ReleasedMatchOut] = []
+
+
 class RewardAccrualPostIn(BaseModel):
     """POST /reward-accruals/{id}/post: the reward row's date; null posts today (Asia/Taipei)."""
 

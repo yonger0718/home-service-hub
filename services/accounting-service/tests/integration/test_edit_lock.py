@@ -67,6 +67,8 @@ CASES = {
         {"entry_date": DAY, "members": [_entry_body(b, id=b["expense"]), _entry_body(b, amount="20")]}, 200,
     ),
     "delete_split": lambda b: ("DELETE", f"/splits/{b['split']}", None, 204),
+    "merge_entries": lambda b: ("POST", "/splits/merge", {"entry_ids": [b["expense"], b["manual"]]}, 201),
+    "release_split": lambda b: ("POST", f"/splits/{b['split']}/release", None, 200),
 }
 
 
@@ -162,6 +164,9 @@ EXPECTED_WRITES = {
     ("/debt-events/{event_id}/review", "POST"),
     ("/transfers", "POST"), ("/transfers/{group_id}", "PUT"),
     ("/splits", "POST"), ("/splits/{group_id}", "PUT"), ("/splits/{group_id}", "DELETE"),
+    # Merge existing entries into a new split / release a split: the group link only; an imported member or group
+    # answers locked_until_cutover.
+    ("/splits/merge", "POST"), ("/splits/{group_id}/release", "POST"),
     ("/balance-adjustments", "POST"),
     ("/accounts", "POST"), ("/accounts/{account_id}", "PUT"), ("/accounts/{account_id}", "PATCH"), ("/accounts/{account_id}", "DELETE"),
     ("/accounts/{account_id}/reset-settings-flag", "POST"),
