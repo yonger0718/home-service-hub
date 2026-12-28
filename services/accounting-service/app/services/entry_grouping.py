@@ -239,7 +239,47 @@ def _matched_lines(db: Session, entry_ids: Sequence[int], group_id: int | None =
     ) for (statement_id, account_id, line_id), found in by_line.items()]
 
 
-def _preview(db: Session, lines: Sequence[MatchedLine], would_fill: Sequence[dict] = ()) -> dict:
+def _reads_as_group(db: Session, lines: Sequence[MatchedLine], statements: dict[int, AccountStatement],
+                    printed: dict[int, StatementLine], merging: Sequence[LedgerEntry]) -> set[int]:
+    """The matched lines of a merge that the next run will not match to their single record again, by line id.
+
+    The matcher lets a member of a split group take a line alone only when the statement does not print the group
+    whole (`matching.apart_members`, `_representations`), and a group is printed whole as soon as one line of the
+    statement is the group's total or within the near tolerance of it (`matching.printed_whole`,
+    `_prints_reading`: the same sign, at most max(`near_tolerance_abs`, `near_tolerance_pct` of the total) away,
+    within the drift window of the nearest member). The group itself takes a line only at exactly its total. So a
+    record matched to its own line, merged with records that add little to it, makes that very line print the new
+    group whole: the line is no longer the record's, and it is not the group's either.
+
+    Read with the matcher's own functions over the entries being merged: a statement is whole when one of its
+    released lines prints their total; flagged are then that statement's lines matched to these entries themselves
+    (not to a fee / discount child, which keeps its own path), except a fee, interest, reward or refund line (a
+    member always stands alone for those, `matching._lone_member`) and a line that is exactly the total (the group
+    may take it). One-sided: other lines of the statement, its neighbours' lines and fee children are not read, so
+    false does not promise a match."""
+    from app.services import reconciliation_service as rec  # local: its action modules import this module
+
+    members = tuple(rec.entry_view(entry) for entry in merging)
+    total = sum((member.flow for member in members), matching.ZERO).quantize(matching.Q)
+    reading = matching.Reading(total, None, None, members)
+    currencies = {entry.currency for entry in merging}
+    merged_ids = {entry.id for entry in merging}
+    stored = settings_service.reconciliation_rules(db)
+    seen = {line.line_id: rec._as_line(printed[line.line_id]) for line in lines}
+    whole = set()
+    for line in lines:
+        statement = statements[line.statement_id]
+        if currencies == {statement.currency} and matching._prints_reading(
+                seen[line.line_id], reading, rec.rules_for(stored, statement.period_end)):
+            whole.add(statement.id)
+    return {line.line_id for line in lines
+            if line.statement_id in whole and {row["entry_id"] for row in line.rows} <= merged_ids
+            and seen[line.line_id].line_kind not in matching.LONE_MEMBER_LINE_KINDS
+            and not matching._same(seen[line.line_id].flow, total)}
+
+
+def _preview(db: Session, lines: Sequence[MatchedLine], would_fill: Sequence[dict] = (),
+             merging: Sequence[LedgerEntry] = ()) -> dict:
     """The body of 409 `matches_unconfirmed`: the automatic matches a confirmed call releases, one item per
     statement line (`count` of them), with the statement's date (its closing date, else the end of its period), the
     line's posting date and its signed amount (the ledger's sign: a purchase is negative) in the statement's
@@ -264,14 +304,18 @@ def _preview(db: Session, lines: Sequence[MatchedLine], would_fill: Sequence[dic
     posted after the period end counts for the statement that covers it, and a row a later statement covers does
     not count for the earlier one), so until such a line is matched again the gap of this statement or of the one
     before it can differ at their next reconcile; a match inside the period leaves every gap as it is.
-    `would_fill`: the members a release would fill (`_would_fill`; always empty for a merge). Reads only; a
-    statement or a line that is gone since the matches were read is 409 `retry`."""
+    `would_fill`: the members a release would fill (`_would_fill`; always empty for a merge). `reads_as_group`
+    (`merging`: the entries of a merge; always false for a release): the next run will read the line as the merged
+    group printed as one line and not match it to its record again (`_reads_as_group`); on a live statement the
+    line then opens as unmatched and the records as in the ledger only. Reads only; a statement or a line that is
+    gone since the matches were read is 409 `retry`."""
     statements = {row.id: row for row in db.scalars(
         select(AccountStatement).where(AccountStatement.id.in_({line.statement_id for line in lines})))}
     printed = {row.id: row for row in db.scalars(
         select(StatementLine).where(StatementLine.id.in_({line.line_id for line in lines})))}
     if any(line.statement_id not in statements or line.line_id not in printed for line in lines):
         raise CodedConflictError(RETRY, "the statement matches of these records changed concurrently; try again")
+    grouped = _reads_as_group(db, lines, statements, printed, merging) if merging else set()
     matched = sorted({row["entry_id"] for line in lines for row in line.rows if row["entry_id"] is not None})
     posted = {row.id: row.posted_date for row in db.execute(
         select(LedgerEntry.id, LedgerEntry.posted_date).where(LedgerEntry.id.in_(matched)))} if matched else {}
@@ -296,6 +340,7 @@ def _preview(db: Session, lines: Sequence[MatchedLine], would_fill: Sequence[dic
             "currency": statement.currency, "group_level": line.group_level,
             "back_to_inbox": back, "no_group_hint": back and not offered,
             "outside_period": any(day < statement.period_start or day > statement.period_end for day in days),
+            "reads_as_group": row.id in grouped,
             "rows": [{"entry_id": item["entry_id"], "group_id": item["group_id"]} for item in line.rows],
         })
     confirmed = {match["statement_id"] for match in matches if match["statement_status"] == "reconciled"}
@@ -304,6 +349,7 @@ def _preview(db: Session, lines: Sequence[MatchedLine], would_fill: Sequence[dic
             "no_group_hint": sum(1 for match in matches if match["no_group_hint"]),
             "confirmed_statements": len(confirmed),
             "outside_period": sum(1 for match in matches if match["outside_period"]),
+            "reads_as_group": sum(1 for match in matches if match["reads_as_group"]),
             "would_fill": list(would_fill), "confirm": CONFIRM}
 
 
@@ -374,7 +420,7 @@ def _dividend_twins(db: Session, lines: Sequence[MatchedLine]) -> set[int]:
 
 
 def _releasable(db: Session, entry_ids: Sequence[int], group_id: int | None, *, confirmed: bool,
-                would_fill: Sequence[dict] = ()) -> list[MatchedLine]:
+                would_fill: Sequence[dict] = (), merging: Sequence[LedgerEntry] = ()) -> list[MatchedLine]:
     """The matched lines a merge or a release has to release first, or a refusal. Changing `group_id` makes a match
     stale at the next sweep, so no match is left to go silently:
 
@@ -414,7 +460,7 @@ def _releasable(db: Session, entry_ids: Sequence[int], group_id: int | None, *, 
         raise CodedConflictError(SETTLEMENT_MATCHED, json.dumps({"matches": matches, "how": FEED_LINE},
                                                                 ensure_ascii=False))
     if lines and not confirmed:
-        raise CodedConflictError(MATCHES_UNCONFIRMED, json.dumps(_preview(db, lines, would_fill),
+        raise CodedConflictError(MATCHES_UNCONFIRMED, json.dumps(_preview(db, lines, would_fill, merging),
                                                                  ensure_ascii=False))
     return lines
 
@@ -537,7 +583,7 @@ def _refuse_merge(db: Session, entries: Sequence[LedgerEntry], *, confirmed: boo
         raise CodedConflictError(NOT_MERGEABLE, f"{refusal[0]}: {refusal[1]}")
     for entry in entries:
         ews.assert_entry_editable(db, entry)
-    return _releasable(db, [entry.id for entry in entries], None, confirmed=confirmed)
+    return _releasable(db, [entry.id for entry in entries], None, confirmed=confirmed, merging=entries)
 
 
 def merge_entries(db: Session, entry_ids: Sequence[int], *, fields: dict | None = None,

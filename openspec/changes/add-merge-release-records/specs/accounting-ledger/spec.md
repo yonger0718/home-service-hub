@@ -332,6 +332,31 @@ Each previewed match SHALL carry `statement_status` (`open` or `reconciled`) and
 - **WHEN** the preview is read
 - **THEN** that match SHALL carry `outside_period` true and the count SHALL be 1
 
+### Requirement: The merge preview marks a line that will read as the new group
+
+For a merge each previewed match SHALL carry `reads_as_group`, and the detail its count; for a release both SHALL be false and 0. It SHALL be true when a released line of the same statement is within the matcher's near tolerance of the merged entries' total, for a line matched to those entries that is not a fee, interest, reward or refund line and is not exactly that total. Such a line SHALL NOT be matched to its record again by the next run. False SHALL NOT promise a match.
+
+#### Scenario: Small record added to a matched one
+- **GIVEN** a 990 record the run matched to a 990 line, and a 40 record
+- **WHEN** they are merged without the confirmation
+- **THEN** the match SHALL carry `reads_as_group` true and the count SHALL be 1
+- **AND** after the confirmed merge and the next run the line SHALL have no match
+
+#### Scenario: Larger record added
+- **GIVEN** the same 990 record and a 150 record
+- **WHEN** they are merged with the confirmation and the next run has finished
+- **THEN** the preview SHALL have carried `reads_as_group` false and the line SHALL be matched to the 990 record again
+
+#### Scenario: Both records matched
+- **GIVEN** a 990 and a 40 record, each matched to its own line of one statement
+- **WHEN** they are merged without the confirmation
+- **THEN** both matches SHALL carry `reads_as_group` true
+
+#### Scenario: Line equal to the total
+- **GIVEN** a 500 record matched to a 500 line, a 20 record and a 20 refund record
+- **WHEN** they are merged with the confirmation and the next run has finished
+- **THEN** the preview SHALL have carried `reads_as_group` false and the line SHALL be matched to the group
+
 ### Requirement: A released match leaves the statement's status and bill figures
 
 Releasing a match SHALL NOT change the statement's `status`, total, due date or open cases, nor the account's period summary (charges, statement total, balance). It SHALL flag `needs_recheck` and lower `matched_count`. The next run SHALL clear the flag and MAY open a case; the status SHALL stay as it was. Only the balance gap reads matches: it SHALL differ only for a match outside the period, until the line is matched again.

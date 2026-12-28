@@ -18,9 +18,11 @@ from sqlalchemy import event, func, select
 from sqlalchemy.orm import sessionmaker
 
 from app import auth
-from app.models import AccountStatement, LedgerEntry, SettlementBooking
-from app.services import entry_grouping, ledger_service, policy_service
+from app.models import AccountStatement, LedgerEntry, SettlementBooking, StatementLine
+from app.services import entry_grouping, ledger_service, policy_service, reconciliation_actions, settings_service
 from app.services import reconciliation_service as rec
+from app.services import stand_ins
+from app.services.reconciliation_actions import engine
 from tests.integration.settlement_fixtures import (  # noqa: F401  (portfolio_stub, policy_on are fixtures)
     AUG, bank_line, dividend_line, dividend_row, feed, policy_on, portfolio_stub, settle_line, settlement_bank,
     submit_bank,
@@ -516,6 +518,101 @@ def test_a_match_outside_the_period_is_marked_and_moves_the_balance_gap_until_it
 
     assert {c.entry_id for c in _active(db_session, statement_id)} == {inside_id, late_id}
     assert gap(db_session, statement_id, card_id) == held
+
+
+# --- a merge that makes a matched line read as the new group -----------------------------------------------------
+
+def merging(seed, db, run, amounts, printed) -> dict:
+    """Records of one day on a live card, and a statement that prints a line for each amount in `printed`: the run
+    matches each of those lines to its record."""
+    card = _card(seed, db)
+    ids = [seed.entry(card, str(amount), day=DAY).id for amount in amounts]
+    db.commit()
+    card_id = card.id
+    stmt, lines, _ = _submit(db, run, card, [_line(n + 1, DAY, "測試商店", -amount) for n, amount in enumerate(printed)])
+    matched = {c.line_id: c.entry_id for c in _active(db, stmt.id)}
+    assert sorted(matched.values()) == sorted(ids[:len(printed)]) and len(matched) == len(printed)
+    return {"card": card_id, "ids": ids, "statement": stmt.id, "matched": matched}
+
+
+@pytest.mark.parametrize("amounts, printed, flagged", [
+    ((-990, -40), (-990,), 1),  # 1030 is within 5 % of the 990 line: the line reads as the group, not as the record
+    ((-990, -52), (-990,), 1),  # the edge: 1042, the line is 52 away and the tolerance is 5 % of 1042 = 52.1
+    ((-990, -53), (-990,), 0),  # 1043: 53 away, tolerance 52.15
+    ((-990, -150), (-990,), 0),  # 1140 is far from 990: the record is matched alone again
+    ((-100, -10), (-100,), 1),  # small amounts: the tolerance is 10 at least
+    ((-100, -11), (-100,), 0),
+    ((-990, -40), (-990, -40), 2),  # the 990 line makes the group whole, so the 40 line loses its record too
+    ((-300, -280), (-300, -280), 0),  # neither line is near 580
+], ids=["990+40", "990+52", "990+53", "990+150", "100+10", "100+11", "both_matched", "two_alike"])
+def test_the_merge_preview_says_which_lines_will_not_take_their_record_back(client, seed, db_session, run, amounts,
+                                                                            printed, flagged):
+    """`reads_as_group` is what the next run then does: a flagged line is left without a match, an unflagged one is
+    matched to the same record again (now a member of the group, matched alone)."""
+    s = merging(seed, db_session, run, amounts, printed)
+
+    shown = unconfirmed(merge(client, *s["ids"]))
+
+    assert shown["reads_as_group"] == flagged
+    marks = {match["line_id"]: match["reads_as_group"] for match in shown["matches"]}
+    assert merge(client, *s["ids"], confirmed=True).status_code == 201
+    rescan(db_session, s["statement"])
+    after = {c.line_id: c.entry_id for c in _active(db_session, s["statement"])}
+    assert after == {line_id: entry_id for line_id, entry_id in s["matched"].items() if not marks[line_id]}
+
+
+def test_a_line_that_is_exactly_the_merged_total_is_not_flagged(client, seed, db_session, run):
+    """500, 20 and a 20 refund: the total is the 500 line itself, which the group can take as a whole."""
+    card = _card(seed, db_session)
+    ids = [seed.entry(card, "-500", day=DAY).id, seed.entry(card, "-20", day=DAY).id,
+           seed.entry(card, "20", day=DAY).id]
+    db_session.commit()
+    stmt, _, _ = _submit(db_session, run, card, [_line(1, DAY, "測試商店", 500)])
+    statement_id = stmt.id
+    assert [c.entry_id for c in _active(db_session, statement_id)] == [ids[0]]
+
+    shown = unconfirmed(merge(client, *ids))
+
+    assert (shown["reads_as_group"], shown["matches"][0]["reads_as_group"]) == (0, False)
+    group_id = merge(client, *ids, confirmed=True).json()["group_id"]
+    rescan(db_session, statement_id)
+    assert [(c.entry_id, c.group_id) for c in _active(db_session, statement_id)] == [(i, group_id) for i in ids]
+
+
+def test_what_the_owner_finds_after_such_a_merge(client, seed, db_session, run):
+    """The line is back as a plain unmatched line and both records as in the ledger only. Nothing books a second
+    entry by itself: the guard of the automatic bookings still takes the record for the owner's. The owner's own
+    match of the line to the record goes through."""
+    s = merging(seed, db_session, run, (-990, -40), (-990,))
+    (line_id,) = s["matched"]
+    assert merge(client, *s["ids"], confirmed=True).status_code == 201
+    rescan(db_session, s["statement"])
+
+    opened = {(case.kind, case.line_id, case.entry_id): case for case in _cases(db_session, s["statement"], "open")
+              if case.kind != "balance_gap"}
+    assert set(opened) == {("line_unmatched", line_id, None), ("entry_unmatched", None, s["ids"][0]),
+                           ("entry_unmatched", None, s["ids"][1])}
+    case = opened[("line_unmatched", line_id, None)]
+    assert case.context == {} and reconciliation_actions.allowed(case) == ["match", "create_entry", "backfill_entry",
+                                                                           "dismiss"]
+    statement = db_session.get(AccountStatement, s["statement"])
+    rules = rec.rules_for(settings_service.reconciliation_rules(db_session), statement.period_end)
+    twins = stand_ins.owner_twins(db_session, statement, db_session.get(StatementLine, line_id), [s["card"]], rules,
+                                  settlement_parts=True)
+    assert s["ids"][0] in twins
+
+    engine.apply_action(db_session, case_id=case.id, action="match",
+                        params={"line_id": line_id, "entry_id": s["ids"][0]}, actor="owner", label="owner-test")
+    db_session.commit()
+    assert [(c.entry_id, c.match_kind) for c in _active(db_session, s["statement"])] == [(s["ids"][0], "manual")]
+
+
+def test_a_release_preview_never_carries_the_flag(client, seed, db_session, run):
+    s = matched_group(client, seed, db_session, run, "member")
+
+    shown = preview(client, s["group"]).json()["matches"]
+
+    assert (shown["reads_as_group"], [match["reads_as_group"] for match in shown["matches"]]) == (0, [False])
 
 
 # --- accounts with a settlement source ----------------------------------------------------------------------------

@@ -38,6 +38,7 @@
 - [x] `409 settlement_matched` on both routes and the preview for a match on a settlement / dividend line of an account with a settlement source, and for a record that would become the owner twin of a booked dividend; tests of the refusals and of what happens with each check switched off
 - [x] Both write routes need `admin` (or `legacy`); tests with the production labels: the agent token is refused on merge, release and each with the confirmation before any statement is sent; app and admin tokens pass; every reader may read the preview
 - [x] README, route docs
+- [x] Merge preview flag `reads_as_group` per line and as a count (the matcher's printed-whole test over the released lines; one-sided); tests against the next run for seven amount shapes, the line equal to the total, what the owner finds afterwards
 
 ## 6. After merge
 

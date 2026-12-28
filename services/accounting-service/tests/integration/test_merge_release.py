@@ -681,9 +681,10 @@ def test_merge_of_an_automatically_matched_entry_asks_first(client, db_session, 
                      "statement_status": "open",
                      "line_id": s["line"], "line_date": DAY.isoformat(), "amount": "-90.0000", "currency": "TWD",
                      "group_level": False, "back_to_inbox": False, "no_group_hint": False, "outside_period": False,
+                     "reads_as_group": False,
                      "rows": [{"entry_id": s["other"], "group_id": None}]}],
         "rematch_may_differ": True, "back_to_inbox": 0, "no_group_hint": 0, "confirmed_statements": 0,
-        "outside_period": 0, "would_fill": [], "confirm": "release_matches"}
+        "outside_period": 0, "reads_as_group": 0, "would_fill": [], "confirm": "release_matches"}
     assert sent == [] and state(db_session) == before
 
 
@@ -758,9 +759,10 @@ def test_release_after_a_member_got_a_statement_match(client, seed, db_session, 
                      "statement_status": "open",
                      "line_id": line.id, "line_date": DAY.isoformat(), "amount": "-300.0000", "currency": "TWD",
                      "group_level": False, "back_to_inbox": False, "no_group_hint": False, "outside_period": False,
+                     "reads_as_group": False,
                      "rows": [{"entry_id": a, "group_id": None}]}],
         "rematch_may_differ": True, "back_to_inbox": 0, "no_group_hint": 0, "confirmed_statements": 0,
-        "outside_period": 0, "would_fill": [], "confirm": "release_matches"}
+        "outside_period": 0, "reads_as_group": 0, "would_fill": [], "confirm": "release_matches"}
     assert sent == [] and state(db_session) == before
 
     response = release(client, group_id, confirmed=True)
@@ -803,10 +805,11 @@ def test_release_of_a_group_printed_as_one_line_asks_first(client, db_session, p
                      "statement_status": "open",
                      "line_id": s["line"], "line_date": DAY.isoformat(), "amount": "-580.0000", "currency": "TWD",
                      "group_level": True, "back_to_inbox": True, "no_group_hint": False, "outside_period": False,
+                     "reads_as_group": False,
                      "rows": [{"entry_id": s["a"], "group_id": s["group"]},
                               {"entry_id": s["b"], "group_id": s["group"]}]}],
         "rematch_may_differ": True, "back_to_inbox": 1, "no_group_hint": 0, "confirmed_statements": 0,
-        "outside_period": 0, "would_fill": [], "confirm": "release_matches"}
+        "outside_period": 0, "reads_as_group": 0, "would_fill": [], "confirm": "release_matches"}
     assert sent == [] and state(db_session) == before
 
 
