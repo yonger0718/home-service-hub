@@ -15,6 +15,8 @@ from fastapi import BackgroundTasks
 
 from app.models import portfolio as portfolio_models
 from app.models.broker_account import BrokerAccount, BrokerEnum
+from app.models.fx_rate import FXRate
+from app.models.price_history import PriceHistory
 from app.services import dividend_history_service as history
 from app.services import portfolio_snapshot_service
 from app.services import post_import_orchestrator as orch
@@ -640,6 +642,249 @@ def test_create_broker_cash_flow_with_symbol_and_duplicate_skip(client, monkeypa
     assert duplicate.headers["X-Recalc-Scheduled"] == "false"
     assert "X-Recalc-From" not in duplicate.headers
     assert calls == []
+
+
+def _foreign_holding(db_session, *, symbol: str = "ZZZT", broker: str = "FIRSTRADE"):
+    """Ten shares bought in January, priced on every weekday of March, with a rate for every day."""
+    db_session.add(
+        portfolio_models.Transaction(
+            symbol=symbol,
+            market="US",
+            name="Zeta Test Corp",
+            type=portfolio_models.TransactionType.BUY,
+            position_side=portfolio_models.PositionSide.LONG,
+            quantity=Decimal("10"),
+            price=Decimal("11.00"),
+            currency="USD",
+            fx_rate_to_twd=Decimal("30"),
+            fee=Decimal("0"),
+            tax=Decimal("0"),
+            trade_date=datetime(2026, 1, 7, tzinfo=timezone.utc),
+            broker=broker,
+        )
+    )
+    for n in range(90):
+        day = date(2026, 1, 1) + timedelta(days=n)
+        db_session.merge(
+            FXRate(currency="USD", date=day, rate_to_twd=Decimal("30"), source="test")
+        )
+        if day >= date(2026, 2, 25) and day.weekday() < 5:
+            db_session.merge(
+                PriceHistory(
+                    symbol=symbol,
+                    market="US",
+                    date=day,
+                    close=Decimal("12.00"),
+                    currency="USD",
+                    source="test",
+                )
+            )
+    db_session.commit()
+
+
+def _foreign_estimate(
+    db_session,
+    *,
+    symbol: str = "ZZZT",
+    amount: str = "10.00",
+    ex: date = date(2026, 3, 2),
+    fx: str | None = "30",
+):
+    ex_dt = datetime(ex.year, ex.month, ex.day, tzinfo=timezone.utc)
+    row = portfolio_models.Dividend(
+        symbol=symbol,
+        market="US",
+        amount=Decimal(amount),
+        currency="USD",
+        fx_rate_to_twd=Decimal(fx) if fx is not None else None,
+        ex_dividend_date=ex_dt,
+        received_date=ex_dt,
+        fee=Decimal("0"),
+        tax=Decimal("0"),
+        source="yfinance",
+        quantity_at_record_date=Decimal("10"),
+    )
+    db_session.add(row)
+    db_session.commit()
+    db_session.refresh(row)
+    return row
+
+
+def test_first_dividend_flow_change_compares_multisets():
+    ex = date(2026, 3, 2)
+    paid = date(2026, 3, 13)
+    same = [(ex, Decimal("300.00"))]
+    assert portfolio_snapshot_service.first_dividend_flow_change(same, same) is None
+    assert (
+        portfolio_snapshot_service.first_dividend_flow_change(
+            [(ex, Decimal("300.00"))],
+            [(paid, Decimal("210.00"))],
+        )
+        == ex
+    )
+    assert (
+        portfolio_snapshot_service.first_dividend_flow_change(
+            [(paid, Decimal("70.00"))],
+            [(paid, Decimal("70.00")), (paid, Decimal("70.00"))],
+        )
+        == paid
+    )
+
+
+def test_foreign_broker_dividend_cash_matching_earlier_estimate_schedules_from_ex_date(
+    client, db_session, monkeypatch
+):
+    frozen_today = date(2026, 3, 20)
+    monkeypatch.setattr(orch, "today_tw", lambda: frozen_today)
+    _foreign_holding(db_session)
+    _foreign_estimate(db_session, ex=date(2026, 3, 2))
+    calls = _capture_scheduled_chains(monkeypatch)
+
+    resp = client.post(
+        "/api/portfolio/broker-cash-flows",
+        json={
+            "broker": "FIRSTRADE",
+            "date": "2026-03-13",
+            "type": "dividend_cash",
+            "amount": "10.00",
+            "currency": "USD",
+            "fx_rate_to_twd": "31.00",
+            "symbol": "ZZZT",
+            "note": "0000-zzzt-invented-cash-div",
+        },
+    )
+
+    assert resp.status_code == 201, resp.text
+    assert resp.headers["X-Recalc-Scheduled"] == "true"
+    assert resp.headers["X-Recalc-From"] == "2026-03-02"
+    assert calls == [
+        {
+            "recalc_from": date(2026, 3, 2),
+            "recalc_to": frozen_today,
+            "touched_symbols": set(),
+        }
+    ]
+
+
+def test_deleting_matched_foreign_estimate_schedules_from_ex_date(
+    client, db_session, monkeypatch
+):
+    frozen_today = date(2026, 3, 20)
+    monkeypatch.setattr(orch, "today_tw", lambda: frozen_today)
+    _foreign_holding(db_session)
+    estimate = _foreign_estimate(db_session, ex=date(2026, 3, 2))
+    calls = _capture_scheduled_chains(monkeypatch)
+
+    cash_resp = client.post(
+        "/api/portfolio/broker-cash-flows",
+        json={
+            "broker": "FIRSTRADE",
+            "date": "2026-03-13",
+            "type": "dividend_cash",
+            "amount": "10.00",
+            "currency": "USD",
+            "fx_rate_to_twd": "31.00",
+            "symbol": "ZZZT",
+            "note": "0000-zzzt-invented-cash-div",
+        },
+    )
+    assert cash_resp.status_code == 201, cash_resp.text
+    calls.clear()
+
+    del_resp = client.delete(f"/api/portfolio/dividends/{estimate.id}")
+
+    assert del_resp.status_code == 200, del_resp.text
+    assert del_resp.headers["X-Recalc-Scheduled"] == "true"
+    assert del_resp.headers["X-Recalc-From"] == "2026-03-02"
+    assert calls == [
+        {
+            "recalc_from": date(2026, 3, 2),
+            "recalc_to": frozen_today,
+            "touched_symbols": set(),
+        }
+    ]
+
+
+def test_noop_field_update_still_schedules_when_dividend_flows_change(
+    client, monkeypatch
+):
+    calls = _capture_scheduled_chains(monkeypatch)
+    created = client.post(
+        "/api/portfolio/transactions",
+        json=_tx_payload(
+            symbol="2330",
+            trade_date="2025-03-10T09:30:00+08:00",
+            name="Before Name",
+        ),
+    ).json()
+    calls.clear()
+
+    readings = iter(
+        [
+            [(date(2025, 3, 2), Decimal("300.00"))],
+            [(date(2025, 3, 12), Decimal("210.00"))],
+        ]
+    )
+    monkeypatch.setattr(
+        portfolio_snapshot_service,
+        "dividend_flows",
+        lambda _db: next(readings),
+    )
+
+    resp = client.put(
+        f"/api/portfolio/transactions/{created['id']}",
+        json=_tx_payload(
+            symbol="2330",
+            trade_date="2025-03-10T09:30:00+08:00",
+            name="After Name",
+        ),
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert resp.headers["X-Recalc-Scheduled"] == "true"
+    assert resp.headers["X-Recalc-From"] == "2025-03-02"
+    assert calls == [
+        {
+            "recalc_from": date(2025, 3, 2),
+            "recalc_to": TODAY,
+            "touched_symbols": set(),
+        }
+    ]
+
+
+def test_dividend_flows_read_error_falls_back_to_route_date_without_failing_write(
+    client, monkeypatch
+):
+    calls = _capture_scheduled_chains(monkeypatch)
+
+    def boom(_db):
+        raise RuntimeError("flow read failed")
+
+    monkeypatch.setattr(portfolio_snapshot_service, "dividend_flows", boom)
+
+    resp = client.post(
+        "/api/portfolio/broker-cash-flows",
+        json={
+            "broker": "FIRSTRADE",
+            "date": "2025-03-08",
+            "type": "deposit",
+            "amount": "250.00",
+            "currency": "USD",
+            "fx_rate_to_twd": "31.50",
+            "note": "0000-flow-fallback-wire",
+        },
+    )
+
+    assert resp.status_code == 201, resp.text
+    assert resp.headers["X-Recalc-Scheduled"] == "true"
+    assert resp.headers["X-Recalc-From"] == "2025-03-08"
+    assert calls == [
+        {
+            "recalc_from": date(2025, 3, 8),
+            "recalc_to": TODAY,
+            "touched_symbols": set(),
+        }
+    ]
 
 
 # ---------- Running chain pending slot and coalescing ----------

@@ -45,6 +45,11 @@ After a committed manual write to transactions, dividends, or broker cash flows,
 - **WHEN** `POST /api/portfolio/broker-cash-flows` commits a `FIRSTRADE` deposit dated `2031-05-08` with `symbol = null` (or a foreign `dividend_cash` row with a symbol)
 - **THEN** the orchestrator SHALL be scheduled with `touched_symbols = set()` so `_step_dividends` is skipped and the chain only replays snapshots
 
+#### Scenario: Foreign broker dividend cash matching an earlier estimate schedules from the ex-date
+- **WHEN** a foreign holding has a dividend estimate with `ex_dividend_date = 2031-03-02` and `POST /api/portfolio/broker-cash-flows` commits a matching broker `dividend_cash` row with that symbol dated `2031-03-13`
+- **THEN** the orchestrator SHALL be scheduled with `recalc_from = 2031-03-02` and `touched_symbols = set()`
+- **AND** the response SHALL emit headers `X-Recalc-Scheduled: true` and `X-Recalc-From: 2031-03-02`
+
 #### Scenario: Manual dividend write schedules recalculation without running Taiwan dividend reconciliation
 - **WHEN** `POST /api/portfolio/dividends` commits a dividend for `2330` with `ex_dividend_date = 2031-05-05` (or `DELETE /api/portfolio/dividends/{id}` deletes a pending Taiwan dividend)
 - **THEN** the orchestrator SHALL be scheduled with `recalc_from = 2031-05-05` and `touched_symbols = set()`

@@ -2,19 +2,55 @@ from datetime import date as date_type, datetime
 from decimal import ROUND_HALF_UP, Decimal
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Response
 from sqlalchemy.orm import Session
+import logging
 from typing import List, Literal, Optional
 from ..database import SessionLocal, get_db
 from ..schemas import portfolio as schemas
-from ..services import dividend_match_service, portfolio_service, post_import_orchestrator
+from ..services import (
+    dividend_match_service,
+    portfolio_service,
+    portfolio_snapshot_service,
+    post_import_orchestrator,
+)
 from ..services.dividend_receipt_service import confirm_receipt, ReceiptConflict
 from ..services.dividend_deduction_service import DeductionError, DividendNotFound, update_deductions
 from sqlalchemy.exc import IntegrityError, OperationalError
 from ..models import portfolio as models
 
+logger = logging.getLogger(__name__)
+
 router = APIRouter(
     prefix="/api/portfolio",
     tags=["Portfolio"]
 )
+
+
+def _read_dividend_flows(db: Session) -> Optional[list[tuple[date_type, Decimal]]]:
+    try:
+        return portfolio_snapshot_service.dividend_flows(db)
+    except Exception:  # noqa: BLE001 — flow reading must never fail a write
+        logger.exception("portfolio.dividend_flows_read_failed")
+        return None
+
+
+def _with_dividend_flow_change(
+    db: Session,
+    recalc_from: Optional[date_type],
+    flows_before: Optional[list[tuple[date_type, Decimal]]],
+) -> Optional[date_type]:
+    if flows_before is None:
+        return recalc_from
+    flows_after = _read_dividend_flows(db)
+    if flows_after is None:
+        return recalc_from
+    flow_from = portfolio_snapshot_service.first_dividend_flow_change(
+        flows_before, flows_after
+    )
+    if flow_from is None:
+        return recalc_from
+    if recalc_from is None:
+        return flow_from
+    return min(recalc_from, flow_from)
 
 
 def _date_of(value: datetime | date_type) -> date_type:
@@ -87,15 +123,19 @@ def create_transaction(
     response: Response,
     db: Session = Depends(get_db),
 ):
+    flows_before = _read_dividend_flows(db)
     try:
         created = portfolio_service.create_transaction(db, transaction)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    recalc_from = _with_dividend_flow_change(
+        db, _date_of(created.trade_date), flows_before
+    )
     post_import_orchestrator.schedule_write_recalc(
         background_tasks,
         response,
         SessionLocal,
-        recalc_from=_date_of(created.trade_date),
+        recalc_from=recalc_from,
         touched_symbols={created.symbol},
     )
     return created
@@ -118,6 +158,7 @@ def update_transaction(
         if existing is not None
         else None
     )
+    flows_before = _read_dividend_flows(db) if existing is not None else None
     try:
         updated = portfolio_service.update_transaction(db, transaction_id, transaction)
     except ValueError as exc:
@@ -133,6 +174,7 @@ def update_transaction(
         new_date = _date_of(updated.trade_date)
         recalc_from = min(old_date, new_date) if old_date is not None else new_date
         touched_symbols = {s for s in (old_symbol, updated.symbol) if s}
+    recalc_from = _with_dividend_flow_change(db, recalc_from, flows_before)
     post_import_orchestrator.schedule_write_recalc(
         background_tasks,
         response,
@@ -158,17 +200,19 @@ def delete_transaction(
         if existing is not None
         else None
     )
+    flows_before = _read_dividend_flows(db) if existing is not None else None
     try:
         success = portfolio_service.delete_transaction(db, transaction_id)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if not success:
         raise HTTPException(status_code=404, detail="Transaction not found")
+    recalc_from = _with_dividend_flow_change(db, old_date, flows_before)
     post_import_orchestrator.schedule_write_recalc(
         background_tasks,
         response,
         SessionLocal,
-        recalc_from=old_date,
+        recalc_from=recalc_from,
         touched_symbols={old_symbol} if old_symbol else set(),
     )
     return {"message": "Transaction deleted"}
@@ -229,16 +273,20 @@ def create_dividend(
     response: Response,
     db: Session = Depends(get_db),
 ):
+    flows_before = _read_dividend_flows(db)
     try:
         created = portfolio_service.create_dividend(db, dividend)
     except (ReceiptConflict, IntegrityError) as exc:
         db.rollback()
         raise HTTPException(status_code=409, detail="Dividend already exists or requires explicit resolution") from exc
+    recalc_from = _with_dividend_flow_change(
+        db, _dividend_effective_date(created), flows_before
+    )
     post_import_orchestrator.schedule_write_recalc(
         background_tasks,
         response,
         SessionLocal,
-        recalc_from=_dividend_effective_date(created),
+        recalc_from=recalc_from,
         touched_symbols=set(),
     )
     return created
@@ -254,6 +302,7 @@ def update_dividend(
     existing = db.get(models.Dividend, dividend_id)
     before = _dividend_snapshot_state(existing) if existing is not None else None
     old_date = _dividend_effective_date(existing) if existing is not None else None
+    flows_before = _read_dividend_flows(db) if existing is not None else None
     try:
         updated = portfolio_service.update_dividend(db, dividend_id, dividend)
     except ReceiptConflict as exc:
@@ -266,6 +315,7 @@ def update_dividend(
     else:
         new_date = _dividend_effective_date(updated)
         recalc_from = min(old_date, new_date) if old_date is not None else new_date
+    recalc_from = _with_dividend_flow_change(db, recalc_from, flows_before)
     post_import_orchestrator.schedule_write_recalc(
         background_tasks,
         response,
@@ -284,6 +334,7 @@ def delete_dividend(
 ):
     existing = db.get(models.Dividend, dividend_id)
     old_date = _dividend_effective_date(existing) if existing is not None else None
+    flows_before = _read_dividend_flows(db) if existing is not None else None
     try:
         success = portfolio_service.delete_dividend(db, dividend_id)
     except ReceiptConflict as exc:
@@ -291,11 +342,12 @@ def delete_dividend(
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     if not success:
         raise HTTPException(status_code=404, detail="Dividend not found")
+    recalc_from = _with_dividend_flow_change(db, old_date, flows_before)
     post_import_orchestrator.schedule_write_recalc(
         background_tasks,
         response,
         SessionLocal,
-        recalc_from=old_date,
+        recalc_from=recalc_from,
         touched_symbols=set(),
     )
     return {"message": "Dividend deleted"}
@@ -373,6 +425,7 @@ def confirm_dividend_receipt(
 ):
     existing = db.get(models.Dividend, dividend_id)
     was_confirmed = existing is not None and existing.receipt_status == "confirmed"
+    flows_before = _read_dividend_flows(db) if existing is not None else None
     try:
         confirmed = confirm_receipt(db, dividend_id, confirmation.receipt_date, confirmation.account_id, confirmation.revision)
     except (ReceiptConflict, IntegrityError) as exc:
@@ -385,6 +438,7 @@ def confirm_dividend_receipt(
         recalc_from = None
     else:
         recalc_from = confirmed.receipt_date or _date_of(confirmed.ex_dividend_date)
+    recalc_from = _with_dividend_flow_change(db, recalc_from, flows_before)
     post_import_orchestrator.schedule_write_recalc(
         background_tasks,
         response,
@@ -413,6 +467,7 @@ def update_dividend_deductions(
         if existing is not None
         else None
     )
+    flows_before = _read_dividend_flows(db) if existing is not None else None
     try:
         updated = update_deductions(db, dividend_id, body.fee, body.tax, body.revision)
     except DividendNotFound as exc:
@@ -439,6 +494,7 @@ def update_dividend_deductions(
         recalc_from = None
     else:
         recalc_from = updated.receipt_date or _date_of(updated.ex_dividend_date)
+    recalc_from = _with_dividend_flow_change(db, recalc_from, flows_before)
     post_import_orchestrator.schedule_write_recalc(
         background_tasks,
         response,

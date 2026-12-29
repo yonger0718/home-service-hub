@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import uuid
 from datetime import date
 from decimal import Decimal
@@ -14,9 +15,44 @@ from ..models.broker_account import BrokerAccount, BrokerEnum
 from ..models.cash_transaction import CashTxnType
 from ..schemas import cash_account as cash_schemas
 from ..schemas import portfolio as schemas
-from ..services import cash_account_service, cash_flow_service, post_import_orchestrator
+from ..services import (
+    cash_account_service,
+    cash_flow_service,
+    portfolio_snapshot_service,
+    post_import_orchestrator,
+)
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/portfolio", tags=["Portfolio Cash Flows"])
+
+
+def _read_dividend_flows(db: Session) -> list[tuple[date, Decimal]] | None:
+    try:
+        return portfolio_snapshot_service.dividend_flows(db)
+    except Exception:  # noqa: BLE001 — flow reading must never fail a write
+        logger.exception("cash_flows.dividend_flows_read_failed")
+        return None
+
+
+def _with_dividend_flow_change(
+    db: Session,
+    recalc_from: date | None,
+    flows_before: list[tuple[date, Decimal]] | None,
+) -> date | None:
+    if flows_before is None:
+        return recalc_from
+    flows_after = _read_dividend_flows(db)
+    if flows_after is None:
+        return recalc_from
+    flow_from = portfolio_snapshot_service.first_dividend_flow_change(
+        flows_before, flows_after
+    )
+    if flow_from is None:
+        return recalc_from
+    if recalc_from is None:
+        return flow_from
+    return min(recalc_from, flow_from)
 
 
 _PHASE4_TO_TXN_TYPE: dict[schemas.BrokerCashFlowType, CashTxnType] = {
@@ -115,6 +151,7 @@ def create_broker_cash_flow(
             raise HTTPException(status_code=422, detail="symbol is not a plain symbol")
         if broker_value == portfolio_models.Broker.TW_CATHAY.value:
             raise HTTPException(status_code=422, detail="a symbol is stored with a foreign broker's cash row only")
+    flows_before = _read_dividend_flows(db)
     wrote_row = False
     if broker_value == portfolio_models.Broker.TW_CATHAY.value:
         account_id = (
@@ -171,11 +208,16 @@ def create_broker_cash_flow(
             ],
         )
         wrote_row = write_result.created > 0
+    recalc_from = _with_dividend_flow_change(
+        db,
+        payload.date if wrote_row else None,
+        flows_before,
+    )
     post_import_orchestrator.schedule_write_recalc(
         background_tasks,
         response,
         SessionLocal,
-        recalc_from=payload.date if wrote_row else None,
+        recalc_from=recalc_from,
         touched_symbols=set(),
     )
     balances = cash_flow_service.list_balances(db, as_of_date=payload.date)

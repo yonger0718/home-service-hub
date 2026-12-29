@@ -345,6 +345,22 @@ def _cumulative(flows: list[tuple[dt_date, Decimal]], days: list[dt_date]) -> li
 _CENT = Decimal("0.01")
 
 
+def first_dividend_flow_change(
+    before: list[tuple[dt_date, Decimal]], after: list[tuple[dt_date, Decimal]]
+) -> Optional[dt_date]:
+    """Return the earliest day whose dividend flows differ between ``before`` and ``after``, or ``None``.
+
+    Compares as multisets so two dividends on the same day with the same amount are distinct from one.
+    """
+    counts_before, counts_after = Counter(before), Counter(after)
+    changed_days = [
+        day
+        for (day, amount) in counts_before.keys() | counts_after.keys()
+        if counts_before[(day, amount)] != counts_after[(day, amount)]
+    ]
+    return min(changed_days) if changed_days else None
+
+
 def shift_dividends_of_existing_rows(
     db: Session, before: list[tuple[dt_date, Decimal]], after: list[tuple[dt_date, Decimal]]
 ) -> Optional[dt_date]:
@@ -371,16 +387,12 @@ def shift_dividends_of_existing_rows(
     from .networth_backfill_service import _snapshot_amount
 
     # Counted, not as sets: two dividends of one day and amount are two flows.
-    counts_before, counts_after = Counter(before), Counter(after)
-    changed_days = [
-        day for (day, amount) in counts_before.keys() | counts_after.keys()
-        if counts_before[(day, amount)] != counts_after[(day, amount)]
-    ]
-    if not changed_days:
+    first_changed = first_dividend_flow_change(before, after)
+    if first_changed is None:
         return None
     rows = (
         db.query(PortfolioSnapshot)
-        .filter(PortfolioSnapshot.date >= min(changed_days))
+        .filter(PortfolioSnapshot.date >= first_changed)
         .order_by(PortfolioSnapshot.date)
         .all()
     )
