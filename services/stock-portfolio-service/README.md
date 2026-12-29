@@ -56,7 +56,9 @@ summary left out or counted at an earlier price:
 
 Each list is logged as a warning (`portfolio_snapshot.carried_prices`, `.holdings_not_valued`, `.stale_prices`:
 date and holdings, no amounts). A row whose `not_valued` is not empty stores no `portfolio_xirr`; a carried or an
-old close does not withhold it.
+old close does not withhold it. The row is judged from the live summary, the `valuation_incomplete` flag of its
+history point from the stored closes: a TW holding with a quote and no stored close yet is in the row's value and
+rate, and the point is marked until its close is stored.
 
 A row of a day with an unpriced holding is too low, so figures built on it are withheld: `GET /summary` leaves a
 window's `portfolio_xirr_<window>` null and names it in `portfolio_xirr_incomplete` when its opening row is such a
@@ -64,6 +66,13 @@ row, and every history point carries `valuation_incomplete` and `unpriced` (comp
 dashboard can show 「—」 for 區間損益. On the dashboard each of the two is 「—」 with a 資料不完整 button that opens the
 reason inside its card (an expandable note, not a tooltip); 區間損益 is also withheld when the summary lists the
 window of the selected range. Nothing is repaired by this: the values are returned as stored.
+
+A portfolio window (`portfolio_xirr_1m`, `_3m`, `_1y`, `_ytd`) opens with the latest snapshot row on or before its
+first day, at most 7 days back. The row is an end-of-day figure: its market value is put in on the row's own day and
+the flows of the window are the trades and dividends dated after that day, up to today. A trade on the row's day is
+in the row and is not added again; a trade between an older row and the first day is a flow (#608). A holding's own
+window opens with the quantity held before the first day at that day's close, so there the first day's trades are
+flows.
 
 ## Foreign dividends: estimate and broker row
 

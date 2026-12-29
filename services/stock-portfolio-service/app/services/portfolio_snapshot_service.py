@@ -160,8 +160,13 @@ def write_today_snapshot_with_gaps(
 
     ``portfolio_xirr`` is stored only when ``not_valued`` is empty: a rate worked out from a market value that
     leaves a holding out is too low and would be read as the day's rate later. A carried close alone is no
-    reason to withhold it: the holding is in the value. This is the rule of ``valuation_incomplete`` on the
-    history points (``unpriced_holdings.unpriced_on``): no close on or before the day, or no FX rate.
+    reason to withhold it: the holding is in the value.
+
+    This is close to ``valuation_incomplete`` on the history points (``unpriced_holdings.unpriced_on``) and not
+    the same test. Here the live summary decides: was a holding left out of the value just written. There the
+    stored closes and rates decide, each time the history is read. A TW holding with a live quote and no stored
+    close yet is fully valued here, so the rate is stored, while the history point of the day is marked
+    incomplete until a close of the symbol is stored.
 
     The shared futures lock (spec §6.2) is taken after the stock summary (its own futures value is not used here, and
     anything it might commit cannot release the lock) and before the cash and futures reads, so the series written is
