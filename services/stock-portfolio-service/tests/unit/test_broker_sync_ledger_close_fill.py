@@ -893,9 +893,38 @@ def test_a_symbol_with_every_held_day_stored_is_not_asked_and_not_refused(db_ses
 
     line = _line(report, "ZZZT")
     assert source.calls == []
-    assert (line.verdict, line.days_needed, line.trades, line.compared, line.not_compared) == (
-        VERDICT_NOTHING, 0, 2, 1, 1
+    assert (line.verdict, line.days_needed, line.trades, line.compared, line.not_compared, line.asked) == (
+        VERDICT_NOTHING, 0, 2, 1, 1, False
     )
+
+
+def test_a_second_run_shows_what_it_did_not_ask_for_and_names_no_replay_day(db_session, capsys):
+    """Everything is stored after the first run. The second asks the source for nothing: what only the source
+    could say (the sell day's close, the splits) is shown as "-", not as a count, and there is no day to name."""
+    _trade(db_session, quantity="4", price="90")
+    _trade(db_session, day=date(2025, 9, 4), type_=SELL, quantity="4", price="92")
+    history = {("ZZZT", "US"): _split_history("ZZZT", date(2025, 9, 10), "3", "30.5", "30.5")}
+
+    _code, first, _err = _cli(db_session, ["fill-history-closes"], _Source(history), capsys)
+    source = _Source(history)
+    code, second, _err = _cli(db_session, ["fill-history-closes"], source, capsys)
+
+    def row(out):
+        return next(line for line in out.splitlines() if line.startswith("ZZZT")).split()
+
+    assert row(first) == [
+        "ZZZT", "US", "2025-08-28..2025-09-03", "4", "4", "0", "2", "2", "0", "0", "0.995..1.017", "1", "0.00%",
+        "write", "4",
+    ]
+    assert "note: that day is the earliest this run wrote." in first
+    assert code == 0 and source.calls == []
+    assert row(second) == [
+        "ZZZT", "US", "2025-08-28..2025-09-03", "0", "0", "0", "2", "1", "-", "0", "1.017..1.017", "-", "0.00%",
+        "nothing", "to", "write", "0",
+    ]
+    assert "0 day(s) written" in second
+    assert "the earliest this run wrote" not in second and "need a replay" not in second
+    assert 'that has rows to write. "-" here and under splits' in second
 
 
 @pytest.mark.parametrize("close, verdict", [

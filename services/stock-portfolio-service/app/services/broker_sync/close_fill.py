@@ -448,6 +448,8 @@ class LedgerSymbolLine:
     written: int              # rows written (dry run: rows that would be written)
     failure: str | None = None  # why the source's answer was not used: a class name or a fixed reason, no value
     note: str | None = None   # ``split date differs``: the two dates; a row stored during the run: that it was
+    asked: bool = True        # false: nothing was owed, the source was not asked; the trades were set against the
+    #                           stored closes only, so ``not_compared`` and ``splits_restored`` say little
 
 
 @dataclass(frozen=True)
@@ -1082,12 +1084,15 @@ def fill_ledger_closes(
     for plan in plans:
         try:
             history, failure = None, None
-            if plan.wanted or _largest_moves(plan, plan.stored)[3]:
+            asked = bool(plan.wanted or _largest_moves(plan, plan.stored)[3])
+            if asked:
                 if requests:
                     sleep(pause)
                 requests += 1
                 history, failure = _ask(fetch, plan, pause, sleep)
             outcome = _judge(plan, history, failure)
+            if not asked:
+                outcome = replace(outcome, line=replace(outcome.line, asked=False))
             written_days = set(outcome.to_write)
             if outcome.to_write and not dry_run:
                 outcome, written_days = _write(db, plan, history, outcome)

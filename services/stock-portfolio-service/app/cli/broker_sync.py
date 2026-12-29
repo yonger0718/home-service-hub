@@ -1358,10 +1358,10 @@ def _print_ledger_close_fill(report: LedgerCloseFillReport, today: date, options
             else f"<={line.days_without_close}",
             str(line.trades),
             str(line.compared),
-            str(line.not_compared),
+            str(line.not_compared) if line.asked else "-",
             str(line.out_of_range),
             f"{line.ratio_min}..{line.ratio_max}" if line.ratio_min is not None else "-",
-            str(line.splits_restored),
+            str(line.splits_restored) if line.asked else "-",
             f"{line.max_change}%" if line.max_change is not None else "-",
             f"{line.verdict} ({line.failure})" if line.verdict == VERDICT_FAILED else line.verdict,
         ]
@@ -1378,7 +1378,9 @@ def _print_ledger_close_fill(report: LedgerCloseFillReport, today: date, options
     print("  no close      of them: days it has none for (<=N: no calendar says which days that market traded)")
     print("  trades        ledger trades of the symbol, all brokers, long and short; adjustment rows are no trades")
     print("  compared      of them: set against the close of their day; bad: of those, outside 0.8-1.25")
-    print("  not compared  of them: no price, no close that day, or another currency; these stop the symbol's rows")
+    print("  not compared  of them: no price, no close that day, or another currency; these stop the rows of a symbol")
+    print("                that has rows to write. \"-\" here and under splits: the symbol has nothing to write and")
+    print("                the source was not asked; its trades were set against the stored closes only")
     print("  ratio         lowest..highest close / trade price")
     print("  splits        dates on which a split of the source was taken back")
     print("  max 1-day     largest move between two consecutive closes of one holding, on the closes as they are")
@@ -1454,11 +1456,11 @@ def _print_ledger_close_fill(report: LedgerCloseFillReport, today: date, options
             "To run it:"
         )
         print(f"  POST {REPLAY_ROUTE} {body}")
-    if not report.dry_run:
-        print(
-            "note: that day is the earliest this run wrote. If an earlier run wrote rows too (also one that "
-            "stopped half way), replay from the earliest day of all the runs."
-        )
+        if not report.dry_run:
+            print(
+                "note: that day is the earliest this run wrote. If an earlier run wrote rows too (also one that "
+                "stopped half way), replay from the earliest day of all the runs."
+            )
 
 
 def _cmd_fill_history_closes(
