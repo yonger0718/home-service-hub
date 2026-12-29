@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { Dividend, DividendMatchLine } from '../../../models/portfolio.model';
 import { stockSquare } from '../square';
-import { deductionLine, dividendRow, exDateLabel, matchStateTagVariant, matchesStatus, perShareLine, statusTagVariant } from './dividend-rows';
+import { brokerOnlyLineView, deductionLine, dividendRow, exDateLabel, matchStateTagVariant, matchesStatus, perShareLine, statusTagVariant } from './dividend-rows';
 
 let nextId = 1;
 function dv(overrides: Partial<Dividend>): Dividend {
@@ -199,6 +199,84 @@ describe('dividend rows', () => {
       expect(matchStateTagVariant('ambiguous')).toBe('warning');
       expect(matchStateTagVariant('no_symbol')).toBe('warning');
       expect(matchStateTagVariant('tax_without_dividend')).toBe('warning');
+    });
+  });
+
+  describe('brokerOnlyLineView', () => {
+    it('maps received_no_estimate, no_symbol, and tax_without_dividend lines with currency amounts and counted status', () => {
+      expect(brokerOnlyLineView({
+        state: 'received_no_estimate',
+        counted: true,
+        rate_source: 'broker',
+        broker: 'FIRSTRADE',
+        symbol: 'ZZB',
+        market: 'US',
+        currency: 'USD',
+        day: '2026-05-12',
+        amount: '7.00',
+        gross: '10.00',
+        tax: '3.00',
+        net: '7.00',
+      })).toEqual({
+        day: '2026/05/12',
+        symbol: 'ZZB',
+        broker: 'Firstrade',
+        gross: '10.00 USD',
+        tax: '3.00 USD',
+        net: '7.00 USD',
+        tag: { text: '有入帳無估算', variant: 'accent' },
+        reasonText: null,
+        counted: true,
+        countedText: '計入合計',
+      });
+
+      expect(brokerOnlyLineView({
+        state: 'no_symbol',
+        counted: false,
+        rate_source: 'broker',
+        broker: 'IB',
+        symbol: null,
+        currency: 'USD',
+        day: '2026-05-14',
+        amount: '4.50',
+        gross: '4.50',
+        tax: '0.00',
+        net: '4.50',
+      })).toMatchObject({
+        day: '2026/05/14',
+        symbol: '無代號',
+        broker: 'IB',
+        gross: '4.50 USD',
+        tax: '0.00 USD',
+        net: '4.50 USD',
+        tag: { text: '無代號', variant: 'warning' },
+        countedText: '未計入',
+      });
+
+      expect(brokerOnlyLineView({
+        state: 'tax_without_dividend',
+        reason: 'no_dividend_row',
+        counted: false,
+        rate_source: 'broker',
+        broker: 'FIRSTRADE',
+        symbol: 'ZZC',
+        currency: 'USD',
+        day: '2026-05-16',
+        amount: '-1.50',
+        gross: null,
+        tax: '1.50',
+        net: null,
+      })).toMatchObject({
+        day: '2026/05/16',
+        symbol: 'ZZC',
+        broker: 'Firstrade',
+        gross: '—',
+        tax: '1.50 USD',
+        net: '—',
+        tag: { text: '只有扣稅', variant: 'warning' },
+        reasonText: '同日查無對應股利入帳',
+        countedText: '未計入',
+      });
     });
   });
 });

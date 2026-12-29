@@ -1,4 +1,5 @@
 import { Broker, Dividend, DividendMatchLine, DividendMatchState, brokerLabel } from '../../../models/portfolio.model';
+import { formatMoney } from '../../ui/format';
 import { TagVariant } from '../../ui/tag/tag';
 import { formatNativeAmount, groupedInteger, isTwdCurrency } from '../money';
 import { StockSquare, stockSquare } from '../square';
@@ -142,6 +143,37 @@ export function deductionLine(d: Dividend): string | null {
   if (fee > 0) parts.push(`匯費 ${amount(fee)}`);
   if (tax > 0) parts.push(`補充保費 ${amount(tax)}`);
   return parts.length ? parts.join(' · ') : null;
+}
+
+/** One row in the 「券商入帳、未對上估算」 (`broker_only_lines`) block. */
+export interface BrokerOnlyLineView {
+  day: string;
+  symbol: string;
+  broker: string;
+  gross: string;
+  tax: string;
+  net: string;
+  tag: { text: string; variant: TagVariant };
+  reasonText: string | null;
+  counted: boolean;
+  countedText: '計入合計' | '未計入';
+}
+
+export function brokerOnlyLineView(line: DividendMatchLine): BrokerOnlyLineView {
+  const currency = line.currency;
+  const taxNum = line.tax != null && line.tax !== '' && Number.isFinite(Number(line.tax)) ? Math.abs(Number(line.tax)) : null;
+  return {
+    day: exDateLabel(line.day),
+    symbol: line.symbol?.trim() ? line.symbol.trim() : '無代號',
+    broker: formatBrokerName(line.broker),
+    gross: formatMoney(line.gross, { currency }),
+    tax: taxNum === null ? '—' : formatMoney(taxNum, { currency }),
+    net: formatMoney(line.net, { currency }),
+    tag: { text: matchStateTag(line.state), variant: matchStateTagVariant(line.state) },
+    reasonText: matchReasonLabel(line.state, line.reason),
+    counted: line.counted,
+    countedText: line.counted ? '計入合計' : '未計入',
+  };
 }
 
 /** One list row; `name` is the page's display name for the symbol, `accountName` resolves the receiving account. */

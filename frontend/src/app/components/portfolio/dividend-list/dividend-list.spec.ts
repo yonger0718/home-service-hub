@@ -221,10 +221,10 @@ function lines(node: Element | null): string {
 
 interface Call {
   query: DividendQuery;
-  response: Subject<Paged<Dividend>>;
+  response: Subject<PagedDividends>;
 }
 
-function respond(call: Call, value: Paged<Dividend>): void {
+function respond(call: Call, value: PagedDividends): void {
   call.response.next(value);
   call.response.complete();
 }
@@ -249,7 +249,7 @@ describe('Dividend filter-wide summary', () => {
       getAccounts: vi.fn(() => of({ items: [{ id: 7, nickname: '元大交割戶', currency: 'TWD', is_active: true }] })),
       getSummary: vi.fn(() => of({ total_dividends: 58920 })),
       getDividends: vi.fn((query: DividendQuery) => {
-        const response = new Subject<Paged<Dividend>>();
+        const response = new Subject<PagedDividends>();
         // The list page is the one request `fetch()` makes synchronously; everything else is the filter-wide set,
         // so a list page of 100 is still told apart from the set's pages of 100.
         (inFetch ? listCalls : summaryCalls).push({ query, response });
@@ -2525,6 +2525,131 @@ describe('Dividend filter-wide summary', () => {
       fixture.detectChanges();
       expect(recordedCard().querySelector('.value')?.textContent?.trim()).toBe('—');
       expect(recordedCard().querySelector('.meta')?.textContent?.trim()).toBe('讀取失敗');
+      fixture.destroy();
+    });
+  });
+
+  describe('broker_only_lines block', () => {
+    it('renders nothing when broker_only_lines is empty or absent', () => {
+      const fixture = create();
+      respond(listCalls[0], { items: [confirmed], total: 1, broker_only_lines: [] });
+      respond(summaryCalls[0], { items: [confirmed], total: 1, broker_only_lines: [] });
+      fixture.detectChanges();
+
+      expect(el(fixture).querySelector('.broker-only-section')).toBeNull();
+      expect(el(fixture).textContent).not.toContain('券商入帳、未對上估算');
+      fixture.destroy();
+    });
+
+    it('renders received_no_estimate, no_symbol, and tax_without_dividend lines with tags, reasons, and counted labels', () => {
+      const brokerOnly: DividendMatchLine[] = [
+        {
+          state: 'received_no_estimate',
+          counted: true,
+          rate_source: 'broker',
+          broker: 'FIRSTRADE',
+          symbol: 'ZZB',
+          market: 'US',
+          currency: 'USD',
+          day: '2026-05-12',
+          amount: '7.00',
+          gross: '10.00',
+          tax: '3.00',
+          net: '7.00',
+        },
+        {
+          state: 'no_symbol',
+          counted: false,
+          rate_source: 'broker',
+          broker: 'IB',
+          symbol: null,
+          currency: 'USD',
+          day: '2026-05-14',
+          amount: '4.50',
+          gross: '4.50',
+          tax: '0.00',
+          net: '4.50',
+        },
+        {
+          state: 'tax_without_dividend',
+          reason: 'no_dividend_row',
+          counted: false,
+          rate_source: 'broker',
+          broker: 'FIRSTRADE',
+          symbol: 'ZZC',
+          currency: 'USD',
+          day: '2026-05-16',
+          amount: '-1.50',
+          gross: null,
+          tax: '1.50',
+          net: null,
+        },
+      ];
+      const fixture = create();
+      respond(listCalls[0], { items: [], total: 0, broker_only_lines: brokerOnly });
+      respond(summaryCalls[0], { items: [], total: 0, broker_only_lines: brokerOnly });
+      fixture.detectChanges();
+
+      const section = el(fixture).querySelector('.broker-only-section')!;
+      expect(section).not.toBeNull();
+      expect(section.querySelector('.broker-only-title')?.textContent?.trim()).toBe('券商入帳、未對上估算');
+      const rows = Array.from(section.querySelectorAll('.broker-only-row'));
+      expect(rows).toHaveLength(3);
+
+      expect(rows[0].textContent).toContain('2026/05/12');
+      expect(rows[0].textContent).toContain('ZZB');
+      expect(rows[0].textContent).toContain('Firstrade');
+      expect(rows[0].textContent).toContain('10.00 USD');
+      expect(rows[0].textContent).toContain('3.00 USD');
+      expect(rows[0].textContent).toContain('7.00 USD');
+      expect(rows[0].querySelector('app-tag')?.textContent?.trim()).toBe('有入帳無估算');
+      expect(rows[0].textContent).toContain('計入合計');
+
+      expect(rows[1].textContent).toContain('2026/05/14');
+      expect(rows[1].textContent).toContain('無代號');
+      expect(rows[1].textContent).toContain('IB');
+      expect(rows[1].querySelector('app-tag')?.textContent?.trim()).toBe('無代號');
+      expect(rows[1].textContent).toContain('未計入');
+
+      expect(rows[2].textContent).toContain('2026/05/16');
+      expect(rows[2].textContent).toContain('ZZC');
+      expect(rows[2].textContent).toContain('1.50 USD');
+      expect(rows[2].querySelector('app-tag')?.textContent?.trim()).toBe('只有扣稅');
+      expect(rows[2].textContent).toContain('同日查無對應股利入帳');
+      expect(rows[2].textContent).toContain('未計入');
+      fixture.destroy();
+    });
+
+    it('renders broker_only_lines cleanly in phone compact mode', () => {
+      TestBed.inject(LayoutModeService).set('phone');
+      const brokerOnly: DividendMatchLine[] = [
+        {
+          state: 'received_no_estimate',
+          counted: true,
+          rate_source: 'broker',
+          broker: 'FIRSTRADE',
+          symbol: 'ZZB',
+          currency: 'USD',
+          day: '2026-05-12',
+          amount: '7.00',
+          gross: '10.00',
+          tax: '3.00',
+          net: '7.00',
+        },
+      ];
+      const fixture = create();
+      respond(listCalls[0], { items: [], total: 0, broker_only_lines: brokerOnly });
+      respond(summaryCalls[0], { items: [], total: 0, broker_only_lines: brokerOnly });
+      fixture.detectChanges();
+
+      const section = el(fixture).querySelector('.broker-only-section')!;
+      expect(section.querySelector('.broker-only-list.compact')).not.toBeNull();
+      expect(section.querySelector('.broker-only-compact')?.textContent).toContain('ZZB');
+      expect(section.querySelector('.broker-only-compact')?.textContent).toContain('稅前 10.00 USD');
+      expect(section.querySelector('.broker-only-compact')?.textContent).toContain('扣稅 3.00 USD');
+      expect(section.querySelector('.broker-only-compact')?.textContent).toContain('淨額 7.00 USD');
+      expect(section.querySelector('.broker-only-compact app-tag')?.textContent?.trim()).toBe('有入帳無估算');
+      expect(section.querySelector('.broker-only-compact')?.textContent).toContain('計入合計');
       fixture.destroy();
     });
   });

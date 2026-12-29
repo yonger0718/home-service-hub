@@ -297,6 +297,58 @@
   </p-paginator>
 }
 
+@if (brokerOnlyViews().length > 0) {
+  <section class="broker-only-section" aria-label="券商入帳、未對上估算">
+    <div class="broker-only-header">
+      <h3 class="broker-only-title">券商入帳、未對上估算</h3>
+      <span class="sub">共 {{ brokerOnlyViews().length }} 筆 · 不分頁全部顯示</span>
+    </div>
+    <div class="div-list broker-only-list" [class.compact]="compactRows()">
+      @if (!compactRows()) {
+        <div class="div-head broker-only-grid" aria-hidden="true">
+          <span>日期</span><span>代號</span><span>券商</span><span class="num">稅前</span><span class="num">扣稅</span><span class="num">淨額</span><span>狀態</span><span>合計</span>
+        </div>
+      }
+      @for (line of brokerOnlyViews(); track $index) {
+        <article class="div-row broker-only-row">
+          @if (!compactRows()) {
+            <div class="broker-only-grid">
+              <div>{{ line.day }}</div>
+              <div class="primary-name">{{ line.symbol }}</div>
+              <div>{{ line.broker }}</div>
+              <div class="num">{{ line.gross }}</div>
+              <div class="num">{{ line.tax }}</div>
+              <div class="num net" [class.dividend]="line.counted">{{ line.net }}</div>
+              <div class="broker-only-state">
+                <app-tag [variant]="line.tag.variant">{{ line.tag.text }}</app-tag>
+                @if (line.reasonText) { <div class="sub match-reason">{{ line.reasonText }}</div> }
+              </div>
+              <div class="broker-only-counted" [class.is-counted]="line.counted">{{ line.countedText }}</div>
+            </div>
+          } @else {
+            <div class="broker-only-compact">
+              <div class="broker-only-compact-top">
+                <span class="primary-name">{{ line.symbol }}</span>
+                <span class="sub">{{ line.broker }} · {{ line.day }}</span>
+              </div>
+              <div class="broker-only-compact-amounts">
+                <span>稅前 {{ line.gross }}</span>
+                <span>扣稅 {{ line.tax }}</span>
+                <span class="net" [class.dividend]="line.counted">淨額 {{ line.net }}</span>
+              </div>
+              <div class="broker-only-compact-state">
+                <app-tag [variant]="line.tag.variant">{{ line.tag.text }}</app-tag>
+                <span class="broker-only-counted" [class.is-counted]="line.counted">{{ line.countedText }}</span>
+                @if (line.reasonText) { <span class="sub match-reason">{{ line.reasonText }}</span> }
+              </div>
+            </div>
+          }
+        </article>
+      }
+    </div>
+  </section>
+}
+
 <p-menu #menu [model]="menuItems" [popup]="true" appendTo="body"></p-menu>
 
 <p-dialog

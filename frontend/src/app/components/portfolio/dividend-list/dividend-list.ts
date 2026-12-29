@@ -8,7 +8,7 @@ import { PortfolioService } from '../../../services/portfolio.service';
 import { NotificationCenterService } from '../../../services/notification-center.service';
 import { injectToasts, toastText } from '../../../services/toast.service';
 import { guardedRetry } from '../../../services/toast-retry';
-import { BrokerAccount, Dividend, DividendQuery, ExDividendRecord } from '../../../models/portfolio.model';
+import { BrokerAccount, Dividend, DividendMatchLine, DividendQuery, ExDividendRecord } from '../../../models/portfolio.model';
 import { DialogModule } from 'primeng/dialog';
 import { FormsModule } from '@angular/forms';
 import { InputTextModule } from 'primeng/inputtext';
@@ -29,7 +29,7 @@ import { PageHeaderComponent } from '../../shell/page-header/page-header';
 import { allPages } from '../paging';
 import { periodLabel } from '../period';
 import { DividendTotals, dividendTotals } from './dividend-math';
-import { DividendStatusFilter, dividendRow, matchesStatus } from './dividend-rows';
+import { DividendStatusFilter, brokerOnlyLineView, dividendRow, matchesStatus } from './dividend-rows';
 
 /** 修改扣款 is offered on pending and confirmed TW/TWD rows: exactly the server's guard (market 'TW' and currency 'TWD'). */
 function deductionsEditable(d: Dividend): boolean {
@@ -123,6 +123,7 @@ export class PortfolioDividendListComponent implements OnInit, OnDestroy {
   menuItems: MenuItem[] = [];
 
   dividends = signal<Dividend[]>([]);
+  brokerOnlyLines = signal<DividendMatchLine[]>([]);
   total = signal<number>(0);
   loading = signal<boolean>(false);
   symbolNames = signal<Record<string, string>>({});
@@ -222,6 +223,7 @@ export class PortfolioDividendListComponent implements OnInit, OnDestroy {
     const accounts = this.accountNames();
     return this.listRows().map(d => ({ d, v: dividendRow(d, this.nameFor(d.symbol), id => accounts.get(id) ?? null) }));
   });
+  readonly brokerOnlyViews = computed(() => this.brokerOnlyLines().map(brokerOnlyLineView));
 
   /** The row whose inline receipt form is open; one at a time. */
   /** Bumped each time an inline form or the edit dialog opens or closes: a late answer (or 重試) acts on one only if it is still the one it was sent from. */
@@ -524,6 +526,7 @@ export class PortfolioDividendListComponent implements OnInit, OnDestroy {
         if (seq !== this.fetchSeq) return;
         this.dividends.set(paged.items);
         this.total.set(paged.total);
+        this.brokerOnlyLines.set(paged.broker_only_lines ?? []);
         this.loading.set(false);
       },
       error: () => {

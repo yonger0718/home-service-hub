@@ -276,6 +276,69 @@
   justify-content: flex-start;
 }
 
+.broker-only-section {
+  margin-top: var(--space-6);
+}
+
+.broker-only-header {
+  align-items: baseline;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-3);
+  justify-content: space-between;
+  margin-bottom: var(--space-3);
+}
+
+.broker-only-title {
+  color: var(--app-text);
+  font-size: var(--fs-card-title);
+  font-weight: 800;
+  margin: 0;
+}
+
+.broker-only-grid {
+  align-items: center;
+  display: grid;
+  gap: var(--space-3);
+  grid-template-columns: 6.5rem minmax(0, 0.9fr) minmax(0, 0.9fr) minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.3fr) 5rem;
+  padding: var(--space-3) var(--space-4);
+}
+
+.broker-only-state {
+  min-width: 0;
+}
+
+.broker-only-counted {
+  color: var(--app-text-muted);
+  font-size: var(--fs-xs);
+  font-weight: 700;
+
+  &.is-counted {
+    color: var(--app-text);
+  }
+}
+
+.broker-only-compact {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3);
+}
+
+.broker-only-compact-top,
+.broker-only-compact-amounts,
+.broker-only-compact-state {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-3);
+}
+
+.broker-only-compact-amounts {
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
+}
+
 /* Inline receipt form under its row (Decision 9). */
 .receipt-form {
   background: var(--app-surface-soft);
