@@ -282,6 +282,9 @@ export interface DividendMatchLine {
   currency: string;
   day: string;
   amount: number | string;
+  fx_rate_to_twd?: number | string | null;
+  amount_twd?: number | string | null;
+  broker_currency?: string | null;
   dividend_id?: number | null;
   ex_date?: string | null;
   estimate?: number | string | null;

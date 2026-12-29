@@ -1,5 +1,5 @@
 import { Dividend, DividendMatchLine, DividendMatchState } from '../../../models/portfolio.model';
-import { displayedSign, formatMoney } from '../../ui/format';
+import { displayedSign, formatMoney, formatNumber } from '../../ui/format';
 import { formatFxRate, formatNativeAmount, groupedInteger, isTwdCurrency, twdAmount } from '../money';
 
 export type DividendStatus = 'pending' | 'confirmed' | 'legacy' | 'unresolved';
@@ -31,23 +31,27 @@ export function dividendTwdAmount(
   return twdAmount(Number(value) / 100, fx, currency);
 }
 
-/** `legacy_unknown` and a missing status are both 舊資料. */
-export function dividendStatus(d: Dividend): DividendStatus {
+/**
+ * `legacy_unknown` and a missing status are both 舊資料 — except rows carrying `match_lines`, which are no longer
+ * legacy and belong to none of the three client-side status cards (their money is in the API 已記錄股利 total).
+ */
+export function dividendStatus(d: Dividend): DividendStatus | null {
+  if (hasMatchLines(d)) return null;
   const status = d.receipt_status;
   return status === 'pending' || status === 'confirmed' || status === 'unresolved' ? status : 'legacy';
 }
 
 /**
- * TWD sums per status over every given row. A foreign row without a finite positive fx is left out of every bucket
- * and counted once in `foreignWithoutFx`; a TWD row whose amount does not parse is skipped silently; `unresolved`
- * rows count nowhere.
+ * TWD sums per status over every given row without match lines. A foreign row without a finite positive fx is left out
+ * of every bucket and counted once in `foreignWithoutFx`; a TWD row whose amount does not parse is skipped silently;
+ * `unresolved` rows and rows with `match_lines` count nowhere here.
  * 已記錄股利 (`recorded`) is confirmed + legacy and never includes pending.
  */
 export function dividendTotals(rows: readonly Dividend[]): DividendTotals & { foreignWithoutFx: number } {
   const totals = { confirmed: 0, confirmedCount: 0, pending: 0, pendingCount: 0, legacy: 0, legacyCount: 0, recorded: 0, foreignWithoutFx: 0 };
   for (const d of rows) {
     const status = dividendStatus(d);
-    if (status === 'unresolved') continue;
+    if (status === null || status === 'unresolved') continue;
     const twd = dividendTwdAmount(d.amount, d.fx_rate_to_twd, d.currency);
     if (twd == null) {
       if (!isTwdCurrency(d.currency)) totals.foreignWithoutFx++;
@@ -109,15 +113,18 @@ export function hasMatchLines(d: Dividend): boolean {
 }
 
 /**
- * Broker-side gross/tax/net on a matched GBp estimate are in pounds (GBP), while the estimate itself is in pence (GBp).
- * Every other currency uses the line's currency directly.
+ * Currency token for broker-side figures (`gross`, `tax`, `net`): prefers `broker_currency` from the API when present;
+ * falls back to the `GBp` → `GBP` rule for matched pence estimates on older APIs.
  */
 export function matchLineBrokerCurrency(line: DividendMatchLine): string {
+  const brokerCurrency = line.broker_currency?.trim();
+  if (brokerCurrency) return brokerCurrency;
   return line.state === 'matched' && line.currency === 'GBp' ? 'GBP' : line.currency;
 }
 
 export interface MatchLineDisplay {
   main: string;
+  nativeText: string | null;
   taxText: string | null;
   grossText: string | null;
   noteText: string | null;
@@ -129,9 +136,26 @@ function finiteNumber(value: number | string | null | undefined): number | null 
   return Number.isFinite(n) ? n : null;
 }
 
-/** Counted amounts carry `+` like Taiwan rows; uncounted amounts carry no `+` sign. */
+/** Counted amounts carry `+` (or `−` when negative) like Taiwan rows; uncounted amounts carry no `+` sign. */
 export function formatMatchAmount(value: number | string | null | undefined, currency: string, counted: boolean): string {
+  if (isTwdCurrency(currency)) {
+    return formatMoney(value, counted ? { currency: 'TWD', symbol: false, sign: 'change' } : { currency: 'TWD', symbol: false });
+  }
   return formatMoney(value, counted ? { currency, sign: 'change' } : { currency });
+}
+
+/** Native figure with FX rate (e.g. `70.00 USD · 匯率 32.00`), or native alone without a rate. Never multiplies. */
+export function matchNativeRateCaption(
+  nativeValue: number | string | null | undefined,
+  currency: string,
+  fxRate: number | string | null | undefined,
+): string | null {
+  if (isTwdCurrency(currency)) return null;
+  const nativeNum = finiteNumber(nativeValue);
+  if (nativeNum === null) return null;
+  const native = formatMoney(nativeNum, { currency });
+  const fx = finiteNumber(fxRate);
+  return fx !== null && fx > 0 ? `${native} · 匯率 ${formatFxRate(fx)}` : native;
 }
 
 function matchTaxAndGross(
@@ -143,54 +167,109 @@ function matchTaxAndGross(
   const taxNum = finiteNumber(taxValue);
   const grossNum = finiteNumber(grossValue);
   const netNum = finiteNumber(netValue);
-  const formattedTax = taxNum === null ? null : formatMoney(Math.abs(taxNum), { currency });
-  const hasTax = taxNum !== null && formattedTax !== null && displayedSign(taxNum, formattedTax) !== 0;
-  const taxText = hasTax ? `扣稅 ${formattedTax}` : null;
+  const formattedTaxWithCurrency = taxNum === null ? null : formatMoney(Math.abs(taxNum), { currency });
+  const hasTax = taxNum !== null && formattedTaxWithCurrency !== null && displayedSign(taxNum, formattedTaxWithCurrency) !== 0;
   const formattedGross = grossNum === null ? null : formatMoney(grossNum, { currency });
   const formattedNet = netNum === null ? null : formatMoney(netNum, { currency });
   const grossEqualsNet = formattedGross !== null && formattedNet !== null && formattedGross === formattedNet;
   const grossText = formattedGross === null || (!hasTax && grossEqualsNet) ? null : `稅前 ${formattedGross}`;
+  let taxText: string | null = null;
+  if (hasTax) {
+    if (grossText !== null) {
+      const digits = isTwdCurrency(currency) || currency.toUpperCase() === 'JPY' ? 0 : 2;
+      taxText = `扣稅 ${formatNumber(Math.abs(taxNum), { digits })}`;
+    } else {
+      taxText = `扣稅 ${formattedTaxWithCurrency}`;
+    }
+  }
   return { taxText, grossText };
 }
 
 /**
  * Pure display mapping for a dividend match line:
- * - One sign rule across all seven states: counted amounts show `+` (same as Taiwan rows); uncounted amounts omit `+`.
+ * - When `amount_twd` is present: TWD main figure from `amount_twd` (same sign rule as Taiwan rows, never multiplied
+ *   in the browser) and native figure + rate on the caption line (`70.00 USD · 匯率 32.00`).
+ * - When `amount_twd` is null or absent: native amount stays the main figure with `未計入` when uncounted.
  * - Zero tax prints nothing for tax (and omits gross when gross equals net).
- * - Uncounted lines carry `未計入` across all states (including `matched` with `counted: false`).
- * - estimated / overdue / ambiguous (share): share estimate before tax, explicitly labelled 「稅前估算」.
+ * - estimated / overdue / ambiguous (share): labelled `稅前估算`.
  */
 export function matchLineDisplay(line: DividendMatchLine): MatchLineDisplay {
   const currency = matchLineBrokerCurrency(line);
+  const twdNum = finiteNumber(line.amount_twd);
   const uncountedNote = line.counted ? null : '未計入';
+
   if (line.state === 'matched') {
     const { taxText, grossText } = matchTaxAndGross(line.tax, line.gross, line.net, currency);
+    if (twdNum !== null) {
+      return {
+        main: formatMatchAmount(twdNum, 'TWD', line.counted),
+        nativeText: matchNativeRateCaption(line.net, currency, line.fx_rate_to_twd),
+        taxText,
+        grossText,
+        noteText: uncountedNote,
+      };
+    }
     return {
       main: formatMatchAmount(line.net, currency, line.counted),
+      nativeText: null,
       taxText,
       grossText,
       noteText: uncountedNote,
     };
   }
   if (line.state === 'estimated' || line.state === 'overdue') {
+    const nativeAmount = line.estimate ?? line.amount;
+    const noteText = line.counted ? '稅前估算' : '稅前估算 · 未計入';
+    if (twdNum !== null) {
+      return {
+        main: formatMatchAmount(twdNum, 'TWD', line.counted),
+        nativeText: matchNativeRateCaption(nativeAmount, currency, line.fx_rate_to_twd),
+        taxText: null,
+        grossText: null,
+        noteText,
+      };
+    }
     return {
-      main: formatMatchAmount(line.estimate ?? line.amount, currency, line.counted),
+      main: formatMatchAmount(nativeAmount, currency, line.counted),
+      nativeText: null,
       taxText: null,
       grossText: null,
-      noteText: line.counted ? '稅前估算' : '稅前估算 · 未計入',
+      noteText,
     };
   }
   if (line.state === 'ambiguous' && line.estimate != null) {
+    const noteText = line.counted ? '稅前估算' : '稅前估算 · 未計入';
+    if (twdNum !== null) {
+      return {
+        main: formatMatchAmount(twdNum, 'TWD', line.counted),
+        nativeText: matchNativeRateCaption(line.estimate, currency, line.fx_rate_to_twd),
+        taxText: null,
+        grossText: null,
+        noteText,
+      };
+    }
     return {
       main: formatMatchAmount(line.estimate, currency, line.counted),
+      nativeText: null,
       taxText: null,
       grossText: null,
-      noteText: line.counted ? '稅前估算' : '稅前估算 · 未計入',
+      noteText,
     };
   }
-  const { taxText, grossText } = matchTaxAndGross(line.tax, line.gross, line.net ?? line.amount, currency);
+  const nativeAmount = line.net ?? line.amount;
+  const { taxText, grossText } = matchTaxAndGross(line.tax, line.gross, nativeAmount, currency);
+  if (twdNum !== null) {
+    return {
+      main: formatMatchAmount(twdNum, 'TWD', line.counted),
+      nativeText: matchNativeRateCaption(nativeAmount, currency, line.fx_rate_to_twd),
+      taxText,
+      grossText,
+      noteText: uncountedNote,
+    };
+  }
   return {
-    main: formatMatchAmount(line.net ?? line.amount, currency, line.counted),
+    main: formatMatchAmount(nativeAmount, currency, line.counted),
+    nativeText: null,
     taxText,
     grossText,
     noteText: uncountedNote,
@@ -217,7 +296,7 @@ function shortDate(date: string, exDate: string | Date): string {
  * any other row with a payment date → '預定 MM/DD' over its `payment_date_source`; otherwise '—'.
  */
 export function payLine(d: Dividend, accountName: (id: number) => string | null): { main: string; sub: string | null } {
-  if (dividendStatus(d) === 'confirmed') {
+  if (d.receipt_status === 'confirmed') {
     if (!d.receipt_date) return { main: '—', sub: null };
     const account = d.receipt_account_id != null ? accountName(d.receipt_account_id) : null;
     return { main: `收款 ${shortDate(d.receipt_date, d.ex_dividend_date)}`, sub: account ?? null };

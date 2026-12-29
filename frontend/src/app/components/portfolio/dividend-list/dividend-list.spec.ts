@@ -2349,25 +2349,33 @@ describe('Dividend filter-wide summary', () => {
       return fixture;
     }
 
-    it('renders matched net, withheld tax, gross and 已對上 tag without 舊資料 · 未核實', () => {
+    it('renders matched TWD net on top with native, rate, tax, gross and 已對上 tag without 舊資料 · 未核實', () => {
       const row: Dividend = {
         id: 701,
         symbol: 'ZZA',
         market: 'US',
         currency: 'USD',
-        amount: 10,
+        amount: 100,
         fx_rate_to_twd: '31.20',
         ex_dividend_date: '2026-04-10',
         receipt_status: 'legacy_unknown',
-        match_lines: [matchLine({})],
+        match_lines: [matchLine({
+          gross: '100.00',
+          tax: '30.00',
+          net: '70.00',
+          amount: '70.00',
+          broker_currency: 'USD',
+          fx_rate_to_twd: '32',
+          amount_twd: '2240.00',
+        })],
       };
       const fixture = renderMatch([row]);
       const node = el(fixture).querySelector('[data-row-id="701"]')!;
 
       expect(node.textContent).not.toContain('舊資料 · 未核實');
-      expect(node.querySelector('.c-net .net')?.textContent?.trim()).toBe('+8.77 USD');
-      expect(node.querySelector('.c-net .match-detail')?.textContent).toContain('扣稅 1.23 USD');
-      expect(node.querySelector('.c-net .match-detail')?.textContent).toContain('稅前 10.00 USD');
+      expect(node.querySelector('.c-net .net')?.textContent?.trim()).toBe('+2,240');
+      expect(node.querySelector('.c-net .match-detail')?.textContent?.trim())
+        .toBe('70.00 USD · 匯率 32.00 · 扣稅 30.00 · 稅前 100.00 USD');
       expect(node.querySelector('.c-status app-tag')?.textContent?.trim()).toBe('已對上');
       expect(node.querySelector('.c-pay')?.textContent?.trim()).toBe('入帳 04/20');
       expect(node.querySelector('.c-stock .match-broker')?.textContent?.trim()).toBe('Firstrade');
@@ -2375,7 +2383,7 @@ describe('Dividend filter-wide summary', () => {
       fixture.destroy();
     });
 
-    it('renders a GBp estimate matched by a broker row in GBP without dividing or multiplying, and hides zero tax', () => {
+    it('renders a GBp estimate matched by a GBP broker row with TWD main, GBP broker_currency caption, and hides zero tax', () => {
       const gbpWithTax: Dividend = {
         id: 711,
         symbol: 'ZZE',
@@ -2393,11 +2401,14 @@ describe('Dividend filter-wide summary', () => {
           symbol: 'ZZE',
           market: 'LSE',
           currency: 'GBp',
+          broker_currency: 'GBP',
+          fx_rate_to_twd: '41',
+          amount_twd: '435.42',
           estimate: '1250',
           gross: '12.50',
           tax: '1.88',
           net: '10.62',
-          amount: '10.62',
+          amount: '1062.00',
           paid_date: '2026-04-28',
         })],
       };
@@ -2416,33 +2427,35 @@ describe('Dividend filter-wide summary', () => {
           symbol: 'ZZF',
           market: 'LSE',
           currency: 'GBp',
+          broker_currency: 'GBP',
+          fx_rate_to_twd: '41',
+          amount_twd: '512.50',
           estimate: '1250',
           gross: '12.50',
           tax: '0.00',
           net: '12.50',
-          amount: '12.50',
+          amount: '1250.00',
           paid_date: '2026-05-22',
         })],
       };
       const fixture = renderMatch([gbpWithTax, gbpZeroTax]);
 
       const withTaxNode = el(fixture).querySelector('[data-row-id="711"]')!;
-      expect(withTaxNode.querySelector('.c-net .net')?.textContent?.trim()).toBe('+10.62 GBP');
-      expect(withTaxNode.querySelector('.c-net .match-detail')?.textContent?.trim()).toBe('扣稅 1.88 GBP · 稅前 12.50 GBP');
+      expect(withTaxNode.querySelector('.c-net .net')?.textContent?.trim()).toBe('+435');
+      expect(withTaxNode.querySelector('.c-net .match-detail')?.textContent?.trim())
+        .toBe('10.62 GBP · 匯率 41.00 · 扣稅 1.88 · 稅前 12.50 GBP');
       expect(withTaxNode.querySelector('.c-net')?.textContent).not.toContain('GBp');
-      expect(withTaxNode.querySelector('.c-net')?.textContent).not.toContain('0.11');
-      expect(withTaxNode.querySelector('.c-net')?.textContent).not.toContain('1,062');
       expect(withTaxNode.querySelector('.c-status app-tag')?.textContent?.trim()).toBe('已對上');
 
       const zeroTaxNode = el(fixture).querySelector('[data-row-id="712"]')!;
-      expect(zeroTaxNode.querySelector('.c-net .net')?.textContent?.trim()).toBe('+12.50 GBP');
-      expect(zeroTaxNode.querySelector('.c-net .match-detail')).toBeNull();
+      expect(zeroTaxNode.querySelector('.c-net .net')?.textContent?.trim()).toBe('+513');
+      expect(zeroTaxNode.querySelector('.c-net .match-detail')?.textContent?.trim()).toBe('12.50 GBP · 匯率 41.00');
       expect(zeroTaxNode.textContent).not.toContain('扣稅');
       expect(zeroTaxNode.textContent).not.toContain('稅前');
       fixture.destroy();
     });
 
-    it('marks an uncounted matched line as 未計入 without a plus sign', () => {
+    it('keeps native amount as main without multiplying when amount_twd is null and marks uncounted lines 未計入', () => {
       const row: Dividend = {
         id: 713,
         symbol: 'ZZG',
@@ -2454,11 +2467,15 @@ describe('Dividend filter-wide summary', () => {
         match_lines: [matchLine({
           state: 'matched',
           counted: false,
+          rate_source: 'none',
           symbol: 'ZZG',
           gross: '10.00',
           tax: '1.23',
           net: '8.77',
           amount: '8.77',
+          broker_currency: 'USD',
+          fx_rate_to_twd: null,
+          amount_twd: null,
         })],
       };
       const fixture = renderMatch([row]);
@@ -2466,7 +2483,7 @@ describe('Dividend filter-wide summary', () => {
 
       expect(node.querySelector('.c-net .net')?.textContent?.trim()).toBe('8.77 USD');
       expect(node.querySelector('.c-net .net')?.classList).toContain('muted');
-      expect(node.querySelector('.c-net .match-detail')?.textContent).toContain('未計入');
+      expect(node.querySelector('.c-net .match-detail')?.textContent?.trim()).toBe('扣稅 1.23 · 稅前 10.00 USD · 未計入');
       expect(node.querySelector('.c-status app-tag')?.textContent?.trim()).toBe('已對上');
       fixture.destroy();
     });
@@ -2587,7 +2604,7 @@ describe('Dividend filter-wide summary', () => {
       expect(linesEls).toHaveLength(2);
       expect(linesEls[0].textContent).toContain('Firstrade');
       expect(linesEls[0].textContent).toContain('+14.00 USD');
-      expect(linesEls[0].textContent).toContain('扣稅 6.00 USD');
+      expect(linesEls[0].textContent).toContain('扣稅 6.00');
       expect(linesEls[0].textContent).toContain('已對上');
       expect(linesEls[1].textContent).toContain('IB');
       expect(linesEls[1].textContent).toContain('+10.00 USD');
@@ -2611,7 +2628,11 @@ describe('Dividend filter-wide summary', () => {
         amount: 10,
         ex_dividend_date: '2026-04-10',
         receipt_status: 'legacy_unknown',
-        match_lines: [matchLine({})],
+        match_lines: [matchLine({
+          broker_currency: 'USD',
+          fx_rate_to_twd: '32',
+          amount_twd: '280.64',
+        })],
       };
       const fixture = renderMatch([row]);
       const list = el(fixture).querySelector('.div-list')!;
@@ -2619,8 +2640,9 @@ describe('Dividend filter-wide summary', () => {
       expect(list.classList).not.toContain('phone');
       const sheetNode = el(fixture).querySelector('[data-row-id="707"]')!;
       expect(sheetNode.querySelector('.match-col-pay')?.textContent?.trim()).toBe('入帳 04/20');
-      expect(sheetNode.querySelector('.match-col-detail')?.textContent?.trim()).toBe('扣稅 1.23 USD · 稅前 10.00 USD');
-      expect(sheetNode.querySelector('.match-col-amount')?.textContent?.trim()).toBe('+8.77 USD');
+      expect(sheetNode.querySelector('.match-col-detail')?.textContent?.trim())
+        .toBe('8.77 USD · 匯率 32.00 · 扣稅 1.23 · 稅前 10.00 USD');
+      expect(sheetNode.querySelector('.match-col-amount')?.textContent?.trim()).toBe('+281');
       expect(sheetNode.querySelector('.match-col-state app-tag')?.textContent?.trim()).toBe('已對上');
 
       TestBed.inject(LayoutModeService).set('phone');
@@ -2632,9 +2654,94 @@ describe('Dividend filter-wide summary', () => {
       expect(node.querySelector('.match-col-pay')).toBeNull();
       expect(node.querySelector('.match-col-broker')?.textContent).toContain('Firstrade');
       expect(node.querySelector('.match-col-broker')?.textContent).toContain('入帳 04/20');
-      expect(node.querySelector('.match-col-amount')?.textContent?.trim()).toBe('+8.77 USD');
-      expect(node.querySelector('.match-col-detail')?.textContent?.trim()).toBe('扣稅 1.23 USD · 稅前 10.00 USD');
+      expect(node.querySelector('.match-col-amount')?.textContent?.trim()).toBe('+281');
+      expect(node.querySelector('.match-col-detail')?.textContent?.trim())
+        .toBe('8.77 USD · 匯率 32.00 · 扣稅 1.23 · 稅前 10.00 USD');
       expect(node.querySelector('.match-col-state app-tag')?.textContent?.trim()).toBe('已對上');
+      fixture.destroy();
+    });
+
+    it('counts only rows without match lines in the 舊資料帳面 card and lists only them under the 舊資料 filter', () => {
+      const matchedRow: Dividend = {
+        id: 721,
+        symbol: 'ZZA',
+        market: 'US',
+        currency: 'USD',
+        amount: 100,
+        fx_rate_to_twd: '32',
+        ex_dividend_date: '2026-04-10',
+        receipt_status: 'legacy_unknown',
+        match_lines: [matchLine({
+          state: 'matched',
+          symbol: 'ZZA',
+          gross: '100.00',
+          tax: '30.00',
+          net: '70.00',
+          amount: '70.00',
+          broker_currency: 'USD',
+          fx_rate_to_twd: '32',
+          amount_twd: '2240.00',
+        })],
+      };
+      const estimatedRow: Dividend = {
+        id: 722,
+        symbol: 'ZZB',
+        market: 'US',
+        currency: 'USD',
+        amount: 20,
+        fx_rate_to_twd: '31',
+        ex_dividend_date: '2026-04-12',
+        receipt_status: 'legacy_unknown',
+        match_lines: [matchLine({
+          state: 'estimated',
+          symbol: 'ZZB',
+          estimate: '20.00',
+          amount: '20.00',
+          gross: null,
+          tax: null,
+          net: null,
+          paid_date: null,
+          fx_rate_to_twd: '31',
+          amount_twd: '620.00',
+        })],
+      };
+      const legacyForeignRow: Dividend = {
+        id: 723,
+        symbol: 'ZZC',
+        market: 'US',
+        currency: 'USD',
+        amount: 10,
+        fx_rate_to_twd: '30',
+        ex_dividend_date: '2026-04-05',
+        receipt_status: 'legacy_unknown',
+      };
+      const twRow: Dividend = {
+        id: 724,
+        symbol: '00878',
+        market: 'TW',
+        currency: 'TWD',
+        amount: 4200,
+        ex_dividend_date: '2026-04-01',
+        receipt_status: 'confirmed',
+        receipt_date: '2026-04-18',
+        receipt_account_id: 7,
+      };
+      const fixture = renderMatch([matchedRow, estimatedRow, legacyForeignRow, twRow]);
+
+      const legacyCard = cards(fixture).find(card => card.querySelector('.label')?.textContent?.trim() === '舊資料帳面')!;
+      expect(legacyCard.querySelector('.value')?.textContent?.trim()).toBe('$300');
+      expect(legacyCard.querySelector('.meta')?.textContent?.trim()).toBe('1 筆 · 收款未核實');
+
+      // Under 全部, all four rows appear.
+      expect(rowIds(fixture)).toEqual([721, 722, 723, 724]);
+
+      // Under 舊資料, only the legacy row without match_lines appears.
+      selectStatus(fixture, '舊資料');
+      expect(rowIds(fixture)).toEqual([723]);
+
+      // Under 已收款, only the confirmed Taiwan row appears.
+      selectStatus(fixture, '已收款');
+      expect(rowIds(fixture)).toEqual([724]);
       fixture.destroy();
     });
   });
@@ -2832,6 +2939,74 @@ describe('Dividend filter-wide summary', () => {
       expect(section.querySelector('.broker-only-compact')?.textContent).toContain('淨額 +7.00 USD');
       expect(section.querySelector('.broker-only-compact app-tag')?.textContent?.trim()).toBe('有入帳無估算');
       expect(section.querySelector('.broker-only-compact')?.textContent).toContain('計入合計');
+      fixture.destroy();
+    });
+
+    it('renders counted tax_without_dividend with negative TWD over negative native in 淨額 and keeps — when uncounted', () => {
+      const brokerOnly: DividendMatchLine[] = [
+        {
+          state: 'tax_without_dividend',
+          reason: 'several_dividend_rows',
+          counted: true,
+          rate_source: 'broker',
+          broker: 'FIRSTRADE',
+          symbol: 'ZZD',
+          currency: 'USD',
+          broker_currency: 'USD',
+          fx_rate_to_twd: '31',
+          amount_twd: '-93.00',
+          day: '2026-05-18',
+          amount: '-3.00',
+          gross: null,
+          tax: '3.00',
+          net: null,
+        },
+        {
+          state: 'tax_without_dividend',
+          reason: 'no_dividend_row',
+          counted: false,
+          rate_source: 'broker',
+          broker: 'FIRSTRADE',
+          symbol: 'ZZC',
+          currency: 'USD',
+          broker_currency: 'USD',
+          fx_rate_to_twd: '31',
+          amount_twd: '-46.50',
+          day: '2026-05-16',
+          amount: '-1.50',
+          gross: null,
+          tax: '1.50',
+          net: null,
+        },
+      ];
+      const fixture = create();
+      respond(listCalls[0], { items: [], total: 0, broker_only_lines: brokerOnly });
+      respond(summaryCalls[0], { items: [], total: 0, broker_only_lines: brokerOnly });
+      fixture.detectChanges();
+
+      const rows = Array.from(el(fixture).querySelectorAll('.broker-only-row'));
+      expect(rows).toHaveLength(2);
+
+      // Counted tax-only row: negative TWD on top, negative native + rate beneath.
+      const countedNetCell = rows[0].querySelectorAll('.broker-only-grid > div')[5];
+      expect(countedNetCell.querySelector('.net')?.textContent?.trim()).toBe('−93');
+      expect(countedNetCell.querySelector('.sub')?.textContent?.trim()).toBe('−3.00 USD · 匯率 31.00');
+      expect(rows[0].textContent).toContain('計入合計');
+
+      // Uncounted tax-only row: keeps — in 淨額.
+      const uncountedNetCell = rows[1].querySelectorAll('.broker-only-grid > div')[5];
+      expect(uncountedNetCell.querySelector('.net')?.textContent?.trim()).toBe('—');
+      expect(uncountedNetCell.querySelector('.sub')).toBeNull();
+      expect(rows[1].textContent).toContain('未計入');
+
+      // Phone compact layout shows the same negative TWD and native caption for the counted tax-only row.
+      TestBed.inject(LayoutModeService).set('phone');
+      fixture.detectChanges();
+      const compactRows = Array.from(el(fixture).querySelectorAll('.broker-only-compact'));
+      expect(compactRows[0].textContent).toContain('淨額 −93');
+      expect(compactRows[0].textContent).toContain('−3.00 USD · 匯率 31.00');
+      expect(compactRows[0].textContent).not.toContain('稅前 —');
+      expect(compactRows[1].textContent).toContain('淨額 —');
       fixture.destroy();
     });
 

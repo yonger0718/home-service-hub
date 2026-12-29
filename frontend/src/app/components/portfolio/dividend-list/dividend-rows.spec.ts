@@ -62,10 +62,19 @@ describe('dividend rows', () => {
   });
 
   describe('matchesStatus', () => {
-    it('keeps unresolved rows only under 全部 and counts a missing status as 舊資料', () => {
+    it('keeps unresolved rows and rows with match_lines only under 全部 and counts a missing status without match lines as 舊資料', () => {
       const unresolved = dv({ receipt_status: 'unresolved' });
       expect(matchesStatus(unresolved, 'all')).toBe(true);
       for (const filter of ['pending', 'confirmed', 'legacy'] as const) expect(matchesStatus(unresolved, filter)).toBe(false);
+      const withMatch = dv({
+        symbol: 'ZZA',
+        market: 'US',
+        currency: 'USD',
+        receipt_status: 'legacy_unknown',
+        match_lines: [{ state: 'matched', counted: true, rate_source: 'broker', currency: 'USD', day: '2026-04-20', amount: '7.00' }],
+      });
+      expect(matchesStatus(withMatch, 'all')).toBe(true);
+      for (const filter of ['pending', 'confirmed', 'legacy'] as const) expect(matchesStatus(withMatch, filter)).toBe(false);
       expect(matchesStatus(dv({ receipt_status: undefined }), 'legacy')).toBe(true);
       expect(matchesStatus(dv({ receipt_status: 'legacy_unknown' }), 'legacy')).toBe(true);
       expect(matchesStatus(dv({ receipt_status: 'pending' }), 'pending')).toBe(true);
@@ -114,7 +123,7 @@ describe('dividend rows', () => {
       expect(dividendRow(dv({ currency: 'USD', amount: 7.8, fx_rate_to_twd: null }), null, noAccounts).net).toEqual({ main: '+7.80 USD', sub: '—' });
     });
 
-    it('drops the legacy tag and builds per-broker match line views when match_lines are present', () => {
+    it('drops the legacy tag and builds per-broker match line views with TWD main and native caption when amount_twd is present', () => {
       const matchedLine: DividendMatchLine = {
         state: 'matched',
         counted: true,
@@ -123,14 +132,17 @@ describe('dividend rows', () => {
         symbol: 'ZZA',
         market: 'US',
         currency: 'USD',
+        broker_currency: 'USD',
+        fx_rate_to_twd: '32',
+        amount_twd: '2240.00',
         day: '2026-04-20',
         paid_date: '2026-04-20',
         ex_date: '2026-04-10',
-        amount: '8.77',
-        estimate: '10.00',
-        gross: '10.00',
-        tax: '1.23',
-        net: '8.77',
+        amount: '70.00',
+        estimate: '100.00',
+        gross: '100.00',
+        tax: '30.00',
+        net: '70.00',
       };
       const estimatedLine: DividendMatchLine = {
         state: 'estimated',
@@ -140,6 +152,8 @@ describe('dividend rows', () => {
         symbol: 'ZZA',
         market: 'US',
         currency: 'USD',
+        fx_rate_to_twd: '30',
+        amount_twd: '150.00',
         day: '2026-04-10',
         ex_date: '2026-04-10',
         amount: '5.00',
@@ -150,7 +164,7 @@ describe('dividend rows', () => {
           symbol: 'ZZA',
           market: 'US',
           currency: 'USD',
-          amount: 15,
+          amount: 105,
           ex_dividend_date: '2026-04-10',
           receipt_status: 'legacy_unknown',
           match_lines: [matchedLine, estimatedLine],
@@ -158,20 +172,22 @@ describe('dividend rows', () => {
         null,
         noAccounts,
       );
+      expect(row.status).toBeNull();
       expect(row.tag).toBeNull();
       expect(row.matchLines).toEqual([
         {
           state: 'matched',
           broker: 'Firstrade',
           paidLabel: '入帳 04/20',
-          amount: '+8.77 USD',
+          amount: '+2,240',
           amountClass: 'dividend',
-          taxText: '扣稅 1.23 USD',
-          grossText: '稅前 10.00 USD',
+          nativeText: '70.00 USD · 匯率 32.00',
+          taxText: '扣稅 30.00',
+          grossText: '稅前 100.00 USD',
           noteText: null,
-          detailParts: ['扣稅 1.23 USD', '稅前 10.00 USD'],
-          detailCaption: '扣稅 1.23 USD · 稅前 10.00 USD',
-          phoneCaption: '扣稅 1.23 USD · 稅前 10.00 USD',
+          detailParts: ['70.00 USD · 匯率 32.00', '扣稅 30.00', '稅前 100.00 USD'],
+          detailCaption: '70.00 USD · 匯率 32.00 · 扣稅 30.00 · 稅前 100.00 USD',
+          phoneCaption: '70.00 USD · 匯率 32.00 · 扣稅 30.00 · 稅前 100.00 USD',
           tag: { text: '已對上', variant: 'success' },
           reasonText: null,
           counted: true,
@@ -180,14 +196,15 @@ describe('dividend rows', () => {
           state: 'estimated',
           broker: 'IB',
           paidLabel: null,
-          amount: '+5.00 USD',
+          amount: '+150',
           amountClass: 'primary',
+          nativeText: '5.00 USD · 匯率 30.00',
           taxText: null,
           grossText: null,
           noteText: '稅前估算',
-          detailParts: ['稅前估算'],
-          detailCaption: '稅前估算',
-          phoneCaption: '稅前估算',
+          detailParts: ['5.00 USD · 匯率 30.00', '稅前估算'],
+          detailCaption: '5.00 USD · 匯率 30.00 · 稅前估算',
+          phoneCaption: '5.00 USD · 匯率 30.00 · 稅前估算',
           tag: { text: '估算中', variant: 'primary' },
           reasonText: null,
           counted: true,
@@ -249,7 +266,38 @@ describe('dividend rows', () => {
   });
 
   describe('brokerOnlyLineView', () => {
-    it('maps received_no_estimate, no_symbol, and tax_without_dividend lines with currency amounts and counted status', () => {
+    it('maps received_no_estimate, no_symbol, and counted/uncounted tax_without_dividend lines', () => {
+      expect(brokerOnlyLineView({
+        state: 'received_no_estimate',
+        counted: true,
+        rate_source: 'broker',
+        broker: 'FIRSTRADE',
+        symbol: 'ZZB',
+        market: 'US',
+        currency: 'USD',
+        broker_currency: 'USD',
+        fx_rate_to_twd: '31',
+        amount_twd: '217.00',
+        day: '2026-05-12',
+        amount: '7.00',
+        gross: '10.00',
+        tax: '3.00',
+        net: '7.00',
+      })).toEqual({
+        day: '2026/05/12',
+        symbol: 'ZZB',
+        broker: 'Firstrade',
+        gross: '10.00 USD',
+        tax: '3.00 USD',
+        net: '+217',
+        netSub: '7.00 USD · 匯率 31.00',
+        tag: { text: '有入帳無估算', variant: 'accent' },
+        reasonText: null,
+        counted: true,
+        countedText: '計入合計',
+      });
+
+      // Older API fallback without amount_twd: native net stays main.
       expect(brokerOnlyLineView({
         state: 'received_no_estimate',
         counted: true,
@@ -263,17 +311,9 @@ describe('dividend rows', () => {
         gross: '10.00',
         tax: '3.00',
         net: '7.00',
-      })).toEqual({
-        day: '2026/05/12',
-        symbol: 'ZZB',
-        broker: 'Firstrade',
-        gross: '10.00 USD',
-        tax: '3.00 USD',
+      })).toMatchObject({
         net: '+7.00 USD',
-        tag: { text: '有入帳無估算', variant: 'accent' },
-        reasonText: null,
-        counted: true,
-        countedText: '計入合計',
+        netSub: null,
       });
 
       expect(brokerOnlyLineView({
@@ -295,10 +335,12 @@ describe('dividend rows', () => {
         gross: '4.50 USD',
         tax: '—',
         net: '4.50 USD',
+        netSub: null,
         tag: { text: '無代號', variant: 'warning' },
         countedText: '未計入',
       });
 
+      // Uncounted tax_without_dividend keeps — even when amount_twd is present.
       expect(brokerOnlyLineView({
         state: 'tax_without_dividend',
         reason: 'no_dividend_row',
@@ -307,6 +349,9 @@ describe('dividend rows', () => {
         broker: 'FIRSTRADE',
         symbol: 'ZZC',
         currency: 'USD',
+        broker_currency: 'USD',
+        fx_rate_to_twd: '31',
+        amount_twd: '-46.50',
         day: '2026-05-16',
         amount: '-1.50',
         gross: null,
@@ -319,9 +364,41 @@ describe('dividend rows', () => {
         gross: '—',
         tax: '1.50 USD',
         net: '—',
+        netSub: null,
         tag: { text: '只有扣稅', variant: 'warning' },
         reasonText: '同日查無對應股利入帳',
         countedText: '未計入',
+      });
+
+      // Counted tax_without_dividend shows negative TWD over negative native figure + rate.
+      expect(brokerOnlyLineView({
+        state: 'tax_without_dividend',
+        reason: 'several_dividend_rows',
+        counted: true,
+        rate_source: 'broker',
+        broker: 'FIRSTRADE',
+        symbol: 'ZZD',
+        currency: 'USD',
+        broker_currency: 'USD',
+        fx_rate_to_twd: '31',
+        amount_twd: '-93.00',
+        day: '2026-05-18',
+        amount: '-3.00',
+        gross: null,
+        tax: '3.00',
+        net: null,
+      })).toEqual({
+        day: '2026/05/18',
+        symbol: 'ZZD',
+        broker: 'Firstrade',
+        gross: '—',
+        tax: '3.00 USD',
+        net: '−93',
+        netSub: '−3.00 USD · 匯率 31.00',
+        tag: { text: '只有扣稅', variant: 'warning' },
+        reasonText: '同日有多筆股利，無法指定歸屬',
+        counted: true,
+        countedText: '計入合計',
       });
     });
   });

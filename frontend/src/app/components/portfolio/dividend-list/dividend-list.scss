@@ -311,7 +311,7 @@ $div-grid-columns: minmax(0, 2fr) 6.5rem minmax(0, 1.2fr) minmax(0, 1.3fr) minma
   align-items: center;
   display: grid;
   gap: var(--space-3);
-  grid-template-columns: 6.5rem minmax(0, 0.9fr) minmax(0, 0.9fr) minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.3fr) 5rem;
+  grid-template-columns: 6.5rem minmax(0, 0.8fr) minmax(0, 0.8fr) minmax(0, 0.95fr) minmax(0, 0.95fr) minmax(0, 1.3fr) minmax(0, 1.3fr) 5rem;
   padding: var(--space-3) var(--space-4);
 }
 

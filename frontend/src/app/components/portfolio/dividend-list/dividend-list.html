@@ -318,7 +318,10 @@
               <div>{{ line.broker }}</div>
               <div class="num">{{ line.gross }}</div>
               <div class="num">{{ line.tax }}</div>
-              <div class="num net" [class.dividend]="line.counted">{{ line.net }}</div>
+              <div class="num">
+                <div class="net" [class.dividend]="line.counted" [class.muted]="!line.counted">{{ line.net }}</div>
+                @if (line.netSub) { <div class="sub">{{ line.netSub }}</div> }
+              </div>
               <div class="broker-only-state">
                 <app-tag [variant]="line.tag.variant">{{ line.tag.text }}</app-tag>
                 @if (line.reasonText) { <div class="sub match-reason">{{ line.reasonText }}</div> }
@@ -332,9 +335,10 @@
                 <span class="sub">{{ line.broker }} · {{ line.day }}</span>
               </div>
               <div class="broker-only-compact-amounts">
-                @if (line.tax !== '—' || line.net === '—') { <span>稅前 {{ line.gross }}</span> }
+                @if (line.gross !== '—' && (line.tax !== '—' || line.net === '—')) { <span>稅前 {{ line.gross }}</span> }
                 @if (line.tax !== '—') { <span>扣稅 {{ line.tax }}</span> }
-                <span class="net" [class.dividend]="line.counted">淨額 {{ line.net }}</span>
+                <span class="net" [class.dividend]="line.counted" [class.muted]="!line.counted">淨額 {{ line.net }}</span>
+                @if (line.netSub) { <span class="sub">({{ line.netSub }})</span> }
               </div>
               <div class="broker-only-compact-state">
                 <app-tag [variant]="line.tag.variant">{{ line.tag.text }}</app-tag>

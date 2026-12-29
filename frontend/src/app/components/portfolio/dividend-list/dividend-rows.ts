@@ -8,7 +8,9 @@ import {
   dividendStatus,
   formatMatchAmount,
   hasMatchLines,
+  matchLineBrokerCurrency,
   matchLineDisplay,
+  matchNativeRateCaption,
   matchReasonLabel,
   matchStateTag,
   netAmountLines,
@@ -27,11 +29,12 @@ export interface DividendMatchLineView {
   paidLabel: string | null;
   amount: string;
   amountClass: 'primary' | 'dividend' | 'muted';
+  nativeText: string | null;
   taxText: string | null;
   grossText: string | null;
   noteText: string | null;
   detailParts: string[];
-  /** Single caption joining tax, gross and note with ` · `, or null when empty. */
+  /** Single caption joining native/rate, tax, gross and note with ` · `, or null when empty. */
   detailCaption: string | null;
   /** Phone caption joining `detailParts` and `reasonText` with ` · `, so long reasons wrap cleanly. */
   phoneCaption: string | null;
@@ -43,7 +46,7 @@ export interface DividendMatchLineView {
 /** One `.div-row` of the dividends list (Decision 8). */
 export interface DividendRowView {
   id: number;
-  status: DividendStatus;
+  status: DividendStatus | null;
   square: StockSquare;
   /** `{name} {symbol}`, or the symbol alone without a name. */
   primary: string;
@@ -100,7 +103,7 @@ export function formatBrokerName(broker: Broker | string | null | undefined): st
 
 export function dividendMatchLineView(line: DividendMatchLine, exDate: string | Date): DividendMatchLineView {
   const display = matchLineDisplay(line);
-  const detailParts = [display.taxText, display.grossText, display.noteText].filter((p): p is string => !!p);
+  const detailParts = [display.nativeText, display.taxText, display.grossText, display.noteText].filter((p): p is string => !!p);
   const reasonText = matchReasonLabel(line.state, line.reason);
   const detailCaption = detailParts.length ? detailParts.join(' · ') : null;
   const phoneParts = [...detailParts, reasonText].filter((p): p is string => !!p);
@@ -112,6 +115,7 @@ export function dividendMatchLineView(line: DividendMatchLine, exDate: string | 
     paidLabel: line.state === 'matched' && line.paid_date ? `入帳 ${shortMatchDate(line.paid_date, exDate)}` : null,
     amount: display.main,
     amountClass,
+    nativeText: display.nativeText,
     taxText: display.taxText,
     grossText: display.grossText,
     noteText: display.noteText,
@@ -124,7 +128,7 @@ export function dividendMatchLineView(line: DividendMatchLine, exDate: string | 
   };
 }
 
-/** 全部 lists every row; the other options their own status (unresolved rows only under 全部). */
+/** 全部 lists every row; the other options their own status (unresolved rows and rows with match lines only under 全部). */
 export function matchesStatus(d: Dividend, filter: DividendStatusFilter): boolean {
   return filter === 'all' || dividendStatus(d) === filter;
 }
@@ -163,24 +167,49 @@ export interface BrokerOnlyLineView {
   gross: string;
   tax: string;
   net: string;
+  netSub: string | null;
   tag: { text: string; variant: TagVariant };
   reasonText: string | null;
   counted: boolean;
   countedText: '計入合計' | '未計入';
 }
 
+function hasFiniteNumber(value: number | string | null | undefined): boolean {
+  return value != null && value !== '' && Number.isFinite(Number(value));
+}
+
 export function brokerOnlyLineView(line: DividendMatchLine): BrokerOnlyLineView {
-  const currency = line.currency;
-  const taxNum = line.tax != null && line.tax !== '' && Number.isFinite(Number(line.tax)) ? Math.abs(Number(line.tax)) : null;
+  const currency = matchLineBrokerCurrency(line);
+  const taxNum = hasFiniteNumber(line.tax) ? Math.abs(Number(line.tax)) : null;
   const formattedTax = taxNum === null ? null : formatMoney(taxNum, { currency });
   const hasTax = taxNum !== null && formattedTax !== null && displayedSign(taxNum, formattedTax) !== 0;
+
+  let net: string;
+  let netSub: string | null = null;
+  if (line.state === 'tax_without_dividend') {
+    if (!line.counted) {
+      net = '—';
+    } else if (hasFiniteNumber(line.amount_twd)) {
+      net = formatMatchAmount(line.amount_twd, 'TWD', true);
+      netSub = matchNativeRateCaption(line.amount, currency, line.fx_rate_to_twd);
+    } else {
+      net = formatMatchAmount(line.amount, currency, true);
+    }
+  } else if (hasFiniteNumber(line.amount_twd)) {
+    net = formatMatchAmount(line.amount_twd, 'TWD', line.counted);
+    netSub = matchNativeRateCaption(line.net ?? line.amount, currency, line.fx_rate_to_twd);
+  } else {
+    net = formatMatchAmount(line.net, currency, line.counted);
+  }
+
   return {
     day: exDateLabel(line.day),
     symbol: line.symbol?.trim() ? line.symbol.trim() : '無代號',
     broker: formatBrokerName(line.broker),
     gross: formatMoney(line.gross, { currency }),
     tax: hasTax ? formattedTax! : '—',
-    net: formatMatchAmount(line.net, currency, line.counted),
+    net,
+    netSub,
     tag: { text: matchStateTag(line.state), variant: matchStateTagVariant(line.state) },
     reasonText: matchReasonLabel(line.state, line.reason),
     counted: line.counted,
@@ -209,7 +238,7 @@ export function dividendRow(d: Dividend, name: string | null, accountName: (id: 
     deductions: deductionLine(d),
     net: { main: net.main, sub: net.sub },
     netClass: status === 'pending' ? 'primary' : 'dividend',
-    tag: matchLines.length > 0 ? null : { text: statusTag(status), variant: statusTagVariant(status) },
+    tag: status !== null ? { text: statusTag(status), variant: statusTagVariant(status) } : null,
     matchLines,
     reviewReason: d.review_reason || null,
     sourceCorrected: !!d.source_correction,
