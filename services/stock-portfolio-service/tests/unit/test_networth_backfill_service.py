@@ -19,7 +19,7 @@ from app.models import portfolio as portfolio_models
 from app.models.portfolio_snapshot import PortfolioSnapshot
 from app.models.price_history import PriceHistory
 from app.services import networth_backfill_service as nbs
-from app.services.portfolio_service import _load_adjusted_transactions
+from app.services.portfolio_service import _calculate_xirr, _load_adjusted_transactions
 from app.services.realized_pnl_service import iter_realized_events
 
 
@@ -1569,7 +1569,13 @@ def test_replay_forward_fill_advances_saturday_dividend(db_session: Any) -> None
     snaps = {s.date: s for s in db_session.query(PortfolioSnapshot).all()}
     assert snaps[date(2024, 9, 13)].total_dividends == Decimal("0")
     assert snaps[date(2024, 9, 14)].total_dividends == Decimal("100")
-    assert snaps[date(2024, 9, 14)].portfolio_xirr is None
+    assert snaps[date(2024, 9, 14)].portfolio_xirr == _calculate_xirr(
+        [
+            (date(2024, 9, 13), Decimal("-5000")),
+            (date(2024, 9, 14), Decimal("100")),
+            (date(2024, 9, 14), Decimal("5100")),
+        ]
+    )
 
 
 def test_replay_values_a_day_without_the_held_symbols_row_at_its_last_close(

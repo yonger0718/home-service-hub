@@ -50,7 +50,12 @@ from . import dividend_match_service
 from . import market_data_service
 from . import sinopac_futures_series
 from . import unpriced_holdings
-from .portfolio_service import _load_adjusted_transactions, _pence_divisor
+from .portfolio_service import (
+    _calculate_xirr,
+    _load_adjusted_transactions,
+    _pence_divisor,
+    long_trade_flows,
+)
 from .quotes import fx_rate_service
 from .realized_pnl_service import iter_realized_events
 
@@ -744,6 +749,15 @@ def replay_snapshots_range(
     transactions walk. Corporate-action split factors are NOT applied
     here (out of scope for v1; live daily-cron path still applies them
     going forward).
+
+    Each trading-day or forward-filled row stores ``portfolio_xirr``
+    computed from the counted trade and dividend flows dated on or
+    before the row's day, closed with the row's own market value on
+    that day. It is left ``NULL`` when the market value is not positive,
+    when a held symbol was left out of the valuation (no close or no FX
+    rate), or on a forward-fill day after an incomplete day or with a
+    trade flow between the source day and the row's day. Stockless and
+    carried gap rows always leave ``portfolio_xirr`` ``NULL``.
     """
     result = SnapshotReplayResult()
     # Shared futures lock (spec §6.2) in the outer transaction, before any
@@ -800,6 +814,25 @@ def replay_snapshots_range(
         realized_by_date.pop(event_date, None)
 
     dividends = dividend_flows(db)
+    trade_flows = [
+        (flow_day, amount) for _key, flow_day, amount in long_trade_flows(transactions)
+    ]
+    all_xirr_flows = sorted(
+        [*trade_flows, *dividends], key=lambda flow: flow[0]
+    )
+    all_xirr_flow_days = [flow[0] for flow in all_xirr_flows]
+    trade_flow_days = sorted(flow_day for flow_day, _amount in trade_flows)
+
+    def row_xirr(
+        day: dt_date, market_value: Decimal, complete: bool
+    ) -> Optional[Decimal]:
+        if not complete or market_value <= 0:
+            return None
+        upto = bisect_right(all_xirr_flow_days, day)
+        if upto == 0:
+            return None
+        return _calculate_xirr([*all_xirr_flows[:upto], (day, market_value)])
+
     price_map = _load_price_map(db, from_d, to_d)
     trading_dates = {d for (_s, _m, d) in price_map.keys()}
     trading_dates_by_market: Dict[str, set[dt_date]] = defaultdict(set)
@@ -828,6 +861,16 @@ def replay_snapshots_range(
     )
     last_trading_cost: Decimal | None = (
         Decimal(prior_snapshot.total_cost) if prior_snapshot is not None else None
+    )
+    last_trading_date: dt_date | None = (
+        prior_snapshot.date if prior_snapshot is not None else None
+    )
+    last_trading_complete: bool = (
+        not unpriced_holdings.unpriced_on(db, [prior_snapshot.date], transactions)[
+            prior_snapshot.date
+        ]
+        if prior_snapshot is not None
+        else False
     )
 
     # The most recent price_history row before from_d for each
@@ -1088,6 +1131,12 @@ def replay_snapshots_range(
                 and last_trading_cost is not None
                 and sum(qty.values()) > 0
             ):
+                forward_complete = (
+                    last_trading_complete
+                    and last_trading_date is not None
+                    and bisect_right(trade_flow_days, cur)
+                    == bisect_right(trade_flow_days, last_trading_date)
+                )
                 wrote_forward_fill = write_snapshot(
                     cur,
                     PortfolioSnapshot(
@@ -1099,7 +1148,9 @@ def replay_snapshots_range(
                         total_realized_pnl=cumulative_realized,
                         total_cash_twd=total_cash_twd(cur),
                         futures_equity_twd=futures_equity(cur),
-                        portfolio_xirr=None,
+                        portfolio_xirr=row_xirr(
+                            cur, last_trading_mv, forward_complete
+                        ),
                     ),
                 )
             if not wrote_forward_fill and (
@@ -1153,6 +1204,7 @@ def replay_snapshots_range(
             continue
 
         mv = Decimal("0")
+        complete = True
         valued_day_no += 1
         for (sym, market), q in qty.items():
             state_key = (sym, market)
@@ -1170,6 +1222,7 @@ def replay_snapshots_range(
                 # 0, and is listed as unpriced.
                 known = last_close(sym, market, cur)
                 if known is None:
+                    complete = False
                     unpriced_log.note((sym, market), (), cur, valued_day_no)
                     key = (sym, market, cur)
                     if key not in warned_missing:
@@ -1202,6 +1255,7 @@ def replay_snapshots_range(
                     # ``get_rate`` answers with the latest rate on or
                     # before the day, so this is a currency with no rate
                     # yet: nothing to carry.
+                    complete = False
                     missing_fx_log.note((sym, market), (currency,), cur, valued_day_no)
                     key = (sym, market, cur)
                     if key not in warned_missing_fx:
@@ -1292,13 +1346,15 @@ def replay_snapshots_range(
                 total_realized_pnl=cumulative_realized,
                 total_cash_twd=total_cash_twd(cur),
                 futures_equity_twd=futures_equity(cur),
-                portfolio_xirr=None,
+                portfolio_xirr=row_xirr(cur, mv, complete),
             ),
         )
         if wrote_trading_day:
             result.dates_processed += 1
             last_trading_mv = mv
             last_trading_cost = total_cost
+            last_trading_date = cur
+            last_trading_complete = complete
 
         cur += timedelta(days=1)
 

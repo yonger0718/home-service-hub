@@ -459,6 +459,14 @@ def refresh_quotes(
     background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
 ) -> dict | Response:
+    """Schedule a background refresh of today's stored prices and snapshot.
+
+    Writes today's Taiwan closes into ``price_history`` when they are not
+    stored yet, and replays today's ``portfolio_snapshot`` row from the
+    stored closes, ``portfolio_xirr`` included. The dashboard sends this
+    request only on an explicit click (刷新行情, 重試, or the phone menu
+    item), never on page open.
+    """
     today = post_import_orchestrator.today_tw()
     today_utc_eod = datetime.combine(
         today,
