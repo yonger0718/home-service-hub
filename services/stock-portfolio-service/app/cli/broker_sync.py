@@ -320,7 +320,9 @@ def _build_parser() -> argparse.ArgumentParser:
             "recorded after it. A symbol is written only when every ledger trade of it could be compared with "
             "the close of its day and is within 0.8-1.25 of it; otherwise it is listed and nothing is written "
             "for it. Prints one row per symbol. No replay is started. Take a backup first and run with --dry-run "
-            "first."
+            "first. Do not run it while another writer of price_history is active (the daily close jobs): a close "
+            "committed by someone else on a trade day this run writes no row for, after the rows are read back "
+            "and before the commit, is not seen."
         ),
     )
     p_history.add_argument("--dry-run", action="store_true", help="Print the table; write nothing")

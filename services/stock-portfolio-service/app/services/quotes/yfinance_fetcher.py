@@ -547,7 +547,9 @@ def fetch_history_with_splits(
     one is taken as it is. A price or a volume that is not a finite number is a missing value; a bar without a
     finite close above zero is left out. ``AmbiguousHistory`` is raised, and nothing returned, when the answer
     cannot be read one way only: a split whose ratio is not a finite number above zero, a split date that is
-    there twice, or a bar date that is there twice. A ratio is never multiplied twice.
+    there twice, or a bar date that is there twice. A ratio is never multiplied twice. In the ``Stock Splits``
+    column only an exact 0 means "no split that day" (what the library fills ordinary days with); a NaN there
+    is refused like an infinity, because a split that is not undone restores every earlier day wrongly.
     """
     from yfinance.exceptions import YFTickerMissingError
 
@@ -580,10 +582,10 @@ def fetch_history_with_splits(
     splits: list[tuple[date_type, Decimal]] = []
     if "Stock Splits" in frame:
         for row_index, raw in frame["Stock Splits"].items():
-            if raw is None or pd.isna(raw) or raw == 0:
-                continue  # the library fills the days without a split with 0
             ratio = _finite_or_none(raw)
-            if ratio is None or ratio <= 0:
+            if ratio is not None and ratio == 0:
+                continue  # the library fills the days without a split with 0, and with nothing else
+            if ratio is None or ratio < 0:  # NaN too: "no number" is not "no split"
                 raise AmbiguousHistory("split ratio is not a finite number above zero")
             day = _date_from_index(row_index)
             if any(day == other for other, _ratio in splits):

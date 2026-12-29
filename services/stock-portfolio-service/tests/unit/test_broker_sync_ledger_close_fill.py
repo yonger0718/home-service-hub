@@ -952,6 +952,42 @@ def test_a_close_stored_meanwhile_that_agrees_is_kept_and_counts_for_the_move(db
     assert report.replay_from == date(2025, 8, 29)  # the earliest day this run wrote, not the earliest planned
 
 
+def test_a_close_of_the_same_value_stored_meanwhile_is_not_this_run_s_row(db_session):
+    """Someone stores the very value this run would have written, on the earliest day. The insert reports it as
+    not written: it is not counted, and the replay day is the earliest day this run did write."""
+    _trade(db_session)
+    fetch = _racing(db_session, _Source(ZZZT="15.25"), date=date(2025, 8, 28), close=Decimal("15.25"))
+
+    report = _fill(db_session, fetch)
+
+    assert _closes(db_session)[("ZZZT", "US", date(2025, 8, 28))] == (Decimal("15.25"), "USD", "manual")
+    line = _line(report, "ZZZT")
+    assert (line.verdict, line.written, line.days_needed, report.days_written) == (VERDICT_WRITE, 11, 11, 11)
+    assert report.replay_from == date(2025, 8, 29)
+    assert line.note == "a close stored during the run was kept"
+
+
+def test_a_close_stored_meanwhile_is_judged_as_stored_even_when_it_equals_the_rounded_plan(db_session):
+    """The source's close is 0.8 times the buy exactly and passes before rounding. Someone stores that close
+    rounded to four places first: the row is theirs, and against it the buy is just below the range."""
+    _trade(db_session, price="1.0003")
+    fetch = _racing(db_session, _Source(ZZZT="0.80024"), date=date(2025, 8, 28), close=Decimal("0.8002"))
+
+    report = _fill(db_session, fetch)
+
+    assert _closes(db_session) == {("ZZZT", "US", date(2025, 8, 28)): (Decimal("0.8002"), "USD", "manual")}
+    line = _line(report, "ZZZT")
+    assert (line.verdict, line.out_of_range, line.written, report.days_written) == (VERDICT_OUT_OF_RANGE, 1, 0, 0)
+
+
+def test_the_same_close_without_a_competing_row_is_written(db_session):
+    _trade(db_session, price="1.0003")
+
+    report = _fill(db_session, _Source(ZZZT="0.80024"))
+
+    assert (_line(report, "ZZZT").verdict, report.days_written) == (VERDICT_WRITE, 12)
+
+
 # ---- an answer that cannot be read one way only ----
 
 
@@ -1045,6 +1081,27 @@ def test_an_action_that_is_not_the_source_s_split_is_left_to_the_rule(db_session
     assert report.large_moves  # two basis changes that do not cancel: the series shows them
 
 
+@pytest.mark.parametrize("recorded, verdict", [
+    (date(2025, 9, 11), VERDICT_SPLIT_DATE),   # a day off: the guard has to see that the two are one event
+    (date(2025, 9, 10), VERDICT_WRITE),        # the same day: they cancel
+])
+def test_a_small_ratio_is_compared_at_the_places_the_ledger_keeps(db_session, recorded, verdict):
+    """One new share for 600. The table keeps 0.00166667, the source says 0.0016666666666666668: two parts in a
+    million apart, and the same ratio."""
+    _trade(db_session, quantity="6000", price="0.05")
+    _recorded_split(db_session, recorded, "0.00166667")
+    history = _split_history("ZZZT", date(2025, 9, 10), "0.0016666666666666668", "30.5", "30.5")
+
+    report = _fill(db_session, _Source({("ZZZT", "US"): history}))
+
+    line = _line(report, "ZZZT")
+    assert line.verdict == verdict
+    if verdict == VERDICT_WRITE:
+        assert (line.splits_restored, report.large_moves) == (0, [])
+    else:
+        assert line.note == "source 2025-09-10, ledger 2025-09-11" and _closes(db_session) == {}
+
+
 def test_a_recorded_ratio_stored_at_eight_places_is_the_source_s_ratio(db_session):
     """One new share for three: the table keeps 0.33333333, the source says 0.3333333333333333."""
     _trade(db_session, quantity="30", price="2")
@@ -1063,7 +1120,7 @@ def test_a_recorded_ratio_stored_at_eight_places_is_the_source_s_ratio(db_sessio
 def test_an_error_while_one_symbol_is_written_is_listed_and_the_next_symbol_is_written(db_session, monkeypatch):
     for symbol in ("QQQXZZ", "ZZZT"):
         _trade(db_session, symbol)
-    insert = close_fill._insert_missing
+    insert = close_fill._insert_missing_rows
 
     def failing(db, rows):
         written = insert(db, rows)  # the rows are in the transaction when the error comes
@@ -1071,7 +1128,7 @@ def test_an_error_while_one_symbol_is_written_is_listed_and_the_next_symbol_is_w
             raise RuntimeError("QQQXZZ 15.25")
         return written
 
-    monkeypatch.setattr(close_fill, "_insert_missing", failing)
+    monkeypatch.setattr(close_fill, "_insert_missing_rows", failing)
 
     report = _fill(db_session, _Source(ZZZT="15.25", QQQXZZ="15.25"))
 

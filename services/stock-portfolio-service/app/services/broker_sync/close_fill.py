@@ -255,16 +255,23 @@ def _values(row: object) -> dict | None:
     }
 
 
-def _insert_missing(db: Session, rows: list[dict]) -> int:
-    """Insert the rows that do not exist yet; a row that does is left exactly as it is. Returns the number written."""
+def _insert_missing_rows(db: Session, rows: list[dict]) -> list[dict]:
+    """Insert the rows that do not exist yet; a row that does is left exactly as it is. Returns the rows this
+    call wrote: the statement's own row count says so, not a comparison of values afterwards."""
     insert = sqlite_insert if db.get_bind().dialect.name == "sqlite" else pg_insert
-    written = 0
+    written = []
     for values in rows:
         statement = insert(PriceHistory).values(**values).on_conflict_do_nothing(
             index_elements=["symbol", "market", "date"]
         )
-        written += db.execute(statement).rowcount or 0
+        if db.execute(statement).rowcount:
+            written.append(values)
     return written
+
+
+def _insert_missing(db: Session, rows: list[dict]) -> int:
+    """Insert the rows that do not exist yet; a row that does is left exactly as it is. Returns the number written."""
+    return len(_insert_missing_rows(db, rows))
 
 
 def fill_closes(
@@ -404,7 +411,7 @@ _ONE = Decimal(1)
 _HUNDRED = Decimal(100)
 _THREE_PLACES = Decimal("0.001")
 _TWO_PLACES = Decimal("0.01")
-_SAME_RATIO = Decimal("0.000001")  # two ratios this near to each other (relative) are the same ratio
+_RATIO_PLACES = Decimal("0.00000001")  # ``corporate_actions.ratio`` is Numeric(18, 8)
 
 # (key, period) -> the symbol's bars and splits (``yfinance_fetcher.SymbolHistory``), or None when the source does
 # not know the symbol. Any other failure is raised.
@@ -662,7 +669,12 @@ def _finite(value: object) -> Decimal | None:
 
 
 def _same_ratio(one: Decimal, other: Decimal) -> bool:
-    return abs(one - other) <= abs(other) * _SAME_RATIO
+    """Whether two ratios are the same at the precision the ledger keeps one at: eight places, rounded as the
+    column rounds. A relative margin would not do: one new share for 600 is 0.00166667 in the table and
+    0.0016666667 from the source, two parts in a million apart."""
+    return (
+        one.quantize(_RATIO_PLACES, rounding=ROUND_HALF_UP) == other.quantize(_RATIO_PLACES, rounding=ROUND_HALF_UP)
+    )
 
 
 def _split_date_conflicts(plan: _Plan, splits: list[tuple[date, Decimal]]) -> list[tuple[date, date]]:
@@ -725,13 +737,14 @@ def _on_ledger_basis(
             raise _Rejected("duplicate split date")
         splits.append((day, ratio))
 
-    net: dict[date, Decimal] = defaultdict(lambda: _ONE)
-    for day, ratio in splits:
-        net[day] *= ratio
+    of_source = dict(splits)
+    of_ledger: dict[date, Decimal] = defaultdict(lambda: _ONE)
     for day, ratio in plan.actions:
-        net[day] /= ratio
+        of_ledger[day] *= ratio
     changes = {
-        day: ratio for day, ratio in net.items() if not _same_ratio(ratio, _ONE) and day > plan.first_trade
+        day: of_source.get(day, _ONE) / of_ledger.get(day, _ONE)
+        for day in set(of_source) | set(of_ledger)
+        if day > plan.first_trade and not _same_ratio(of_source.get(day, _ONE), of_ledger.get(day, _ONE))
     }
 
     bars: dict[date, _Bar] = {}
@@ -969,15 +982,16 @@ def _write(db: Session, plan: _Plan, history, outcome: _Outcome) -> tuple[_Outco
     day, a stored row that changed), the symbol is judged again against what is really there. Any other verdict
     than ``write`` rolls the symbol back: nothing of this run stays for it. Returns the outcome that holds and
     the days this run wrote.
+
+    Which rows are this run's is what the insert itself reports, never a guess from equal values: a row of
+    someone else's with the same rounded close is theirs, counts as stored, and is what the trade of its day is
+    then compared with (the plan compared the unrounded close).
     """
     try:
-        _insert_missing(db, [outcome.to_write[day] for day in sorted(outcome.to_write)])
+        inserted = _insert_missing_rows(db, [outcome.to_write[day] for day in sorted(outcome.to_write)])
         days = set(outcome.to_write) | {day for day, _price, _currency in plan.trades}
         actual = _stored_on(db, plan.key, days)
-        ours = {
-            day for day, values in outcome.to_write.items()
-            if day not in plan.stored and actual.get(day) == (values["close"], values["currency"] or "")
-        }
+        ours = {values["date"] for values in inserted}
         stored_now = {day: row for day, row in plan.stored.items() if day not in days}
         stored_now.update({day: row for day, row in actual.items() if day not in ours})
         if stored_now != plan.stored:

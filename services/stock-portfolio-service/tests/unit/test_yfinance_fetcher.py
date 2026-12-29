@@ -1212,6 +1212,10 @@ def test_history_with_splits_takes_a_value_that_is_not_finite_as_missing(history
     ([(date(2025, 9, 2), 30.5, 30.5, 0.0, 2.0), (date(2025, 9, 2), 30.5, 30.5, 0.0, 3.0)], "duplicate split date"),
     ([(date(2025, 9, 2), 30.5, 30.5, 0.0, 0.0), (date(2025, 9, 2), 30.75, 30.75, 0.0, 0.0)], "duplicate bar date"),
     ([(date(2025, 9, 2), 30.5, 30.5, 0.0, float("inf"))], "split ratio"),
+    # "No number" is not "no split": only the 0 the library fills ordinary days with is.
+    ([(date(2025, 9, 2), 30.5, 30.5, 0.0, float("nan"))], "split ratio"),
+    ([(date(2025, 9, 2), 30.5, 30.5, 0.0, 0.0), (date(2025, 9, 3), 31.0, 31.0, 0.0, float("nan")),
+      (date(2025, 9, 4), 31.5, 31.5, 0.0, 0.0)], "split ratio"),
     ([(date(2025, 9, 2), 30.5, 30.5, 0.0, -2.0)], "split ratio"),
 ])
 def test_history_with_splits_refuses_an_answer_that_reads_two_ways(history_ticker, rows, reason) -> None:
