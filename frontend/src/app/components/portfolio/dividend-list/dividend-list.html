@@ -111,7 +111,7 @@
   }
 </div>
 
-<div class="div-list" [class.compact]="compactRows()">
+<div class="div-list" [class.compact]="compactRows()" [class.phone]="isPhone()">
   @if (!compactRows() && rowViews().length > 0) {
     <p class="visually-hidden">股利紀錄，欄位：股票、除息日、發放 / 收款、每股 × 股數、淨額、狀態</p>
     <div class="div-head div-grid" aria-hidden="true">
@@ -201,19 +201,23 @@
             <div class="match-line">
               <div class="match-col-broker">
                 <span class="match-broker">{{ line.broker }}</span>
+                @if (isPhone() && line.paidLabel) { <span class="sub">{{ line.paidLabel }}</span> }
               </div>
-              <div class="match-col-pay">
-                @if (line.paidLabel) { <span class="sub">{{ line.paidLabel }}</span> }
-              </div>
+              @if (!isPhone()) {
+                <div class="match-col-pay">
+                  @if (line.paidLabel) { <span class="sub">{{ line.paidLabel }}</span> }
+                </div>
+              }
               <div class="match-col-detail">
-                @if (line.detailCaption) { <span class="sub match-detail">{{ line.detailCaption }}</span> }
+                @let caption = isPhone() ? line.phoneCaption : line.detailCaption;
+                @if (caption) { <span class="sub match-detail">{{ caption }}</span> }
               </div>
               <div class="match-col-amount num">
                 <span class="net" [class.primary]="line.amountClass === 'primary'" [class.dividend]="line.amountClass === 'dividend'" [class.muted]="line.amountClass === 'muted'">{{ line.amount }}</span>
               </div>
               <div class="match-col-state">
                 <app-tag [variant]="line.tag.variant">{{ line.tag.text }}</app-tag>
-                @if (line.reasonText) { <div class="sub match-reason">{{ line.reasonText }}</div> }
+                @if (!isPhone() && line.reasonText) { <div class="sub match-reason">{{ line.reasonText }}</div> }
               </div>
             </div>
           }

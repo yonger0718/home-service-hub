@@ -456,19 +456,35 @@ $div-grid-columns: minmax(0, 2fr) 6.5rem minmax(0, 1.2fr) minmax(0, 1.3fr) minma
     padding: 0 14px 10px;
   }
 
+  /* Sheet width (760–1023 px, e.g. 820 px): horizontal table columns for match lines, never stacked. */
   .match-lines {
-    padding: var(--space-2) var(--space-3) var(--space-3);
+    padding: var(--space-1) 0 var(--space-2);
   }
 
   .match-line {
-    align-items: flex-start;
-    flex-direction: column;
-    gap: var(--space-1);
+    gap: var(--space-2) 0.75rem;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 0.85fr) minmax(0, 1.6fr) minmax(6rem, auto) 6.75rem;
+    padding: var(--space-2) 14px;
   }
 
-  .match-line-amount {
-    flex-direction: column;
-    align-items: flex-start;
+  .match-col-broker {
+    grid-column: 1;
+  }
+
+  .match-col-pay {
+    grid-column: 2;
+  }
+
+  .match-col-detail {
+    grid-column: 3;
+  }
+
+  .match-col-amount {
+    grid-column: 4;
+  }
+
+  .match-col-state {
+    grid-column: 5;
   }
 
   /* The same fields, stacked full width. */
@@ -484,6 +500,47 @@ $div-grid-columns: minmax(0, 2fr) 6.5rem minmax(0, 1.2fr) minmax(0, 1.3fr) minma
       min-width: 0;
       width: 100%;
     }
+  }
+}
+
+/* Phone (< 760 px, e.g. 390 px): at most two lines per match line; right-aligned amount matches Taiwan rows. */
+.compact.phone {
+  .match-lines {
+    gap: var(--space-2);
+    padding: var(--space-2) 14px var(--space-3);
+  }
+
+  .match-line {
+    align-items: baseline;
+    gap: var(--space-1) var(--space-2);
+    grid-template-columns: minmax(0, 1fr) auto;
+    padding: 0;
+  }
+
+  .match-col-broker {
+    align-items: baseline;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 var(--space-2);
+    grid-column: 1;
+    grid-row: 1;
+  }
+
+  .match-col-amount {
+    grid-column: 2;
+    grid-row: 1;
+    justify-self: end;
+  }
+
+  .match-col-detail {
+    grid-column: 1;
+    grid-row: 2;
+  }
+
+  .match-col-state {
+    grid-column: 2;
+    grid-row: 2;
+    justify-self: end;
   }
 }
 
