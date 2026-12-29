@@ -116,31 +116,6 @@
   </ng-template>
 </p-dialog>
 
-<p-dialog [header]="quickActionTitle" [(visible)]="displayActionDialog" [modal]="true" styleClass="hub-dialog-sm" appendTo="body">
-  <div class="mb-2"><b>{{ selectedItem?.name }}</b></div>
-  <div class="text-muted mb-3">目前數量：{{ selectedItem?.quantity }}</div>
-  @if (actionType !== 'ADJUST') {
-    <div class="mb-3">
-      <label class="d-block mb-2">異動量</label>
-      <p-inputNumber [(ngModel)]="actionAmount" [min]="1" styleClass="w-100"></p-inputNumber>
-    </div>
-  }
-  @if (actionType === 'ADJUST') {
-    <div class="mb-3">
-      <label class="d-block mb-2">盤點後實際數量</label>
-      <p-inputNumber [(ngModel)]="actualAmount" [min]="0" styleClass="w-100"></p-inputNumber>
-    </div>
-  }
-  <div class="mb-3">
-    <label class="d-block mb-2">原因（選填）</label>
-    <input pInputText [(ngModel)]="actionReason" class="w-100" />
-  </div>
-  <ng-template pTemplate="footer">
-    <app-btn variant="ghost" (click)="displayActionDialog = false">取消</app-btn>
-    <app-btn (click)="submitAction()">送出</app-btn>
-  </ng-template>
-</p-dialog>
-
 <p-dialog header="異動歷史" [(visible)]="displayHistoryDialog" [modal]="true" styleClass="hub-dialog-history" appendTo="body">
   <p-table [value]="history()" [rows]="10" [paginator]="true">
     <ng-template pTemplate="header">
