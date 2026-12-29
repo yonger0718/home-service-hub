@@ -52,7 +52,7 @@ class _PendingChain:
     session_factory: Callable[[], ContextManager]
     recalc_from: dt_date
     recalc_to: dt_date
-    touched_symbols: set[str]
+    symbol_from: dict[str, dt_date]
 
 
 @dataclass(frozen=True)
@@ -212,6 +212,68 @@ def _step_dividends(
         )
 
 
+_STEP_SEVERITY: dict[str, int] = {
+    "skipped": 0,
+    "ok": 1,
+    "partial": 2,
+    "failed": 3,
+}
+
+
+def _run_dividend_step(
+    session_factory: Callable[[], ContextManager],
+    touched_symbols: set[str],
+    recalc_from: dt_date,
+    recalc_to: dt_date,
+    symbol_from: Optional[dict[str, dt_date]] = None,
+) -> StepResult:
+    if (
+        not touched_symbols
+        or not symbol_from
+        or all(
+            symbol_from.get(sym, recalc_from) == recalc_from
+            for sym in touched_symbols
+        )
+    ):
+        return _step_dividends(session_factory, touched_symbols, recalc_from, recalc_to)
+
+    groups: dict[dt_date, set[str]] = {}
+    for sym in touched_symbols:
+        start = symbol_from.get(sym, recalc_from)
+        groups.setdefault(start, set()).add(sym)
+
+    results = [
+        _step_dividends(session_factory, group_symbols, start, recalc_to)
+        for start, group_symbols in sorted(groups.items())
+    ]
+    if len(results) == 1:
+        return results[0]
+
+    merged_detail: dict[str, Any] = {}
+    for step in results:
+        for key, value in step.detail.items():
+            if isinstance(value, bool):
+                merged_detail[key] = merged_detail.get(key, False) or value
+            elif isinstance(value, int):
+                merged_detail[key] = merged_detail.get(key, 0) + value
+            elif isinstance(value, list):
+                merged_detail.setdefault(key, []).extend(value)
+            elif key not in merged_detail:
+                merged_detail[key] = value
+
+    worst_status = max(
+        (step.status for step in results),
+        key=lambda s: _STEP_SEVERITY.get(s, 3),
+    )
+    first_error = next((step.error for step in results if step.error), None)
+    return StepResult(
+        name="dividend_auto_record",
+        status=worst_status,
+        detail=merged_detail,
+        error=first_error,
+    )
+
+
 def _step_networth_backfill(
     session_factory: Callable[[], ContextManager],
     recalc_from: dt_date,
@@ -291,6 +353,7 @@ async def run_chain(
     recalc_from: dt_date,
     recalc_to: dt_date,
     touched_symbols: set[str],
+    symbol_from: Optional[dict[str, dt_date]] = None,
 ) -> ChainResult:
     """Run the full recalc chain. Caller (``schedule_chain_sync``) holds
     ``_RECALC_LOCK`` for the duration so this coroutine does not touch the lock
@@ -312,8 +375,12 @@ async def run_chain(
         ("symbol_map_backfill", lambda: _step_symbol_map_backfill(session_factory)),
         (
             "dividend_auto_record",
-            lambda: _step_dividends(
-                session_factory, touched_symbols, recalc_from, recalc_to
+            lambda: _run_dividend_step(
+                session_factory,
+                touched_symbols,
+                recalc_from,
+                recalc_to,
+                symbol_from,
             ),
         ),
         (
@@ -401,12 +468,16 @@ def _merge_pending_locked(
             session_factory=session_factory,
             recalc_from=recalc_from,
             recalc_to=recalc_to,
-            touched_symbols=set(touched_symbols),
+            symbol_from={sym: recalc_from for sym in touched_symbols},
         )
     else:
         _PENDING_CHAIN.recalc_from = min(_PENDING_CHAIN.recalc_from, recalc_from)
         _PENDING_CHAIN.recalc_to = max(_PENDING_CHAIN.recalc_to, recalc_to)
-        _PENDING_CHAIN.touched_symbols |= touched_symbols
+        for sym in touched_symbols:
+            prev = _PENDING_CHAIN.symbol_from.get(sym)
+            _PENDING_CHAIN.symbol_from[sym] = (
+                recalc_from if prev is None else min(prev, recalc_from)
+            )
     return _PENDING_CHAIN
 
 
@@ -421,7 +492,7 @@ def schedule_chain_sync(
 
     Serializes concurrent chain runs via ``_RECALC_LOCK`` and coalesces
     full-chain requests arriving while a chain is active into one pending slot
-    (earliest ``recalc_from``, latest ``recalc_to``, union of ``touched_symbols``),
+    (earliest ``recalc_from``, latest ``recalc_to``, per-symbol earliest start),
     running one follow-up chain after the active run completes.
 
     The lock is acquired here (sync, before spawning the event loop) so each
@@ -433,6 +504,7 @@ def schedule_chain_sync(
     cur_from = recalc_from
     cur_to = recalc_to
     cur_symbols = set(touched_symbols)
+    cur_symbol_from: dict[str, dt_date] = {sym: cur_from for sym in cur_symbols}
     last: Optional[ChainResult] = None
     claimed = False
     try:
@@ -450,20 +522,23 @@ def schedule_chain_sync(
             if _PENDING_CHAIN is not None:
                 cur_from = min(cur_from, _PENDING_CHAIN.recalc_from)
                 cur_to = max(cur_to, _PENDING_CHAIN.recalc_to)
-                cur_symbols = cur_symbols | _PENDING_CHAIN.touched_symbols
+                for sym, start in _PENDING_CHAIN.symbol_from.items():
+                    prev = cur_symbol_from.get(sym)
+                    cur_symbol_from[sym] = start if prev is None else min(prev, start)
+                cur_symbols = set(cur_symbol_from)
                 _PENDING_CHAIN = None
 
         with _RECALC_LOCK:
             while True:
+                run_kwargs: dict[str, Any] = {
+                    "recalc_from": cur_from,
+                    "recalc_to": cur_to,
+                    "touched_symbols": cur_symbols,
+                }
+                if any(start != cur_from for start in cur_symbol_from.values()):
+                    run_kwargs["symbol_from"] = dict(cur_symbol_from)
                 try:
-                    last = asyncio.run(
-                        run_chain(
-                            cur_factory,
-                            recalc_from=cur_from,
-                            recalc_to=cur_to,
-                            touched_symbols=cur_symbols,
-                        )
-                    )
+                    last = asyncio.run(run_chain(cur_factory, **run_kwargs))
                 except Exception:  # noqa: BLE001 — drain any pending follow-up chain
                     logger.exception(
                         "post_import.chain_failed",
@@ -484,7 +559,8 @@ def schedule_chain_sync(
                 cur_factory = pending.session_factory
                 cur_from = pending.recalc_from
                 cur_to = pending.recalc_to
-                cur_symbols = pending.touched_symbols
+                cur_symbol_from = pending.symbol_from
+                cur_symbols = set(cur_symbol_from)
     except BaseException:
         if claimed:
             left_pending: Optional[_PendingChain] = None
@@ -498,7 +574,7 @@ def schedule_chain_sync(
                     extra={
                         "recalc_from": left_pending.recalc_from.isoformat(),
                         "recalc_to": left_pending.recalc_to.isoformat(),
-                        "touched_symbols": sorted(left_pending.touched_symbols),
+                        "touched_symbols": sorted(left_pending.symbol_from),
                     },
                 )
         raise

@@ -2,7 +2,7 @@
 
 ### Requirement: Concurrent chains are serialized
 
-The orchestrator SHALL hold a process-wide thread lock (`_RECALC_LOCK`) so that at most one chain runs at a time, and SHALL keep a single thread-safe pending slot for full-chain requests that arrive while a chain is running. A request arriving during an active chain SHALL NOT start a second concurrent chain and SHALL NOT queue a separate full replay per request; it SHALL merge into the single pending slot by earliest `recalc_from`, latest `recalc_to`, and the union of the pending requests' `touched_symbols`, and run once after the active chain finishes.
+The orchestrator SHALL hold a process-wide thread lock (`_RECALC_LOCK`) so that at most one chain runs at a time, and SHALL keep a single thread-safe pending slot for full-chain requests that arrive while a chain is running. A request arriving during an active chain SHALL NOT start a second concurrent chain and SHALL NOT queue a separate full replay per request; it SHALL merge into the single pending slot by earliest `recalc_from`, latest `recalc_to`, and per-symbol earliest `recalc_from` among the pending requests that named each symbol, and run once after the active chain finishes. Each symbol SHALL be reconciled for Taiwan dividends starting from the earliest day of the requests that named it, while snapshot replay starts from the earliest `recalc_from` across all merged requests.
 
 #### Scenario: Second chain waits for first
 - **WHEN** chain A is running for `recalc_from = 2031-05-10` with `touched_symbols = {"2330"}` and a second full-chain request arrives for `recalc_from = 2031-05-05` with `touched_symbols = {"0050"}`
@@ -12,7 +12,13 @@ The orchestrator SHALL hold a process-wide thread lock (`_RECALC_LOCK`) so that 
 #### Scenario: Several requests arriving during a running chain coalesce into one follow-up run
 - **WHEN** chain A is running and three requests arrive in succession with `recalc_from` dates `2031-05-09`, `2031-05-03`, and `2031-05-07` and symbols `{"2330"}`, `{"0050"}`, and `{"2317"}`
 - **THEN** the orchestrator SHALL execute at most one follow-up chain after chain A completes
-- **AND** that follow-up chain SHALL use `recalc_from = 2031-05-03` and the union of the pending requests' symbols (`touched_symbols = {"0050", "2317", "2330"}`)
+- **AND** that follow-up chain SHALL use `recalc_from = 2031-05-03` for snapshot replay and the union of the pending requests' symbols (`touched_symbols = {"0050", "2317", "2330"}`)
+- **AND** each symbol SHALL be reconciled from the earliest day of the requests that named it (`2031-05-03` for `0050`, `2031-05-07` for `2317`, `2031-05-09` for `2330`)
+
+#### Scenario: A dividend delete and a later-dated trade of the same symbol waiting together do not reconcile the symbol from the dividend's day
+- **WHEN** chain A is running and `DELETE /api/portfolio/dividends/{id}` deletes a pending Taiwan dividend for `9802` with `ex_dividend_date = 2031-09-10` (scheduling `recalc_from = 2031-09-10` with `touched_symbols = set()`) followed by `POST /api/portfolio/transactions` for `9802` dated `2031-09-11`
+- **THEN** the follow-up chain SHALL reconcile Taiwan dividends for `9802` starting on `2031-09-11` so the deleted `2031-09-10` dividend is not re-inserted
+- **AND** the follow-up chain SHALL still replay snapshots starting on `2031-09-10`
 
 ## ADDED Requirements
 

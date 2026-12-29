@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import threading
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
@@ -19,6 +20,7 @@ from app.models import portfolio as portfolio_models
 from app.models.broker_account import BrokerAccount, BrokerEnum
 from app.models.fx_rate import FXRate
 from app.models.price_history import PriceHistory
+from app.routers import portfolio as portfolio_router
 from app.services import dividend_history_service as history
 from app.services import portfolio_snapshot_service
 from app.services import post_import_orchestrator as orch
@@ -1086,7 +1088,9 @@ def test_several_writes_during_running_chain_coalesce_into_single_followup(
     active = 0
     max_concurrent = 0
 
-    async def fake_run_chain(session_factory, *, recalc_from, recalc_to, touched_symbols):
+    async def fake_run_chain(
+        session_factory, *, recalc_from, recalc_to, touched_symbols, symbol_from=None
+    ):
         nonlocal active, max_concurrent
         with concurrency_lock:
             active += 1
@@ -1172,7 +1176,9 @@ def test_direct_concurrent_schedule_chain_sync_coalesces_without_blocking(
     release_first = threading.Event()
     runs: list[tuple[date, date, set[str]]] = []
 
-    async def fake_run_chain(session_factory, *, recalc_from, recalc_to, touched_symbols):
+    async def fake_run_chain(
+        session_factory, *, recalc_from, recalc_to, touched_symbols, symbol_from=None
+    ):
         run_index = len(runs)
         runs.append((recalc_from, recalc_to, set(touched_symbols)))
         if run_index == 0:
@@ -1237,7 +1243,9 @@ def test_pending_merge_keeps_max_recalc_to_when_later_recalc_to_arrives_first(
     release_first = threading.Event()
     runs: list[tuple[date, date, set[str]]] = []
 
-    async def fake_run_chain(session_factory, *, recalc_from, recalc_to, touched_symbols):
+    async def fake_run_chain(
+        session_factory, *, recalc_from, recalc_to, touched_symbols, symbol_from=None
+    ):
         run_index = len(runs)
         runs.append((recalc_from, recalc_to, set(touched_symbols)))
         if run_index == 0:
@@ -1300,17 +1308,21 @@ def test_pending_dividend_and_trade_writes_coalesce_to_trade_symbol_and_earlier_
     first_started = threading.Event()
     release_first = threading.Event()
     runs: list[tuple[date, date, set[str]]] = []
+    symbol_starts: list[dict[str, date] | None] = []
     concurrency_lock = threading.Lock()
     active = 0
     max_concurrent = 0
 
-    async def fake_run_chain(session_factory, *, recalc_from, recalc_to, touched_symbols):
+    async def fake_run_chain(
+        session_factory, *, recalc_from, recalc_to, touched_symbols, symbol_from=None
+    ):
         nonlocal active, max_concurrent
         with concurrency_lock:
             active += 1
             max_concurrent = max(max_concurrent, active)
             run_index = len(runs)
             runs.append((recalc_from, recalc_to, set(touched_symbols)))
+            symbol_starts.append(dict(symbol_from) if symbol_from is not None else None)
         try:
             if run_index == 0:
                 first_started.set()
@@ -1375,6 +1387,310 @@ def test_pending_dividend_and_trade_writes_coalesce_to_trade_symbol_and_earlier_
         (date(2025, 3, 18), TODAY, {"2330"}),
         (date(2025, 3, 4), TODAY, {"0050"}),
     ]
+    assert symbol_starts == [None, {"0050": date(2025, 3, 12)}]
+
+
+def test_pending_tw_dividend_delete_and_later_trade_do_not_reinsert_deleted_dividend(
+    client, db_session, monkeypatch
+):
+    reconcile_today = date(2026, 9, 12)
+    monkeypatch.setattr(orch, "today_tw", lambda: reconcile_today)
+    monkeypatch.setattr(portfolio_router, "SessionLocal", _session_factory(db_session))
+    _seed_tw_9802_position(db_session)
+    _run_step_dividends_with_fixture(
+        db_session, {"9802"}, date(2026, 9, 1), reconcile_today
+    )
+    pending = db_session.query(portfolio_models.Dividend).one()
+    assert pending.receipt_status == "pending"
+
+    first_started = threading.Event()
+    release_first = threading.Event()
+    dividend_calls: list[tuple[set[str], date, date]] = []
+    networth_calls: list[tuple[date, date]] = []
+    real_step_dividends = orch._step_dividends
+
+    def spy_step_dividends(session_factory, touched_symbols, recalc_from, recalc_to):
+        dividend_calls.append((set(touched_symbols), recalc_from, recalc_to))
+        return real_step_dividends(
+            session_factory, touched_symbols, recalc_from, recalc_to
+        )
+
+    def fake_networth(_factory, recalc_from, recalc_to):
+        networth_calls.append((recalc_from, recalc_to))
+        if len(networth_calls) == 1:
+            first_started.set()
+            assert release_first.wait(timeout=5)
+        return orch.StepResult("networth_backfill", "ok")
+
+    monkeypatch.setattr(history, "_http_get", lambda *_a, **_kw: _TWT49U_FIXTURE)
+    monkeypatch.setattr(
+        history,
+        "_http_post_form",
+        lambda *_a, **_kw: {"tables": [{"data": []}]},
+    )
+    monkeypatch.setattr(history, "_fetch_detail_raw", lambda *_a, **_kw: (None, None))
+    monkeypatch.setattr(
+        orch,
+        "_step_symbol_map_backfill",
+        lambda _factory: orch.StepResult("symbol_map_backfill", "ok"),
+    )
+    monkeypatch.setattr(orch, "_step_dividends", spy_step_dividends)
+    monkeypatch.setattr(orch, "_step_networth_backfill", fake_networth)
+
+    worker = threading.Thread(
+        target=orch.schedule_chain_sync,
+        args=(_session_factory(db_session),),
+        kwargs={
+            "recalc_from": reconcile_today,
+            "recalc_to": reconcile_today,
+            "touched_symbols": set(),
+        },
+    )
+    worker.start()
+    assert first_started.wait(timeout=5)
+
+    try:
+        del_resp = client.delete(f"/api/portfolio/dividends/{pending.id}")
+        assert del_resp.status_code == 200, del_resp.text
+        assert del_resp.headers["X-Recalc-Scheduled"] == "pending"
+        assert del_resp.headers["X-Recalc-From"] == "2026-09-10"
+
+        tx_resp = client.post(
+            "/api/portfolio/transactions",
+            json=_tx_payload(symbol="9802", trade_date="2026-09-11T09:30:00+08:00"),
+        )
+        assert tx_resp.status_code == 200, tx_resp.text
+        assert tx_resp.headers["X-Recalc-Scheduled"] == "pending"
+        assert tx_resp.headers["X-Recalc-From"] == "2026-09-10"
+        assert len(networth_calls) == 1
+    finally:
+        release_first.set()
+        worker.join(timeout=5)
+
+    assert not worker.is_alive()
+    db_session.expire_all()
+    assert db_session.query(portfolio_models.Dividend).count() == 0
+    assert dividend_calls == [
+        (set(), reconcile_today, reconcile_today),
+        ({"9802"}, date(2026, 9, 11), reconcile_today),
+    ]
+    assert networth_calls == [
+        (reconcile_today, reconcile_today),
+        (date(2026, 9, 10), reconcile_today),
+    ]
+
+
+def test_pending_trades_of_different_symbols_and_days_reconcile_each_from_own_day(
+    client, db_session, monkeypatch
+):
+    first_started = threading.Event()
+    release_first = threading.Event()
+    dividend_calls: list[tuple[set[str], date]] = []
+    networth_calls: list[tuple[date, date]] = []
+
+    def fake_dividends(_factory, touched_symbols, recalc_from, recalc_to):
+        dividend_calls.append((set(touched_symbols), recalc_from))
+        if touched_symbols == {"2317"}:
+            return orch.StepResult(
+                name="dividend_auto_record",
+                status="ok",
+                detail={
+                    "events_processed": 1,
+                    "sources_succeeded": 1,
+                    "deferred_events": [{"symbol": "2317"}],
+                    "source_errors": [],
+                },
+            )
+        if touched_symbols == {"0050"}:
+            return orch.StepResult(
+                name="dividend_auto_record",
+                status="partial",
+                detail={
+                    "events_processed": 2,
+                    "sources_succeeded": 1,
+                    "deferred_events": [{"symbol": "0050"}],
+                    "source_errors": [{"symbol": "0050", "reason": "timeout"}],
+                },
+                error="historical sources incomplete",
+            )
+        return orch.StepResult("dividend_auto_record", "ok")
+
+    def fake_networth(_factory, recalc_from, recalc_to):
+        networth_calls.append((recalc_from, recalc_to))
+        if len(networth_calls) == 1:
+            first_started.set()
+            assert release_first.wait(timeout=5)
+        return orch.StepResult("networth_backfill", "ok")
+
+    monkeypatch.setattr(portfolio_router, "SessionLocal", _session_factory(db_session))
+    monkeypatch.setattr(
+        orch,
+        "_step_symbol_map_backfill",
+        lambda _factory: orch.StepResult("symbol_map_backfill", "ok"),
+    )
+    monkeypatch.setattr(orch, "_step_dividends", fake_dividends)
+    monkeypatch.setattr(orch, "_step_networth_backfill", fake_networth)
+
+    worker = threading.Thread(
+        target=orch.schedule_chain_sync,
+        args=(_session_factory(db_session),),
+        kwargs={
+            "recalc_from": date(2025, 3, 20),
+            "recalc_to": TODAY,
+            "touched_symbols": {"2330"},
+        },
+    )
+    worker.start()
+    assert first_started.wait(timeout=5)
+
+    try:
+        r1 = client.post(
+            "/api/portfolio/transactions",
+            json=_tx_payload(symbol="0050", trade_date="2025-03-12T09:30:00+08:00"),
+        )
+        r2 = client.post(
+            "/api/portfolio/transactions",
+            json=_tx_payload(symbol="2317", trade_date="2025-03-05T09:30:00+08:00"),
+        )
+        assert r1.status_code == 200, r1.text
+        assert r2.status_code == 200, r2.text
+        assert r1.headers["X-Recalc-Scheduled"] == "pending"
+        assert r2.headers["X-Recalc-Scheduled"] == "pending"
+        assert len(networth_calls) == 1
+    finally:
+        release_first.set()
+        worker.join(timeout=5)
+
+    assert not worker.is_alive()
+    assert networth_calls == [
+        (date(2025, 3, 20), TODAY),
+        (date(2025, 3, 5), TODAY),
+    ]
+    assert dividend_calls == [
+        ({"2330"}, date(2025, 3, 20)),
+        ({"2317"}, date(2025, 3, 5)),
+        ({"0050"}, date(2025, 3, 12)),
+    ]
+    status = orch.latest_status()
+    assert status["touched_symbols"] == ["0050", "2317"]
+    div_step = next(s for s in status["steps"] if s["name"] == "dividend_auto_record")
+    assert div_step["status"] == "partial"
+    assert div_step["error"] == "historical sources incomplete"
+    assert div_step["detail"]["events_processed"] == 3
+    assert div_step["detail"]["sources_succeeded"] == 2
+    assert div_step["detail"]["deferred_events"] == [
+        {"symbol": "2317"},
+        {"symbol": "0050"},
+    ]
+    assert div_step["detail"]["source_errors"] == [
+        {"symbol": "0050", "reason": "timeout"}
+    ]
+
+
+def test_pending_same_symbol_in_two_requests_uses_earlier_day(
+    client, db_session, monkeypatch
+):
+    first_started = threading.Event()
+    release_first = threading.Event()
+    dividend_calls: list[tuple[set[str], date]] = []
+    networth_calls: list[tuple[date, date]] = []
+
+    def fake_dividends(_factory, touched_symbols, recalc_from, recalc_to):
+        dividend_calls.append((set(touched_symbols), recalc_from))
+        return orch.StepResult("dividend_auto_record", "ok")
+
+    def fake_networth(_factory, recalc_from, recalc_to):
+        networth_calls.append((recalc_from, recalc_to))
+        if len(networth_calls) == 1:
+            first_started.set()
+            assert release_first.wait(timeout=5)
+        return orch.StepResult("networth_backfill", "ok")
+
+    monkeypatch.setattr(portfolio_router, "SessionLocal", _session_factory(db_session))
+    monkeypatch.setattr(
+        orch,
+        "_step_symbol_map_backfill",
+        lambda _factory: orch.StepResult("symbol_map_backfill", "ok"),
+    )
+    monkeypatch.setattr(orch, "_step_dividends", fake_dividends)
+    monkeypatch.setattr(orch, "_step_networth_backfill", fake_networth)
+
+    worker = threading.Thread(
+        target=orch.schedule_chain_sync,
+        args=(_session_factory(db_session),),
+        kwargs={
+            "recalc_from": date(2025, 3, 20),
+            "recalc_to": TODAY,
+            "touched_symbols": {"2330"},
+        },
+    )
+    worker.start()
+    assert first_started.wait(timeout=5)
+
+    try:
+        r1 = client.post(
+            "/api/portfolio/transactions",
+            json=_tx_payload(symbol="0050", trade_date="2025-03-14T09:30:00+08:00"),
+        )
+        r2 = client.post(
+            "/api/portfolio/transactions",
+            json=_tx_payload(symbol="0050", trade_date="2025-03-06T09:30:00+08:00"),
+        )
+        r3 = client.post(
+            "/api/portfolio/transactions",
+            json=_tx_payload(symbol="0050", trade_date="2025-03-10T09:30:00+08:00"),
+        )
+        assert r1.status_code == 200
+        assert r2.status_code == 200
+        assert r3.status_code == 200
+    finally:
+        release_first.set()
+        worker.join(timeout=5)
+
+    assert not worker.is_alive()
+    assert networth_calls == [
+        (date(2025, 3, 20), TODAY),
+        (date(2025, 3, 6), TODAY),
+    ]
+    assert dividend_calls == [
+        ({"2330"}, date(2025, 3, 20)),
+        ({"0050"}, date(2025, 3, 6)),
+    ]
+
+
+def test_dividend_step_called_once_with_four_args_when_all_symbol_starts_equal(
+    db_session, monkeypatch
+):
+    dividend_calls: list[tuple[Any, set[str], date, date]] = []
+
+    def fake_dividends(factory, symbols, start, end):
+        dividend_calls.append((factory, set(symbols), start, end))
+        return orch.StepResult("dividend_auto_record", "ok")
+
+    monkeypatch.setattr(
+        orch,
+        "_step_symbol_map_backfill",
+        lambda _factory: orch.StepResult("symbol_map_backfill", "ok"),
+    )
+    monkeypatch.setattr(orch, "_step_dividends", fake_dividends)
+    monkeypatch.setattr(
+        orch,
+        "_step_networth_backfill",
+        lambda _factory, _start, _end: orch.StepResult("networth_backfill", "ok"),
+    )
+
+    factory = _session_factory(db_session)
+    asyncio.run(
+        orch.run_chain(
+            factory,
+            recalc_from=date(2025, 3, 10),
+            recalc_to=TODAY,
+            touched_symbols={"0050", "2330"},
+            symbol_from={"0050": date(2025, 3, 10), "2330": date(2025, 3, 10)},
+        )
+    )
+
+    assert dividend_calls == [(factory, {"0050", "2330"}, date(2025, 3, 10), TODAY)]
 
 
 def test_pending_request_still_runs_when_active_chain_raises(
