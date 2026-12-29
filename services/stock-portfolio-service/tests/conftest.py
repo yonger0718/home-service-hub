@@ -85,6 +85,8 @@ def _no_close_history_fetch_after_post(monkeypatch):
     from app.services.broker_sync import close_fill
 
     monkeypatch.setattr(close_fill, "_fetch_history", lambda items, period: ([], []))
+    # The whole-ledger fill asks one symbol at a time; its stand-in answers "not known".
+    monkeypatch.setattr(close_fill, "_fetch_symbol_history", lambda key, period: None)
 
 
 @pytest.fixture(autouse=True)

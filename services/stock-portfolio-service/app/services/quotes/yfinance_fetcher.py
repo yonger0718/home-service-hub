@@ -489,6 +489,139 @@ def _fetch_history_groups(grouped, period: str, rows: list[QuoteRow], skip) -> N
                 skip(symbol, str(exc), type(exc).__name__)
 
 
+@dataclass(frozen=True)
+class SymbolHistory:
+    """Daily bars of one symbol and the splits of the same period.
+
+    ``rows``: the prices are the source's ``Open``/``High``/``Low``/``Close`` of a request with
+    ``auto_adjust=False``. The source restates those for every split that came later and does not adjust them
+    for dividends; the dividend-adjusted series is ``Adj Close``, which is never read here.
+
+    ``splits``: ``(day, ratio)`` per split of the period, oldest first, from the ``Stock Splits`` column: ``day``
+    is the first day traded at the new share count and ``ratio`` the new shares per old share (2 for a
+    two-for-one split, 0.2 for a one-for-five reverse split). The price of a day before ``day`` as it was
+    quoted then is that day's ``Close`` times ``ratio``.
+    """
+
+    rows: list[QuoteRow]
+    splits: list[tuple[date_type, Decimal]]
+
+
+class AmbiguousHistory(ValueError):
+    """The source's answer for one symbol cannot be read one way only. The message is a fixed reason: it names
+    no symbol and carries no value."""
+
+
+# Where a market's trading day is read when the source stamps its bars with a time zone.
+_EXCHANGE_ZONE = {"US": "America/New_York", "LSE": "Europe/London"}
+
+
+def _finite_or_none(raw: object) -> Decimal | None:
+    """A number of the source; None when there is none or it is not finite (NaN, an infinity)."""
+    value = _decimal_or_none(raw)
+    return value if value is not None and value.is_finite() else None
+
+
+def fetch_history_with_splits(
+    symbol: str,
+    market: str,
+    period: str = "1mo",
+    *,
+    quiet: bool = False,
+) -> SymbolHistory | None:
+    """One symbol's daily bars over ``period`` with the splits of that period, in one history request.
+
+    ``None``: the source does not know the symbol, or has no bar in the period. Any other failure is raised, so
+    that the caller can tell "not found" from "could not be asked" (the exception's message may name the
+    symbol): a transport error, a rate limit, and an answer that carries an HTTP status instead of prices. A
+    market the source does not serve raises ``ValueError``. One case cannot be told apart: for the period
+    ``max`` the library looks the symbol's time zone up first and reports a lookup that failed like a symbol it
+    does not know; that reads as ``None`` here.
+
+    The bar of a session that is still open is dropped as in :func:`fetch_history`; a split dated on it is
+    kept, because it changes how every earlier day reads. ``quiet`` mutes the yfinance library's own logger
+    for the call.
+
+    The day of a bar is the exchange's trading day: an index that carries a time zone is read in the market's
+    own zone first (a bar stamped in UTC would otherwise fall on the day before or after); an index without
+    one is taken as it is. A price or a volume that is not a finite number is a missing value; a bar without a
+    finite close above zero is left out. ``AmbiguousHistory`` is raised, and nothing returned, when the answer
+    cannot be read one way only: a split whose ratio is not a finite number above zero, a split date that is
+    there twice, or a bar date that is there twice. A ratio is never multiplied twice. In the ``Stock Splits``
+    column only an exact 0 means "no split that day" (what the library fills ordinary days with); a NaN there
+    is refused like an infinity, because a split that is not undone restores every earlier day wrongly.
+    """
+    from yfinance.exceptions import YFTickerMissingError
+
+    [(symbol, market)] = _normalize_items([(symbol, market)])
+    if market not in _SYMBOL_SUFFIX:
+        raise ValueError(f"unsupported market {market}")
+    yf_symbol = _yf_symbol(symbol, market)
+
+    with _library_log_muted(quiet):
+        ticker = yf.Ticker(yf_symbol)
+        try:
+            frame = ticker.history(
+                period=period, interval="1d", auto_adjust=False, actions=True, raise_errors=True
+            )
+        except YFTickerMissingError as exc:
+            if "status_code" in str(getattr(exc, "debug_info", "")):
+                raise  # the source answered with an error status, not with "no such symbol"
+            return None
+        if frame is None or frame.empty or "Close" not in frame:
+            return None
+        meta = ticker.get_history_metadata()
+    meta = meta if isinstance(meta, dict) else {}
+    currency = meta.get("currency")
+    if not isinstance(currency, str) or not currency.strip():
+        raise ValueError("missing currency")
+
+    if getattr(frame.index, "tz", None) is not None:
+        frame = frame.tz_convert(_EXCHANGE_ZONE[market])
+
+    splits: list[tuple[date_type, Decimal]] = []
+    if "Stock Splits" in frame:
+        for row_index, raw in frame["Stock Splits"].items():
+            ratio = _finite_or_none(raw)
+            if ratio is not None and ratio == 0:
+                continue  # the library fills the days without a split with 0, and with nothing else
+            if ratio is None or ratio < 0:  # NaN too: "no number" is not "no split"
+                raise AmbiguousHistory("split ratio is not a finite number above zero")
+            day = _date_from_index(row_index)
+            if any(day == other for other, _ratio in splits):
+                raise AmbiguousHistory("duplicate split date")
+            splits.append((day, ratio))
+    splits.sort()
+
+    rows: list[QuoteRow] = []
+    days: set[date_type] = set()
+    for row_index, row in _drop_unfinished_session(frame, meta, _now_epoch()).iterrows():
+        day = _date_from_index(row_index)
+        if day in days:
+            raise AmbiguousHistory("duplicate bar date")
+        days.add(day)
+        close = _finite_or_none(row.get("Close"))
+        if close is None or close <= 0:
+            continue
+        volume = _finite_or_none(row.get("Volume"))
+        rows.append(
+            QuoteRow(
+                symbol=symbol,
+                market=market,
+                date=day,
+                open=_finite_or_none(row.get("Open")),
+                high=_finite_or_none(row.get("High")),
+                low=_finite_or_none(row.get("Low")),
+                close=close,
+                volume=int(volume) if volume is not None else None,
+                currency=currency.strip(),
+            )
+        )
+    if not rows:
+        return None
+    return SymbolHistory(rows=rows, splits=splits)
+
+
 def backfill_range(
     db: Session,
     items: list[tuple[str, str]],

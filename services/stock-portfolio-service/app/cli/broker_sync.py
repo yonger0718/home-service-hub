@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 from collections import Counter
 from datetime import date, datetime
@@ -20,11 +21,22 @@ from shared_lib.plaid_link.link import PurposeNotImplemented
 
 from app.models.broker_sync import BrokerConnection, BrokerConnectionAccount, BrokerSyncRun
 from app.services.broker_sync.close_fill import (
+    DEFAULT_PAUSE,
+    HISTORY_MARKETS,
+    LARGE_MOVE_PERCENT,
+    VERDICT_FAILED,
+    VERDICT_NOT_FOUND,
+    VERDICT_OUT_OF_RANGE,
+    VERDICT_SPLIT_DATE,
+    VERDICT_UNVERIFIABLE,
     CloseFetchFailed,
     CloseFillReport,
     HistoryFetch,
+    LedgerCloseFillReport,
     NotFillable,
+    SymbolHistoryFetch,
     fill_closes,
+    fill_ledger_closes,
 )
 from app.services.broker_sync.connections import (
     BrokerSyncError,
@@ -296,6 +308,36 @@ def _build_parser() -> argparse.ArgumentParser:
     p_fill.add_argument("--connection", type=int, required=True, help="Connection id")
     p_fill.add_argument("--batch", dest="batch_id", type=int, required=True, help="Batch id")
     p_fill.add_argument("--dry-run", action="store_true", help="Count the days; write nothing")
+
+    p_history = sub.add_parser(
+        "fill-history-closes",
+        help="Fill the daily closes of every US/LSE symbol the ledger ever held (add-only; checked per symbol)",
+        description=(
+            "Fill the daily closes of every US and LSE symbol the ledger ever held, on the days it was held and "
+            "has no close. Add-only: a stored close is never changed. The value is the history source's Close "
+            "(not adjusted for dividends; never Adj Close), brought back to the share count of the day: "
+            "multiplied by the source's split ratios dated after the day and divided by the corporate actions "
+            "recorded after it. A symbol is written only when every ledger trade of it could be compared with "
+            "the close of its day and is within 0.8-1.25 of it; otherwise it is listed and nothing is written "
+            "for it. Prints one row per symbol. No replay is started. Take a backup first and run with --dry-run "
+            "first. Do not run it while another writer of price_history is active (the daily close jobs): a close "
+            "committed by someone else on a trade day this run writes no row for, after the rows are read back "
+            "and before the commit, is not seen."
+        ),
+    )
+    p_history.add_argument("--dry-run", action="store_true", help="Print the table; write nothing")
+    p_history.add_argument(
+        "--only", action="append", default=None, metavar="MARKET:SYMBOL",
+        help="Do this symbol only, for example US:VT; may be given more than once",
+    )
+    p_history.add_argument(
+        "--skip", action="append", default=None, metavar="MARKET:SYMBOL",
+        help="Leave this symbol out, for example one the dry run lists with a large move; may be given more than once",
+    )
+    p_history.add_argument(
+        "--pause", type=float, default=DEFAULT_PAUSE, metavar="SECONDS",
+        help=f"Seconds between two requests to the history source (default {DEFAULT_PAUSE})",
+    )
 
     return parser
 
@@ -1296,6 +1338,165 @@ def _cmd_fill_closes(
     return 0
 
 
+def _print_ledger_close_fill(report: LedgerCloseFillReport, today: date, options: str) -> None:
+    """One row per symbol, then what needs a look. Printed to the terminal only: the log line has the counts.
+
+    Everything printed comes from the report; no row of the session is read here."""
+    header = ["symbol", "market", "held", "to write", "found", "no close", "trades", "compared", "not compared",
+              "bad", "ratio", "splits", "max 1-day", "verdict"]
+    if not report.dry_run:
+        header.append("written")
+    table = [header]
+    for line in report.symbols:
+        cells = [
+            line.symbol,
+            line.market,
+            f"{line.held_from.isoformat()}..{line.held_to.isoformat()}" if line.held_from else "-",
+            str(line.days_needed),
+            str(line.days_found),
+            str(line.days_without_close) if line.counted or not line.days_without_close
+            else f"<={line.days_without_close}",
+            str(line.trades),
+            str(line.compared),
+            str(line.not_compared) if line.asked else "-",
+            str(line.out_of_range),
+            f"{line.ratio_min}..{line.ratio_max}" if line.ratio_min is not None else "-",
+            str(line.splits_restored) if line.asked else "-",
+            f"{line.max_change}%" if line.max_change is not None else "-",
+            f"{line.verdict} ({line.failure})" if line.verdict == VERDICT_FAILED else line.verdict,
+        ]
+        if not report.dry_run:
+            cells.append(str(line.written))
+        table.append(cells)
+    widths = [max(len(row[index]) for row in table) for index in range(len(header))]
+    print(f"closes of the whole ledger: {len(report.symbols)} US/LSE symbol(s) held at a close")
+    for row in table:
+        print("  ".join(cell.ljust(width) for cell, width in zip(row, widths)).rstrip())
+    print("columns:")
+    print("  to write      held days without a stored close")
+    print("  found         of them: days the history source has a close for")
+    print("  no close      of them: days it has none for (<=N: no calendar says which days that market traded)")
+    print("  trades        ledger trades of the symbol, all brokers, long and short; adjustment rows are no trades")
+    print("  compared      of them: set against the close of their day; bad: of those, outside 0.8-1.25")
+    print("  not compared  of them: no price, no close that day, or another currency; these stop the rows of a symbol")
+    print("                that has rows to write. \"-\" here and under splits: the symbol has nothing to write and")
+    print("                the source was not asked; its trades were set against the stored closes only")
+    print("  ratio         lowest..highest close / trade price")
+    print("  splits        dates on which a split of the source was taken back")
+    print("  max 1-day     largest move between two consecutive closes of one holding, on the closes as they are")
+    print("                stored after this run (a dry run: as they would be); rows not written do not count")
+
+    def listed(verdict: str, detail) -> list[str]:
+        return [
+            f"{line.symbol} {line.market}{detail(line)}" for line in report.symbols if line.verdict == verdict
+        ]
+
+    def not_compared(line) -> str:
+        if not line.not_compared:
+            return " (no trade to compare)"
+        return (
+            f" ({line.not_compared} trade(s) not compared, first {line.not_compared_first.isoformat()}: "
+            f"{line.not_compared_reason})"
+        )
+
+    for verdict, what, detail in (
+        (VERDICT_OUT_OF_RANGE, "a trade is outside 0.8-1.25 of the close of its day",
+         lambda line: f" ({line.note})" if line.note else ""),
+        (VERDICT_UNVERIFIABLE, "a trade could not be compared with a close", not_compared),
+        (VERDICT_SPLIT_DATE, "the source and the ledger date the same split differently; correct the recorded "
+                             "action or leave the symbol out", lambda line: f" ({line.note})"),
+        (VERDICT_NOT_FOUND, "the history source does not know the symbol", lambda line: ""),
+        (VERDICT_FAILED, "an error, or an answer of the source that could not be used; run again",
+         lambda line: f" ({line.failure})"),
+    ):
+        names = listed(verdict, detail)
+        if names:
+            print(f"{verdict}, nothing written ({what}): {', '.join(names)}")
+    adjusted = [(line.symbol, line.market, line.adjustments) for line in report.symbols if line.adjustments]
+    if adjusted:
+        names = ", ".join(f"{symbol} {market} ({count})" for symbol, market, count in adjusted)
+        print(
+            f"note: {sum(count for *_key, count in adjusted)} adjustment row(s) not compared "
+            f"(adjustment_kind is set: bookkeeping, no trade): {names}"
+        )
+    if report.large_moves:
+        print(f"largest single-day change over {LARGE_MOVE_PERCENT}% (check how the split was taken back):")
+        for move in report.large_moves:
+            notes = []
+            if move.split is not None:
+                notes.append(f"share basis changes by {move.split.normalize():f} between the two days")
+            if move.others:
+                notes.append(f"{move.others} more move(s) over {LARGE_MOVE_PERCENT}%")
+            print(
+                f"  {move.symbol} {move.market} {move.percent}% ({move.day_from.isoformat()} -> "
+                f"{move.day_to.isoformat()})" + (f"; {'; '.join(notes)}" if notes else "")
+            )
+    else:
+        print(f"largest single-day change over {LARGE_MOVE_PERCENT}%: none")
+    if report.not_in_ledger:
+        names = ", ".join(f"{symbol} {market}" for symbol, market in report.not_in_ledger)
+        print(f"note: named but not in the ledger: {names}")
+    if report.skipped:
+        names = ", ".join(f"{symbol} {market}" for symbol, market in report.skipped)
+        print(f"note: left out by name: {names}")
+    if report.never_held:
+        print(f"note: {report.never_held} symbol(s) with trades were never held at a close; nothing to fill")
+
+    rerun = f"fill-history-closes{options}"
+    if report.dry_run:
+        print(f"dry run: nothing was written; {report.days_written} day(s) would be written")
+        print(f"  to write them: {rerun}")
+    else:
+        print(f"{report.days_written} day(s) written")
+    if report.replay_from is not None:
+        body = json.dumps({"from": report.replay_from.isoformat(), "to": today.isoformat(), "phase": "snapshots"})
+        stale = "would be stale" if report.dry_run else "are stale"
+        print(
+            f"snapshots from {report.replay_from.isoformat()} on {stale} and need a replay; none was started. "
+            "To run it:"
+        )
+        print(f"  POST {REPLAY_ROUTE} {body}")
+        if not report.dry_run:
+            print(
+                "note: that day is the earliest this run wrote. If an earlier run wrote rows too (also one that "
+                "stopped half way), replay from the earliest day of all the runs."
+            )
+
+
+def _cmd_fill_history_closes(
+    db: Session,
+    args: argparse.Namespace,
+    fetch: SymbolHistoryFetch | None,
+    now: datetime | None,
+    today: date | None,
+    sleep: Callable[[float], None] | None,
+) -> int:
+    named: dict[str, list[tuple[str, str]] | None] = {"only": None, "skip": None}
+    options = ""
+    for option in named:
+        for value in getattr(args, option) or []:
+            market, _colon, symbol = value.partition(":")
+            market, symbol = market.strip().upper(), symbol.strip().upper()
+            if not symbol or market not in HISTORY_MARKETS:
+                print(
+                    f"error: --{option} takes MARKET:SYMBOL with a market of {', '.join(HISTORY_MARKETS)}",
+                    file=sys.stderr,
+                )
+                return 2
+            named[option] = (named[option] or []) + [(symbol, market)]
+            options += f" --{option} {market}:{symbol}"
+    if not (math.isfinite(args.pause) and args.pause >= 0):
+        print("error: --pause takes a finite number of seconds, zero or more", file=sys.stderr)
+        return 2
+    kwargs = {"sleep": sleep} if sleep is not None else {}
+    report = fill_ledger_closes(
+        db, dry_run=args.dry_run, only=named["only"], skip=named["skip"], fetch=fetch, now=now,
+        pause=args.pause, **kwargs,
+    )
+    _print_ledger_close_fill(report, today or ledger_today(), options)
+    return 0
+
+
 def main(
     argv: Sequence[str] | None = None,
     *,
@@ -1307,6 +1508,7 @@ def main(
     accounting_fetch=None,
     close_fetch: HistoryFetch | None = None,
     now: datetime | None = None,
+    ledger_close_fetch: SymbolHistoryFetch | None = None,
 ) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
@@ -1352,6 +1554,8 @@ def main(
             return _cmd_undo_post(db, args)
         if args.command == "fill-closes":
             return _cmd_fill_closes(db, args, close_fetch, now, today)
+        if args.command == "fill-history-closes":
+            return _cmd_fill_history_closes(db, args, ledger_close_fetch, now, today, sleep)
         parser.error(f"unknown command: {args.command}")
         return 2
     except PlaidApiError as exc:

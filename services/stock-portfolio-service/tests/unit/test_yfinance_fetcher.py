@@ -1017,3 +1017,210 @@ def test_quiet_calls_in_threads_leave_the_count_at_zero():
     for thread in threads:
         thread.join()
     assert fetcher._quiet_calls == 0
+
+
+# ---- one symbol's history with its splits (the whole-ledger close fill) ----
+
+
+class _HistoryTicker:
+    """A ticker whose ``history`` answers from a table; every value is invented."""
+
+    frames: dict[str, object] = {}
+    metadata: dict[str, dict[str, object]] = {}
+    calls: list[tuple[str, dict]] = []
+
+    def __init__(self, yf_symbol: str) -> None:
+        self.yf_symbol = yf_symbol
+
+    def history(self, **kwargs):
+        type(self).calls.append((self.yf_symbol, kwargs))
+        value = type(self).frames[self.yf_symbol]
+        if isinstance(value, Exception):
+            raise value
+        return value
+
+    def get_history_metadata(self) -> dict[str, object]:
+        return type(self).metadata[self.yf_symbol]
+
+
+def _history_frame(rows: list[tuple]) -> pd.DataFrame:
+    """Rows of (day, close, adjusted close, dividend, split): the columns ``history(actions=True)`` answers with."""
+    return pd.DataFrame(
+        {
+            "Open": [close for _day, close, *_rest in rows],
+            "High": [close + 1 for _day, close, *_rest in rows],
+            "Low": [close - 1 for _day, close, *_rest in rows],
+            "Close": [close for _day, close, *_rest in rows],
+            "Adj Close": [adjusted for _day, _close, adjusted, *_rest in rows],
+            "Volume": [1200 for _row in rows],
+            "Dividends": [dividend for *_first, dividend, _split in rows],
+            "Stock Splits": [split for *_first, split in rows],
+        },
+        index=pd.to_datetime([day for day, *_rest in rows]),
+    )
+
+
+@pytest.fixture()
+def history_ticker(monkeypatch):
+    _HistoryTicker.frames, _HistoryTicker.metadata, _HistoryTicker.calls = {}, {}, []
+    monkeypatch.setattr(yfinance_fetcher.yf, "Ticker", _HistoryTicker)
+    return _HistoryTicker
+
+
+def test_history_with_splits_reads_the_close_never_the_adjusted_close(history_ticker) -> None:
+    # A symbol that pays a dividend: the adjusted close of the days before the payment is lower than the close.
+    history_ticker.frames["ZZZT"] = _history_frame([
+        (date(2025, 9, 2), 50.25, 49.80, 0.0, 0.0),
+        (date(2025, 9, 3), 50.75, 50.30, 0.0, 0.0),
+        (date(2025, 9, 4), 50.5, 50.5, 0.45, 0.0),
+    ])
+    history_ticker.metadata["ZZZT"] = {"currency": "USD"}
+
+    history = yfinance_fetcher.fetch_history_with_splits("zzzt", "us", "3mo")
+
+    assert [(row.date, row.close) for row in history.rows] == [
+        (date(2025, 9, 2), Decimal("50.25")), (date(2025, 9, 3), Decimal("50.75")), (date(2025, 9, 4), Decimal("50.5")),
+    ]
+    assert {(row.symbol, row.market, row.currency) for row in history.rows} == {("ZZZT", "US", "USD")}
+    assert history.splits == []
+    # One request: daily bars, not adjusted, with the actions, and an unknown ticker raised instead of logged.
+    assert history_ticker.calls == [
+        ("ZZZT", {"period": "3mo", "interval": "1d", "auto_adjust": False, "actions": True, "raise_errors": True})
+    ]
+
+
+def test_history_with_splits_lists_the_splits_of_the_period(history_ticker) -> None:
+    history_ticker.frames["ZZZT.L"] = _history_frame([
+        (date(2025, 9, 2), 30.5, 30.5, 0.0, 0.0),
+        (date(2025, 9, 3), 31.0, 31.0, 0.0, 3.0),   # three new shares for one
+        (date(2025, 9, 4), 155.0, 155.0, 0.0, 0.2),  # then one new share for five
+    ])
+    history_ticker.metadata["ZZZT.L"] = {"currency": "GBp"}
+
+    history = yfinance_fetcher.fetch_history_with_splits("ZZZT", "LSE", "1mo")
+
+    assert history.splits == [(date(2025, 9, 3), Decimal("3.0")), (date(2025, 9, 4), Decimal("0.2"))]
+    assert {row.currency for row in history.rows} == {"GBp"}
+    assert history_ticker.calls[0][0] == "ZZZT.L"
+
+
+def test_history_with_splits_keeps_a_split_of_the_session_it_drops(history_ticker, monkeypatch) -> None:
+    """The bar of a session that is still open is not a close, but a split dated on it changes every earlier day."""
+    session_start = datetime(2025, 9, 4, 13, 30, tzinfo=timezone.utc)
+    history_ticker.frames["ZZZT"] = _history_frame([
+        (date(2025, 9, 3), 31.0, 31.0, 0.0, 0.0),
+        (date(2025, 9, 4), 15.5, 15.5, 0.0, 2.0),
+    ])
+    history_ticker.metadata["ZZZT"] = {
+        "currency": "USD",
+        "exchangeTimezoneName": "America/New_York",
+        "currentTradingPeriod": {
+            "regular": {"start": session_start.timestamp(), "end": session_start.timestamp() + 6.5 * 3600}
+        },
+    }
+    monkeypatch.setattr(yfinance_fetcher, "_now_epoch", lambda: session_start.timestamp() + 3600)
+
+    history = yfinance_fetcher.fetch_history_with_splits("ZZZT", "US")
+
+    assert [row.date for row in history.rows] == [date(2025, 9, 3)]
+    assert history.splits == [(date(2025, 9, 4), Decimal("2.0"))]
+
+
+def test_history_with_splits_answers_none_for_a_symbol_the_source_does_not_know(history_ticker) -> None:
+    from yfinance.exceptions import YFPricesMissingError
+
+    history_ticker.frames["QQQXZZ"] = YFPricesMissingError("QQQXZZ", "")
+    history_ticker.frames["WWWTZZ"] = pd.DataFrame()
+
+    assert yfinance_fetcher.fetch_history_with_splits("QQQXZZ", "US") is None
+    assert yfinance_fetcher.fetch_history_with_splits("WWWTZZ", "US") is None
+
+
+def test_history_with_splits_passes_any_other_failure_on(history_ticker) -> None:
+    from yfinance.exceptions import YFPricesMissingError
+
+    history_ticker.frames["ZZZT"] = ConnectionError("no route")
+    # The library reports an HTTP error status with the class it uses for a symbol without prices.
+    history_ticker.frames["QQQXZZ"] = YFPricesMissingError("QQQXZZ", " (period=1mo)(Yahoo status_code = 502)")
+
+    with pytest.raises(ConnectionError):
+        yfinance_fetcher.fetch_history_with_splits("ZZZT", "US")
+    with pytest.raises(YFPricesMissingError):
+        yfinance_fetcher.fetch_history_with_splits("QQQXZZ", "US")
+    with pytest.raises(ValueError):
+        yfinance_fetcher.fetch_history_with_splits("2330", "TW")
+
+
+def test_history_with_splits_needs_a_currency(history_ticker) -> None:
+    history_ticker.frames["ZZZT"] = _history_frame([(date(2025, 9, 3), 31.0, 31.0, 0.0, 0.0)])
+    history_ticker.metadata["ZZZT"] = {}
+
+    with pytest.raises(ValueError):
+        yfinance_fetcher.fetch_history_with_splits("ZZZT", "US")
+
+
+def test_history_with_splits_reads_the_exchange_s_day_from_a_bar_stamped_in_another_zone(history_ticker) -> None:
+    """Midnight in London in summer is 23:00 UTC of the day before."""
+    frame = _history_frame([
+        (date(2025, 9, 2), 30.5, 30.5, 0.0, 0.0),
+        (date(2025, 9, 3), 31.0, 31.0, 0.0, 2.0),
+    ])
+    frame.index = pd.DatetimeIndex(["2025-09-01 23:00", "2025-09-02 23:00"], tz="UTC")
+    history_ticker.frames["ZZZT.L"] = frame
+    history_ticker.metadata["ZZZT.L"] = {"currency": "GBp"}
+
+    history = yfinance_fetcher.fetch_history_with_splits("ZZZT", "LSE")
+
+    assert [row.date for row in history.rows] == [date(2025, 9, 2), date(2025, 9, 3)]
+    assert history.splits == [(date(2025, 9, 3), Decimal("2.0"))]
+
+
+def test_history_with_splits_keeps_the_day_of_a_bar_stamped_in_the_exchange_s_zone(history_ticker) -> None:
+    frame = _history_frame([(date(2025, 9, 2), 30.5, 30.5, 0.0, 0.0), (date(2025, 9, 3), 31.0, 31.0, 0.0, 0.0)])
+    frame.index = pd.DatetimeIndex(["2025-09-02 00:00", "2025-09-03 00:00"], tz="America/New_York")
+    history_ticker.frames["ZZZT"] = frame
+    history_ticker.metadata["ZZZT"] = {"currency": "USD"}
+
+    history = yfinance_fetcher.fetch_history_with_splits("ZZZT", "US")
+
+    assert [row.date for row in history.rows] == [date(2025, 9, 2), date(2025, 9, 3)]
+
+
+def test_history_with_splits_takes_a_value_that_is_not_finite_as_missing(history_ticker) -> None:
+    frame = _history_frame([
+        (date(2025, 9, 2), 30.5, 30.5, 0.0, 0.0),
+        (date(2025, 9, 3), float("inf"), 31.0, 0.0, 0.0),
+        (date(2025, 9, 4), float("nan"), 31.0, 0.0, 0.0),
+        (date(2025, 9, 5), 31.5, 31.5, 0.0, 0.0),
+    ])
+    frame["Volume"] = [1200.0, 1200.0, 1200.0, float("inf")]
+    frame.loc[frame.index[3], "High"] = float("-inf")
+    history_ticker.frames["ZZZT"] = frame
+    history_ticker.metadata["ZZZT"] = {"currency": "USD"}
+
+    history = yfinance_fetcher.fetch_history_with_splits("ZZZT", "US")
+
+    assert [(row.date, row.close) for row in history.rows] == [
+        (date(2025, 9, 2), Decimal("30.5")), (date(2025, 9, 5), Decimal("31.5")),
+    ]
+    assert (history.rows[0].volume, history.rows[1].volume, history.rows[1].high) == (1200, None, None)
+
+
+@pytest.mark.parametrize("rows, reason", [
+    # The same split there twice: its ratio must never be multiplied twice.
+    ([(date(2025, 9, 2), 30.5, 30.5, 0.0, 2.0), (date(2025, 9, 2), 30.5, 30.5, 0.0, 2.0)], "duplicate split date"),
+    ([(date(2025, 9, 2), 30.5, 30.5, 0.0, 2.0), (date(2025, 9, 2), 30.5, 30.5, 0.0, 3.0)], "duplicate split date"),
+    ([(date(2025, 9, 2), 30.5, 30.5, 0.0, 0.0), (date(2025, 9, 2), 30.75, 30.75, 0.0, 0.0)], "duplicate bar date"),
+    ([(date(2025, 9, 2), 30.5, 30.5, 0.0, float("inf"))], "split ratio"),
+    # "No number" is not "no split": only the 0 the library fills ordinary days with is.
+    ([(date(2025, 9, 2), 30.5, 30.5, 0.0, float("nan"))], "split ratio"),
+    ([(date(2025, 9, 2), 30.5, 30.5, 0.0, 0.0), (date(2025, 9, 3), 31.0, 31.0, 0.0, float("nan")),
+      (date(2025, 9, 4), 31.5, 31.5, 0.0, 0.0)], "split ratio"),
+    ([(date(2025, 9, 2), 30.5, 30.5, 0.0, -2.0)], "split ratio"),
+])
+def test_history_with_splits_refuses_an_answer_that_reads_two_ways(history_ticker, rows, reason) -> None:
+    history_ticker.frames["ZZZT"] = _history_frame(rows)
+    history_ticker.metadata["ZZZT"] = {"currency": "USD"}
+
+    with pytest.raises(yfinance_fetcher.AmbiguousHistory, match=reason):
+        yfinance_fetcher.fetch_history_with_splits("ZZZT", "US")
