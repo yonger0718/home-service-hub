@@ -85,21 +85,24 @@ def _serialize_snapshot(row) -> dict:
     }
 
 
-def _add_valuation_flags(db: Session, rows: list, points: list[dict]) -> None:
+def _add_valuation_flags(db: Session, days: list[dt_date], points: list[dict]) -> None:
     """Mark each point whose day had a held symbol with no price: its stored market value leaves that holding
     out, so a figure that starts or ends on it is not to be shown (#604). Computed here, never stored. An add-on
-    like the net flow: when the lookup fails the points go out without the two fields."""
+    like the net flow: when the lookup fails the points go out without the two fields.
+
+    The lookup runs in a SAVEPOINT. Its failure must not end the caller's transaction: that transaction holds
+    the shared futures lock, and the flows are read after this, under it."""
     try:
-        unpriced = networth_backfill_service.unpriced_holdings_on(db, [row.date for row in rows])
+        with db.begin_nested():
+            unpriced = networth_backfill_service.unpriced_holdings_on(db, days)
         extra = [
             {
-                "valuation_incomplete": bool(unpriced[row.date]),
-                "unpriced": [holding.as_dict() for holding in unpriced[row.date]],
+                "valuation_incomplete": bool(unpriced[day]),
+                "unpriced": [holding.as_dict() for holding in unpriced[day]],
             }
-            for row in rows
+            for day in days
         ]
     except Exception:
-        db.rollback()
         logger.exception("unpriced-holdings lookup failed; answering history without valuation fields")
         return
     for point, add in zip(points, extra):
@@ -108,15 +111,20 @@ def _add_valuation_flags(db: Session, rows: list, points: list[dict]) -> None:
 
 def _serialize_with_flows(db: Session, rows: list) -> list[dict]:
     """Base points first; the valuation flags and the net flow are add-ons that must never break the history
-    answer."""
+    answer.
+
+    Everything a row gives is read here, before either add-on: the flags' failure leaves the transaction and its
+    lock in place (see ``_add_valuation_flags``), and the flows come last because their failure rolls the whole
+    transaction back, after which nothing is read."""
     points = [_serialize_snapshot(row) for row in rows]
     if not rows:
         return points
-    _add_valuation_flags(db, rows, points)
+    days = [row.date for row in rows]
+    _add_valuation_flags(db, days, points)
     try:
-        flows = net_flow_service.flows_at(db, [r.date for r in rows])
+        flows = net_flow_service.flows_at(db, days)
         extra = [
-            {"net_flow_twd": f"{flows[r.date].amount:.4f}", "net_flow_known": flows[r.date].known} for r in rows
+            {"net_flow_twd": f"{flows[day].amount:.4f}", "net_flow_known": flows[day].known} for day in days
         ]
     except Exception:
         db.rollback()

@@ -12,13 +12,14 @@ walks with too. No import of ``portfolio_service`` here: that module reads this 
 
 from __future__ import annotations
 
+from bisect import bisect_right
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date as dt_date
 from decimal import Decimal
 from typing import Dict, Iterable, List, Optional, Sequence
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from ..models import portfolio as portfolio_models
@@ -93,14 +94,16 @@ def is_held(
 
 
 def _rate_currency(currency: Optional[str]) -> Optional[str]:
-    """The ``fx_rates`` currency a price currency is converted with, ``None`` for TWD: the rule of
-    ``quotes.fx_rate_service.get_rate`` (pence use the pound's rate)."""
+    """The ``fx_rates`` currency a price currency is converted with, ``None`` when it needs no rate (TWD): the
+    rule of the replay and of ``quotes.fx_rate_service.get_rate`` (pence use the pound's rate). A currency
+    ``fx_rates`` cannot hold a row for, an empty one included, comes back as it is and so never has a rate, as
+    ``get_rate`` answers None for it."""
     if currency is None:
         return None
     if currency == "GBp":
         return "GBP"
     base = currency.strip().upper()
-    return None if base in ("", "TWD") else base
+    return None if base == "TWD" else base
 
 
 def unpriced_on(
@@ -114,11 +117,14 @@ def unpriced_on(
     ``transactions`` are the split-adjusted rows in ledger order, ``portfolio_service._load_adjusted_transactions``,
     the rows the replay walks. A transaction counts from its trade date on, as in the replay.
 
-    Two grouped queries whatever the number of days (the first close per currency of the symbols held on any of
-    the days, the first rate of each currency), none when nothing is held, and one walk over the transactions.
-    The price query is limited to those symbols: ``price_history`` holds the whole market of every day. The
-    currency of a symbol on a day is that of the price rows that started last on or before the day, which is the
-    replay's currency unless a symbol's rows switch currency back and forth.
+    One definition with the replay: the currency of a symbol on a day is the currency of its latest close on or
+    before that day, also when its rows changed currency and changed back, and a rate exists when ``fx_rates``
+    holds one for that currency on or before the day (what ``get_rate`` answers from).
+
+    Two queries whatever the number of days, none when nothing is held, and one walk over the transactions. The
+    price query reads, for the symbols held on any of the days only (``price_history`` holds the whole market of
+    every day), the rows at which a symbol's currency starts or changes; the other is the first rate of each
+    currency.
     """
     wanted = sorted(set(days))
     if not wanted:
@@ -139,25 +145,40 @@ def unpriced_on(
     if not symbols:
         return {day: [] for day in wanted}
 
-    first_closes: Dict[tuple[str, str], list[tuple[dt_date, Optional[str]]]] = defaultdict(list)
+    # Per symbol and market, ascending: the date of its first close and of every close whose currency differs
+    # from the close before it, with that currency. The latest of them on or before a day is the day's currency.
+    previous_currency = func.lag(PriceHistory.currency).over(
+        partition_by=(PriceHistory.symbol, PriceHistory.market), order_by=PriceHistory.date
+    )
+    currency_from: Dict[tuple[str, str], list[tuple[dt_date, Optional[str]]]] = defaultdict(list)
     for at in range(0, len(symbols), _SYMBOLS_PER_QUERY):
-        for symbol, market, currency, first_date in db.execute(
-            select(PriceHistory.symbol, PriceHistory.market, PriceHistory.currency, func.min(PriceHistory.date))
+        closes = (
+            select(
+                PriceHistory.symbol,
+                PriceHistory.market,
+                PriceHistory.date,
+                PriceHistory.currency,
+                previous_currency.label("previous_currency"),
+            )
             .where(PriceHistory.symbol.in_(symbols[at : at + _SYMBOLS_PER_QUERY]))
-            .group_by(PriceHistory.symbol, PriceHistory.market, PriceHistory.currency)
+            .subquery()
+        )
+        for symbol, market, close_date, currency in db.execute(
+            select(closes.c.symbol, closes.c.market, closes.c.date, closes.c.currency)
+            .where(or_(closes.c.previous_currency.is_(None), closes.c.previous_currency != closes.c.currency))
+            .order_by(closes.c.date)
         ):
-            first_closes[(symbol, (market or "TW").upper())].append((first_date, currency))
-    for entries in first_closes.values():
-        entries.sort(key=lambda entry: entry[0])
+            currency_from[(symbol, (market or "TW").upper())].append((close_date, currency))
     first_rate: Dict[str, dt_date] = dict(
         db.execute(select(FXRate.currency, func.min(FXRate.date)).group_by(FXRate.currency)).all()
     )
 
     def reason_on(state_key: tuple[str, str], day: dt_date) -> Optional[str]:
-        started = [currency for first_date, currency in first_closes.get(state_key, ()) if first_date <= day]
-        if not started:
+        changes = currency_from.get(state_key, ())
+        at = bisect_right(changes, day, key=lambda change: change[0])
+        if not at:
             return NO_CLOSE_YET
-        rate_currency = _rate_currency(started[-1])
+        rate_currency = _rate_currency(changes[at - 1][1])
         if rate_currency is None:
             return None
         rate_from = first_rate.get(rate_currency)

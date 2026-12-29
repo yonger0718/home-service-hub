@@ -70,6 +70,11 @@ SNAPSHOT_QUANT = Decimal("0.0001")
 PRICE_STALE_AFTER_DAYS = 7
 CARRY_NO_CLOSE = "no_close"  # the symbol's market has closes that day, the symbol has none
 CARRY_MARKET_CLOSED = "market_closed"  # the symbol's market has no close at all that day
+# At most this many runs of each list are kept in a result, written to the log and answered; the earliest are
+# kept, and the result says how many there were (``valuation_notes``). A symbol whose close is missing every
+# other day makes a run per gap, which without a cap is as long as the range times the holdings.
+VALUATION_NOTES_LIMIT = 1000
+NOTE_LISTS = ("carried_prices", "unpriced", "missing_fx")
 
 
 @dataclass
@@ -140,6 +145,8 @@ class SnapshotReplayResult:
     market_closed_carries: int = 0
     unpriced: List[UnpricedHolding] = field(default_factory=list)
     missing_fx: List[MissingFxRate] = field(default_factory=list)
+    # Per list of NOTE_LISTS: the runs beyond VALUATION_NOTES_LIMIT, which the list does not hold.
+    notes_dropped: Dict[str, int] = field(default_factory=dict)
 
 
 def serialize_carried_price(run: CarriedPrice) -> dict:
@@ -177,14 +184,38 @@ def serialize_missing_fx(run: MissingFxRate) -> dict:
     }
 
 
+_NOTE_SERIALIZERS = {
+    "carried_prices": serialize_carried_price,
+    "unpriced": serialize_unpriced,
+    "missing_fx": serialize_missing_fx,
+}
+
+
+def valuation_note_totals(result: Any) -> Dict[str, int]:
+    """Per list of NOTE_LISTS: how many runs the replay found, kept or not."""
+    dropped = result.notes_dropped
+    return {name: len(getattr(result, name)) + dropped.get(name, 0) for name in NOTE_LISTS}
+
+
 def valuation_notes(result: Any) -> dict:
-    """What a replay could not value from a close of the day, as JSON: the same four keys in the backfill
-    endpoint's answer and in the post-import chain's ``networth_backfill`` step detail."""
+    """What a replay could not value from a close of the day, as JSON: the same keys in the backfill endpoint's
+    answer and in the post-import chain's ``networth_backfill`` step detail.
+
+    Each of the three lists holds at most VALUATION_NOTES_LIMIT runs, the earliest. ``valuation_notes_total``
+    is the number of runs there were per list and ``valuation_notes_truncated`` names the lists that are cut.
+    ``market_closed_carries`` is a count and needs no cap."""
+    totals = valuation_note_totals(result)
+    lists = {
+        name: [_NOTE_SERIALIZERS[name](run) for run in getattr(result, name)[:VALUATION_NOTES_LIMIT]]
+        for name in NOTE_LISTS
+    }
     return {
-        "carried_prices": [serialize_carried_price(run) for run in result.carried_prices],
+        "carried_prices": lists["carried_prices"],
         "market_closed_carries": result.market_closed_carries,
-        "unpriced": [serialize_unpriced(run) for run in result.unpriced],
-        "missing_fx": [serialize_missing_fx(run) for run in result.missing_fx],
+        "unpriced": lists["unpriced"],
+        "missing_fx": lists["missing_fx"],
+        "valuation_notes_total": totals,
+        "valuation_notes_truncated": [name for name in NOTE_LISTS if totals[name] > len(lists[name])],
     }
 
 
@@ -1271,6 +1302,15 @@ def replay_snapshots_range(
 
         cur += timedelta(days=1)
 
+    def keep(name: str, listed: list, run: Any) -> bool:
+        """Append ``run`` to its list while the list is below the cap, else count it; the runs come oldest
+        first, so the ones kept are the earliest."""
+        if len(listed) < VALUATION_NOTES_LIMIT:
+            listed.append(run)
+            return True
+        result.notes_dropped[name] = result.notes_dropped.get(name, 0) + 1
+        return False
+
     for (sym, market), run in carried_log.runs():
         close_date, reason = run.ident
         price_stale = run.max_age_days > PRICE_STALE_AFTER_DAYS
@@ -1289,16 +1329,16 @@ def replay_snapshots_range(
             max_age_days=run.max_age_days,
             price_stale=price_stale,
         )
-        result.carried_prices.append(carried)
-        (log.warning if price_stale else log.info)(
-            "networth_backfill.replay.carried_price", **serialize_carried_price(carried)
-        )
+        if keep("carried_prices", result.carried_prices, carried):
+            (log.warning if price_stale else log.info)(
+                "networth_backfill.replay.carried_price", **serialize_carried_price(carried)
+            )
     for (sym, market), run in unpriced_log.runs():
         unpriced = UnpricedHolding(
             symbol=sym, market=market, from_date=run.from_date, to_date=run.to_date, days=run.days
         )
-        result.unpriced.append(unpriced)
-        log.warning("networth_backfill.replay.unpriced", **serialize_unpriced(unpriced))
+        if keep("unpriced", result.unpriced, unpriced):
+            log.warning("networth_backfill.replay.unpriced", **serialize_unpriced(unpriced))
     for (sym, market), run in missing_fx_log.runs():
         missing = MissingFxRate(
             symbol=sym,
@@ -1308,8 +1348,16 @@ def replay_snapshots_range(
             to_date=run.to_date,
             days=run.days,
         )
-        result.missing_fx.append(missing)
-        log.warning("networth_backfill.replay.missing_fx", **serialize_missing_fx(missing))
+        if keep("missing_fx", result.missing_fx, missing):
+            log.warning("networth_backfill.replay.missing_fx", **serialize_missing_fx(missing))
+    if result.notes_dropped:
+        # One line for all the runs that got no line of their own.
+        log.warning(
+            "networth_backfill.replay.notes_truncated",
+            limit=VALUATION_NOTES_LIMIT,
+            totals=valuation_note_totals(result),
+            truncated=[name for name in NOTE_LISTS if result.notes_dropped.get(name)],
+        )
 
     if stale_candidates and not dry_run:
         delete_result = db.execute(
@@ -1387,6 +1435,7 @@ class NetworthBackfillResult:
     market_closed_carries: int = 0
     unpriced: List[UnpricedHolding] = field(default_factory=list)
     missing_fx: List[MissingFxRate] = field(default_factory=list)
+    notes_dropped: Dict[str, int] = field(default_factory=dict)
 
 
 def run_backfill(
@@ -1435,6 +1484,8 @@ def run_backfill(
         combined.market_closed_carries += sres.market_closed_carries
         combined.unpriced.extend(sres.unpriced)
         combined.missing_fx.extend(sres.missing_fx)
+        for name, dropped in sres.notes_dropped.items():
+            combined.notes_dropped[name] = combined.notes_dropped.get(name, 0) + dropped
 
     return combined
 

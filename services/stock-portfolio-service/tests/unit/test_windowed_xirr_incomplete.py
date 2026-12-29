@@ -5,6 +5,8 @@ from datetime import date
 from decimal import Decimal
 from unittest.mock import patch
 
+from app.models.fx_rate import FXRate
+from app.models.price_history import PriceHistory
 from app.services import portfolio_service
 
 from .test_windowed_xirr import FrozenDate, _buy, _price, _quote, _sell, _snapshot
@@ -47,6 +49,35 @@ def test_a_window_whose_opening_day_has_an_unpriced_holding_shows_no_figure(mock
     assert summary.portfolio_xirr_1y is not None
     assert summary.portfolio_xirr is not None
     assert summary.holdings[0].xirr_3m is not None
+
+
+@patch("app.services.portfolio_service.get_stock_quotes")
+def test_a_holding_whose_closes_switched_currency_and_back_withholds_the_window(
+    mock_get_quotes, db_session, monkeypatch
+):
+    """Dollar closes, a pound close in between, dollar closes again before the opening day, and only the pound
+    has a rate: the opening row counts the holding 0, so the window is withheld."""
+    _seed_snapshots_and_0050(db_session)
+    foreign = _buy("UUUU", date(2026, 2, 2), qty=5)
+    foreign.market, foreign.currency, foreign.fx_rate_to_twd = "US", "USD", Decimal("30")
+    db_session.add(foreign)
+    for close_date, currency in ((date(2026, 2, 2), "USD"), (date(2026, 2, 10), "GBP"), (date(2026, 2, 20), "USD")):
+        db_session.add(
+            PriceHistory(
+                symbol="UUUU", market="US", date=close_date, close=Decimal("12"), currency=currency, source="yfinance"
+            )
+        )
+    db_session.add(FXRate(currency="GBP", date=date(2026, 2, 2), rate_to_twd=Decimal("40"), source="test"))
+    db_session.commit()
+
+    summary = _summary(db_session, mock_get_quotes, monkeypatch)
+
+    assert summary.portfolio_xirr_3m is None and summary.portfolio_xirr_1m is None
+    assert set(summary.portfolio_xirr_incomplete) == {"1m", "3m"}
+    assert [(u.symbol, u.market, u.reason) for u in summary.portfolio_xirr_incomplete["3m"].unpriced] == [
+        ("UUUU", "US", "no_fx_rate")
+    ]
+    assert summary.portfolio_xirr_ytd is not None and summary.portfolio_xirr_1y is not None
 
 
 @patch("app.services.portfolio_service.get_stock_quotes")

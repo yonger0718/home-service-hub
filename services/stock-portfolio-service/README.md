@@ -39,6 +39,11 @@ held symbol with no close on the day at its latest close on or before the day. I
 - `unpriced`: held symbols with no close on or before the day. They count 0 while their cost is counted.
 - `missing_fx`: held symbols whose currency has no rate on or before the day. They count 0 too.
 
+Each of the three lists holds at most 1000 runs, the earliest (by first day). `valuation_notes_total` gives the
+number of runs the replay found per list (`carried_prices`, `unpriced`, `missing_fx`) and
+`valuation_notes_truncated` names the lists that are cut, `[]` when none is. The log follows the same bound: a
+line per kept run and one warning `networth_backfill.replay.notes_truncated` for the rest.
+
 The daily snapshot (`POST /history/snapshot`, the 15:30 job) keeps the live summary's totals and says what the
 summary left out: `not_valued` (`no_quote`, `no_stored_close`, `no_fx_rate`) and `stale_prices` (a foreign close
 more than 7 days old that was counted). Both are logged as warnings.
@@ -46,7 +51,9 @@ more than 7 days old that was counted). Both are logged as warnings.
 A row of a day with an unpriced holding is too low, so figures built on it are withheld: `GET /summary` leaves a
 window's `portfolio_xirr_<window>` null and names it in `portfolio_xirr_incomplete` when its opening row is such a
 row, and every history point carries `valuation_incomplete` and `unpriced` (computed when read, not stored) so the
-dashboard can show 「—」 for 區間損益. Nothing is repaired by this: the values are returned as stored.
+dashboard can show 「—」 for 區間損益. On the dashboard each of the two is 「—」 with a 資料不完整 button that opens the
+reason inside its card (an expandable note, not a tooltip); 區間損益 is also withheld when the summary lists the
+window of the selected range. Nothing is repaired by this: the values are returned as stored.
 
 ## Foreign dividends: estimate and broker row
 

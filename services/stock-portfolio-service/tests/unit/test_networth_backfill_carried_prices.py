@@ -3,6 +3,7 @@ which symbols on which days were valued that way (#604). Every figure here is in
 
 from __future__ import annotations
 
+import json
 from datetime import date, timedelta
 from decimal import Decimal
 
@@ -360,6 +361,137 @@ def test_carried_runs_are_logged_once_each_and_stale_ones_as_warnings(db_session
     )
 
 
+def test_a_re_purchase_long_after_the_last_pence_close_is_valued_in_pounds_and_marked_stale(db_session):
+    """Bought, sold the next day, flat for six weeks, bought again with no close since the first day. The carried
+    close is in pence, so it is divided by 100 before the pound's rate, and its age runs from the close's date,
+    not from the re-purchase."""
+    first, back = MON, date(2026, 4, 13)
+    end = date(2026, 4, 14)
+    _seed_fx(db_session, currency="GBP", d=first, rate="40")
+    _buy(db_session, "2330", 10, "500", first)
+    _buy(db_session, "VUKE", 20, "2", first, market="LSE", currency="GBP", fx="40")
+    _seed_tx(
+        db_session, symbol="VUKE", side=portfolio_models.TransactionType.SELL, qty=20, price="2", trade_date=TUE,
+        market="LSE", currency="GBP", fx_rate_to_twd="40",
+    )
+    _buy(db_session, "VUKE", 20, "2", back, market="LSE", currency="GBP", fx="40")
+    for d in _weekdays(first, end):
+        _seed_price(db_session, symbol="2330", d=d, close="510")
+    _seed_price(db_session, symbol="VUKE", d=first, close="250", source="yfinance", market="LSE", currency="GBp")
+    # London trades on the day of the re-purchase; the held symbol has no row.
+    _seed_price(db_session, symbol="IB01", d=back, close="100", source="yfinance", market="LSE", currency="USD")
+    db_session.commit()
+
+    result = nbs.replay_snapshots_range(db_session, first, end)
+
+    snaps = _snaps(db_session)
+    in_pounds = Decimal(20) * Decimal("250") / Decimal(100) * Decimal(40)  # 20 shares x 2.50 GBP x 40
+    assert snaps[first].total_market_value == Decimal("5100") + in_pounds
+    assert snaps[date(2026, 3, 4)].total_market_value == Decimal("5100")  # flat: nothing carried, nothing listed
+    assert snaps[back].total_market_value == Decimal("5100") + in_pounds
+    assert snaps[end].total_market_value == Decimal("5100") + in_pounds
+    assert [nbs.serialize_carried_price(c) for c in result.carried_prices] == [
+        {
+            "symbol": "VUKE", "market": "LSE", "close_date": "2026-03-02", "from": "2026-04-13", "to": "2026-04-13",
+            "days": 1, "reason": "no_close", "max_age_days": 42, "price_stale": True,
+        },
+        {
+            "symbol": "VUKE", "market": "LSE", "close_date": "2026-03-02", "from": "2026-04-14", "to": "2026-04-14",
+            "days": 1, "reason": "market_closed", "max_age_days": 43, "price_stale": True,
+        },
+    ]
+    assert result.unpriced == [] and result.missing_fx == [] and result.market_closed_carries == 0
+
+
+def test_the_listed_runs_are_capped_and_the_totals_say_how_many_there_were(db_session, rendered_log_lines):
+    """The worst case for the size of the answer: many symbols whose close is missing every other day, a run per
+    symbol and gap."""
+    start, end = date(2026, 1, 5), date(2026, 4, 24)
+    days = _weekdays(start, end)
+    symbols = [f"T{n:02d}" for n in range(30)]
+    _buy(db_session, "2330", 10, "500", start)
+    for symbol in symbols:
+        _buy(db_session, symbol, 10, "10", start)
+    for i, d in enumerate(days):
+        _seed_price(db_session, symbol="2330", d=d, close="510")
+        if i % 2 == 0:
+            for symbol in symbols:
+                _seed_price(db_session, symbol=symbol, d=d, close="11")
+    db_session.commit()
+    assert len(days) == 80
+
+    result = nbs.replay_snapshots_range(db_session, start, end, dry_run=True)
+    notes = nbs.valuation_notes(result)
+
+    assert nbs.VALUATION_NOTES_LIMIT == 1000
+    assert len(result.carried_prices) == 1000 and len(notes["carried_prices"]) == 1000
+    assert notes["valuation_notes_total"] == {"carried_prices": 40 * 30, "unpriced": 0, "missing_fx": 0}
+    assert notes["valuation_notes_truncated"] == ["carried_prices"]
+    # Earliest first: the runs kept are the first 1000 in date order, the ones cut are the latest.
+    kept_from = [run["from"] for run in notes["carried_prices"]]
+    assert kept_from == sorted(kept_from) and kept_from[0] == days[1].isoformat()
+    assert kept_from[-1] < days[-1].isoformat()
+    assert len(json.dumps(notes)) < 200_000
+    # The log is bounded the same way: a line per kept run and one line for the rest.
+    assert len(rendered_log_lines("networth_backfill.replay.carried_price")) == 1000
+    (summary,) = rendered_log_lines("networth_backfill.replay.notes_truncated")
+    assert summary["level"] == "warning" and summary["limit"] == 1000
+    assert summary["totals"] == {"carried_prices": 1200, "unpriced": 0, "missing_fx": 0}
+    assert summary["truncated"] == ["carried_prices"]
+
+
+def test_each_list_has_its_own_cap(db_session, monkeypatch, rendered_log_lines):
+    monkeypatch.setattr(nbs, "VALUATION_NOTES_LIMIT", 2)
+    _buy(db_session, "2330", 10, "500", MON)
+    for symbol in ("030001", "030002", "030003"):
+        _buy(db_session, symbol, 1000, "2", MON)
+    for symbol in ("UUUU", "LEU", "QLD"):
+        _buy(db_session, symbol, 5, "10", MON, market="US", currency="USD", fx="30")
+        _us_price(db_session, symbol, MON, "12")
+    _seed_price(db_session, symbol="2330", d=MON, close="510")
+    db_session.commit()
+
+    result = nbs.run_backfill(db_session, MON, MON, phase="snapshots")
+    notes = nbs.valuation_notes(result)
+
+    assert [run["symbol"] for run in notes["unpriced"]] == ["030001", "030002"]
+    assert [run["symbol"] for run in notes["missing_fx"]] == ["LEU", "QLD"]
+    assert notes["valuation_notes_total"] == {"carried_prices": 0, "unpriced": 3, "missing_fx": 3}
+    assert notes["valuation_notes_truncated"] == ["unpriced", "missing_fx"]
+    assert len(rendered_log_lines("networth_backfill.replay.unpriced")) == 2
+    assert len(rendered_log_lines("networth_backfill.replay.missing_fx")) == 2
+    (summary,) = rendered_log_lines("networth_backfill.replay.notes_truncated")
+    assert summary["totals"] == {"carried_prices": 0, "unpriced": 3, "missing_fx": 3}
+    assert summary["truncated"] == ["unpriced", "missing_fx"] and summary["limit"] == 2
+
+
+def test_nothing_cut_says_so_and_logs_no_summary(db_session, rendered_log_lines):
+    _buy(db_session, "2330", 10, "500", MON)
+    _buy(db_session, "033747", 1000, "2", MON)
+    _seed_price(db_session, symbol="2330", d=MON, close="510")
+    db_session.commit()
+
+    notes = nbs.valuation_notes(nbs.replay_snapshots_range(db_session, MON, MON))
+
+    assert notes["valuation_notes_total"] == {"carried_prices": 0, "unpriced": 1, "missing_fx": 0}
+    assert notes["valuation_notes_truncated"] == []
+    assert rendered_log_lines("networth_backfill.replay.notes_truncated") == []
+
+
+def test_a_result_longer_than_the_cap_is_cut_where_it_is_turned_into_json(monkeypatch):
+    """The cap holds for any result handed over, not only for one a replay already cut."""
+    monkeypatch.setattr(nbs, "VALUATION_NOTES_LIMIT", 2)
+    runs = [
+        nbs.UnpricedHolding(symbol=f"03000{n}", market="TW", from_date=MON, to_date=MON, days=1) for n in range(1, 4)
+    ]
+
+    notes = nbs.valuation_notes(nbs.NetworthBackfillResult(unpriced=runs, notes_dropped={"unpriced": 5}))
+
+    assert [run["symbol"] for run in notes["unpriced"]] == ["030001", "030002"]
+    assert notes["valuation_notes_total"] == {"carried_prices": 0, "unpriced": 8, "missing_fx": 0}
+    assert notes["valuation_notes_truncated"] == ["unpriced"]
+
+
 def test_run_backfill_passes_the_lists_on(db_session, monkeypatch):
     carried = nbs.CarriedPrice(
         symbol="0050", market="TW", close_date=MON, from_date=TUE, to_date=TUE, days=1, reason="no_close",
@@ -384,6 +516,8 @@ def test_run_backfill_passes_the_lists_on(db_session, monkeypatch):
         "market_closed_carries": 4,
         "unpriced": [nbs.serialize_unpriced(unpriced)],
         "missing_fx": [nbs.serialize_missing_fx(missing)],
+        "valuation_notes_total": {"carried_prices": 1, "unpriced": 1, "missing_fx": 1},
+        "valuation_notes_truncated": [],
     }
 
 
@@ -394,6 +528,8 @@ def test_prices_only_phase_answers_with_empty_lists(db_session, monkeypatch):
 
     assert nbs.valuation_notes(result) == {
         "carried_prices": [], "market_closed_carries": 0, "unpriced": [], "missing_fx": [],
+        "valuation_notes_total": {"carried_prices": 0, "unpriced": 0, "missing_fx": 0},
+        "valuation_notes_truncated": [],
     }
 
 
@@ -424,6 +560,8 @@ def test_backfill_endpoint_answers_with_the_lists(client, db_session):
         {"symbol": "033747", "market": "TW", "from": "2026-03-02", "to": "2026-03-03", "days": 2}
     ]
     assert body["missing_fx"] == [] and body["market_closed_carries"] == 0
+    assert body["valuation_notes_total"] == {"carried_prices": 1, "unpriced": 1, "missing_fx": 0}
+    assert body["valuation_notes_truncated"] == []
 
 
 def test_post_import_step_detail_carries_the_lists(db_session, monkeypatch):

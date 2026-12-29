@@ -9,7 +9,10 @@ from app.models import portfolio as portfolio_models
 from app.models.fx_rate import FXRate
 from app.models.portfolio_snapshot import PortfolioSnapshot
 from app.models.price_history import PriceHistory
-from app.services import networth_backfill_service, portfolio_snapshot_service
+from sqlalchemy import text
+
+from app.routers import history as history_router
+from app.services import net_flow_service, networth_backfill_service, portfolio_snapshot_service
 
 UNPRICED = [{"symbol": "033747", "market": "TW", "reason": "no_close_yet"}]
 
@@ -128,6 +131,106 @@ def test_history_still_answers_when_the_lookup_fails(client, db_session, caplog)
         assert "valuation_incomplete" not in point and "unpriced" not in point
         assert "net_flow_twd" in point
     assert "unpriced-holdings lookup failed" in caplog.text
+
+
+def _watch_the_transaction(monkeypatch):
+    """Record the session's outer transaction where the lock is taken, where the lookup fails and where the flows
+    are read, and every statement sent after the lookup failed."""
+    seen: dict = {"after_failure": []}
+    real_flows = net_flow_service.flows_at
+
+    def lock(db, *, shared=False):
+        db.execute(text("SELECT 1"))  # the real lock is a statement too: it opens the transaction it lives in
+        seen["at_lock"] = db.get_transaction()
+
+    def failing_lookup(db, _days):
+        seen["at_lookup"] = db.get_transaction()
+        seen["failed"] = True
+        db.execute(text("SELECT no_such_column FROM price_history"))  # a statement the database refuses
+
+    def flows(db, days):
+        seen["at_flows"] = db.get_transaction()
+        seen["active_at_flows"] = seen["at_flows"] is not None and seen["at_flows"].is_active
+        return real_flows(db, days)
+
+    monkeypatch.setattr(history_router.sinopac_futures_series, "futures_lock", lock)
+    monkeypatch.setattr(networth_backfill_service, "unpriced_holdings_on", failing_lookup)
+    monkeypatch.setattr(net_flow_service, "flows_at", flows)
+    return seen
+
+
+def test_a_failed_lookup_keeps_the_transaction_that_holds_the_futures_lock(client, db_session, monkeypatch):
+    """The shared futures lock lives as long as the transaction it was taken in. A lookup that fails must not end
+    that transaction: the flows are read after it, and without the lock a futures import could commit between
+    the snapshot rows and the flows."""
+    _seed(db_session)
+    seen = _watch_the_transaction(monkeypatch)
+
+    points = _get(client, **{"from": "2026-03-01", "to": "2026-04-30"})
+
+    assert seen["at_lock"] is not None
+    assert seen["at_lookup"] is seen["at_lock"]
+    assert seen["at_flows"] is seen["at_lock"] and seen["active_at_flows"] is True
+    assert len(points) == 7
+    for point in points.values():
+        assert "valuation_incomplete" not in point and "unpriced" not in point
+        assert "net_flow_twd" in point and "net_flow_known" in point
+
+
+def test_a_failed_lookup_on_the_snapshot_trigger_keeps_its_transaction_too(client, db_session, monkeypatch):
+    _trade(db_session, "033747", BUY, 1000, date(2026, 3, 3))
+    _snap(db_session, date(2026, 3, 4))
+    db_session.commit()
+    row = db_session.get(PortfolioSnapshot, date(2026, 3, 4))
+    seen = _watch_the_transaction(monkeypatch)
+
+    with patch.object(
+        portfolio_snapshot_service, "write_today_snapshot_with_gaps",
+        return_value=(row, portfolio_snapshot_service.ValuationGaps()),
+    ):
+        response = client.post("/api/portfolio/history/snapshot")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert seen["at_flows"] is seen["at_lock"] and seen["active_at_flows"] is True
+    assert "valuation_incomplete" not in body and "unpriced" not in body
+    assert body["date"] == "2026-03-04" and "net_flow_twd" in body
+    assert body["not_valued"] == [] and body["stale_prices"] == []
+
+
+def test_no_row_is_read_after_either_add_on(client, db_session, monkeypatch):
+    """Both add-ons work from the days read beforehand: the net flow's own failure rolls the transaction back
+    and expires the rows, and nothing may be loaded again after that without the lock."""
+    _seed(db_session)
+    statements_after_rollback: list[str] = []
+    rolled_back = []
+
+    def flows(_db, _days):
+        raise RuntimeError("flows exploded")
+
+    monkeypatch.setattr(net_flow_service, "flows_at", flows)
+    from sqlalchemy import event
+
+    engine = db_session.get_bind()
+
+    def on_rollback(_session):
+        rolled_back.append(True)
+
+    def on_statement(_conn, _cursor, statement, *_rest):
+        if rolled_back:
+            statements_after_rollback.append(statement)
+
+    event.listen(db_session, "after_rollback", on_rollback)
+    event.listen(engine, "before_cursor_execute", on_statement)
+    try:
+        points = _get(client, **{"from": "2026-03-01", "to": "2026-04-30"})
+    finally:
+        event.remove(db_session, "after_rollback", on_rollback)
+        event.remove(engine, "before_cursor_execute", on_statement)
+
+    assert rolled_back and statements_after_rollback == []
+    assert len(points) == 7
+    assert all("valuation_incomplete" in point and "net_flow_twd" not in point for point in points.values())
 
 
 def test_an_empty_range_asks_nothing(client, db_session):

@@ -71,4 +71,6 @@ def test_networth_step_short_circuits_empty_active_dates(
         "market_closed_carries": 0,
         "unpriced": [],
         "missing_fx": [],
+        "valuation_notes_total": {"carried_prices": 0, "unpriced": 0, "missing_fx": 0},
+        "valuation_notes_truncated": [],
     }

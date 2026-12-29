@@ -130,6 +130,72 @@ def test_days_may_come_unsorted_and_repeated(db_session):
     assert got[MON] == [] and got[TUE] == got[WED] == [UnpricedOnDay("033747", "TW", NO_CLOSE_YET)]
 
 
+def _price_in(db, symbol, d, currency, market="US", close="12"):
+    _seed_price(db, symbol=symbol, d=d, close=close, source="yfinance", market=market, currency=currency)
+
+
+def _replay_listing(db, days) -> dict[date, set]:
+    """What a replay of ``days`` lists as unpriced and as missing FX, per day."""
+    result = nbs.replay_snapshots_range(db, days[0], days[-1], dry_run=True)
+    listing: dict[date, set] = {d: set() for d in days}
+    for runs, reason in ((result.unpriced, NO_CLOSE_YET), (result.missing_fx, NO_FX_RATE)):
+        for run in runs:
+            for d in days:
+                if run.from_date <= d <= run.to_date:
+                    listing[d].add((run.symbol, run.market, reason))
+    return listing
+
+
+def _guard_listing(db, days) -> dict[date, set]:
+    got = nbs.unpriced_holdings_on(db, days)
+    return {d: {(u.symbol, u.market, u.reason) for u in got[d]} for d in days}
+
+
+def test_a_symbol_is_read_in_the_currency_of_its_latest_close_not_of_the_currency_that_started_last(db_session):
+    """Closes in USD, then in GBP, then in USD again, and only the pound has a rate: on the third day the latest
+    close is a dollar one, so the holding has no rate, whatever currency its rows had in between."""
+    _trade(db_session, "UUUU", BUY, 5, MON, market="US", currency="USD", fx="30")
+    _price_in(db_session, "UUUU", MON, "USD")
+    _price_in(db_session, "UUUU", TUE, "GBP")
+    _price_in(db_session, "UUUU", WED, "USD")
+    _seed_fx(db_session, currency="GBP", d=MON, rate="40")
+    db_session.commit()
+
+    no_rate = [UnpricedOnDay("UUUU", "US", NO_FX_RATE)]
+    assert _on(db_session, MON, TUE, WED, THU) == {MON: no_rate, TUE: [], WED: no_rate, THU: no_rate}
+
+
+def test_the_listing_of_a_currency_switch_and_back_is_the_replays(db_session):
+    _trade(db_session, "2330", BUY, 10, MON)
+    _trade(db_session, "UUUU", BUY, 5, MON, market="US", currency="USD", fx="30")
+    days = [MON, TUE, WED, THU]
+    for d in days:
+        _seed_price(db_session, symbol="2330", d=d, close="500")
+    _price_in(db_session, "UUUU", MON, "USD")
+    _price_in(db_session, "UUUU", TUE, "GBP")
+    _price_in(db_session, "UUUU", WED, "USD")  # THU: no row, the dollar close is carried
+    _seed_fx(db_session, currency="GBP", d=MON, rate="40")
+    db_session.commit()
+
+    from_replay = _replay_listing(db_session, days)
+
+    assert from_replay[WED] == from_replay[THU] == {("UUUU", "US", NO_FX_RATE)} and from_replay[TUE] == set()
+    assert _guard_listing(db_session, days) == from_replay
+
+
+def test_a_currency_the_rate_lookup_does_not_know_never_has_a_rate(db_session):
+    """``get_rate`` answers None for a currency outside its list (``fx_rates`` cannot hold a row for one), so the
+    replay counts the holding 0; the listing says the same."""
+    _trade(db_session, "2330", BUY, 10, MON)
+    _trade(db_session, "SAP", BUY, 5, MON, market="US", currency="USD", fx="30")
+    _seed_price(db_session, symbol="2330", d=MON, close="500")
+    _price_in(db_session, "SAP", MON, "EUR")
+    db_session.commit()
+
+    assert _on(db_session, MON) == {MON: [UnpricedOnDay("SAP", "US", NO_FX_RATE)]}
+    assert _guard_listing(db_session, [MON]) == _replay_listing(db_session, [MON])
+
+
 def test_the_listing_is_the_replays_unpriced_and_missing_fx(db_session):
     """One notion: on every day the replay values holdings one by one, what it lists is what this lists."""
     _trade(db_session, "2330", BUY, 10, MON)
@@ -145,19 +211,10 @@ def test_the_listing_is_the_replays_unpriced_and_missing_fx(db_session):
     _seed_fx(db_session, currency="USD", d=TUE, rate="30")
     db_session.commit()
 
-    result = nbs.replay_snapshots_range(db_session, MON, THU, dry_run=True)
+    from_replay = _replay_listing(db_session, days)
 
-    from_replay: dict[date, set] = {d: set() for d in days}
-    for run in result.unpriced:
-        for d in days:
-            if run.from_date <= d <= run.to_date:
-                from_replay[d].add((run.symbol, run.market, NO_CLOSE_YET))
-    for run in result.missing_fx:
-        for d in days:
-            if run.from_date <= d <= run.to_date:
-                from_replay[d].add((run.symbol, run.market, NO_FX_RATE))
-    got = nbs.unpriced_holdings_on(db_session, days)
-    assert {d: {(u.symbol, u.market, u.reason) for u in got[d]} for d in days} == from_replay
+    assert any(from_replay.values())
+    assert _guard_listing(db_session, days) == from_replay
     assert from_replay[MON] == {
         ("033747", "TW", NO_CLOSE_YET), ("QLD", "US", NO_CLOSE_YET), ("UUUU", "US", NO_FX_RATE),
     }

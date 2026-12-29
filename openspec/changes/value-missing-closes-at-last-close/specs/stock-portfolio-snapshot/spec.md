@@ -52,6 +52,11 @@ Every point returned by `GET /api/portfolio/history`, at each interval, and the 
 #### Scenario: The lookup never breaks the history answer
 - **WHEN** the lookup of unpriced holdings fails
 - **THEN** the points are returned without the two fields and the failure is logged
+- **AND** the transaction of the request is not rolled back: the shared futures lock taken at its start is still held when the net flows are read
+
+#### Scenario: The currency of a day is that of the latest close
+- **WHEN** a held symbol's closes changed currency and changed back, and only the currency in between has an FX rate
+- **THEN** on a day whose latest close is in the first currency again the point lists the symbol with `reason: "no_fx_rate"`, as a replay of that day lists it under `missing_fx`
 
 ## MODIFIED Requirements
 
