@@ -20,10 +20,14 @@ from app.models.portfolio import PositionSide, Transaction, TransactionType
 from app.models.price_history import PriceHistory
 from app.services.broker_sync import close_fill
 from app.services.broker_sync.close_fill import (
+    NO_CLOSE,
+    NO_PRICE,
+    OTHER_CURRENCY,
     VERDICT_FAILED,
     VERDICT_NOT_FOUND,
     VERDICT_NOTHING,
     VERDICT_OUT_OF_RANGE,
+    VERDICT_SPLIT_DATE,
     VERDICT_UNVERIFIABLE,
     VERDICT_WRITE,
     fill_ledger_closes,
@@ -43,11 +47,11 @@ MARKET_DAYS = [date(2025, 8, 28), date(2025, 8, 29)] + [
 
 
 def _trade(db, symbol="ZZZT", *, day=date(2025, 8, 28), type_=BUY, quantity="10", price="15", market="US",
-           currency="USD", broker="FIRSTRADE", side=PositionSide.LONG) -> Transaction:
+           currency="USD", broker="FIRSTRADE", side=PositionSide.LONG, adjustment_kind=None) -> Transaction:
     row = Transaction(
         broker=broker, symbol=symbol, market=market, type=type_, position_side=side,
         quantity=Decimal(quantity), price=Decimal(price), currency=currency, fx_rate_to_twd=Decimal("31.5"),
-        fee=Decimal("0"), tax=Decimal("0"),
+        fee=Decimal("0"), tax=Decimal("0"), adjustment_kind=adjustment_kind,
         trade_date=datetime(day.year, day.month, day.day, tzinfo=timezone.utc),
     )
     db.add(row)
@@ -55,11 +59,11 @@ def _trade(db, symbol="ZZZT", *, day=date(2025, 8, 28), type_=BUY, quantity="10"
     return row
 
 
-def _bar(symbol, day, close="15.25", *, market="US", currency="USD") -> QuoteRow:
+def _bar(symbol, day, close="15.25", *, market="US", currency="USD", volume=1000) -> QuoteRow:
     close = Decimal(close)
     return QuoteRow(
         symbol=symbol, market=market, date=day, open=close, high=close + 1, low=close - 1, close=close,
-        volume=1000, currency=currency,
+        volume=volume, currency=currency,
     )
 
 
@@ -378,9 +382,10 @@ def test_a_split_after_the_holding_was_sold_is_undone(db_session):
 
 
 def test_a_holding_kept_through_a_split_is_stored_on_each_side_at_the_price_of_the_day(db_session):
-    """The broker booked the split itself: 4 shares before, 12 from the split day on (8 added at price 0)."""
+    """No corporate action is recorded: each side of the split day is stored at the price quoted that day. More
+    shares are bought on the split day at the new price."""
     _trade(db_session, quantity="4", price="90")
-    _trade(db_session, day=date(2025, 9, 10), quantity="8", price="0")
+    _trade(db_session, day=date(2025, 9, 10), quantity="8", price="30.6")
     source = _Source({("ZZZT", "US"): _split_history("ZZZT", date(2025, 9, 10), "3", "30.5", "31")})
 
     report = _fill(db_session, source)
@@ -388,9 +393,24 @@ def test_a_holding_kept_through_a_split_is_stored_on_each_side_at_the_price_of_t
     closes = _closes(db_session)
     assert closes[("ZZZT", "US", date(2025, 9, 9))][0] == Decimal("91.5")
     assert closes[("ZZZT", "US", date(2025, 9, 10))][0] == Decimal("31")
-    # The row without a price cannot be compared; the buy can.
     line = _line(report, "ZZZT")
-    assert (line.trades, line.compared, line.verdict) == (2, 1, VERDICT_WRITE)
+    assert (line.trades, line.compared, line.not_compared, line.verdict) == (2, 2, 0, VERDICT_WRITE)
+
+
+def test_the_volume_goes_the_other_way_than_the_price(db_session):
+    """The source restates the volume for later splits too: three times the shares before a 3-for-1 split."""
+    _trade(db_session, quantity="4", price="90")
+    _trade(db_session, "QQQXZZ", quantity="50", price="2.1")
+    source = _Source({
+        ("ZZZT", "US"): _split_history("ZZZT", date(2025, 9, 10), "3", "30.5", "31"),
+        ("QQQXZZ", "US"): _split_history("QQQXZZ", date(2025, 9, 10), "0.2", "10.25", "10.25"),
+    })
+
+    _fill(db_session, source)
+
+    volumes = {(row.symbol, row.date): row.volume for row in db_session.query(PriceHistory)}
+    assert volumes[("ZZZT", date(2025, 9, 9))] == 333 and volumes[("ZZZT", date(2025, 9, 10))] == 1000
+    assert volumes[("QQQXZZ", date(2025, 9, 9))] == 5000 and volumes[("QQQXZZ", date(2025, 9, 10))] == 1000
 
 
 def test_a_reverse_split_is_undone(db_session):
@@ -637,11 +657,10 @@ def test_a_change_of_more_than_thirty_percent_is_listed_whatever_the_verdict(db_
     assert _line(report, "QQQXZZ").max_change == Decimal("30.00")
 
 
-def test_a_large_move_across_a_split_the_ledger_books_itself_says_so(db_session):
-    """The broker booked the split as shares: the price of the day falls to a third and the quantity triples.
-    The move is listed like any other, with the share-basis change that falls between the two days."""
+def test_a_large_move_across_a_split_the_ledger_does_not_record_says_so(db_session):
+    """A holding kept through a split with no corporate action: the price of the day falls to a third. The move
+    is listed like any other, with the share-basis change that falls between the two days."""
     _trade(db_session, quantity="4", price="90")
-    _trade(db_session, day=date(2025, 9, 10), quantity="8", price="0")
     source = _Source({("ZZZT", "US"): _split_history("ZZZT", date(2025, 9, 10), "3", "30.5", "30.5")})
 
     report = _fill(db_session, source)
@@ -651,6 +670,58 @@ def test_a_large_move_across_a_split_the_ledger_books_itself_says_so(db_session)
         Decimal("66.67"), date(2025, 9, 9), date(2025, 9, 10), Decimal("3"), 0
     )
     assert _line(report, "ZZZT").verdict == VERDICT_WRITE
+
+
+def test_a_run_with_nothing_left_to_write_still_explains_a_large_move(db_session):
+    """Everything is stored already. The stored closes show the move, so the source is asked for its splits."""
+    _trade(db_session, quantity="4", price="90")
+    history = _split_history("ZZZT", date(2025, 9, 10), "3", "30.5", "30.5")
+    _fill(db_session, _Source({("ZZZT", "US"): history}))
+    source = _Source({("ZZZT", "US"): history})
+
+    report = _fill(db_session, source)
+
+    assert [key for key, _period in source.calls] == [("ZZZT", "US")]
+    [move] = report.large_moves
+    assert (move.percent, move.split) == (Decimal("66.67"), Decimal("3"))
+    line = _line(report, "ZZZT")
+    assert (line.verdict, line.written, report.days_written) == (VERDICT_NOTHING, 0, 0)
+
+
+def test_a_move_just_above_thirty_percent_is_listed_before_it_is_rounded(db_session):
+    _trade(db_session, price="100")
+    closes = {day: "100" if day < date(2025, 9, 10) else "130.004" for day in MARKET_DAYS}
+
+    report = _fill(db_session, _Source({("ZZZT", "US"): _series("ZZZT", closes)}))
+
+    [move] = report.large_moves
+    assert (move.percent, move.day_to) == (Decimal("30.00"), date(2025, 9, 10))
+    assert _line(report, "ZZZT").changes_over_limit == 1
+
+
+def test_rows_that_are_not_written_do_not_count_for_the_move(db_session):
+    """The symbol is refused: the wild series of the source is never stored and is no move of the stored one."""
+    _trade(db_session, price="90")
+    closes = {day: "15.25" if day < date(2025, 9, 10) else "45.75" for day in MARKET_DAYS}
+
+    report = _fill(db_session, _Source({("ZZZT", "US"): _series("ZZZT", closes)}))
+
+    line = _line(report, "ZZZT")
+    assert (line.verdict, line.max_change, report.large_moves) == (VERDICT_OUT_OF_RANGE, None, [])
+
+
+def test_a_stored_close_in_pounds_next_to_new_closes_in_pence_is_no_move(db_session):
+    _trade(db_session, market="LSE", currency="GBp", price="1520")
+    db_session.add(PriceHistory(
+        symbol="ZZZT", market="LSE", date=date(2025, 9, 3), close=Decimal("15.25"), currency="GBP", source="manual",
+    ))
+    db_session.commit()
+    bars = [_bar("ZZZT", day, "1525", market="LSE", currency="GBp") for day in MARKET_DAYS]
+
+    report = _fill(db_session, _Source({("ZZZT", "LSE"): SymbolHistory(rows=bars, splits=[])}))
+
+    line = _line(report, "ZZZT")
+    assert (line.verdict, line.max_change, report.large_moves) == (VERDICT_WRITE, Decimal("0.00"), [])
 
 
 def test_closes_of_two_separate_holdings_are_not_compared_with_each_other(db_session):
@@ -689,12 +760,14 @@ def test_the_dry_run_prints_the_table_and_writes_nothing(db_session, capsys):
     assert code == 0 and err == "" and _closes(db_session) == {}
     lines = out.splitlines()
     header = next(line for line in lines if line.startswith("symbol"))
-    for column in ("market", "held", "to write", "found", "no close", "trades", "compared", "bad", "ratio", "splits",
+    for column in ("market", "held", "to write", "found", "no close", "trades", "compared", "not compared", "bad",
+                   "ratio", "splits",
                    "max 1-day", "verdict"):
         assert column in header
     zzzt = next(line for line in lines if line.startswith("ZZZT"))
     assert zzzt.split() == [
-        "ZZZT", "US", "2025-08-28..2025-09-15", "12", "12", "0", "1", "1", "0", "1.017..1.017", "0", "0.00%", "write",
+        "ZZZT", "US", "2025-08-28..2025-09-15", "12", "12", "0", "1", "1", "0", "0", "1.017..1.017", "0", "0.00%",
+        "write",
     ]
     qqq = next(line for line in lines if line.startswith("QQQXZZ"))
     assert qqq.split()[-3:] == ["out", "of", "range"] and "0.339..0.339" in qqq
@@ -759,3 +832,359 @@ def test_the_command_refuses_a_malformed_symbol(db_session, capsys, value):
 
     assert code == 2 and "MARKET:SYMBOL" in err
     assert source.calls == [] and _closes(db_session) == {}
+
+
+# ---- every trade, and what the table really holds ----
+
+
+@pytest.mark.parametrize("second, reason", [
+    (dict(day=date(2025, 8, 30), type_=SELL, quantity="2", price="15.2"), NO_CLOSE),   # a Saturday: no bar
+    (dict(day=date(2025, 9, 3), quantity="2", price="0"), NO_PRICE),                   # no kind: a trade, no price
+    (dict(day=date(2025, 9, 3), quantity="2", price="15.2", currency="CAD"), OTHER_CURRENCY),
+])
+def test_one_trade_that_cannot_be_compared_keeps_the_symbol_out(db_session, second, reason):
+    """The first buy agrees with its close. "Every trade" is every trade: the second one decides."""
+    _trade(db_session)
+    _trade(db_session, **second)
+    _trade(db_session, "QQQXZZ", price="20")
+
+    report = _fill(db_session, _Source(ZZZT="15.25", QQQXZZ="20.25"))
+
+    line = _line(report, "ZZZT")
+    assert (line.verdict, line.trades, line.compared, line.not_compared, line.written) == (
+        VERDICT_UNVERIFIABLE, 2, 1, 1, 0
+    )
+    assert (line.not_compared_first, line.not_compared_reason) == (second["day"], reason)
+    assert _days(db_session, "ZZZT") == [] and _days(db_session, "QQQXZZ") == MARKET_DAYS
+
+
+def test_a_rounding_residue_row_is_no_trade(db_session):
+    """Four trades that agree with their closes and, on the day of the closing sell, the bookkeeping row that
+    removes a remainder of share dust at price 0."""
+    _trade(db_session, quantity="10", price="15")
+    _trade(db_session, day=date(2025, 9, 2), quantity="5", price="15.1")
+    _trade(db_session, day=date(2025, 9, 4), type_=SELL, quantity="5", price="15.3")
+    _trade(db_session, day=date(2025, 9, 9), type_=SELL, quantity="9.9999", price="15.2")
+    _trade(db_session, day=date(2025, 9, 9), type_=SELL, quantity="0.0001", price="0",
+           adjustment_kind="rounding_residue")
+
+    report = _fill(db_session, _Source(ZZZT="15.25"))
+
+    line = _line(report, "ZZZT")
+    assert (line.verdict, line.trades, line.adjustments, line.compared, line.not_compared) == (
+        VERDICT_WRITE, 4, 1, 4, 0
+    )
+    assert _days(db_session, "ZZZT") == [day for day in MARKET_DAYS if day < date(2025, 9, 9)]
+
+
+def test_a_symbol_with_every_held_day_stored_is_not_asked_and_not_refused(db_session):
+    """Nothing is owed. The closing sell's day has no stored close and cannot be compared: that refuses nothing,
+    because there is nothing to write."""
+    _trade(db_session)
+    _trade(db_session, day=date(2025, 9, 3), type_=SELL, price="15.4")
+    for day in (date(2025, 8, 28), date(2025, 8, 29), date(2025, 9, 2)):
+        db_session.add(PriceHistory(
+            symbol="ZZZT", market="US", date=day, close=Decimal("15.25"), currency="USD", source="yfinance",
+        ))
+    db_session.commit()
+    source = _Source(ZZZT="15.25")
+
+    report = _fill(db_session, source)
+
+    line = _line(report, "ZZZT")
+    assert source.calls == []
+    assert (line.verdict, line.days_needed, line.trades, line.compared, line.not_compared) == (
+        VERDICT_NOTHING, 0, 2, 1, 1
+    )
+
+
+@pytest.mark.parametrize("close, verdict", [
+    ("0.79996", VERDICT_OUT_OF_RANGE),  # stored as 0.8000; the check is made before that
+    ("0.8", VERDICT_WRITE),
+    ("1.25", VERDICT_WRITE),
+    ("1.25004", VERDICT_OUT_OF_RANGE),  # stored as 1.2500
+])
+def test_the_range_is_tested_on_the_close_before_it_is_rounded(db_session, close, verdict):
+    _trade(db_session, price="1")
+
+    report = _fill(db_session, _Source(ZZZT=close))
+
+    assert _line(report, "ZZZT").verdict == verdict
+    assert (_closes(db_session) == {}) is (verdict == VERDICT_OUT_OF_RANGE)
+
+
+def _racing(db, source, **row):
+    """A source that lets someone else store a close while it is asked."""
+    def fetch(key, period):
+        db.add(PriceHistory(symbol="ZZZT", market="US", currency="USD", source="manual", **row))
+        db.commit()
+        return source(key, period)
+    return fetch
+
+
+def test_a_close_stored_meanwhile_on_a_trade_day_is_what_the_trade_is_checked_against(db_session):
+    """The plan saw no close on the buy's day and the source's agrees with the buy. Someone stores another close
+    for that day first: the insert keeps theirs, and theirs is far from the buy. Nothing of this run stays."""
+    _trade(db_session)
+    fetch = _racing(db_session, _Source(ZZZT="15.25"), date=date(2025, 8, 28), close=Decimal("30"))
+
+    report = _fill(db_session, fetch)
+
+    assert _closes(db_session) == {("ZZZT", "US", date(2025, 8, 28)): (Decimal("30"), "USD", "manual")}
+    line = _line(report, "ZZZT")
+    assert (line.verdict, line.out_of_range, line.ratio_max, line.written) == (
+        VERDICT_OUT_OF_RANGE, 1, Decimal("2.000"), 0
+    )
+    assert line.note == "a close stored during the run was kept"
+    assert (report.days_written, report.replay_from) == (0, None)
+
+
+def test_a_close_stored_meanwhile_that_agrees_is_kept_and_counts_for_the_move(db_session):
+    _trade(db_session)
+    fetch = _racing(db_session, _Source(ZZZT="15.25"), date=date(2025, 8, 28), close=Decimal("15.5"))
+
+    report = _fill(db_session, fetch)
+
+    assert _closes(db_session)[("ZZZT", "US", date(2025, 8, 28))] == (Decimal("15.5"), "USD", "manual")
+    line = _line(report, "ZZZT")
+    assert (line.verdict, line.written, line.days_found, report.days_written) == (VERDICT_WRITE, 11, 11, 11)
+    assert (line.ratio_max, line.max_change) == (Decimal("1.033"), Decimal("1.61"))  # 15.5 / 15, 15.5 -> 15.25
+    assert report.replay_from == date(2025, 8, 29)  # the earliest day this run wrote, not the earliest planned
+
+
+# ---- an answer that cannot be read one way only ----
+
+
+@pytest.mark.parametrize("splits, rows, reason", [
+    ([(date(2025, 9, 10), Decimal("2")), (date(2025, 9, 10), Decimal("2"))], None, "duplicate split date"),
+    ([(date(2025, 9, 10), Decimal("2")), (date(2025, 9, 10), Decimal("3"))], None, "duplicate split date"),
+    ([(date(2025, 9, 10), Decimal("Infinity"))], None, "bad split ratio"),
+    ([(date(2025, 9, 10), float("nan"))], None, "bad split ratio"),
+    ([(date(2025, 9, 10), Decimal("-2"))], None, "bad split ratio"),
+    ([], [date(2025, 9, 3)], "duplicate bar date"),
+])
+def test_an_ambiguous_answer_is_not_used(db_session, splits, rows, reason):
+    """A split that is there twice would be multiplied twice: 2-for-1 would read as 4-for-1 on every earlier
+    day. The trade is after the split, so the check against the trades would not see it."""
+    _trade(db_session, day=date(2025, 9, 11))
+    _trade(db_session, "QQQXZZ", price="20")
+    bars = [_bar("ZZZT", day) for day in _weekdays()] + [_bar("ZZZT", day) for day in rows or []]
+    source = _Source({("ZZZT", "US"): SymbolHistory(rows=bars, splits=splits)}, QQQXZZ="20.25")
+
+    report = _fill(db_session, source)
+
+    line = _line(report, "ZZZT")
+    assert (line.verdict, line.failure, line.written) == (VERDICT_FAILED, reason, 0)
+    assert _days(db_session, "ZZZT") == [] and _days(db_session, "QQQXZZ") == MARKET_DAYS
+
+
+def test_a_value_that_is_no_finite_number_is_a_missing_value(db_session):
+    _trade(db_session)
+    bars = {day: _bar("ZZZT", day) for day in _weekdays()}
+    bars[date(2025, 9, 3)] = _bar("ZZZT", date(2025, 9, 3), "Infinity")
+    bars[date(2025, 9, 4)] = QuoteRow(
+        symbol="ZZZT", market="US", date=date(2025, 9, 4), open=float("nan"), high=Decimal("Infinity"),
+        low=Decimal("-Infinity"), close=float("nan"), volume=None, currency="USD",
+    )
+    bars[date(2025, 9, 5)] = QuoteRow(
+        symbol="ZZZT", market="US", date=date(2025, 9, 5), open=float("inf"), high=float("nan"), low=None,
+        close=Decimal("15.25"), volume=float("inf"), currency="USD",
+    )
+
+    report = _fill(db_session, _Source({("ZZZT", "US"): SymbolHistory(rows=list(bars.values()), splits=[])}))
+
+    line = _line(report, "ZZZT")
+    assert (line.verdict, line.days_found, line.days_without_close) == (VERDICT_WRITE, 10, 2)
+    assert date(2025, 9, 3) not in _days(db_session, "ZZZT") and date(2025, 9, 4) not in _days(db_session, "ZZZT")
+    [row] = db_session.query(PriceHistory).filter(PriceHistory.date == date(2025, 9, 5)).all()
+    assert (Decimal(str(row.close)), row.open, row.high, row.low, row.volume) == (
+        Decimal("15.25"), None, None, None, None
+    )
+
+
+# ---- the same split on two dates ----
+
+
+def _recorded_split(db, day, ratio="3"):
+    db.add(CorporateAction(
+        symbol="ZZZT", market="US", effective_date=day, action_type="SPLIT", ratio=Decimal(ratio),
+        source="manual", source_event_key=f"0000-test-split-{day.isoformat()}",
+    ))
+    db.commit()
+
+
+@pytest.mark.parametrize("recorded", [date(2025, 9, 11), date(2025, 9, 9), date(2025, 9, 5), date(2025, 9, 15)])
+def test_a_recorded_split_a_few_days_off_the_source_s_date_stops_the_symbol(db_session, recorded):
+    """With the action a day late, the split day itself would be stored at a third; a day early, the day before
+    at three times. The buy is on the same wrong basis as its close, so the check against it passes."""
+    _trade(db_session, quantity="4", price="90")
+    _recorded_split(db_session, recorded)
+    source = _Source({("ZZZT", "US"): _split_history("ZZZT", date(2025, 9, 10), "3", "30.5", "31")})
+
+    report = _fill(db_session, source)
+
+    line = _line(report, "ZZZT")
+    assert (line.verdict, line.out_of_range, line.written) == (VERDICT_SPLIT_DATE, 0, 0)
+    assert line.note == f"source 2025-09-10, ledger {recorded.isoformat()}"
+    assert _closes(db_session) == {}
+
+
+@pytest.mark.parametrize("recorded, ratio", [
+    (date(2025, 9, 2), "3"),    # eight days off: another event, left to the rule
+    (date(2025, 9, 11), "2"),   # another ratio: another event
+])
+def test_an_action_that_is_not_the_source_s_split_is_left_to_the_rule(db_session, recorded, ratio):
+    _trade(db_session, quantity="4", price="90")
+    _recorded_split(db_session, recorded, ratio)
+    source = _Source({("ZZZT", "US"): _split_history("ZZZT", date(2025, 9, 10), "3", "30.5", "31")})
+
+    report = _fill(db_session, source)
+
+    line = _line(report, "ZZZT")
+    assert line.verdict == VERDICT_WRITE and line.splits_restored == 2 and line.note is None
+    assert report.large_moves  # two basis changes that do not cancel: the series shows them
+
+
+def test_a_recorded_ratio_stored_at_eight_places_is_the_source_s_ratio(db_session):
+    """One new share for three: the table keeps 0.33333333, the source says 0.3333333333333333."""
+    _trade(db_session, quantity="30", price="2")
+    _recorded_split(db_session, date(2025, 9, 10), "0.33333333")
+    history = _split_history("ZZZT", date(2025, 9, 10), "0.3333333333333333", "6.1", "6.2")
+
+    report = _fill(db_session, _Source({("ZZZT", "US"): history}))
+
+    line = _line(report, "ZZZT")
+    assert (line.verdict, line.splits_restored) == (VERDICT_WRITE, 0)
+
+
+# ---- one symbol's error, and a run that stops ----
+
+
+def test_an_error_while_one_symbol_is_written_is_listed_and_the_next_symbol_is_written(db_session, monkeypatch):
+    for symbol in ("QQQXZZ", "ZZZT"):
+        _trade(db_session, symbol)
+    insert = close_fill._insert_missing
+
+    def failing(db, rows):
+        written = insert(db, rows)  # the rows are in the transaction when the error comes
+        if rows[0]["symbol"] == "QQQXZZ":
+            raise RuntimeError("QQQXZZ 15.25")
+        return written
+
+    monkeypatch.setattr(close_fill, "_insert_missing", failing)
+
+    report = _fill(db_session, _Source(ZZZT="15.25", QQQXZZ="15.25"))
+
+    assert [(line.symbol, line.verdict, line.failure, line.written) for line in report.symbols] == [
+        ("QQQXZZ", VERDICT_FAILED, "RuntimeError", 0), ("ZZZT", VERDICT_WRITE, None, 12),
+    ]
+    assert _days(db_session, "QQQXZZ") == [] and _days(db_session, "ZZZT") == MARKET_DAYS
+    assert report.days_written == 12
+
+
+def test_an_error_while_one_symbol_is_read_is_listed_and_the_next_symbol_is_written(db_session, monkeypatch):
+    _trade(db_session, "QQQXZZ", day=date(2025, 8, 29))
+    _trade(db_session, "ZZZT")
+    period = close_fill.period_covering
+
+    def failing(first, today):  # the plan of the symbol first traded on the 29th
+        if first == date(2025, 8, 29):
+            raise ArithmeticError("QQQXZZ")
+        return period(first, today)
+
+    monkeypatch.setattr(close_fill, "period_covering", failing)
+    # ZZZT's answer holds a row that is no bar at all.
+    source = _Source({("ZZZT", "US"): SymbolHistory(rows=[object()], splits=[])})
+    _trade(db_session, "WWWTZZ")
+    source.histories[("WWWTZZ", "US")] = SymbolHistory(rows=[_bar("WWWTZZ", day) for day in _weekdays()], splits=[])
+
+    report = _fill(db_session, source)
+
+    assert [(line.symbol, line.verdict, line.failure) for line in report.symbols] == [
+        ("QQQXZZ", VERDICT_FAILED, "ArithmeticError"), ("WWWTZZ", VERDICT_WRITE, None),
+        ("ZZZT", VERDICT_FAILED, "AttributeError"),
+    ]
+    assert _line(report, "QQQXZZ").held_from is None
+    assert _days(db_session, "WWWTZZ") == MARKET_DAYS and len(_closes(db_session)) == 12
+
+
+def test_a_run_that_stops_between_two_symbols_keeps_the_first_and_a_second_run_fills_the_rest(db_session):
+    _trade(db_session, "QQQXZZ", day=date(2025, 8, 28), price="20")
+    _trade(db_session, "ZZZT", day=date(2025, 9, 2))
+    good = _Source(ZZZT="15.25", QQQXZZ="20.25")
+
+    def stopping(key, period):
+        if key[0] == "ZZZT":
+            raise KeyboardInterrupt
+        return good(key, period)
+
+    with pytest.raises(KeyboardInterrupt):
+        _fill(db_session, stopping)
+    assert _days(db_session, "QQQXZZ") == MARKET_DAYS and _days(db_session, "ZZZT") == []
+
+    report = _fill(db_session, good)
+
+    assert _days(db_session, "ZZZT") == MARKET_DAYS[2:]
+    assert [(line.symbol, line.verdict, line.written) for line in report.symbols] == [
+        ("QQQXZZ", VERDICT_NOTHING, 0), ("ZZZT", VERDICT_WRITE, 10),
+    ]
+    # This run only knows its own rows: the first run's earlier day is the owner's to remember.
+    assert report.replay_from == date(2025, 9, 2)
+
+
+@pytest.mark.parametrize("pause", [float("nan"), float("inf"), -1.0])
+def test_a_pause_that_is_no_usable_number_is_refused_before_anything_is_done(db_session, pause):
+    _trade(db_session)
+    source = _Source(ZZZT="15.25")
+
+    with pytest.raises(ValueError):
+        _fill(db_session, source, pause=pause)
+
+    assert source.calls == [] and _closes(db_session) == {}
+
+
+@pytest.mark.parametrize("pause", ["nan", "inf", "-inf", "-1"])
+def test_the_command_refuses_such_a_pause(db_session, capsys, pause):
+    _trade(db_session)
+    source = _Source(ZZZT="15.25")
+
+    code, _out, err = _cli(db_session, ["fill-history-closes", f"--pause={pause}"], source, capsys)
+
+    assert code == 2 and "--pause" in err
+    assert source.calls == [] and _closes(db_session) == {}
+
+
+def test_the_command_lists_what_stopped_each_symbol(db_session, capsys):
+    _trade(db_session, "QQQXZZ")
+    _trade(db_session, "QQQXZZ", day=date(2025, 8, 30), type_=SELL, quantity="2", price="15.2")
+    _trade(db_session, "ZZZT", quantity="4", price="90")
+    _recorded_split(db_session, date(2025, 9, 11))
+    _trade(db_session, "WWWTZZ", quantity="10")
+    _trade(db_session, "WWWTZZ", day=date(2025, 9, 9), type_=SELL, quantity="9.9999", price="15.2")
+    _trade(db_session, "WWWTZZ", day=date(2025, 9, 9), type_=SELL, quantity="0.0001", price="0",
+           adjustment_kind="rounding_residue")
+    source = _Source(
+        {("ZZZT", "US"): _split_history("ZZZT", date(2025, 9, 10), "3", "30.5", "31")},
+        QQQXZZ="15.25", WWWTZZ="15.25",
+    )
+
+    code, out, _err = _cli(db_session, ["fill-history-closes"], source, capsys)
+
+    assert code == 0
+    lines = out.splitlines()
+    assert next(line for line in lines if line.startswith("QQQXZZ")).split() == [
+        "QQQXZZ", "US", "2025-08-28..2025-09-15", "12", "12", "0", "2", "1", "1", "0", "1.017..1.017", "0", "-",
+        "unverifiable", "0",
+    ]
+    assert (
+        "unverifiable, nothing written (a trade could not be compared with a close): "
+        "QQQXZZ US (1 trade(s) not compared, first 2025-08-30: no close that day)"
+    ) in out
+    assert next(line for line in lines if line.startswith("ZZZT")).split()[-4:] == ["split", "date", "differs", "0"]
+    assert "ZZZT US (source 2025-09-10, ledger 2025-09-11)" in out
+    assert next(line for line in lines if line.startswith("WWWTZZ")).split()[6:9] == ["2", "2", "0"]
+    assert (
+        "note: 1 adjustment row(s) not compared (adjustment_kind is set: bookkeeping, no trade): WWWTZZ US (1)"
+    ) in out
+    assert "replay from the earliest day of all the runs" in out
+    assert _days(db_session, "QQQXZZ") == [] and _days(db_session, "ZZZT") == []

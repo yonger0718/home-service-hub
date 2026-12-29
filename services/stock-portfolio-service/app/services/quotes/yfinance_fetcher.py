@@ -507,6 +507,21 @@ class SymbolHistory:
     splits: list[tuple[date_type, Decimal]]
 
 
+class AmbiguousHistory(ValueError):
+    """The source's answer for one symbol cannot be read one way only. The message is a fixed reason: it names
+    no symbol and carries no value."""
+
+
+# Where a market's trading day is read when the source stamps its bars with a time zone.
+_EXCHANGE_ZONE = {"US": "America/New_York", "LSE": "Europe/London"}
+
+
+def _finite_or_none(raw: object) -> Decimal | None:
+    """A number of the source; None when there is none or it is not finite (NaN, an infinity)."""
+    value = _decimal_or_none(raw)
+    return value if value is not None and value.is_finite() else None
+
+
 def fetch_history_with_splits(
     symbol: str,
     market: str,
@@ -526,6 +541,13 @@ def fetch_history_with_splits(
     The bar of a session that is still open is dropped as in :func:`fetch_history`; a split dated on it is
     kept, because it changes how every earlier day reads. ``quiet`` mutes the yfinance library's own logger
     for the call.
+
+    The day of a bar is the exchange's trading day: an index that carries a time zone is read in the market's
+    own zone first (a bar stamped in UTC would otherwise fall on the day before or after); an index without
+    one is taken as it is. A price or a volume that is not a finite number is a missing value; a bar without a
+    finite close above zero is left out. ``AmbiguousHistory`` is raised, and nothing returned, when the answer
+    cannot be read one way only: a split whose ratio is not a finite number above zero, a split date that is
+    there twice, or a bar date that is there twice. A ratio is never multiplied twice.
     """
     from yfinance.exceptions import YFTickerMissingError
 
@@ -552,30 +574,44 @@ def fetch_history_with_splits(
     if not isinstance(currency, str) or not currency.strip():
         raise ValueError("missing currency")
 
+    if getattr(frame.index, "tz", None) is not None:
+        frame = frame.tz_convert(_EXCHANGE_ZONE[market])
+
     splits: list[tuple[date_type, Decimal]] = []
     if "Stock Splits" in frame:
         for row_index, raw in frame["Stock Splits"].items():
-            ratio = _decimal_or_none(raw)
-            if ratio is not None and ratio > 0:
-                splits.append((_date_from_index(row_index), ratio))
+            if raw is None or pd.isna(raw) or raw == 0:
+                continue  # the library fills the days without a split with 0
+            ratio = _finite_or_none(raw)
+            if ratio is None or ratio <= 0:
+                raise AmbiguousHistory("split ratio is not a finite number above zero")
+            day = _date_from_index(row_index)
+            if any(day == other for other, _ratio in splits):
+                raise AmbiguousHistory("duplicate split date")
+            splits.append((day, ratio))
     splits.sort()
 
     rows: list[QuoteRow] = []
+    days: set[date_type] = set()
     for row_index, row in _drop_unfinished_session(frame, meta, _now_epoch()).iterrows():
-        close = _decimal_or_none(row.get("Close"))
+        day = _date_from_index(row_index)
+        if day in days:
+            raise AmbiguousHistory("duplicate bar date")
+        days.add(day)
+        close = _finite_or_none(row.get("Close"))
         if close is None or close <= 0:
             continue
-        volume = row.get("Volume")
+        volume = _finite_or_none(row.get("Volume"))
         rows.append(
             QuoteRow(
                 symbol=symbol,
                 market=market,
-                date=_date_from_index(row_index),
-                open=_decimal_or_none(row.get("Open")),
-                high=_decimal_or_none(row.get("High")),
-                low=_decimal_or_none(row.get("Low")),
+                date=day,
+                open=_finite_or_none(row.get("Open")),
+                high=_finite_or_none(row.get("High")),
+                low=_finite_or_none(row.get("Low")),
                 close=close,
-                volume=int(volume) if volume is not None and not pd.isna(volume) else None,
+                volume=int(volume) if volume is not None else None,
                 currency=currency.strip(),
             )
         )

@@ -1157,3 +1157,66 @@ def test_history_with_splits_needs_a_currency(history_ticker) -> None:
 
     with pytest.raises(ValueError):
         yfinance_fetcher.fetch_history_with_splits("ZZZT", "US")
+
+
+def test_history_with_splits_reads_the_exchange_s_day_from_a_bar_stamped_in_another_zone(history_ticker) -> None:
+    """Midnight in London in summer is 23:00 UTC of the day before."""
+    frame = _history_frame([
+        (date(2025, 9, 2), 30.5, 30.5, 0.0, 0.0),
+        (date(2025, 9, 3), 31.0, 31.0, 0.0, 2.0),
+    ])
+    frame.index = pd.DatetimeIndex(["2025-09-01 23:00", "2025-09-02 23:00"], tz="UTC")
+    history_ticker.frames["ZZZT.L"] = frame
+    history_ticker.metadata["ZZZT.L"] = {"currency": "GBp"}
+
+    history = yfinance_fetcher.fetch_history_with_splits("ZZZT", "LSE")
+
+    assert [row.date for row in history.rows] == [date(2025, 9, 2), date(2025, 9, 3)]
+    assert history.splits == [(date(2025, 9, 3), Decimal("2.0"))]
+
+
+def test_history_with_splits_keeps_the_day_of_a_bar_stamped_in_the_exchange_s_zone(history_ticker) -> None:
+    frame = _history_frame([(date(2025, 9, 2), 30.5, 30.5, 0.0, 0.0), (date(2025, 9, 3), 31.0, 31.0, 0.0, 0.0)])
+    frame.index = pd.DatetimeIndex(["2025-09-02 00:00", "2025-09-03 00:00"], tz="America/New_York")
+    history_ticker.frames["ZZZT"] = frame
+    history_ticker.metadata["ZZZT"] = {"currency": "USD"}
+
+    history = yfinance_fetcher.fetch_history_with_splits("ZZZT", "US")
+
+    assert [row.date for row in history.rows] == [date(2025, 9, 2), date(2025, 9, 3)]
+
+
+def test_history_with_splits_takes_a_value_that_is_not_finite_as_missing(history_ticker) -> None:
+    frame = _history_frame([
+        (date(2025, 9, 2), 30.5, 30.5, 0.0, 0.0),
+        (date(2025, 9, 3), float("inf"), 31.0, 0.0, 0.0),
+        (date(2025, 9, 4), float("nan"), 31.0, 0.0, 0.0),
+        (date(2025, 9, 5), 31.5, 31.5, 0.0, 0.0),
+    ])
+    frame["Volume"] = [1200.0, 1200.0, 1200.0, float("inf")]
+    frame.loc[frame.index[3], "High"] = float("-inf")
+    history_ticker.frames["ZZZT"] = frame
+    history_ticker.metadata["ZZZT"] = {"currency": "USD"}
+
+    history = yfinance_fetcher.fetch_history_with_splits("ZZZT", "US")
+
+    assert [(row.date, row.close) for row in history.rows] == [
+        (date(2025, 9, 2), Decimal("30.5")), (date(2025, 9, 5), Decimal("31.5")),
+    ]
+    assert (history.rows[0].volume, history.rows[1].volume, history.rows[1].high) == (1200, None, None)
+
+
+@pytest.mark.parametrize("rows, reason", [
+    # The same split there twice: its ratio must never be multiplied twice.
+    ([(date(2025, 9, 2), 30.5, 30.5, 0.0, 2.0), (date(2025, 9, 2), 30.5, 30.5, 0.0, 2.0)], "duplicate split date"),
+    ([(date(2025, 9, 2), 30.5, 30.5, 0.0, 2.0), (date(2025, 9, 2), 30.5, 30.5, 0.0, 3.0)], "duplicate split date"),
+    ([(date(2025, 9, 2), 30.5, 30.5, 0.0, 0.0), (date(2025, 9, 2), 30.75, 30.75, 0.0, 0.0)], "duplicate bar date"),
+    ([(date(2025, 9, 2), 30.5, 30.5, 0.0, float("inf"))], "split ratio"),
+    ([(date(2025, 9, 2), 30.5, 30.5, 0.0, -2.0)], "split ratio"),
+])
+def test_history_with_splits_refuses_an_answer_that_reads_two_ways(history_ticker, rows, reason) -> None:
+    history_ticker.frames["ZZZT"] = _history_frame(rows)
+    history_ticker.metadata["ZZZT"] = {"currency": "USD"}
+
+    with pytest.raises(yfinance_fetcher.AmbiguousHistory, match=reason):
+        yfinance_fetcher.fetch_history_with_splits("ZZZT", "US")
