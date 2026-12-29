@@ -80,7 +80,7 @@ The system SHALL provide a snapshot-replay function that, given an inclusive dat
 - **AND** the replay loop does NOT silently drop the excess fee/tax
 
 #### Scenario: Fully valued trading-day row stores portfolio_xirr
-- **WHEN** replay writes a trading-day snapshot row for date `D` whose market value is positive and where every held symbol on `D` has a close and FX rate
+- **WHEN** replay writes a trading-day snapshot row for date `D` whose market value is positive and where every held symbol on `D` has a close on or before `D` (including a carried last-known close) and an FX rate on or before `D`
 - **THEN** `portfolio_xirr` equals `_calculate_xirr` over all counted long trade flows and dividend flows dated on or before `D`, closed with `(D, total_market_value)`
 
 #### Scenario: Forward-filled row stores portfolio_xirr when complete and no trade intervened
@@ -89,7 +89,7 @@ The system SHALL provide a snapshot-replay function that, given an inclusive dat
 - **AND** if the source day had an unpriced holding or a long trade flow occurred after the source day and on or before `D`, `portfolio_xirr` is `NULL`
 
 #### Scenario: XIRR left null on backfilled rows
-- **WHEN** replay writes a row whose market value is 0 (including stockless and cash-only rows), a carried gap row, a trading-day row where any held symbol has no close on or before `D` or no FX rate on or before `D`, a forward-fill row after an incomplete source day or with an intervening trade flow, or a single-date history
+- **WHEN** replay writes a row whose market value is 0 (including stockless and cash-only rows), a carried gap row (written when no held symbol can be valued on a data-gap day or on a skip-day futures row without a held forward fill), a trading-day row where any held symbol has no close on or before `D` or no FX rate on or before `D`, a forward-fill row after an incomplete source day or with an intervening trade flow, or a single-date history
 - **THEN** `portfolio_xirr` is `NULL`
 
 #### Scenario: Replaying a day that already had an XIRR keeps a computed XIRR
