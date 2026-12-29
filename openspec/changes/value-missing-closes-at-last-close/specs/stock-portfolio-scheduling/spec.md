@@ -22,8 +22,8 @@ The service SHALL boot a `BackgroundScheduler` on FastAPI startup (when enabled)
 
 #### Scenario: portfolio_snapshot callable reports what the row could not value
 - **WHEN** the `portfolio_snapshot` job callable has written the row
-- **THEN** its result SHALL carry `not_valued` and `stale_prices` as the snapshot service reported them
-- **AND** when either list is not empty the job SHALL log a warning `scheduler.portfolio_snapshot.gaps` whose rendered line holds the snapshot date and both lists
+- **THEN** its result SHALL carry `not_valued`, `stale_prices` and `carried_prices` as the snapshot service reported them
+- **AND** when any of the lists is not empty the job SHALL log a warning `scheduler.portfolio_snapshot.gaps` whose rendered line holds the snapshot date and the three lists
 
 #### Scenario: portfolio_snapshot callable swallows exceptions
 - **WHEN** the underlying snapshot write raises an exception (e.g. TWSE outage breaks the live summary)

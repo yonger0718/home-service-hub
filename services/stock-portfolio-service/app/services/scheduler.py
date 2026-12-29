@@ -135,18 +135,20 @@ def run_portfolio_snapshot(session_factory: Callable[[], ContextManager]) -> dic
             "total_cost": str(snapshot.total_cost),
         },
     )
-    if gaps.not_valued or gaps.stale_prices:
+    if gaps.not_valued or gaps.stale_prices or gaps.carried_prices:
         log.warning(
             "scheduler.portfolio_snapshot.gaps",
             date=snapshot.date.isoformat(),
             not_valued=gaps.not_valued,
             stale_prices=gaps.stale_prices,
+            carried_prices=gaps.carried_prices,
         )
     return {
         "status": "ok",
         "date": snapshot.date.isoformat(),
         "not_valued": gaps.not_valued,
         "stale_prices": gaps.stale_prices,
+        "carried_prices": gaps.carried_prices,
     }
 
 

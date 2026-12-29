@@ -12,6 +12,13 @@
 - [x] `POST /api/portfolio/history/snapshot` and the scheduler job carry `not_valued` and `stale_prices`
 - [x] Tests: each reason, stale foreign close, nothing to list, row unchanged, endpoint, scheduler job
 
+## 4. Daily snapshot carries a TW close and stores no XIRR on a gap
+
+- [x] `get_portfolio_summary(tw_close_carry=...)`: a TW holding without a live quote is valued at its latest stored close on or before the day; asked by the daily snapshot only
+- [x] `carried_prices` on the snapshot result, the trigger's answer, the scheduler job's result and its `gaps` line; warning `portfolio_snapshot.carried_prices`; a carried close older than 7 days is in `stale_prices` too
+- [x] `portfolio_xirr` is NULL on a row whose `not_valued` is not empty
+- [x] Tests: carried and listed, the same row as a quote at that close, the replay's value less the estimated selling costs, stale after 7 days, latest close on or before the day, a quote wins, no stored close, FX missing, everything priced, the dashboard summary unchanged, job and route agree
+
 ## 3. Figures built on an incomplete row are withheld
 
 - [x] `unpriced_holdings.unpriced_on`: the held symbols with no close or no FX rate on or before each of a set of days, in two grouped queries and one walk; the replay walks with the same `apply_long_transaction` / `is_held`

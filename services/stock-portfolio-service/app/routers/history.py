@@ -158,9 +158,11 @@ def trigger_snapshot(db: Session = Depends(get_db)) -> dict:
     sinopac_futures_series.futures_lock(db, shared=True)
     db.refresh(row)
     point = _serialize_with_flows(db, [row])[0]
-    # Holdings the row's market value leaves out, and foreign closes older than a week it counts (#604).
+    # Holdings the row's market value leaves out, closes older than a week it counts, and TW holdings counted
+    # at their last stored close for want of a quote (#604).
     point["not_valued"] = gaps.not_valued
     point["stale_prices"] = gaps.stale_prices
+    point["carried_prices"] = gaps.carried_prices
     return point
 
 
