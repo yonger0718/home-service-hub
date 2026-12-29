@@ -44,13 +44,14 @@ const clearToast = () => {
 const pending: Dividend = { id: 1, symbol: '9802', amount: 3090, ex_dividend_date: '2026-09-10',
   receipt_status: 'pending', revision: 3, cash_dividend_per_share: 3.1, payment_date: null };
 describe('Dividend receipt confirmation', () => {
-  const service = { getDividends: vi.fn(), getSymbolNames: vi.fn(), getUpcomingExDividends: vi.fn(), getAccounts: vi.fn(), confirmDividendReceipt: vi.fn() };
+  const service = { getDividends: vi.fn(), getSymbolNames: vi.fn(), getUpcomingExDividends: vi.fn(), getAccounts: vi.fn(), getSummary: vi.fn(), confirmDividendReceipt: vi.fn() };
   beforeEach(() => {
     vi.clearAllMocks();
     service.getDividends.mockReturnValue(of({ items: [pending, { ...pending, id: 2, receipt_status: 'legacy_unknown' }], total: 2 }));
     service.getSymbolNames.mockReturnValue(of({}));
     service.getUpcomingExDividends.mockReturnValue(of([]));
     service.getAccounts.mockReturnValue(of({ items: [{ id: 7, nickname: 'Synthetic TWD', currency: 'TWD', is_active: true }] }));
+    service.getSummary.mockReturnValue(of({ total_dividends: 400 }));
     TestBed.configureTestingModule({ imports: [PortfolioDividendListComponent], providers: [provideRouter([]), { provide: PortfolioService, useValue: service }, centerProvider] });
   });
   it('shows persistent pending and unknown legacy states without counting paid income', () => {
@@ -246,6 +247,7 @@ describe('Dividend filter-wide summary', () => {
       getSymbolNames: vi.fn(() => of({ '00878': '國泰永續高股息' })),
       getUpcomingExDividends: vi.fn(() => of([])),
       getAccounts: vi.fn(() => of({ items: [{ id: 7, nickname: '元大交割戶', currency: 'TWD', is_active: true }] })),
+      getSummary: vi.fn(() => of({ total_dividends: 58920 })),
       getDividends: vi.fn((query: DividendQuery) => {
         const response = new Subject<Paged<Dividend>>();
         // The list page is the one request `fetch()` makes synchronously; everything else is the filter-wide set,
@@ -325,6 +327,7 @@ describe('Dividend filter-wide summary', () => {
   });
 
   it('shows — in the cards while the filter-wide set loads', () => {
+    service['getSummary'].mockReturnValueOnce(new Subject());
     const fixture = create();
     respond(listCalls[0], { items: [confirmed], total: 3 });
     fixture.detectChanges();
@@ -601,7 +604,7 @@ describe('Dividend filter-wide summary', () => {
       expect(all.map(card => card.querySelector('.label')?.textContent?.trim())).toEqual(['已確認收款', '有效待收', '舊資料帳面', '已記錄股利']);
       expect(all.map(card => card.querySelector('.value')?.textContent?.trim())).toEqual(['$37,578', '$14,600', '$21,342', '$58,920']);
       expect(all.map(card => card.querySelector('.meta')?.textContent?.trim()))
-        .toEqual(['1 筆 · 已寫入現金帳', '1 筆 · 納入預估含息損益', '1 筆 · 收款未核實', '已確認 ＋ 舊資料']);
+        .toEqual(['1 筆 · 已寫入現金帳', '1 筆 · 納入預估含息損益', '1 筆 · 收款未核實', '依核對規則計入']);
       expect(all[1].querySelector('.value')?.classList).toContain('primary');
       expect(all[3].querySelector('.value')?.classList).toContain('dividend');
       expect(all[2].querySelector('.label .swatch.dashed')).not.toBeNull();
@@ -2488,6 +2491,40 @@ describe('Dividend filter-wide summary', () => {
       expect(node.querySelector('.match-line')?.textContent).toContain('+8.77 USD');
       expect(node.querySelector('.match-line')?.textContent).toContain('扣稅 1.23 USD');
       expect(node.querySelector('.match-line app-tag')?.textContent?.trim()).toBe('已對上');
+      fixture.destroy();
+    });
+  });
+
+  describe('API total_dividends card', () => {
+    it('takes 已記錄股利 from GET /api/portfolio/summary rather than summing rows in the browser', () => {
+      service['getSummary'].mockReturnValueOnce(of({ total_dividends: '44321.40' }));
+      const fixture = create();
+      respond(listCalls[0], { items: [confirmed, legacy], total: 2 });
+      respond(summaryCalls[0], { items: [confirmed, legacy], total: 2 });
+      fixture.detectChanges();
+
+      const recordedCard = cards(fixture).find(card => card.querySelector('.label')?.textContent?.trim() === '已記錄股利')!;
+      expect(recordedCard.querySelector('.value')?.textContent?.trim()).toBe('$44,321');
+      expect(recordedCard.querySelector('.meta')?.textContent?.trim()).toBe('依核對規則計入');
+      fixture.destroy();
+    });
+
+    it('shows — while loading and — with 讀取失敗 when summary fails, never a browser sum', () => {
+      const summaryStream = new Subject<{ total_dividends: number }>();
+      service['getSummary'].mockReturnValueOnce(summaryStream);
+      const fixture = create();
+      respond(listCalls[0], { items: [confirmed, legacy], total: 2 });
+      respond(summaryCalls[0], { items: [confirmed, legacy], total: 2 });
+      fixture.detectChanges();
+
+      const recordedCard = () => cards(fixture).find(card => card.querySelector('.label')?.textContent?.trim() === '已記錄股利')!;
+      expect(recordedCard().querySelector('.value')?.textContent?.trim()).toBe('—');
+      expect(recordedCard().querySelector('.meta')?.textContent?.trim()).toBe('—');
+
+      summaryStream.error(new Error('Synthetic summary failure'));
+      fixture.detectChanges();
+      expect(recordedCard().querySelector('.value')?.textContent?.trim()).toBe('—');
+      expect(recordedCard().querySelector('.meta')?.textContent?.trim()).toBe('讀取失敗');
       fixture.destroy();
     });
   });

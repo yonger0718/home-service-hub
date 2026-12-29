@@ -27,8 +27,8 @@
     @if (!isPhone()) {
       <app-bento class="kpi-card">
         <div class="label">已記錄股利</div>
-        <div class="value dividend">{{ formatCardAmount(totals?.recorded) }}</div>
-        <div class="meta">{{ totals ? '已確認 ＋ 舊資料' : '—' }}</div>
+        <div class="value dividend">{{ formatCardAmount(apiTotalDividends()) }}</div>
+        <div class="meta">{{ apiTotalMeta() }}</div>
       </app-bento>
     }
   </div>

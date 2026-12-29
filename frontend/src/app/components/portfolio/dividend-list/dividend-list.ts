@@ -165,6 +165,16 @@ export class PortfolioDividendListComponent implements OnInit, OnDestroy {
   /** The receipt form's 收款帳戶 choices: active TWD accounts. */
   readonly receiptAccounts = computed(() => this.accounts().filter(a => a.is_active && a.currency === 'TWD'));
 
+  /** Portfolio-wide `total_dividends` from `GET /api/portfolio/summary` (never summed in the browser). */
+  readonly apiTotalDividends = signal<number | null>(null);
+  readonly apiTotalState = signal<'loading' | 'ready' | 'error'>('loading');
+  readonly apiTotalMeta = computed(() => {
+    const state = this.apiTotalState();
+    if (state === 'error') return '讀取失敗';
+    if (state === 'loading') return '—';
+    return '依核對規則計入';
+  });
+
   /** Filter-wide TWD totals (every row of the active filter, not the list page); null while loading or after a failure. */
   readonly summary = signal<(DividendTotals & { foreignWithoutFx: number }) | null>(null);
   /** Every row of the active filter in the current sort; null until the first load lands or after a failure (a reload keeps the previous set). */
@@ -285,6 +295,7 @@ export class PortfolioDividendListComponent implements OnInit, OnDestroy {
         this.focusRowButton(row.id);
       }
       this.reload({ silent });
+      this.loadApiTotal();
       this.center.invalidate();
     };
     this.receiptSub?.unsubscribe();
@@ -368,6 +379,7 @@ export class PortfolioDividendListComponent implements OnInit, OnDestroy {
         this.focusRowAction(row.id);
       }
       this.reload({ silent });
+      this.loadApiTotal();
     };
     this.deductionsSub?.unsubscribe();
     this.deductionsSub = this.portfolioService.updateDividendDeductions(row.id, body).subscribe({
@@ -419,8 +431,10 @@ export class PortfolioDividendListComponent implements OnInit, OnDestroy {
   private filterDebounce: ReturnType<typeof setTimeout> | null = null;
   private fetchSeq = 0;
   private summarySeq = 0;
+  private apiTotalSeq = 0;
   private listSub?: Subscription;
   private summarySub?: Subscription;
+  private apiTotalSub?: Subscription;
   /** The in-flight receipt confirmation; cancelled on destroy, so a late response neither reloads nor toasts. */
   private receiptSub?: Subscription;
   /** The in-flight 修改扣款 request; cancelled on destroy like `receiptSub`. */
@@ -460,6 +474,7 @@ export class PortfolioDividendListComponent implements OnInit, OnDestroy {
     this.portfolioService.getSymbolNames().subscribe(map => this.symbolNames.set(map));
     this.loadUpcomingExDividends();
     this.loadAccounts();
+    this.loadApiTotal();
     this.reload();
   }
 
@@ -468,8 +483,35 @@ export class PortfolioDividendListComponent implements OnInit, OnDestroy {
     if (this.filterDebounce) clearTimeout(this.filterDebounce);
     this.listSub?.unsubscribe();
     this.summarySub?.unsubscribe();
+    this.apiTotalSub?.unsubscribe();
     this.receiptSub?.unsubscribe();
     this.deductionsSub?.unsubscribe();
+  }
+
+  private loadApiTotal(): void {
+    this.apiTotalSub?.unsubscribe();
+    const seq = ++this.apiTotalSeq;
+    this.apiTotalDividends.set(null);
+    this.apiTotalState.set('loading');
+    this.apiTotalSub = this.portfolioService.getSummary().subscribe({
+      next: summary => {
+        if (seq !== this.apiTotalSeq) return;
+        const raw = summary?.total_dividends;
+        const value = raw == null || (raw as unknown) === '' ? NaN : Number(raw);
+        if (!Number.isFinite(value)) {
+          this.apiTotalDividends.set(null);
+          this.apiTotalState.set('error');
+          return;
+        }
+        this.apiTotalDividends.set(value);
+        this.apiTotalState.set('ready');
+      },
+      error: () => {
+        if (seq !== this.apiTotalSeq) return;
+        this.apiTotalDividends.set(null);
+        this.apiTotalState.set('error');
+      },
+    });
   }
 
   /** `silent`: a failure raises no toast (a reload started from a save's error path must not replace that toast). */
@@ -743,6 +785,7 @@ export class PortfolioDividendListComponent implements OnInit, OnDestroy {
   private deleted(): void {
     this.toasts.done('紀錄已刪除');
     this.reload();
+    this.loadApiTotal();
     this.center.invalidate();
   }
 
@@ -757,6 +800,7 @@ export class PortfolioDividendListComponent implements OnInit, OnDestroy {
       next: () => {
         if (session === this.dialogSession) this.showDialog.set(false);
         this.reload();
+        this.loadApiTotal();
         this.center.invalidate();
         this.toasts.done(id !== null ? '紀錄已更新' : '紀錄已新增');
       },
