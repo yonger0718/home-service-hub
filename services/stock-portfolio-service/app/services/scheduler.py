@@ -120,7 +120,7 @@ def run_portfolio_snapshot(session_factory: Callable[[], ContextManager]) -> dic
     """
     try:
         with session_factory() as db:
-            snapshot = portfolio_snapshot_service.write_today_snapshot(db)
+            snapshot, gaps = portfolio_snapshot_service.write_today_snapshot_with_gaps(db)
     except Exception as exc:  # noqa: BLE001 — scheduler must not die
         logger.exception("scheduler.portfolio_snapshot.failed", extra={"error": str(exc)})
         return {"status": "failed", "error": str(exc)}
@@ -130,9 +130,16 @@ def run_portfolio_snapshot(session_factory: Callable[[], ContextManager]) -> dic
             "date": snapshot.date.isoformat(),
             "total_market_value": str(snapshot.total_market_value),
             "total_cost": str(snapshot.total_cost),
+            "not_valued": gaps.not_valued,
+            "stale_prices": gaps.stale_prices,
         },
     )
-    return {"status": "ok", "date": snapshot.date.isoformat()}
+    return {
+        "status": "ok",
+        "date": snapshot.date.isoformat(),
+        "not_valued": gaps.not_valued,
+        "stale_prices": gaps.stale_prices,
+    }
 
 
 def _event_row_to_historical(row, source: str) -> HistoricalDividendEvent:

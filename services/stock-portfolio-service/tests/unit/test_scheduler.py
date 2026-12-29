@@ -138,11 +138,12 @@ def test_run_portfolio_snapshot_persists_and_returns_ok():
     factory.return_value.__exit__.return_value = False
     snapshot = MagicMock(date=type("D", (), {"isoformat": lambda self: "2026-05-15"})(),
                          total_market_value="100", total_cost="80")
-    with patch.object(sched.portfolio_snapshot_service, "write_today_snapshot",
-                      return_value=snapshot) as writer:
+    gaps = sched.portfolio_snapshot_service.ValuationGaps()
+    with patch.object(sched.portfolio_snapshot_service, "write_today_snapshot_with_gaps",
+                      return_value=(snapshot, gaps)) as writer:
         result = sched.run_portfolio_snapshot(factory)
     writer.assert_called_once_with(db)
-    assert result == {"status": "ok", "date": "2026-05-15"}
+    assert result == {"status": "ok", "date": "2026-05-15", "not_valued": [], "stale_prices": []}
 
 
 def test_run_portfolio_snapshot_swallows_exceptions():
@@ -150,7 +151,7 @@ def test_run_portfolio_snapshot_swallows_exceptions():
     factory = MagicMock()
     factory.return_value.__enter__.return_value = db
     factory.return_value.__exit__.return_value = False
-    with patch.object(sched.portfolio_snapshot_service, "write_today_snapshot",
+    with patch.object(sched.portfolio_snapshot_service, "write_today_snapshot_with_gaps",
                       side_effect=RuntimeError("twse down")):
         result = sched.run_portfolio_snapshot(factory)
     assert result["status"] == "failed"

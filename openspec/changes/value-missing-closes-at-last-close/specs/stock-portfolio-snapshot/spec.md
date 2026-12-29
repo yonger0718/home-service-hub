@@ -1,0 +1,44 @@
+## ADDED Requirements
+
+### Requirement: Daily snapshot lists the holdings it could not value
+
+When a daily snapshot is written from the live summary, the service SHALL report every holding the summary left out of the market value, with the reason, and every foreign holding it valued at a stored close more than 7 days older than the snapshot date. The row's totals SHALL stay the summary's.
+
+#### Scenario: A TW holding without a quote is listed
+- **WHEN** the summary has a TW holding with no live quote
+- **THEN** `not_valued` holds `{symbol, market, reason: "no_quote"}` for it
+
+#### Scenario: A foreign holding with no stored close is listed
+- **WHEN** the summary has a foreign holding with no close in `price_history`
+- **THEN** `not_valued` holds `{symbol, market, reason: "no_stored_close"}` for it
+
+#### Scenario: A foreign holding without an FX rate is listed
+- **WHEN** the summary has a foreign holding with a stored close and no rate for its currency
+- **THEN** `not_valued` holds `{symbol, market, reason: "no_fx_rate"}` for it
+
+#### Scenario: An old foreign close is listed as a stale price
+- **WHEN** the summary values a foreign holding at a stored close dated more than 7 days before the snapshot date
+- **THEN** `stale_prices` holds `{symbol, market, price_date, age_days}` for it and the holding stays in the market value
+
+#### Scenario: The lists are logged
+- **WHEN** `not_valued` or `stale_prices` is not empty
+- **THEN** a warning `portfolio_snapshot.holdings_not_valued` or `portfolio_snapshot.stale_prices` is logged with the snapshot date and the list
+- **AND** nothing is logged when both are empty
+
+#### Scenario: The row is unchanged
+- **WHEN** a holding is listed in `not_valued`
+- **THEN** the written row's `total_market_value`, `total_cost` and the other totals equal the summary's, as without the list
+
+## MODIFIED Requirements
+
+### Requirement: Manual snapshot trigger
+
+The service SHALL expose `POST /api/portfolio/history/snapshot` to force a snapshot outside the cron schedule.
+
+#### Scenario: Manual trigger writes today's row
+- **WHEN** the endpoint is called
+- **THEN** the service SHALL invoke `write_today_snapshot_with_gaps` and SHALL return the persisted row as JSON
+
+#### Scenario: Manual trigger answers with what the row could not value
+- **WHEN** the endpoint returns
+- **THEN** the body also contains `not_valued` and `stale_prices`, empty lists when every holding was valued at a recent price

@@ -67,4 +67,8 @@ def test_networth_step_short_circuits_empty_active_dates(
         "snapshots_written": 0,
         "stale_rows_deleted": 0,
         "errors": [],
+        "carried_prices": [],
+        "market_closed_carries": 0,
+        "unpriced": [],
+        "missing_fx": [],
     }

@@ -122,10 +122,15 @@ def get_networth_history(
 
 @snapshot_router.post("/snapshot")
 def trigger_snapshot(db: Session = Depends(get_db)) -> dict:
-    row = portfolio_snapshot_service.write_today_snapshot(db)  # commits, releasing its own lock
+    # Commits, releasing its own lock.
+    row, gaps = portfolio_snapshot_service.write_today_snapshot_with_gaps(db)
     sinopac_futures_series.futures_lock(db, shared=True)
     db.refresh(row)
-    return _serialize_with_flows(db, [row])[0]
+    point = _serialize_with_flows(db, [row])[0]
+    # Holdings the row's market value leaves out, and foreign closes older than a week it counts (#604).
+    point["not_valued"] = gaps.not_valued
+    point["stale_prices"] = gaps.stale_prices
+    return point
 
 
 class NetworthBackfillRequest(BaseModel):
@@ -162,6 +167,9 @@ def backfill_networth(
         "errors": [
             {"date": e.date.isoformat(), "reason": e.reason} for e in result.errors
         ],
+        # What the replay could not value from a close of the day: carried_prices, market_closed_carries,
+        # unpriced, missing_fx.
+        **networth_backfill_service.valuation_notes(result),
     }
 
 

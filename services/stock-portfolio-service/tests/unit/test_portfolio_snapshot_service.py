@@ -30,6 +30,7 @@ def _fake_summary(market_value="1000", cost="800", unrealized_pnl="200", dividen
         total_dividends = Decimal(dividends)
         total_realized_pnl = Decimal(realized_pnl)
         portfolio_xirr = Decimal(xirr) if xirr is not None else None
+        holdings: list = []
     return S()
 
 

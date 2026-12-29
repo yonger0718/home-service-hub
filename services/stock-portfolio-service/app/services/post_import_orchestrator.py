@@ -216,6 +216,9 @@ def _step_networth_backfill(
                         "snapshots_written": 0,
                         "stale_rows_deleted": 0,
                         "errors": [],
+                        **networth_backfill_service.valuation_notes(
+                            networth_backfill_service.NetworthBackfillResult()
+                        ),
                     },
                 )
             outcome = networth_backfill_service.run_backfill(
@@ -236,6 +239,8 @@ def _step_networth_backfill(
                 {"date": err.date.isoformat(), "reason": err.reason}
                 for err in outcome.errors
             ],
+            # Carried closes, unpriced holdings, missing FX rates: informational, the step stays "ok".
+            **networth_backfill_service.valuation_notes(outcome),
         }
         status = "ok" if not outcome.errors else "partial"
         return StepResult(name="networth_backfill", status=status, detail=detail)

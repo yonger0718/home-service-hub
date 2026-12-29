@@ -8,7 +8,11 @@ Two phases:
   per-date error isolation.
 * :func:`replay_snapshots_range` — pure-DB recomputation of
   ``portfolio_snapshot`` rows from existing transactions, dividends,
-  and ``price_history`` already in the database.
+  and ``price_history`` already in the database. A held symbol with no
+  close on the day is valued at its last known close; the result lists
+  those symbols and days (``carried_prices``), the holdings that have no
+  close at all yet (``unpriced``) and those with no FX rate
+  (``missing_fx``).
 
 Idempotent: both phases upsert via ``Session.merge``.
 
@@ -24,12 +28,13 @@ import logging
 import statistics
 import sys
 import time
+from bisect import bisect_right
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import date as dt_date, timedelta
 from decimal import Decimal
-from typing import Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from sqlalchemy import and_, case, delete, func, literal, not_, or_, select, union_all
 from sqlalchemy.orm import Session
@@ -57,6 +62,10 @@ PARTIAL_FETCH_MIN_BASELINE_DAYS = 10
 PARTIAL_FETCH_BASELINE_WINDOW_DAYS = 30
 PARTIAL_FETCH_LOOKBACK_DAYS = 45
 SNAPSHOT_QUANT = Decimal("0.0001")
+# A close carried for more calendar days than this is still counted, and marked as a stale price in the result.
+PRICE_STALE_AFTER_DAYS = 7
+CARRY_NO_CLOSE = "no_close"  # the symbol's market has closes that day, the symbol has none
+CARRY_MARKET_CLOSED = "market_closed"  # the symbol's market has no close at all that day
 
 
 @dataclass
@@ -75,12 +84,142 @@ class PriceBackfillResult:
 
 
 @dataclass
+class CarriedPrice:
+    """One symbol valued at the close of ``close_date`` on every valued day from ``from_date`` to ``to_date``."""
+
+    symbol: str
+    market: str
+    close_date: dt_date
+    from_date: dt_date
+    to_date: dt_date
+    days: int
+    reason: str  # CARRY_NO_CLOSE | CARRY_MARKET_CLOSED
+    max_age_days: int
+    # Not the "stale" of ``stale_rows_deleted`` (a snapshot row the replay removes): this is the age of a price.
+    price_stale: bool
+
+
+@dataclass
+class UnpricedHolding:
+    """A held symbol with no close on or before the day: it counts 0 on these days, its cost is counted."""
+
+    symbol: str
+    market: str
+    from_date: dt_date
+    to_date: dt_date
+    days: int
+
+
+@dataclass
+class MissingFxRate:
+    """A held symbol whose currency has no rate on or before the day: it counts 0 on these days."""
+
+    symbol: str
+    market: str
+    currency: str
+    from_date: dt_date
+    to_date: dt_date
+    days: int
+
+
+@dataclass
 class SnapshotReplayResult:
     dates_processed: int = 0
     dates_inactive: int = 0
     snapshots_written: int = 0
     stale_rows_deleted: int = 0
     errors: List[BackfillError] = field(default_factory=list)
+    # Listed: every CARRY_NO_CLOSE run, and every run of either reason whose close got older than
+    # PRICE_STALE_AFTER_DAYS. A foreign market's ordinary holiday is only counted, in ``market_closed_carries``
+    # (symbol-days).
+    carried_prices: List[CarriedPrice] = field(default_factory=list)
+    market_closed_carries: int = 0
+    unpriced: List[UnpricedHolding] = field(default_factory=list)
+    missing_fx: List[MissingFxRate] = field(default_factory=list)
+
+
+def serialize_carried_price(run: CarriedPrice) -> dict:
+    return {
+        "symbol": run.symbol,
+        "market": run.market,
+        "close_date": run.close_date.isoformat(),
+        "from": run.from_date.isoformat(),
+        "to": run.to_date.isoformat(),
+        "days": run.days,
+        "reason": run.reason,
+        "max_age_days": run.max_age_days,
+        "price_stale": run.price_stale,
+    }
+
+
+def serialize_unpriced(run: UnpricedHolding) -> dict:
+    return {
+        "symbol": run.symbol,
+        "market": run.market,
+        "from": run.from_date.isoformat(),
+        "to": run.to_date.isoformat(),
+        "days": run.days,
+    }
+
+
+def serialize_missing_fx(run: MissingFxRate) -> dict:
+    return {
+        "symbol": run.symbol,
+        "market": run.market,
+        "currency": run.currency,
+        "from": run.from_date.isoformat(),
+        "to": run.to_date.isoformat(),
+        "days": run.days,
+    }
+
+
+def valuation_notes(result: Any) -> dict:
+    """What a replay could not value from a close of the day, as JSON: the same four keys in the backfill
+    endpoint's answer and in the post-import chain's ``networth_backfill`` step detail."""
+    return {
+        "carried_prices": [serialize_carried_price(run) for run in result.carried_prices],
+        "market_closed_carries": result.market_closed_carries,
+        "unpriced": [serialize_unpriced(run) for run in result.unpriced],
+        "missing_fx": [serialize_missing_fx(run) for run in result.missing_fx],
+    }
+
+
+@dataclass
+class _Run:
+    ident: tuple
+    from_date: dt_date
+    to_date: dt_date
+    last_valued_day_no: int
+    days: int = 1
+    max_age_days: int = 0
+
+
+class _RunLog:
+    """Collapses per-day notes into runs: one run per key while the note repeats, with the same ``ident``, on
+    consecutive valued days (the days the replay values holdings one by one; weekends and whole-market holidays
+    in between do not break a run)."""
+
+    def __init__(self) -> None:
+        self._open: Dict[tuple, _Run] = {}
+        self._closed: List[tuple[tuple, _Run]] = []
+
+    def note(self, key: tuple, ident: tuple, day: dt_date, valued_day_no: int, age_days: int = 0) -> None:
+        run = self._open.get(key)
+        if run is not None and run.ident == ident and run.last_valued_day_no == valued_day_no - 1:
+            run.to_date = day
+            run.last_valued_day_no = valued_day_no
+            run.days += 1
+            run.max_age_days = max(run.max_age_days, age_days)
+            return
+        if run is not None:
+            self._closed.append((key, run))
+        self._open[key] = _Run(
+            ident=ident, from_date=day, to_date=day, last_valued_day_no=valued_day_no, max_age_days=age_days
+        )
+
+    def runs(self) -> List[tuple[tuple, _Run]]:
+        """Every run, oldest first, then by key."""
+        return sorted((*self._closed, *self._open.items()), key=lambda item: (item[1].from_date, item[0]))
 
 
 def _snapshot_amount(value: Decimal) -> Decimal:
@@ -551,6 +690,13 @@ def replay_snapshots_range(
     Walks transactions + dividends in chronological order, maintains
     per-symbol holdings and cost basis, and at each target date emits
     a snapshot computed against the same-date ``price_history.close``.
+    A held symbol with no close that day is valued at its latest close
+    on or before the day, whether its market was closed or its own row is
+    missing; ``result.carried_prices`` says which symbols on which days
+    (see ``SnapshotReplayResult``). A symbol with no close on or before
+    the day at all still counts 0 and is listed in ``result.unpriced``;
+    one with no FX rate counts 0 and is listed in ``result.missing_fx``.
+    A dry run fills the three lists too.
 
     Stock dividends are already represented as zero-cost BUY transactions
     by the auto-record service, so they are picked up via the
@@ -643,10 +789,10 @@ def replay_snapshots_range(
         Decimal(prior_snapshot.total_cost) if prior_snapshot is not None else None
     )
 
-    # Pre-seed forward-fill cache from the most recent price_history row
-    # before from_d for each (symbol, market). Lets a foreign-market
-    # holiday on the first date of the range still revalue against the
-    # last known close instead of dropping the symbol's contribution.
+    # The most recent price_history row before from_d for each
+    # (symbol, market): the last known close of a symbol that has none in
+    # the range yet. Lets the first dates of the range still revalue
+    # against it instead of dropping the symbol's contribution.
     # SQL pushes the per-key max-date selection so we don't pull every
     # historical row into Python.
     latest_pre_from = (
@@ -665,6 +811,7 @@ def replay_snapshots_range(
             PriceHistory.market,
             PriceHistory.close,
             PriceHistory.currency,
+            PriceHistory.date,
         )
         .join(
             latest_pre_from,
@@ -676,10 +823,35 @@ def replay_snapshots_range(
         )
         .all()
     )
-    last_close_by_key: Dict[tuple[str, str], tuple[Decimal, str | None]] = {}
-    for sym, market, close, currency in seed_rows:
+    close_before_range: Dict[tuple[str, str], tuple[Decimal, str | None, dt_date]] = {}
+    for sym, market, close, currency, close_date in seed_rows:
         key = (sym, (market or "TW").upper())
-        last_close_by_key[key] = (Decimal(close), currency)
+        close_before_range[key] = (Decimal(close), currency, close_date)
+    close_dates_in_range: Dict[tuple[str, str], list[dt_date]] = defaultdict(list)
+    for (_sym, _market, _d) in price_map.keys():
+        close_dates_in_range[(_sym, _market)].append(_d)
+    for _dates in close_dates_in_range.values():
+        _dates.sort()
+
+    def last_close(
+        sym: str, market: str, day: dt_date
+    ) -> Optional[tuple[Decimal, str | None, dt_date]]:
+        """The symbol's latest close on or before ``day`` with its date,
+        looked up by date: a close stored for a day the symbol was not
+        held yet counts too."""
+        dates = close_dates_in_range.get((sym, market))
+        if dates:
+            at = bisect_right(dates, day)
+            if at:
+                close, currency = price_map[(sym, market, dates[at - 1])]
+                return close, currency, dates[at - 1]
+        return close_before_range.get((sym, market))
+
+    # Notes for the result, one per symbol and valued day, collapsed into
+    # runs at the end. ``valued_day_no`` counts the days whose holdings
+    # are valued one by one below.
+    carried_log, unpriced_log, missing_fx_log = _RunLog(), _RunLog(), _RunLog()
+    valued_day_no = 0
 
     qty: Dict[tuple[str, str], Decimal] = defaultdict(lambda: Decimal("0"))
     cost: Dict[tuple[str, str], Decimal] = defaultdict(lambda: Decimal("0"))
@@ -966,21 +1138,24 @@ def replay_snapshots_range(
             continue
 
         mv = Decimal("0")
+        valued_day_no += 1
         for (sym, market), q in qty.items():
             state_key = (sym, market)
             if q <= 0 or signed_net.get(state_key, 0) <= 0:
                 continue
             price_row = price_map.get((sym, market, cur))
             if price_row is None:
-                # Foreign market closed on a TW-open day (e.g. US Memorial
-                # Day, UK bank holidays): the symbol's own market has no
-                # rows for ``cur`` at all. Fall back to the last known
-                # close so the holding still revalues. A TW symbol with
-                # no row on an otherwise-active TW day is a true data
-                # gap (e.g. partial fetch) and contributes 0 as before.
-                market_closed = cur not in trading_dates_by_market.get(market, set())
-                cached = last_close_by_key.get((sym, market)) if market_closed else None
-                if cached is None:
+                # No close for the symbol today: its market is closed on a
+                # TW-open day (US Memorial Day, UK bank holidays), or the
+                # market has rows today but not this one (a partial fetch,
+                # a stray row on a holiday). Either way the holding is
+                # valued at its last known close and the result says so
+                # (#604); before, the second case counted 0. Only a symbol
+                # with no close on or before the day at all still counts
+                # 0, and is listed as unpriced.
+                known = last_close(sym, market, cur)
+                if known is None:
+                    unpriced_log.note((sym, market), (), cur, valued_day_no)
                     key = (sym, market, cur)
                     if key not in warned_missing:
                         warned_missing.add(key)
@@ -993,15 +1168,26 @@ def replay_snapshots_range(
                             },
                         )
                     continue
-                close, currency = cached
+                close, currency, close_date = known
+                market_closed = cur not in trading_dates_by_market.get(market, set())
+                carried_log.note(
+                    (sym, market),
+                    (close_date, CARRY_MARKET_CLOSED if market_closed else CARRY_NO_CLOSE),
+                    cur,
+                    valued_day_no,
+                    age_days=(cur - close_date).days,
+                )
             else:
                 close, currency = price_row
-                last_close_by_key[(sym, market)] = (close, currency)
             if currency in (None, "TWD"):
                 price_fx = Decimal("1")
             else:
                 rate = fx_rate_service.get_rate(db, currency, as_of=cur)
                 if rate is None:
+                    # ``get_rate`` answers with the latest rate on or
+                    # before the day, so this is a currency with no rate
+                    # yet: nothing to carry.
+                    missing_fx_log.note((sym, market), (currency,), cur, valued_day_no)
                     key = (sym, market, cur)
                     if key not in warned_missing_fx:
                         warned_missing_fx.add(key)
@@ -1027,9 +1213,12 @@ def replay_snapshots_range(
             Decimal("0"),
         )
 
-        # Data-gap guard: every held symbol's price lookup missed on a
-        # date that price_history nominally covers (trading_dates check
-        # passed because *some* row exists, but none for our holdings).
+        # Data-gap guard: no held symbol could be valued on a date that
+        # price_history nominally covers (trading_dates check passed
+        # because *some* row exists): each one has no close on or before
+        # the day, or no FX rate. A symbol with an earlier close is valued
+        # at it above, so a day where only today's rows are missing is not
+        # a gap any more and gets its row (#604).
         # Writing mv=0,cost>0 would pollute `last_trading_mv` and
         # propagate the zero through every subsequent forward-fill.
         # Treat as a stale candidate so the bulk DELETE removes any
@@ -1097,6 +1286,48 @@ def replay_snapshots_range(
             last_trading_cost = total_cost
 
         cur += timedelta(days=1)
+
+    for (sym, market), run in carried_log.runs():
+        close_date, reason = run.ident
+        price_stale = run.max_age_days > PRICE_STALE_AFTER_DAYS
+        if reason == CARRY_MARKET_CLOSED and not price_stale:
+            # A foreign market's ordinary holiday: counted, not listed.
+            result.market_closed_carries += run.days
+            continue
+        carried = CarriedPrice(
+            symbol=sym,
+            market=market,
+            close_date=close_date,
+            from_date=run.from_date,
+            to_date=run.to_date,
+            days=run.days,
+            reason=reason,
+            max_age_days=run.max_age_days,
+            price_stale=price_stale,
+        )
+        result.carried_prices.append(carried)
+        logger.log(
+            logging.WARNING if price_stale else logging.INFO,
+            "networth_backfill.replay.carried_price",
+            extra=serialize_carried_price(carried),
+        )
+    for (sym, market), run in unpriced_log.runs():
+        result.unpriced.append(
+            UnpricedHolding(
+                symbol=sym, market=market, from_date=run.from_date, to_date=run.to_date, days=run.days
+            )
+        )
+    for (sym, market), run in missing_fx_log.runs():
+        result.missing_fx.append(
+            MissingFxRate(
+                symbol=sym,
+                market=market,
+                currency=run.ident[0],
+                from_date=run.from_date,
+                to_date=run.to_date,
+                days=run.days,
+            )
+        )
 
     if stale_candidates and not dry_run:
         delete_result = db.execute(
@@ -1169,6 +1400,11 @@ class NetworthBackfillResult:
     stale_rows_deleted: int = 0
     rows_written: int = 0
     errors: List[BackfillError] = field(default_factory=list)
+    # From the snapshot replay; empty when only the prices phase ran. See ``SnapshotReplayResult``.
+    carried_prices: List[CarriedPrice] = field(default_factory=list)
+    market_closed_carries: int = 0
+    unpriced: List[UnpricedHolding] = field(default_factory=list)
+    missing_fx: List[MissingFxRate] = field(default_factory=list)
 
 
 def run_backfill(
@@ -1213,6 +1449,10 @@ def run_backfill(
         if phase == "snapshots":
             combined.dates_processed += sres.dates_processed
         combined.errors.extend(sres.errors)
+        combined.carried_prices.extend(sres.carried_prices)
+        combined.market_closed_carries += sres.market_closed_carries
+        combined.unpriced.extend(sres.unpriced)
+        combined.missing_fx.extend(sres.missing_fx)
 
     return combined
 

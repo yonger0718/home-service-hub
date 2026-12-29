@@ -63,6 +63,9 @@ OLD_KEYS = {
     "date", "total_market_value", "total_cash_twd", "futures_equity_twd", "total_assets_twd", "total_cost",
     "total_unrealized_pnl", "total_dividends", "total_realized_pnl", "portfolio_xirr",
 }
+# The snapshot trigger's answer also says what the row could not value (#604).
+GAP_KEYS = {"not_valued", "stale_prices"}
+NO_GAPS = portfolio_snapshot_service.ValuationGaps()
 NOW = datetime(2026, 6, 1, tzinfo=timezone.utc)
 
 
@@ -174,12 +177,13 @@ def test_range_starting_before_the_first_futures_statement(client, db_session) -
 
 def test_snapshot_trigger_response_has_the_flow_fields(client, db_session, monkeypatch) -> None:
     _deposit(db_session, date(2026, 3, 2), "10000")
-    monkeypatch.setattr(portfolio_snapshot_service, "write_today_snapshot", lambda db: _snap(db, date(2026, 3, 3)))
+    monkeypatch.setattr(portfolio_snapshot_service, "write_today_snapshot_with_gaps", lambda db: (_snap(db, date(2026, 3, 3)), NO_GAPS))
     r = client.post("/api/portfolio/history/snapshot")
     assert r.status_code == 200
     body = r.json()
     assert body["net_flow_twd"] == "10000.0000" and body["net_flow_known"] is True
-    assert set(body) == OLD_KEYS | {"net_flow_twd", "net_flow_known"}
+    assert set(body) == OLD_KEYS | GAP_KEYS | {"net_flow_twd", "net_flow_known"}
+    assert body["not_valued"] == [] and body["stale_prices"] == []
 
 
 def _boom(*_a, **_k):
@@ -198,11 +202,11 @@ def test_history_still_answers_when_the_flow_computation_fails(client, db_sessio
 
 
 def test_snapshot_trigger_still_answers_when_the_flow_computation_fails(client, db_session, monkeypatch) -> None:
-    monkeypatch.setattr(portfolio_snapshot_service, "write_today_snapshot", lambda db: _snap(db, date(2026, 3, 3)))
+    monkeypatch.setattr(portfolio_snapshot_service, "write_today_snapshot_with_gaps", lambda db: (_snap(db, date(2026, 3, 3)), NO_GAPS))
     monkeypatch.setattr(net_flow_service, "flows_at", _boom)
     r = client.post("/api/portfolio/history/snapshot")
     assert r.status_code == 200
-    assert set(r.json()) == OLD_KEYS
+    assert set(r.json()) == OLD_KEYS | GAP_KEYS
 
 
 def test_flows_are_computed_once_per_request_and_not_for_an_empty_range(client, db_session, monkeypatch) -> None:
@@ -260,7 +264,7 @@ def test_snapshot_trigger_relocks_and_refreshes_before_the_flow_read(client, db_
 
     def write(db):
         order.append("write_today_snapshot")
-        return _snap(db, date(2026, 3, 3))
+        return _snap(db, date(2026, 3, 3)), NO_GAPS
 
     real_flows = net_flow_service.flows_at
 
@@ -274,7 +278,7 @@ def test_snapshot_trigger_relocks_and_refreshes_before_the_flow_read(client, db_
         order.append("refresh")
         return real_refresh(*a, **k)
 
-    monkeypatch.setattr(portfolio_snapshot_service, "write_today_snapshot", write)
+    monkeypatch.setattr(portfolio_snapshot_service, "write_today_snapshot_with_gaps", write)
     monkeypatch.setattr(net_flow_service, "flows_at", flows_at)
     monkeypatch.setattr(db_session, "refresh", refresh)
     r = client.post("/api/portfolio/history/snapshot")
@@ -298,8 +302,8 @@ def test_history_still_answers_after_a_failed_sql_statement_in_the_flow_read(cli
     for p in body:
         assert set(p) == OLD_KEYS
 
-    monkeypatch.setattr(portfolio_snapshot_service, "write_today_snapshot", lambda db: _snap(db, date(2026, 3, 4)))
+    monkeypatch.setattr(portfolio_snapshot_service, "write_today_snapshot_with_gaps", lambda db: (_snap(db, date(2026, 3, 4)), NO_GAPS))
     r = client.post("/api/portfolio/history/snapshot")
     assert r.status_code == 200
-    assert set(r.json()) == OLD_KEYS
+    assert set(r.json()) == OLD_KEYS | GAP_KEYS
     assert db_session.query(PortfolioSnapshot).filter_by(date=date(2026, 3, 4)).count() == 1
