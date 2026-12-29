@@ -4,11 +4,11 @@ The frontend has tokens (`--space-*`, `--radius-*`, `--fs-*`, elevation) and sca
 
 ## What Changes
 
-- `frontend-design-system` gains two requirements: 「視覺判斷規則」 (radius and shape, spacing, alignment and layout, hierarchy, colour and decoration, content) and 「交付前視覺驗收」 (invented seed data, screenshots at 1440 / 820 / 390 px in both themes, a fixed checklist, nothing kept in the repository). Both point at the existing requirements and specs that already cover a rule instead of restating it.
+- `frontend-design-system` gains eight requirements: seven 「視覺規則：…」 requirements (precedence against existing specs and rulings, radius and shape, spacing, alignment and layout, hierarchy, colour and decoration, content) and 「交付前視覺驗收」 (invented seed data, screenshots at 1440 / 820 / 390 px in both themes, a fixed checklist, nothing kept in the repository). They point at the existing requirements and specs that already cover a rule instead of restating it.
 - `CLAUDE.md` gains a short 「前端視覺規則」 section: a summary that points at the spec.
 - An audit of `frontend/src/app` and `frontend/src/styles.scss` against the rules, listing file, line, rule and intended fix. The list is kept outside the repository and goes to the owner first. This change does not edit any frontend code.
 
-Fixes follow as separate pull requests, one per batch; batch 1 (objective items) may precede the dividends page PR 3, batch 2 onward waits for it to merge, as recorded in the scheduling ruling of `design.md` D5.
+Fixes follow as separate pull requests, one PR per batch, batch 1 in two PRs; batch 1 (objective items) may precede the dividends page PR 3, batch 2 onward waits for it to merge, as recorded in the scheduling ruling of `design.md` D5.
 
 ## Non-goals
 
@@ -20,6 +20,6 @@ Fixes follow as separate pull requests, one per batch; batch 1 (objective items)
 
 ## Impact
 
-- **Specs**: `frontend-design-system` (two requirements added).
+- **Specs**: `frontend-design-system` (eight requirements added: seven 「視覺規則：…」 requirements plus 「交付前視覺驗收」).
 - **Docs**: `CLAUDE.md`.
 - **Frontend / API / Data / Migration**: none.

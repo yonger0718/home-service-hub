@@ -126,10 +126,11 @@ npx pm2 start ecosystem.config.js   # start all services at once
 
 ## 前端視覺規則
 
-完整條文在 `openspec/specs/frontend-design-system/spec.md`（「視覺規則：…」六條與「交付前視覺驗收」；歸檔前在 `openspec/changes/add-frontend-visual-rules/`）。已有 token 或測試涵蓋的規則以那邊為準，這裡只放摘要：
+完整條文在 `openspec/specs/frontend-design-system/spec.md`（「視覺規則：…」七條與「交付前視覺驗收」；歸檔前在 `openspec/changes/add-frontend-visual-rules/`）。已有 token 或測試涵蓋的規則以那邊為準，這裡只放摘要：
 
-- 圓角、間距只用 `--radius-*`、`--space-*`，不新增級距；按鈕與輸入框 `--radius-ctl`，`--radius-pill` 只給藥丸型標籤與徽章（膠囊形篩選鈕與操作鈕屬既有手稿造型，不列為違規）。組內間距小於組間間距。
-- 對齊同一條基準線；每個區塊一個視覺重點，核心數字最顯眼；輔助文字對比至少 4.5:1。
-- 不新增漸層與發光；陰影只用 elevation token；狀態不能只靠顏色；不編造功能。
+- 圓角用 `--radius-*` 或既有圓角白名單字面值，不新增級距；按鈕與輸入框用 `--radius-ctl`，`--radius-pill` 給藥丸型標籤與徽章、開關與進度條軌道及純圖示圓鈕（既有膠囊形篩選鈕與操作鈕、`sub-nav` chips 與 `stepper` 屬既有手稿造型，不列為違規）。
+- 區塊與群組間距用 `--space-*`，不新增級距（`styles.scss` 的密度 token、8px 以下控制項微調與手稿固定間距除外）；組內間距小於組間間距。
+- 對齊同一條基準線或邊線；每個區塊一個視覺重點，核心數字最顯眼；輔助文字對比至少 4.5:1。
+- 不新增裝飾用的漸層與發光；陰影只用 elevation token；狀態不能只靠顏色；不編造功能。
 - 手機與寬版的分界只有 760px（820px 是寬版）。
 - 改前端畫面的 PR，完成前要用虛構種子資料在瀏覽器截圖：1440、820、390，淺色與深色各一。截圖不進 repo，也不貼進 PR；PR 只寫頁面、寬度、主題與結果。開不了瀏覽器就明說沒驗收。

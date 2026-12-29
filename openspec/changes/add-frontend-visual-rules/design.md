@@ -36,7 +36,11 @@ Ruling: none of these is decoration under the rule. What the rule restricts is a
 
 ### D5. Audit rulings & Step 3 guardrails (ruled 2026-12-29)
 
-The owner reviewed the read-only audit of `frontend/src/app` and `frontend/src/styles.scss` and ruled on each deferred group and fix condition. Fix work lands one PR per batch, reviewed with real test runs before merge; when each batch may start is in the scheduling ruling at the end of this decision.
+The owner reviewed the read-only audit of `frontend/src/app` and `frontend/src/styles.scss` and ruled on each deferred group and fix condition. Fix work lands one PR per batch, batch 1 in two PRs, reviewed with real test runs before merge; when each batch may start is in the scheduling ruling at the end of this decision.
+
+**Where screenshots go**
+
+All verification, before/after and option screenshots are shown to the owner outside the repository and outside the pull request (a private page the author prepares), while the pull request lists pages, widths, themes and result only; for the calendar corner dots and `seg-toggle`, the two options are shown to the owner the same way and the change waits for the owner's pick.
 
 **Tokens and layers**
 
@@ -47,7 +51,7 @@ The owner reviewed the read-only audit of `frontend/src/app` and `frontend/src/s
 **Handoff and allowlist**
 
 - **B1, B2, B3, `logo-lockup`, `sub-nav` chips, `stepper` radius (keep):** Keep the handoff look; do not change.
-- **B4 (fix):** In `recon-flow`, `einvoice-flow` and `einvoice-unmatched`, shrink inner nested surfaces to `--radius-sm` or replace them with dividers; attach before/after screenshots.
+- **B4 (fix):** In `recon-flow`, `einvoice-flow` and `einvoice-unmatched`, shrink inner nested surfaces to `--radius-sm` or replace them with dividers; before/after screenshots are shown to the owner.
 - **B5 (partial):** Lower secondary text weights to `500`/`600`. Replace inline SVGs only where a matching PrimeIcon exists. Leave the `statement-detail` blank-circle placeholder untouched.
 - **B6 (partial):** Do not redo the `item-list` form. Remove `networth-chart`, `corporate-actions-panel` and `shared/list-item` only after confirming there are zero references across the repository.
 - **C1 (partial):** Empty `app.scss` and shrink the corresponding allowlists after confirming zero references. Leave the legacy breakpoints untouched.
@@ -55,17 +59,17 @@ The owner reviewed the read-only audit of `frontend/src/app` and `frontend/src/s
 
 **Conditions on fixable items**
 
-1. **Spacing:** Replace literals that exactly equal a `--space-*` step directly. For non-exact values (`10`, `14`, `18`, `28px`, etc.), attach before/after screenshots; replace only if no visual shift is perceptible, otherwise keep and list them.
+1. **Spacing:** Replace literals that exactly equal a `--space-*` step directly. For non-exact values (`10`, `14`, `18`, `28px`, etc.), before/after screenshots are shown to the owner; replace only if no visual shift is perceptible, otherwise keep and list them.
 2. **PrimeNG → `app-*` (`realized-pnl`, `portfolio/accounts`):** Land as its own standalone PR with keyboard and interaction tests; do not mix with style changes.
 3. **`report-math.ts` → `formatMoney` / `formatPct`:** Add unit tests proving outputs are identical except for `-0` / `-0.0%`.
-4. **Calendar corner dots shape & `seg-toggle` inactive weight:** Provide two screenshot options for each before changing; wait for the owner to pick.
+4. **Calendar corner dots shape & `seg-toggle` inactive weight:** Show two screenshot options for each to the owner before changing; wait for the owner to pick.
 5. **Remaining fixable items:** Proceed as proposed in the audit list.
 
-**Batch order (each PR includes 1440 / 820 / 390 light and dark screenshots on invented seed data, kept outside the repo)**
+**Batch order (1440 / 820 / 390 light and dark screenshots on invented seed data are shown to the owner per "Where screenshots go"; each PR lists pages, widths, themes and result only)**
 
 1. Objective items first: contrast (A1, A2, `mobile-nav`, `settings`, low `opacity` on text), `tabular-nums`, hard-coded shadows and colour literals, misleading status copy (`accounting-settings.html:387-390`), `report-math.ts` unification with equivalence tests, and confirmed dead code (unused `item-list` dialog, `.rp-soon`).
 2. Standalone PrimeNG → `app-*` PR with keyboard and interaction tests.
-3. Visual styling, alignment, nested radii (B4) and spacing batch (B5 weights and PrimeIcon-matched inline SVGs; exact and non-exact spacing with before/after screenshots; calendar corner dots and `seg-toggle` inactive weight wait for two-option screenshot approval).
+3. Visual styling, alignment, nested radii (B4) and spacing batch (B5 weights and PrimeIcon-matched inline SVGs; exact and non-exact spacing with before/after screenshots shown to the owner; calendar corner dots and `seg-toggle` inactive weight wait for the owner's pick from two screenshot options shown to the owner).
 4. Dividends page batch (`dividend-list`), after the dividends page PR 3 merges.
 5. Final cleanup PR (PR 6): A3 `--z-nav`, clearing `app.scss` and shrinking allowlists after zero-reference check, and removing `networth-chart`, `corporate-actions-panel` and `shared/list-item` after zero-reference check.
 
@@ -78,7 +82,7 @@ The owner reviewed the read-only audit of `frontend/src/app` and `frontend/src/s
 
 ## Rules already covered elsewhere
 
-The new requirement refers to these and does not restate them:
+The new requirements refer to these and do not restate them:
 
 | Rule | Where it is held |
 |---|---|

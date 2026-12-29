@@ -1,13 +1,32 @@
 ## ADDED Requirements
 
+### Requirement: 視覺規則：與既有規格的優先順序
+
+Where a rule of 視覺規則 disagrees with an existing requirement of this spec or with an owner ruling recorded in a change's design, the existing requirement or the ruling SHALL win.
+
+#### Scenario: Existing requirement or owner ruling wins
+- **GIVEN** a component using an allowlisted radius literal from `Token conformance for type size and radius` that the radius rule alone would reject
+- **WHEN** the rules are applied together
+- **THEN** the existing requirement and owner ruling SHALL win and the allowlisted literal SHALL be kept
+
 ### Requirement: 視覺規則：圓角與形狀
 
-A radius SHALL come from a `--radius-*` token, and components of one kind SHALL share one radius. A nested surface whose outer radius has a `--radius-*` step SHALL take the step nearest to the outer radius less the gap between them. Controls take `--radius-ctl`; `--radius-pill` is for pill-shaped badges and tags, switch and progress tracks and icon-only round buttons.
+A radius SHALL come from a `--radius-*` token or be a literal on the radius allowlist of `Token conformance for type size and radius`; like components SHALL share one radius. Nested surfaces SHALL take the `--radius-*` step nearest outer minus gap only where that value is a step (≥ 8 px); below 8 px, keep `--radius-sm` or an allowlisted literal. Controls use `--radius-ctl`; `--radius-pill` is for pill tags, badges, switch and progress tracks and icon-only round buttons.
 
 #### Scenario: Nested radius
 - **GIVEN** a 20 px card (`--radius-xl`) holding a panel inset by 4 px
 - **WHEN** the panel's radius is chosen
 - **THEN** it SHALL be `--radius-lg` (16 px, the step nearest to 20 − 4), and not a literal
+
+#### Scenario: Nested radius below the smallest step
+- **GIVEN** an 8 px outer surface (`--radius-sm`) holding an inner surface inset by a 4 px gap
+- **WHEN** the inner radius is chosen
+- **THEN** the result below 8 px SHALL NOT force leaving the scale or adding a `--radius-*` step, and the inner surface SHALL keep `--radius-sm` or an allowlisted literal
+
+#### Scenario: Allowlisted radius literal
+- **GIVEN** a segmented track whose inner key uses `7px`, which is on the radius allowlist of `Token conformance for type size and radius`
+- **WHEN** the radius rule is checked
+- **THEN** the `7px` inner key SHALL stay and SHALL NOT be treated as a violation
 
 #### Scenario: Pill and control radius
 - **WHEN** a text button, an input and a count badge are styled
@@ -52,7 +71,7 @@ A block SHALL have one visual focal point. All the text of a block SHALL NOT be 
 
 ### Requirement: 視覺規則：顏色與裝飾
 
-A change SHALL NOT add a gradient or a glow, change the value of `--app-primary`, or put a coloured background behind every icon; adding a token for text on `--app-primary-soft` is allowed. Elevation SHALL use `--app-card-shadow`, `--app-raised-shadow` and `--app-inset-line`. Cards inside cards and repeated borders SHALL be avoided. A state SHALL NOT be told by colour alone: it carries text, a sign or an icon as well.
+A change SHALL NOT add an elevation shadow that is not one of `--app-card-shadow`, `--app-raised-shadow` or `--app-inset-line`, a gradient or a glow added for looks, or a coloured icon background that marks nothing. The value of `--app-primary` SHALL NOT change; adding a token for text on `--app-primary-soft` is allowed. Cards inside cards and repeated borders SHALL be avoided. A state SHALL NOT be told by colour alone: it carries text, a sign or an icon as well.
 
 #### Scenario: Elevation and glow
 - **WHEN** a floating control needs lift
