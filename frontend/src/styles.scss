@@ -25,7 +25,7 @@
   --app-logo-tile: #fff;        /* white tile behind bundled institution logos */
   --app-border: #d8dee7;        /* hairline borders */
   --app-text: #151821;          /* primary text — near-black navy */
-  --app-text-muted: #6b7280;    /* secondary / label text */
+  --app-text-muted: #5f6673;    /* secondary / label text (≥ 4.5:1 on surface, bg, surface-soft) */
 
   /* ---- Neutral chrome accent (deep navy — structural emphasis only) ------ */
   --app-accent: #1d2433;        /* neutral emphasis: KPI borders, logo, etc. */
@@ -39,6 +39,7 @@
   --app-primary-hover: #4434d4;
   --app-primary-press: #2e2b8c;
   --app-primary-soft: rgba(83, 58, 253, 0.10);
+  --app-primary-soft-ink: var(--app-primary); /* text on --app-primary-soft (dark overrides to #b3a8ff) */
   --app-focus-ring: rgba(83, 58, 253, 0.22);
   --app-on-primary: #fff;       /* text / icons on a filled primary surface */
 
@@ -218,6 +219,7 @@
   --app-primary-hover: #9a8ffd;
   --app-primary-press: #b9b0ff;
   --app-primary-soft: rgba(139, 125, 255, 0.16);
+  --app-primary-soft-ink: #b3a8ff; /* text on --app-primary-soft (≥ 4.5:1 on surface, bg, surface-soft) */
   --app-focus-ring: rgba(139, 125, 255, 0.30);
   /* semantic colours, dark: the same four hues, lightened. The amber is brighter and more saturated than a plain
      lightening so that it stays apart from the market red and green under simulated red-green colour blindness
@@ -321,7 +323,7 @@
     background-color: var(--app-surface) !important;
     color: var(--app-text) !important;
     border: 1px solid var(--app-border) !important;
-    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.4) !important;
+    box-shadow: var(--app-raised-shadow) !important;
   }
 
   .p-select-item, .p-menuitem-link {
@@ -756,6 +758,7 @@ html:has(.overlay, .filter-overlay) body {
       justify-content: center;
       .amount-text { 
         font-size: var(--fs-h3); 
+        font-variant-numeric: tabular-nums;
         font-weight: 800; 
         color: var(--app-text); /* 確保繼承高對比色 */
       }
@@ -778,7 +781,6 @@ html:has(.overlay, .filter-overlay) body {
       align-items: baseline;
       padding-top: 0.5rem;
       border-top: 1px solid var(--app-border);
-      opacity: 0.9;
       
       .amount-text { font-size: 1.1rem; }
     }
@@ -987,6 +989,7 @@ app-sidebar,
   display: inline-flex;
   flex: none;
   font-size: 10px;
+  font-variant-numeric: tabular-nums;
   font-weight: 800;
   height: 16px;
   justify-content: center;

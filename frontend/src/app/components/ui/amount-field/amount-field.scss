@@ -13,7 +13,7 @@
   padding: 0 12px;
 
   &.invalid {
-    border-color: var(--app-danger, #c0392b);
+    border-color: var(--app-danger);
   }
 
   &.disabled {
@@ -26,7 +26,7 @@
 }
 
 .affix {
-  color: var(--app-muted, inherit);
+  color: var(--app-text-muted);
   flex-shrink: 0;
 }
 

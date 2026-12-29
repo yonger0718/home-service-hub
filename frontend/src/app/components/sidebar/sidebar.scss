@@ -136,7 +136,6 @@
 
   kbd {
     font: inherit;
-    opacity: 0.8;
   }
 }
 
@@ -242,7 +241,7 @@
 
   &.active {
     background: var(--app-primary-soft);
-    color: var(--app-primary);
+    color: var(--app-primary-soft-ink);
     font-weight: var(--fw-bold);
 
     .item-icon {
@@ -336,7 +335,7 @@
 
     &.active {
       background: var(--app-primary-soft);
-      color: var(--app-primary);
+      color: var(--app-primary-soft-ink);
 
       .item-icon {
         background: transparent;
@@ -419,7 +418,6 @@
   small {
     font-size: var(--fs-micro);
     font-weight: var(--fw-regular);
-    opacity: 0.8;
   }
 }
 

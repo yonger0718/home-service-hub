@@ -13,7 +13,7 @@
   overflow: hidden;
 
   &.invalid {
-    border-color: var(--app-danger, #c0392b);
+    border-color: var(--app-danger);
   }
 
   &:focus-within {

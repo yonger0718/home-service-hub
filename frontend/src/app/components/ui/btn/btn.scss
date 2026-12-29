@@ -7,7 +7,7 @@
 .btn-primary {
   /* --app-primary-ink-bg / -hover are set in dark mode only (white on them ≥ 4.5:1); light keeps the brand primary + hover. */
   background: var(--app-primary-ink-bg, var(--app-primary));
-  color: #fff;
+  color: var(--app-on-primary);
 
   &:hover:not(:disabled) {
     background: var(--app-primary-ink-bg-hover, var(--app-primary-hover));
@@ -31,7 +31,7 @@
 .btn-soft {
   background: var(--app-primary-soft);
   box-shadow: none;
-  color: var(--app-primary);
+  color: var(--app-primary-soft-ink);
 
   &:hover:not(:disabled) {
     background: var(--app-primary-soft);

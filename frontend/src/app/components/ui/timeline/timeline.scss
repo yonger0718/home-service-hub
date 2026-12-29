@@ -22,6 +22,7 @@
     color: var(--app-text);
     display: block;
     font-size: 1.1rem;
+    font-variant-numeric: tabular-nums;
     font-weight: var(--fw-heavy);
     line-height: 1;
   }
@@ -103,11 +104,11 @@
 }
 
 .positive {
-  color: var(--app-trend-positive);
+  color: var(--app-trend-positive-ink);
 }
 
 .negative {
-  color: var(--app-trend-negative);
+  color: var(--app-trend-negative-ink);
 }
 
 .buy {
