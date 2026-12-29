@@ -161,7 +161,7 @@ describe('dividend-math', () => {
         dv({ symbol: 'ZZA', market: 'US', currency: 'USD', amount: 10, fx_rate_to_twd: '32', receipt_status: 'legacy_unknown', match_lines: [matchedLine] }),
         dv({ symbol: 'ZZB', market: 'US', currency: 'USD', amount: 12, fx_rate_to_twd: null, receipt_status: 'legacy_unknown', match_lines: [estimatedLine] }),
         dv({ symbol: 'ZZC', market: 'US', currency: 'USD', amount: 5, fx_rate_to_twd: '30', receipt_status: 'legacy_unknown' }),
-        dv({ symbol: '00878', market: 'TW', currency: 'TWD', amount: 9600, receipt_status: 'confirmed' }),
+        dv({ symbol: '0000T1', market: 'TW', currency: 'TWD', amount: 9600, receipt_status: 'confirmed' }),
       ]);
       expect(totals).toEqual({
         confirmed: 9600, confirmedCount: 1,
@@ -280,7 +280,7 @@ describe('dividend-math', () => {
     it('identifies rows with match_lines as losing the legacy label', () => {
       expect(hasMatchLines(dv({ symbol: 'ZZA', market: 'US', currency: 'USD', match_lines: [ml({})] }))).toBe(true);
       expect(hasMatchLines(dv({ symbol: 'ZZA', market: 'US', currency: 'USD', match_lines: [] }))).toBe(false);
-      expect(hasMatchLines(dv({ symbol: '00878', market: 'TW', currency: 'TWD' }))).toBe(false);
+      expect(hasMatchLines(dv({ symbol: '0000T1', market: 'TW', currency: 'TWD' }))).toBe(false);
     });
 
     it('prefers broker_currency when present and falls back to GBp -> GBP only when absent', () => {

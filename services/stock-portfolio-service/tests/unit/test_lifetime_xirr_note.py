@@ -2,6 +2,7 @@
 here are invented; the real one is written on the host and never enters the repository."""
 
 from datetime import date
+from decimal import Decimal
 from unittest.mock import patch
 
 import pytest
@@ -13,9 +14,21 @@ from app.services.portfolio_service import (
     lifetime_xirr_note,
 )
 
-from .test_windowed_xirr import FrozenDate, _buy, _quote
+from .test_windowed_xirr import FrozenDate, _buy
 
 NOTE = "示範註記：某券商的期初部位以成本入帳，全期報酬率略為高估。"
+
+
+def _quote() -> dict[str, dict[str, Decimal | str]]:
+    return {
+        "0000T1": {
+            "symbol": "0000T1",
+            "name": "0000T1",
+            "current_price": Decimal("12"),
+            "yesterday_close": Decimal("11"),
+            "time": "13:30:00",
+        }
+    }
 
 
 def test_unset_gives_no_note(monkeypatch):
@@ -71,7 +84,7 @@ def test_the_summary_carries_the_note(mock_get_quotes, db_session, monkeypatch):
     monkeypatch.setattr(portfolio_service, "date_type", FrozenDate)
     monkeypatch.setenv(LIFETIME_XIRR_NOTE_ENV, NOTE)
     mock_get_quotes.return_value = _quote()
-    db_session.add(_buy("0050", date(2025, 1, 10), qty=100))
+    db_session.add(_buy("0000T1", date(2025, 1, 10), qty=100))
     db_session.commit()
 
     summary = portfolio_service.get_portfolio_summary(db_session)
@@ -85,7 +98,7 @@ def test_the_summary_has_no_note_when_the_setting_is_unset(mock_get_quotes, db_s
     monkeypatch.setattr(portfolio_service, "date_type", FrozenDate)
     monkeypatch.delenv(LIFETIME_XIRR_NOTE_ENV, raising=False)
     mock_get_quotes.return_value = _quote()
-    db_session.add(_buy("0050", date(2025, 1, 10), qty=100))
+    db_session.add(_buy("0000T1", date(2025, 1, 10), qty=100))
     db_session.commit()
 
     summary = portfolio_service.get_portfolio_summary(db_session)

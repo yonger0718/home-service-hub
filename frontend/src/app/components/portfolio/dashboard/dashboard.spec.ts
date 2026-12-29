@@ -679,7 +679,7 @@ describe('PortfolioDashboardComponent', () => {
     it('is never on the card together with 資料不完整: a listed window shows that one, 5Y shows the remark', () => {
       const { fixture, root } = withNote({
         portfolio_xirr_3m: null,
-        portfolio_xirr_incomplete: { '3m': { opening_date: '2026-02-28', unpriced: [{ symbol: '033747', market: 'TW', reason: 'no_close_yet' }] } },
+        portfolio_xirr_incomplete: { '3m': { opening_date: '2026-02-28', unpriced: [{ symbol: '0000T1', market: 'TW', reason: 'no_close_yet' }] } },
       });
 
       select(fixture, '3M');

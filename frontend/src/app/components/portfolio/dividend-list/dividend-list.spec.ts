@@ -2586,7 +2586,7 @@ describe('Dividend filter-wide summary', () => {
       };
       const twRow: Dividend = {
         id: 706,
-        symbol: '00878',
+        symbol: '0000T1',
         market: 'TW',
         currency: 'TWD',
         amount: 4200,
@@ -2717,7 +2717,7 @@ describe('Dividend filter-wide summary', () => {
       };
       const twRow: Dividend = {
         id: 724,
-        symbol: '00878',
+        symbol: '0000T1',
         market: 'TW',
         currency: 'TWD',
         amount: 4200,

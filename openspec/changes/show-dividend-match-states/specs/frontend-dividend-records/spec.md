@@ -15,7 +15,7 @@ The dividends screen SHALL render summary cards using the `CONTEXT.md` vocabular
 - **THEN** three summary cards SHALL render (已確認收款, 有效待收, 已記錄股利)
 
 #### Scenario: Foreign rows with match lines are excluded from 舊資料帳面
-- **GIVEN** a page with a matched foreign row (`ZZA`), an estimated foreign row (`ZZB`), a legacy foreign row without `match_lines` (`ZZC`, 300 TWD), and a confirmed Taiwan row (`00878`)
+- **GIVEN** a page with a matched foreign row (`ZZA`), an estimated foreign row (`ZZB`), a legacy foreign row without `match_lines` (`ZZC`, 300 TWD), and a confirmed Taiwan row (`0000T1`)
 - **WHEN** the summary renders at 1440 px
 - **THEN** 舊資料帳面 SHALL show `$300` and `1 筆 · 收款未核實`, counting only `ZZC`
 
@@ -46,7 +46,7 @@ Dividend records SHALL render as a list (a table-like grid at ≥ 1024px (the `p
 - **THEN** only pending rows SHALL be listed
 
 #### Scenario: 舊資料 filter lists only legacy rows without match lines
-- **GIVEN** a page with matched (`ZZA`), estimated (`ZZB`), legacy foreign (`ZZC`, no `match_lines`), and confirmed Taiwan (`00878`) rows
+- **GIVEN** a page with matched (`ZZA`), estimated (`ZZB`), legacy foreign (`ZZC`, no `match_lines`), and confirmed Taiwan (`0000T1`) rows
 - **WHEN** the owner selects 舊資料
 - **THEN** only `ZZC` SHALL be listed, while 全部 lists all four rows
 
