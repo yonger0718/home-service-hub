@@ -68,7 +68,7 @@ Dividend records SHALL render as a list (a table-like grid at ≥ 1024px (the `p
 
 ### Requirement: Foreign dividend match lines and state tags
 
-Foreign rows with `match_lines` SHALL render each broker line via `formatMoney` (`tabular-nums`), Chinese `<app-tag>` states, and reasons for `ambiguous` / `tax_without_dividend`. With `amount_twd`, TWD SHALL be main (no browser multiplication) over native + rate; else native stays main (`未計入` if uncounted). Broker figures SHALL use `broker_currency` (`GBp` → `GBP`) and omit zero tax. Below 760 px, line one holds broker and amount; caption (MAY wrap) and tag follow without overflow.
+Foreign rows with `match_lines` SHALL render broker lines via `formatMoney` (`tabular-nums`), Chinese `<app-tag>` states and reasons for `ambiguous` / `tax_without_dividend`. With `amount_twd`, TWD SHALL be main (same sign rule as Taiwan rows; no browser multiplication) over native + rate; else native is main (`未計入` if uncounted). Broker figures SHALL use `broker_currency` (`GBp` → `GBP`) and omit zero tax. Below 760 px, line one: broker, amount; caption (MAY wrap) and tag follow, no overflow.
 
 #### Scenario: Matched foreign line with TWD amount, rate, tax and gross
 - **GIVEN** a `ZZA` dividend row with one `matched` Firstrade line (`gross` 100.00, `tax` 30.00, `net` 70.00, `currency: USD`, `broker_currency: USD`, `fx_rate_to_twd: 32`, `amount_twd: 2240.00`, `paid_date` 2026-04-20, `counted: true`)
