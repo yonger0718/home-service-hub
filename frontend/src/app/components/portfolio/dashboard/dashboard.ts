@@ -133,16 +133,15 @@ export class PortfolioDashboardComponent implements OnInit {
   private readonly rawPoints = signal<NetworthPoint[]>([]);
   readonly expandedHoldingKey = signal<string | null>(null);
   readonly marketFilter = signal<'ALL' | MarketCode>('ALL');
-  /** `quote_refresh.finished_at` from the latest status read. */
-  private readonly quoteFinishedAt = signal<string | null>(null);
+  /** ISO timestamp of the latest successful summary read, from `DASHBOARD_CLOCK`. */
+  private readonly summaryReadAt = signal<string | null>(null);
   /** Re-evaluates the quote line each minute so the 盤中 / 台股收盤 tag follows the clock (-1: interval starts at 0). */
   private readonly minuteTick = toSignal(interval(60_000), { initialValue: -1 });
   /** `行情更新於 HH:mm · …` under the page title; null hides it. */
   readonly quoteLine = computed(() => {
     this.minuteTick();
-    return quoteTimeLabel(this.quoteFinishedAt(), this.clock());
+    return quoteTimeLabel(this.summaryReadAt(), this.clock());
   });
-  private quoteStatusLoad?: Subscription;
   /** 待收股利 rows; null when the dividends or names are unavailable, which omits the block. */
   readonly pendingDividends = signal<PendingRow[] | null>(null);
   private pendingDividendsLoad?: Subscription;
@@ -456,7 +455,6 @@ export class PortfolioDashboardComponent implements OnInit {
   ngOnInit(): void {
     this.loading.set(true);
     this.reloadSummary();
-    this.startQuoteRefresh(false);
     this.loadExDividends();
     this.loadPendingDividends();
     this.loadNetworthHistory();
@@ -578,10 +576,10 @@ export class PortfolioDashboardComponent implements OnInit {
   loadSummary(): void {
     this.loading.set(true);
     this.futuresRefresh.update(n => n + 1);
-    this.startQuoteRefresh(true);
+    this.startQuoteRefresh();
   }
 
-  private startQuoteRefresh(interactive: boolean): void {
+  private startQuoteRefresh(): void {
     const generation = ++this.quoteRefreshGeneration;
     this.quoteRefreshFailed.set(false);
     this.portfolioService.refreshQuotes().subscribe({
@@ -597,20 +595,14 @@ export class PortfolioDashboardComponent implements OnInit {
       },
       error: (err) => {
         if (err?.status === 409) {
-          if (interactive) {
-            this.toasts.error('另一筆重算進行中，稍候再試');
-          } else {
-            console.warn('另一筆重算進行中，稍候再試');
-          }
+          this.toasts.error('另一筆重算進行中，稍候再試');
         } else if (err?.status !== 204) {
           console.error('refreshQuotes failed', err);
           if (this.quoteRefreshGeneration === generation) {
             this.quoteRefreshFailed.set(true);
           }
         }
-        if (interactive) {
-          this.reloadSummary();
-        }
+        this.reloadSummary();
       },
     });
   }
@@ -765,9 +757,9 @@ export class PortfolioDashboardComponent implements OnInit {
         // A filter on a market the new summary no longer holds would leave the toggle without a selection.
         const filter = this.marketFilter();
         if (filter !== 'ALL' && !this.availableMarkets().includes(filter)) this.selectMarketFilter('ALL');
+        this.summaryReadAt.set(this.clock().toISOString());
         this.summaryRetrying.set(false);
         this.loading.set(false);
-        this.loadQuoteLine();
       },
       error: (err) => {
         console.error('Failed to load portfolio summary', err);
@@ -777,16 +769,6 @@ export class PortfolioDashboardComponent implements OnInit {
         this.loading.set(false);
       },
     });
-  }
-
-  // pollRecalcStatus() keeps no status body, so the quote time gets its own read after each summary.
-  // Only the latest read may set the line: an earlier one finishing late would show an older time.
-  private loadQuoteLine(): void {
-    this.quoteStatusLoad?.unsubscribe();
-    this.quoteStatusLoad = this.portfolioService
-      .getRecalcStatus()
-      .pipe(catchError(() => of(null)), takeUntilDestroyed(this.destroyRef))
-      .subscribe(status => this.quoteFinishedAt.set(status?.quote_refresh?.finished_at ?? null));
   }
 
   private loadPendingDividends(): void {

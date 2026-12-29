@@ -300,6 +300,17 @@ describe('PortfolioDashboardComponent', () => {
     });
   });
 
+  it('opening the page reads the summary once and sends neither refreshQuotes nor getRecalcStatus', () => {
+    const fixture = TestBed.createComponent(PortfolioDashboardComponent);
+    fixture.detectChanges();
+    vi.advanceTimersByTime(2000);
+    fixture.detectChanges();
+
+    expect(portfolioService.refreshQuotes).not.toHaveBeenCalled();
+    expect(portfolioService.getSummary).toHaveBeenCalledTimes(1);
+    expect(portfolioService.getRecalcStatus).not.toHaveBeenCalled();
+  });
+
   it('refreshes quotes, polls until completed, then reloads summary', () => {
     portfolioService.refreshQuotes.mockReturnValue(of({
       refresh_scheduled: true,
@@ -312,13 +323,13 @@ describe('PortfolioDashboardComponent', () => {
     fixture.nativeElement.querySelector('button').click();
     vi.advanceTimersByTime(1000);
 
+    expect(portfolioService.refreshQuotes).toHaveBeenCalledTimes(1);
     expect(portfolioService.getRecalcStatus).toHaveBeenCalled();
     expect(portfolioService.getSummary).toHaveBeenCalled();
   });
 
   it('continues quote polling while the separate import remains partial', () => {
     portfolioService.refreshQuotes.mockReturnValue(of({ refresh_scheduled: true }));
-    portfolioService.getRecalcStatus.mockReturnValue(of({ state: 'partial', quote_refresh: { state: 'completed' } }));
     const fixture = createFixture();
     portfolioService.getRecalcStatus.mockReturnValue(of({ state: 'partial', quote_refresh: { state: 'running' } }));
     fixture.nativeElement.querySelector('button').click();
@@ -329,17 +340,18 @@ describe('PortfolioDashboardComponent', () => {
     expect(portfolioService.getSummary).toHaveBeenCalledTimes(1);
   });
 
-  it('刷新行情 answered 409 shows 失敗 另一筆重算進行中，稍候再試; the load on open does not', () => {
+  it('刷新行情 answered 409 shows 失敗 另一筆重算進行中，稍候再試; opening the page sends no refresh', () => {
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
     portfolioService.refreshQuotes.mockReturnValue(throwError(() => ({ status: 409 })));
     const fixture = createFixture();
     const toasts = TestBed.inject(ToastService);
 
-    expect(warnSpy).toHaveBeenCalledWith('另一筆重算進行中，稍候再試');
+    expect(warnSpy).not.toHaveBeenCalled();
     expect(toasts.current()).toBeNull();
 
     fixture.nativeElement.querySelector('button').click();
 
+    expect(portfolioService.refreshQuotes).toHaveBeenCalledTimes(1);
     expect(toasts.current()).toEqual(expect.objectContaining({ kind: 'error', text: '另一筆重算進行中，稍候再試', action: null }));
     expect(portfolioService.getSummary).toHaveBeenCalled();
   });
@@ -706,43 +718,55 @@ describe('PortfolioDashboardComponent', () => {
       return (fixture.nativeElement as HTMLElement).querySelector('app-page-header')!;
     }
 
-    it('shows the quote time line from the quote refresh status', () => {
-      portfolioService.getRecalcStatus.mockReturnValue(of({
-        state: 'idle',
-        quote_refresh: { state: 'completed', finished_at: '2026-10-22T05:30:00Z' },
-      }));
-      const fixture = createFixture();
+    it('shows the summary read time from the injected clock on open', () => {
+      const fixture = TestBed.createComponent(PortfolioDashboardComponent);
+      fixture.detectChanges();
 
-      expect(header(fixture).querySelector('.page-subtitle')?.textContent?.trim()).toBe('行情更新於 13:30 · 盤中');
+      expect(header(fixture).querySelector('.page-subtitle')?.textContent?.trim()).toBe('行情更新於 13:00 · 盤中');
+      expect(portfolioService.getRecalcStatus).not.toHaveBeenCalled();
     });
 
-    it('shows no quote time line when the status request fails', () => {
-      portfolioService.getRecalcStatus.mockReturnValue(throwError(() => ({ status: 500 })));
+    it('shows no quote time line when the initial summary request fails', () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      portfolioService.getSummary.mockReturnValue(throwError(() => ({ status: 500 })));
       const fixture = createFixture();
 
       expect(header(fixture).querySelector('.page-subtitle')).toBeNull();
       expect(header(fixture).querySelector('h1')).not.toBeNull();
     });
 
-    it('reads the status again after a later summary reload', () => {
+    it('updates the quote time line after a click whose poll completes', () => {
       const fixture = createFixture();
-      expect(header(fixture).querySelector('.page-subtitle')).toBeNull();
+      expect(header(fixture).querySelector('.page-subtitle')?.textContent?.trim()).toBe('行情更新於 13:00 · 盤中');
 
+      now = new Date('2026-10-22T05:15:00Z');
+      portfolioService.refreshQuotes.mockReturnValue(of({ refresh_scheduled: true }));
       portfolioService.getRecalcStatus.mockReturnValue(of({
         state: 'idle',
-        quote_refresh: { state: 'completed', finished_at: '2026-10-22T09:00:00Z' },
+        quote_refresh: { state: 'completed' },
       }));
-      fixture.componentInstance.loadSummary();
+      (fixture.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('app-page-header app-btn button')!.click();
+      vi.advanceTimersByTime(1000);
       fixture.detectChanges();
 
-      expect(header(fixture).querySelector('.page-subtitle')?.textContent?.trim()).toBe('行情更新於 17:00 · 盤中');
+      expect(header(fixture).querySelector('.page-subtitle')?.textContent?.trim()).toBe('行情更新於 13:15 · 盤中');
+    });
+
+    it('keeps the earlier quote time line when a later summary read fails', () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      const fixture = createFixture();
+      expect(header(fixture).querySelector('.page-subtitle')?.textContent?.trim()).toBe('行情更新於 13:00 · 盤中');
+
+      now = new Date('2026-10-22T05:15:00Z');
+      portfolioService.getSummary.mockReturnValue(throwError(() => ({ status: 500 })));
+      fixture.componentInstance.reloadSummary();
+      fixture.detectChanges();
+
+      expect(header(fixture).querySelector('.page-subtitle')?.textContent?.trim()).toBe('行情更新於 13:00 · 盤中');
     });
 
     it('re-tags the quote line as the clock passes the session close', () => {
-      portfolioService.getRecalcStatus.mockReturnValue(of({
-        state: 'idle',
-        quote_refresh: { state: 'completed', finished_at: '2026-10-22T05:20:00Z' },
-      }));
+      now = new Date('2026-10-22T05:20:00Z');
       const fixture = createFixture();
       expect(header(fixture).querySelector('.page-subtitle')?.textContent?.trim()).toBe('行情更新於 13:20 · 盤中');
 
@@ -753,29 +777,16 @@ describe('PortfolioDashboardComponent', () => {
       expect(header(fixture).querySelector('.page-subtitle')?.textContent?.trim()).toBe('行情更新於 13:20 · 台股收盤');
     });
 
-    it('dates the quote line when the quotes are from an earlier day', () => {
-      portfolioService.getRecalcStatus.mockReturnValue(of({
-        state: 'idle',
-        quote_refresh: { state: 'completed', finished_at: '2026-10-21T05:30:00Z' },
-      }));
+    it('dates the quote line as MM/DD HH:mm when the read was on an earlier day and the clock has moved on', () => {
+      now = new Date('2026-10-21T05:30:00Z');
       const fixture = createFixture();
+      expect(header(fixture).querySelector('.page-subtitle')?.textContent?.trim()).toBe('行情更新於 13:30 · 台股收盤');
 
-      expect(header(fixture).querySelector('.page-subtitle')?.textContent?.trim()).toBe('行情更新於 10/21 13:30 · 盤中');
-    });
-
-    it('ignores a status read that a later read has replaced', () => {
-      const fixture = createFixture();
-      const stale = new Subject<unknown>();
-      portfolioService.getRecalcStatus
-        .mockReturnValueOnce(stale)
-        .mockReturnValueOnce(of({ state: 'idle', quote_refresh: { state: 'completed', finished_at: '2026-10-22T04:00:00Z' } }));
-      fixture.componentInstance.loadSummary();
-      fixture.componentInstance.loadSummary();
-      stale.next({ state: 'idle', quote_refresh: { state: 'completed', finished_at: '2026-10-22T01:00:00Z' } });
+      now = new Date('2026-10-22T05:00:00Z');
+      vi.advanceTimersByTime(60_000);
       fixture.detectChanges();
 
-      expect(stale.observed).toBe(false);
-      expect(header(fixture).querySelector('.page-subtitle')?.textContent?.trim()).toBe('行情更新於 12:00 · 盤中');
+      expect(header(fixture).querySelector('.page-subtitle')?.textContent?.trim()).toBe('行情更新於 10/21 13:30 · 盤中');
     });
 
     it('falls back to 全部 when the filtered market disappears after a reload', () => {
@@ -2825,36 +2836,40 @@ describe('PortfolioDashboardComponent', () => {
       expect(root.querySelector('.quote-stale')).toBeNull();
     });
 
-    it('shows the notice when the background refresh on open fails with 500', () => {
+    it('sends no quote refresh and shows no notice on open even if refreshQuotes would fail', () => {
       const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
       portfolioService.refreshQuotes.mockReturnValue(throwError(() => ({ status: 500 })));
-      const fixture = createFixture();
-      const root = fixture.nativeElement as HTMLElement;
-      const notice = root.querySelector('.quote-stale');
-
-      expect(errSpy).toHaveBeenCalled();
-      expect(notice).not.toBeNull();
-      expect(notice!.getAttribute('role')).toBe('status');
-      expect(notice!.textContent).toContain('行情更新失敗，目前顯示的是先前的報價。');
-      expect(notice!.querySelector('button.quote-stale-retry')?.textContent?.trim()).toBe('重試');
-    });
-
-    it('does not show the notice when the background refresh answers 409', () => {
-      vi.spyOn(console, 'warn').mockImplementation(() => {});
-      portfolioService.refreshQuotes.mockReturnValue(throwError(() => ({ status: 409 })));
-      const fixture = createFixture();
+      const fixture = TestBed.createComponent(PortfolioDashboardComponent);
+      fixture.detectChanges();
       const root = fixture.nativeElement as HTMLElement;
 
+      expect(portfolioService.refreshQuotes).not.toHaveBeenCalled();
+      expect(errSpy).not.toHaveBeenCalled();
       expect(root.querySelector('.quote-stale')).toBeNull();
     });
 
-    it('clicking 重試 calls refreshQuotes again and removes the notice on success', () => {
-      vi.spyOn(console, 'error').mockImplementation(() => {});
-      portfolioService.refreshQuotes.mockReturnValue(throwError(() => ({ status: 500 })));
+    it('does not show the notice when 刷新行情 answers 409', () => {
       const fixture = createFixture();
       const root = fixture.nativeElement as HTMLElement;
+      portfolioService.refreshQuotes.mockReturnValue(throwError(() => ({ status: 409 })));
+
+      root.querySelector<HTMLButtonElement>('app-page-header app-btn button')!.click();
+      fixture.detectChanges();
+
+      expect(portfolioService.refreshQuotes).toHaveBeenCalledTimes(1);
+      expect(root.querySelector('.quote-stale')).toBeNull();
+    });
+
+    it('clicking 重試 calls refreshQuotes once and removes the notice on success', () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      const fixture = createFixture();
+      const root = fixture.nativeElement as HTMLElement;
+      portfolioService.refreshQuotes.mockReturnValue(throwError(() => ({ status: 500 })));
+      root.querySelector<HTMLButtonElement>('app-page-header app-btn button')!.click();
+      fixture.detectChanges();
       const retry = root.querySelector<HTMLButtonElement>('.quote-stale-retry')!;
 
+      portfolioService.refreshQuotes.mockClear();
       portfolioService.refreshQuotes.mockReturnValue(of(null));
       retry.click();
       fixture.detectChanges();
@@ -2873,20 +2888,24 @@ describe('PortfolioDashboardComponent', () => {
       root.querySelector<HTMLButtonElement>('app-page-header app-btn button')!.click();
       fixture.detectChanges();
 
+      const notice = root.querySelector('.quote-stale');
       expect(errSpy).toHaveBeenCalled();
-      expect(root.querySelector('.quote-stale')).not.toBeNull();
-      expect(root.querySelector('.quote-stale')?.textContent).toContain('行情更新失敗，目前顯示的是先前的報價。');
+      expect(notice).not.toBeNull();
+      expect(notice!.getAttribute('role')).toBe('status');
+      expect(notice!.textContent).toContain('行情更新失敗，目前顯示的是先前的報價。');
+      expect(notice!.querySelector('button.quote-stale-retry')?.textContent?.trim()).toBe('重試');
     });
 
     it('keeps the notice hidden when an earlier in-flight refresh errors after a newer one succeeds', () => {
       const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
       const first$ = new Subject<unknown>();
       const second$ = new Subject<unknown>();
-      portfolioService.refreshQuotes.mockReturnValueOnce(first$).mockReturnValueOnce(second$);
       const fixture = createFixture();
       const root = fixture.nativeElement as HTMLElement;
+      portfolioService.refreshQuotes.mockReturnValueOnce(first$).mockReturnValueOnce(second$);
 
-      root.querySelector<HTMLButtonElement>('app-page-header app-btn button')!.click();
+      fixture.componentInstance.loadSummary();
+      fixture.componentInstance.loadSummary();
       second$.next(null);
       second$.complete();
       fixture.detectChanges();
@@ -2903,11 +2922,12 @@ describe('PortfolioDashboardComponent', () => {
       vi.spyOn(console, 'error').mockImplementation(() => {});
       const first$ = new Subject<unknown>();
       const second$ = new Subject<unknown>();
-      portfolioService.refreshQuotes.mockReturnValueOnce(first$).mockReturnValueOnce(second$);
       const fixture = createFixture();
       const root = fixture.nativeElement as HTMLElement;
+      portfolioService.refreshQuotes.mockReturnValueOnce(first$).mockReturnValueOnce(second$);
 
-      root.querySelector<HTMLButtonElement>('app-page-header app-btn button')!.click();
+      fixture.componentInstance.loadSummary();
+      fixture.componentInstance.loadSummary();
       second$.error({ status: 500 });
       fixture.detectChanges();
       expect(root.querySelector('.quote-stale')).not.toBeNull();
@@ -2921,12 +2941,15 @@ describe('PortfolioDashboardComponent', () => {
 
     it('keeps the notice when clicking 重試 fails again', () => {
       vi.spyOn(console, 'error').mockImplementation(() => {});
-      portfolioService.refreshQuotes.mockReturnValue(throwError(() => ({ status: 500 })));
       const fixture = createFixture();
       const root = fixture.nativeElement as HTMLElement;
+      portfolioService.refreshQuotes.mockReturnValue(throwError(() => ({ status: 500 })));
+      root.querySelector<HTMLButtonElement>('app-page-header app-btn button')!.click();
+      fixture.detectChanges();
 
       expect(root.querySelector('.quote-stale')).not.toBeNull();
 
+      portfolioService.refreshQuotes.mockClear();
       root.querySelector<HTMLButtonElement>('.quote-stale-retry')!.click();
       fixture.detectChanges();
 
@@ -3125,6 +3148,8 @@ describe('PortfolioDashboardComponent', () => {
       portfolioService.refreshQuotes.mockReturnValue(throwError(() => ({ status: 500 })));
       portfolioService.getSummary.mockReturnValue(throwError(() => ({ status: 500 })));
       const firstFailFixture = createFixture();
+      firstFailFixture.componentInstance.loadSummary();
+      firstFailFixture.detectChanges();
       const firstFailRoot = firstFailFixture.nativeElement as HTMLElement;
       expect(firstFailRoot.querySelector('.page-load-error')).not.toBeNull();
       expect(firstFailRoot.querySelector('.quote-stale')).toBeNull();
