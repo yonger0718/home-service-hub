@@ -11,7 +11,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date as dt_date, datetime, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal
-from typing import Optional
+from typing import Optional, Sequence
 
 import structlog
 from sqlalchemy.orm import Session
@@ -47,37 +47,76 @@ def _snapshot_realized_pnl(db: Session) -> Decimal:
     )
 
 
-NOT_VALUED_NO_QUOTE = "no_quote"  # a TW holding without a live quote
+NOT_VALUED_NO_QUOTE = "no_quote"  # a TW holding without a live quote and without a stored close to carry
 NOT_VALUED_NO_STORED_CLOSE = "no_stored_close"  # a foreign holding with no close in price_history at all
 NOT_VALUED_NO_FX_RATE = "no_fx_rate"  # a foreign holding with a close but no live rate for its currency
+CARRY_NO_QUOTE = "no_quote"  # ``reason`` of a carried price here: a TW holding without a live quote
 
 
 @dataclass(frozen=True)
 class ValuationGaps:
-    """What the live summary could not value, or valued at an old price, when a daily snapshot was written.
+    """What the live summary could not value, or valued at an earlier price, when a daily snapshot was written.
 
     ``not_valued``: ``{symbol, market, reason}`` of each holding that is left out of the row's market value while
-    its cost is counted. ``stale_prices``: ``{symbol, market, price_date, age_days}`` of each foreign holding
-    counted at a stored close more than ``PRICE_STALE_AFTER_DAYS`` days older than the snapshot day.
+    its cost is counted. ``stale_prices``: ``{symbol, market, price_date, age_days}`` of each holding counted at
+    a stored close more than ``PRICE_STALE_AFTER_DAYS`` days older than the snapshot day. ``carried_prices``:
+    each TW holding that had no live quote and is counted at its last stored close, in the shape of the replay's
+    ``carried_prices`` (``networth_backfill_service.serialize_carried_price``) for the one day, ``reason``
+    ``CARRY_NO_QUOTE``; one whose close is that old is in ``stale_prices`` too.
     """
 
     not_valued: list[dict] = field(default_factory=list)
     stale_prices: list[dict] = field(default_factory=list)
+    carried_prices: list[dict] = field(default_factory=list)
 
 
-def snapshot_valuation_gaps(summary: object, target: dt_date) -> ValuationGaps:
+def snapshot_valuation_gaps(
+    summary: object, target: dt_date, carried: Sequence[tuple[str, str, dt_date]] = ()
+) -> ValuationGaps:
     """Read the gaps off the summary's holdings; the summary itself is not changed.
 
     A TW holding is not valued when it has no quote (price 0, see ``get_portfolio_summary``); a foreign one when
-    its market value is ``None``: no stored close, or a close and no FX rate.
+    its market value is ``None``: no stored close, or a close and no FX rate. ``carried`` is
+    ``portfolio_service.TwCloseCarry.used`` of the summary: the TW holdings it valued at a stored close.
     """
-    from .networth_backfill_service import PRICE_STALE_AFTER_DAYS
+    from .networth_backfill_service import PRICE_STALE_AFTER_DAYS, CarriedPrice, serialize_carried_price
 
+    close_date_of = {(symbol, (market or "TW").upper()): close_date for symbol, market, close_date in carried}
     not_valued: list[dict] = []
     stale_prices: list[dict] = []
+    carried_prices: list[dict] = []
     for holding in summary.holdings:
         market = (holding.market or "TW").upper()
         if market == "TW":
+            close_date = close_date_of.get((holding.symbol, market))
+            if close_date is not None:
+                age_days = (target - close_date).days
+                price_stale = age_days > PRICE_STALE_AFTER_DAYS
+                carried_prices.append(
+                    serialize_carried_price(
+                        CarriedPrice(
+                            symbol=holding.symbol,
+                            market=market,
+                            close_date=close_date,
+                            from_date=target,
+                            to_date=target,
+                            days=1,
+                            reason=CARRY_NO_QUOTE,
+                            max_age_days=age_days,
+                            price_stale=price_stale,
+                        )
+                    )
+                )
+                if price_stale:
+                    stale_prices.append(
+                        {
+                            "symbol": holding.symbol,
+                            "market": market,
+                            "price_date": close_date.isoformat(),
+                            "age_days": age_days,
+                        }
+                    )
+                continue
             if not holding.current_price or holding.current_price <= 0:
                 not_valued.append({"symbol": holding.symbol, "market": market, "reason": NOT_VALUED_NO_QUOTE})
             continue
@@ -96,7 +135,7 @@ def snapshot_valuation_gaps(summary: object, target: dt_date) -> ValuationGaps:
                         "age_days": age_days,
                     }
                 )
-    return ValuationGaps(not_valued=not_valued, stale_prices=stale_prices)
+    return ValuationGaps(not_valued=not_valued, stale_prices=stale_prices, carried_prices=carried_prices)
 
 
 def write_today_snapshot(
@@ -111,9 +150,18 @@ def write_today_snapshot_with_gaps(
 ) -> tuple[PortfolioSnapshot, ValuationGaps]:
     """Build the live summary and upsert a row for ``today`` (TW calendar).
 
-    Answers with the row and with what the summary could not value (``snapshot_valuation_gaps``). The row's numbers
-    are the summary's either way: a holding that is not valued is out of the market value and in the cost, as on
-    the dashboard. It is logged as a warning and handed to the caller, so it is never left out without a word.
+    Answers with the row and with what the summary could not value (``snapshot_valuation_gaps``).
+
+    A TW holding without a live quote is counted at its last stored close on or before the day, the close a
+    replay of the day values it at, and listed in ``carried_prices``. A holding with no price at all (no quote
+    and no stored close, or a foreign one with no stored close or no FX rate) is out of the market value and in
+    the cost, as on the dashboard, and listed in ``not_valued``. Each list is logged as a warning and handed to
+    the caller, so nothing is carried or left out without a word.
+
+    ``portfolio_xirr`` is stored only when ``not_valued`` is empty: a rate worked out from a market value that
+    leaves a holding out is too low and would be read as the day's rate later. A carried close alone is no
+    reason to withhold it: the holding is in the value. This is the rule of ``valuation_incomplete`` on the
+    history points (``unpriced_holdings.unpriced_on``): no close on or before the day, or no FX rate.
 
     The shared futures lock (spec §6.2) is taken after the stock summary (its own futures value is not used here, and
     anything it might commit cannot release the lock) and before the cash and futures reads, so the series written is
@@ -123,8 +171,11 @@ def write_today_snapshot_with_gaps(
     ``dividends_counted_to`` of the day, the figure a replay of the day writes, at the column's scale.
     """
     target = today or _today_tw()
-    summary = portfolio_service.get_portfolio_summary(db)
-    gaps = snapshot_valuation_gaps(summary, target)
+    carry = portfolio_service.TwCloseCarry(as_of=target)
+    summary = portfolio_service.get_portfolio_summary(db, tw_close_carry=carry)
+    gaps = snapshot_valuation_gaps(summary, target, carry.used)
+    if gaps.carried_prices:
+        log.warning("portfolio_snapshot.carried_prices", date=target.isoformat(), holdings=gaps.carried_prices)
     if gaps.not_valued:
         log.warning("portfolio_snapshot.holdings_not_valued", date=target.isoformat(), holdings=gaps.not_valued)
     if gaps.stale_prices:
@@ -145,7 +196,7 @@ def write_today_snapshot_with_gaps(
         total_realized_pnl=_snapshot_realized_pnl(db),
         total_cash_twd=cash_total_twd,
         futures_equity_twd=futures.total_equity if futures is not None else Decimal("0"),
-        portfolio_xirr=summary.portfolio_xirr,
+        portfolio_xirr=None if gaps.not_valued else summary.portfolio_xirr,
     )
     merged = db.merge(row)
     db.commit()

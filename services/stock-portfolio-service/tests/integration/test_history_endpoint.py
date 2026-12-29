@@ -66,7 +66,7 @@ OLD_KEYS = {
 }
 # Every point says whether its day had a held symbol with no price (#604); OLD_KEYS below includes the two fields.
 # The snapshot trigger's answer also says what the row could not value.
-GAP_KEYS = {"not_valued", "stale_prices"}
+GAP_KEYS = {"not_valued", "stale_prices", "carried_prices"}
 NO_GAPS = portfolio_snapshot_service.ValuationGaps()
 NOW = datetime(2026, 6, 1, tzinfo=timezone.utc)
 
@@ -185,7 +185,7 @@ def test_snapshot_trigger_response_has_the_flow_fields(client, db_session, monke
     body = r.json()
     assert body["net_flow_twd"] == "10000.0000" and body["net_flow_known"] is True
     assert set(body) == OLD_KEYS | GAP_KEYS | {"net_flow_twd", "net_flow_known"}
-    assert body["not_valued"] == [] and body["stale_prices"] == []
+    assert body["not_valued"] == [] and body["stale_prices"] == [] and body["carried_prices"] == []
 
 
 def _boom(*_a, **_k):

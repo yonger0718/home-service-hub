@@ -2,7 +2,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy import Column, func
 from typing import Dict, List, Literal, Optional, Tuple
 from datetime import date as date_type, datetime, timedelta, timezone
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 _ONE_DAY = timedelta(days=1)
 from decimal import Decimal, ROUND_DOWN, ROUND_HALF_UP
@@ -318,6 +318,35 @@ def _lookup_window_open_price(
         .first()
     )
     return row.close if row is not None else None
+
+
+@dataclass
+class TwCloseCarry:
+    """Asks ``get_portfolio_summary`` to value a TW holding that has no live quote at its last stored close on or
+    before ``as_of``. ``used`` then holds ``(symbol, market, close_date)`` of each holding it valued that way.
+
+    Only the daily snapshot asks (#604): its row is read for years, the dashboard is read now and keeps showing
+    such a holding as not quoted."""
+
+    as_of: date_type
+    used: List[Tuple[str, str, date_type]] = field(default_factory=list)
+
+
+def _last_stored_close(
+    db: Session, symbol: str, market: str, as_of: date_type
+) -> Optional[Tuple[Decimal, date_type]]:
+    """The symbol's latest close above zero on or before ``as_of`` with its date, however old: the close the
+    snapshot replay values the same day at."""
+    row = (
+        db.query(PriceHistory.close, PriceHistory.date)
+        .filter(PriceHistory.symbol == _normalize_symbol_for_market(symbol, market))
+        .filter(PriceHistory.market == (market or "TW").upper())
+        .filter(PriceHistory.date <= as_of)
+        .filter(PriceHistory.close > 0)
+        .order_by(PriceHistory.date.desc())
+        .first()
+    )
+    return (Decimal(row.close), row.date) if row is not None else None
 
 
 def sanitize_symbol(symbol: str) -> str:
@@ -919,9 +948,13 @@ def _estimated_ratio(amount, cost):
     return ((amount / cost) * 100).quantize(Decimal('.01'), rounding=ROUND_HALF_UP) if amount is not None and cost > 0 else None
 
 
-def get_portfolio_summary(db: Session) -> schemas.PortfolioSummary:
+def get_portfolio_summary(
+    db: Session, *, tw_close_carry: Optional[TwCloseCarry] = None
+) -> schemas.PortfolioSummary:
     """
     計算投資組合總覽，包含未實現損益與單日損益
+
+    ``tw_close_carry``: see ``TwCloseCarry``. Without it a TW holding that has no quote counts 0, as before.
     """
     with tracer.start_as_current_span("calculate_portfolio_summary") as span:
         # 1. 取得所有交易紀錄
@@ -1096,7 +1129,15 @@ def get_portfolio_summary(db: Session) -> schemas.PortfolioSummary:
             # 如果抓不到即時價格，暫以 0 處理，但在計算損益時應避免顯示全賠
             current_price = quote.get("current_price", Decimal("0.0"))
             yesterday_close = quote.get("yesterday_close", Decimal("0.0"))
-            
+            price_date = quote.get("date")
+            if tw_close_carry is not None and not current_price > 0:
+                known = _last_stored_close(db, symbol, market, tw_close_carry.as_of)
+                if known is not None:
+                    # Valued as if the quote were that close; no day change is known.
+                    current_price, price_date = known
+                    yesterday_close = current_price
+                    tw_close_carry.used.append((symbol, market, price_date))
+
             total_qty_dec = Decimal(h["total_quantity"])
             
             # 平均成本計算（含手續費 / 交易稅口徑，與損益計算一致）
@@ -1184,7 +1225,7 @@ def get_portfolio_summary(db: Session) -> schemas.PortfolioSummary:
                 xirr_3m=stock_windowed_xirr["3m"],
                 xirr_1y=stock_windowed_xirr["1y"],
                 xirr_ytd=stock_windowed_xirr["ytd"],
-                price_date=quote.get("date"),
+                price_date=price_date,
             ))
 
             if current_price > 0:

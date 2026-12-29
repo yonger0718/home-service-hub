@@ -1,5 +1,6 @@
 """Daily snapshot: a holding the live summary could not value is listed, never left out without a word (#604).
-The row's numbers stay the summary's. Every figure here is invented."""
+The row's totals stay the summary's; its XIRR is stored only when nothing is left out. Every figure here is
+invented."""
 
 from __future__ import annotations
 
@@ -78,10 +79,9 @@ def test_each_reason_a_holding_is_not_valued_is_listed(db_session, rendered_log_
     assert line["level"] == "warning"
     assert line["holdings"] == gaps.not_valued and line["date"] == "2026-03-13"
     assert not rendered_log_lines("portfolio_snapshot.stale_prices")
-    # The row is the summary's, as before.
-    assert (row.total_market_value, row.total_cost, row.portfolio_xirr) == (
-        Decimal("1000"), Decimal("800"), Decimal("0.12"),
-    )
+    # The totals are the summary's, as before. The rate is not stored: the value leaves holdings out.
+    assert (row.total_market_value, row.total_cost) == (Decimal("1000"), Decimal("800"))
+    assert row.portfolio_xirr is None
 
 
 def test_a_foreign_close_older_than_seven_days_is_listed_as_a_stale_price(db_session, rendered_log_lines):
@@ -92,8 +92,10 @@ def test_a_foreign_close_older_than_seven_days_is_listed_as_a_stale_price(db_ses
 
     _row, gaps = _write(db_session, summary)
 
-    assert gaps.not_valued == []
+    assert gaps.not_valued == [] and gaps.carried_prices == []
     assert gaps.stale_prices == [{"symbol": "LEU", "market": "US", "price_date": "2026-03-05", "age_days": 8}]
+    # An old price is a price: the holding is in the value and the rate is stored.
+    assert _row.portfolio_xirr == Decimal("0.12")
     (line,) = rendered_log_lines("portfolio_snapshot.stale_prices")
     assert line["level"] == "warning"
     assert line["holdings"] == gaps.stale_prices and line["date"] == "2026-03-13"
@@ -103,7 +105,8 @@ def test_a_foreign_close_older_than_seven_days_is_listed_as_a_stale_price(db_ses
 def test_everything_valued_gives_empty_lists_and_no_warning(db_session, rendered_log_lines):
     _row, gaps = _write(db_session, _summary(_tw("2330"), _foreign("UUUU")))
 
-    assert gaps.not_valued == [] and gaps.stale_prices == []
+    assert gaps.not_valued == [] and gaps.stale_prices == [] and gaps.carried_prices == []
+    assert _row.portfolio_xirr == Decimal("0.12")
     assert not [line for line in rendered_log_lines() if line["event"].startswith("portfolio_snapshot.")]
 
 
@@ -130,6 +133,7 @@ def test_snapshot_endpoint_answers_with_the_lists(client, db_session):
     assert body["date"] == "2026-03-13" and Decimal(body["total_market_value"]) == Decimal("1000")
     assert body["not_valued"] == [{"symbol": "XMHQ", "market": "US", "reason": "no_stored_close"}]
     assert body["stale_prices"] == [{"symbol": "LEU", "market": "US", "price_date": "2026-03-01", "age_days": 12}]
+    assert body["carried_prices"] == [] and body["portfolio_xirr"] is None
 
 
 def _run_job(gaps):
@@ -146,7 +150,9 @@ def _run_job(gaps):
 def test_scheduler_job_logs_nothing_about_gaps_when_there_are_none(rendered_log_lines):
     result = _run_job(snap_svc.ValuationGaps(not_valued=[], stale_prices=[]))
 
-    assert result == {"status": "ok", "date": "2026-03-13", "not_valued": [], "stale_prices": []}
+    assert result == {
+        "status": "ok", "date": "2026-03-13", "not_valued": [], "stale_prices": [], "carried_prices": [],
+    }
     assert [line["event"] for line in rendered_log_lines()] == ["scheduler.portfolio_snapshot.done"]
 
 
@@ -167,8 +173,10 @@ def test_scheduler_job_reports_the_lists(rendered_log_lines):
 
     assert result == {
         "status": "ok", "date": "2026-03-13", "not_valued": gaps.not_valued, "stale_prices": gaps.stale_prices,
+        "carried_prices": [],
     }
     (line,) = rendered_log_lines("scheduler.portfolio_snapshot.gaps")
     assert line["level"] == "warning" and line["date"] == "2026-03-13"
     assert line["not_valued"] == gaps.not_valued and line["stale_prices"] == gaps.stale_prices
+    assert line["carried_prices"] == []
     assert len(rendered_log_lines("scheduler.portfolio_snapshot.done")) == 1

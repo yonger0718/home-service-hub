@@ -44,9 +44,19 @@ number of runs the replay found per list (`carried_prices`, `unpriced`, `missing
 `valuation_notes_truncated` names the lists that are cut, `[]` when none is. The log follows the same bound: a
 line per kept run and one warning `networth_backfill.replay.notes_truncated` for the rest.
 
-The daily snapshot (`POST /history/snapshot`, the 15:30 job) keeps the live summary's totals and says what the
-summary left out: `not_valued` (`no_quote`, `no_stored_close`, `no_fx_rate`) and `stale_prices` (a foreign close
-more than 7 days old that was counted). Both are logged as warnings.
+The daily snapshot (`POST /history/snapshot`, the 15:30 job) writes the live summary's totals and says what the
+summary left out or counted at an earlier price:
+
+- `carried_prices`: TW holdings that had no live quote and are counted at their latest stored close on or before
+  the day, in the shape of the replay's list for the one day, `reason: "no_quote"`. Only the snapshot does this;
+  the dashboard's summary still shows such a holding without a price.
+- `not_valued`: holdings left out of the market value while their cost is counted: `no_quote` (a TW holding with
+  no quote and no stored close), `no_stored_close`, `no_fx_rate`.
+- `stale_prices`: holdings counted at a stored close more than 7 days old, a carried TW close included.
+
+Each list is logged as a warning (`portfolio_snapshot.carried_prices`, `.holdings_not_valued`, `.stale_prices`:
+date and holdings, no amounts). A row whose `not_valued` is not empty stores no `portfolio_xirr`; a carried or an
+old close does not withhold it.
 
 A row of a day with an unpriced holding is too low, so figures built on it are withheld: `GET /summary` leaves a
 window's `portfolio_xirr_<window>` null and names it in `portfolio_xirr_incomplete` when its opening row is such a

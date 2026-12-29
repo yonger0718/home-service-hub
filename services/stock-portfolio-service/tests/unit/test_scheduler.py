@@ -143,7 +143,9 @@ def test_run_portfolio_snapshot_persists_and_returns_ok():
                       return_value=(snapshot, gaps)) as writer:
         result = sched.run_portfolio_snapshot(factory)
     writer.assert_called_once_with(db)
-    assert result == {"status": "ok", "date": "2026-05-15", "not_valued": [], "stale_prices": []}
+    assert result == {
+        "status": "ok", "date": "2026-05-15", "not_valued": [], "stale_prices": [], "carried_prices": [],
+    }
 
 
 def test_run_portfolio_snapshot_swallows_exceptions():
