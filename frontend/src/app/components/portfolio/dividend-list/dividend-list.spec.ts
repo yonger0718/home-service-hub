@@ -15,7 +15,7 @@ import { NO_TASKS } from '../../notifications/notif-task';
 import { PortfolioService } from '../../../services/portfolio.service';
 import { ToastService } from '../../../services/toast.service';
 import { PortfolioDividendListComponent } from './dividend-list';
-import { Dividend, DividendQuery, ExDividendRecord, Paged } from '../../../models/portfolio.model';
+import { Dividend, DividendMatchLine, DividendQuery, ExDividendRecord, Paged, PagedDividends } from '../../../models/portfolio.model';
 import { abbrInk, holdingAbbr } from '../dashboard/dashboard-math';
 import { squareToken } from '../square';
 
@@ -2312,6 +2312,182 @@ describe('Dividend filter-wide summary', () => {
       expect(form?.querySelector('input[type="date"][aria-label="實際收款日"]')).not.toBeNull();
       expect(form?.querySelector('select[aria-label="收款帳戶"]')).not.toBeNull();
       expect(Array.from(form!.querySelectorAll('app-btn button')).map(b => b.textContent?.trim())).toEqual(['取消', '確認已收到並入帳']);
+      fixture.destroy();
+    });
+  });
+
+  describe('foreign dividend match lines', () => {
+    function matchLine(overrides: Partial<DividendMatchLine>): DividendMatchLine {
+      return {
+        state: 'matched',
+        counted: true,
+        rate_source: 'broker',
+        broker: 'FIRSTRADE',
+        symbol: 'ZZA',
+        market: 'US',
+        currency: 'USD',
+        day: '2026-04-20',
+        paid_date: '2026-04-20',
+        ex_date: '2026-04-10',
+        amount: '8.77',
+        estimate: '10.00',
+        gross: '10.00',
+        tax: '1.23',
+        net: '8.77',
+        ...overrides,
+      };
+    }
+
+    function renderMatch(rows: Dividend[]): ComponentFixture<PortfolioDividendListComponent> {
+      const fixture = create();
+      respond(listCalls[0], { items: rows, total: rows.length });
+      respond(summaryCalls[0], { items: rows, total: rows.length });
+      fixture.detectChanges();
+      return fixture;
+    }
+
+    it('renders matched net, withheld tax, gross and 已對上 tag without 舊資料 · 未核實', () => {
+      const row: Dividend = {
+        id: 701,
+        symbol: 'ZZA',
+        market: 'US',
+        currency: 'USD',
+        amount: 10,
+        fx_rate_to_twd: '31.20',
+        ex_dividend_date: '2026-04-10',
+        receipt_status: 'legacy_unknown',
+        match_lines: [matchLine({})],
+      };
+      const fixture = renderMatch([row]);
+      const node = el(fixture).querySelector('[data-row-id="701"]')!;
+
+      expect(node.textContent).not.toContain('舊資料 · 未核實');
+      expect(node.querySelector('.c-net .net')?.textContent?.trim()).toBe('+8.77 USD');
+      expect(node.querySelector('.c-net .match-detail')?.textContent).toContain('扣稅 1.23 USD');
+      expect(node.querySelector('.c-net .match-detail')?.textContent).toContain('稅前 10.00 USD');
+      expect(node.querySelector('.c-status app-tag')?.textContent?.trim()).toBe('已對上');
+      expect(node.querySelector('.c-pay')?.textContent?.trim()).toBe('入帳 04/20');
+      expect(node.querySelector('.c-stock .match-broker')?.textContent?.trim()).toBe('Firstrade');
+      fixture.destroy();
+    });
+
+    it('renders estimated, overdue, and ambiguous lines with pre-tax labels and Chinese reason text', () => {
+      const estRow: Dividend = {
+        id: 702,
+        symbol: 'ZZB',
+        market: 'US',
+        currency: 'USD',
+        amount: 12,
+        ex_dividend_date: '2026-05-05',
+        receipt_status: 'legacy_unknown',
+        match_lines: [matchLine({ state: 'estimated', broker: 'SCHWAB', symbol: 'ZZB', estimate: '12.00', amount: '12.00', gross: null, tax: null, net: null, paid_date: null })],
+      };
+      const overRow: Dividend = {
+        id: 703,
+        symbol: 'ZZC',
+        market: 'US',
+        currency: 'USD',
+        amount: 6.5,
+        ex_dividend_date: '2026-02-01',
+        receipt_status: 'legacy_unknown',
+        match_lines: [matchLine({ state: 'overdue', broker: 'IB', symbol: 'ZZC', estimate: '6.50', amount: '6.50', gross: null, tax: null, net: null, paid_date: null })],
+      };
+      const ambRow: Dividend = {
+        id: 704,
+        symbol: 'ZZD',
+        market: 'US',
+        currency: 'USD',
+        amount: 15,
+        ex_dividend_date: '2026-03-01',
+        receipt_status: 'legacy_unknown',
+        match_lines: [matchLine({ state: 'ambiguous', reason: 'amount_mismatch', counted: false, broker: 'FIRSTRADE', symbol: 'ZZD', estimate: '15.00', amount: '15.00', gross: null, tax: null, net: null, paid_date: null })],
+      };
+      const fixture = renderMatch([estRow, overRow, ambRow]);
+
+      const est = el(fixture).querySelector('[data-row-id="702"]')!;
+      expect(est.querySelector('.c-net .net')?.textContent?.trim()).toBe('+12.00 USD');
+      expect(est.querySelector('.c-net .match-detail')?.textContent).toContain('稅前估算');
+      expect(est.querySelector('.c-status app-tag')?.textContent?.trim()).toBe('估算中');
+      expect(est.textContent).not.toContain('舊資料 · 未核實');
+
+      const over = el(fixture).querySelector('[data-row-id="703"]')!;
+      expect(over.querySelector('.c-net .net')?.textContent?.trim()).toBe('+6.50 USD');
+      expect(over.querySelector('.c-net .match-detail')?.textContent).toContain('稅前估算');
+      expect(over.querySelector('.c-status app-tag')?.textContent?.trim()).toBe('逾期');
+
+      const amb = el(fixture).querySelector('[data-row-id="704"]')!;
+      expect(amb.querySelector('.c-status app-tag')?.textContent?.trim()).toBe('待確認');
+      expect(amb.querySelector('.c-status .match-reason')?.textContent?.trim()).toBe('入帳金額與估算差距過大');
+      fixture.destroy();
+    });
+
+    it('renders each broker line separately without blending for a multi-broker dividend and leaves Taiwan rows unchanged', () => {
+      const multiRow: Dividend = {
+        id: 705,
+        symbol: 'ZZA',
+        market: 'US',
+        currency: 'USD',
+        amount: 30,
+        ex_dividend_date: '2026-06-10',
+        receipt_status: 'legacy_unknown',
+        match_lines: [
+          matchLine({ state: 'matched', broker: 'FIRSTRADE', estimate: '20.00', gross: '20.00', tax: '6.00', net: '14.00', amount: '14.00', paid_date: '2026-06-22' }),
+          matchLine({ state: 'estimated', broker: 'IB', estimate: '10.00', amount: '10.00', gross: null, tax: null, net: null, paid_date: null }),
+        ],
+      };
+      const twRow: Dividend = {
+        id: 706,
+        symbol: '00878',
+        market: 'TW',
+        currency: 'TWD',
+        amount: 4200,
+        ex_dividend_date: '2026-06-12',
+        receipt_status: 'confirmed',
+        receipt_date: '2026-07-08',
+        receipt_account_id: 7,
+      };
+      const fixture = renderMatch([multiRow, twRow]);
+
+      const multi = el(fixture).querySelector('[data-row-id="705"]')!;
+      expect(multi.textContent).not.toContain('舊資料 · 未核實');
+      expect(multi.textContent).not.toContain('24.00 USD');
+      const linesEls = Array.from(multi.querySelectorAll('.match-line'));
+      expect(linesEls).toHaveLength(2);
+      expect(linesEls[0].textContent).toContain('Firstrade');
+      expect(linesEls[0].textContent).toContain('+14.00 USD');
+      expect(linesEls[0].textContent).toContain('扣稅 6.00 USD');
+      expect(linesEls[0].textContent).toContain('已對上');
+      expect(linesEls[1].textContent).toContain('IB');
+      expect(linesEls[1].textContent).toContain('+10.00 USD');
+      expect(linesEls[1].textContent).toContain('稅前估算');
+      expect(linesEls[1].textContent).toContain('估算中');
+
+      const tw = el(fixture).querySelector('[data-row-id="706"]')!;
+      expect(tw.querySelector('.c-net .net')?.textContent?.trim()).toBe('+4,200');
+      expect(tw.querySelector('.c-status app-tag')?.textContent?.trim()).toBe('已收款');
+      expect(tw.querySelectorAll('.match-line')).toHaveLength(0);
+      fixture.destroy();
+    });
+
+    it('renders match lines in stacked full-width layout on phone without legacy tags', () => {
+      TestBed.inject(LayoutModeService).set('phone');
+      const row: Dividend = {
+        id: 707,
+        symbol: 'ZZA',
+        market: 'US',
+        currency: 'USD',
+        amount: 10,
+        ex_dividend_date: '2026-04-10',
+        receipt_status: 'legacy_unknown',
+        match_lines: [matchLine({})],
+      };
+      const fixture = renderMatch([row]);
+      const node = el(fixture).querySelector('[data-row-id="707"]')!;
+      expect(node.textContent).not.toContain('舊資料 · 未核實');
+      expect(node.querySelectorAll('.match-line')).toHaveLength(1);
+      expect(node.querySelector('.match-line')?.textContent).toContain('+8.77 USD');
+      expect(node.querySelector('.match-line')?.textContent).toContain('扣稅 1.23 USD');
+      expect(node.querySelector('.match-line app-tag')?.textContent?.trim()).toBe('已對上');
       fixture.destroy();
     });
   });

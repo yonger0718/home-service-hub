@@ -28,6 +28,7 @@ import {
   CorporateAction,
   UpcomingEvent,
   Paged,
+  PagedDividends,
   TransactionQuery,
   DividendQuery,
   RealizedPnlPaged,
@@ -138,8 +139,8 @@ export class PortfolioService extends BaseApiService<Transaction> {
     return this.remove(id);
   }
 
-  getDividends(query: DividendQuery = {}): Observable<Paged<Dividend>> {
-    return this.http.get<Paged<Dividend>>('/api/portfolio/dividends', {
+  getDividends(query: DividendQuery = {}): Observable<PagedDividends> {
+    return this.http.get<PagedDividends>('/api/portfolio/dividends', {
       params: buildParams(query as Record<string, unknown>),
     });
   }

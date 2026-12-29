@@ -120,6 +120,7 @@
   }
   @for (item of rowViews(); track item.d.id) {
     @let row = item.v;
+    @let singleMatch = row.matchLines.length === 1 ? row.matchLines[0] : null;
     <article class="div-row" [attr.data-row-id]="row.id">
       <div class="div-grid">
         <div class="c-stock">
@@ -128,32 +129,64 @@
           <div class="c-text">
             <div class="name-line">
               <span class="primary-name">{{ row.primary }}</span>
-              @if (compactRows()) { <app-tag [variant]="row.tag.variant">{{ row.tag.text }}</app-tag> }
+              @if (compactRows() && row.tag) { <app-tag [variant]="row.tag.variant">{{ row.tag.text }}</app-tag> }
             </div>
-            @if (compactRows()) { <div class="sub">{{ row.perShare }}</div> }
+            @if (compactRows()) {
+              <div class="sub">{{ row.matchLines.length > 0 ? row.perShare + ' · 除息 ' + row.exDate : row.perShare }}</div>
+            } @else if (singleMatch) {
+              <div class="sub match-broker">{{ singleMatch.broker }}</div>
+            }
           </div>
         </div>
         @if (!compactRows()) {
           <div class="c-ex">{{ row.exDate }}</div>
           <div class="c-pay">
-            <div>{{ row.pay.main }}</div>
-            @if (row.pay.sub) { <div class="sub">{{ row.pay.sub }}</div> }
+            @if (singleMatch && singleMatch.paidLabel) {
+              <div>{{ singleMatch.paidLabel }}</div>
+            } @else {
+              <div>{{ row.pay.main }}</div>
+              @if (row.pay.sub) { <div class="sub">{{ row.pay.sub }}</div> }
+            }
           </div>
           <div class="c-qty">
             <div>{{ row.perShare }}</div>
             @if (row.deductions) { <div class="sub">{{ row.deductions }}</div> }
           </div>
         }
-        <div class="c-net num">
-          <div class="net" [class.primary]="row.netClass === 'primary'" [class.dividend]="row.netClass === 'dividend'">{{ row.net.main }}</div>
-          @if (compactRows()) {
-            <div class="sub">{{ row.dateLine }}</div>
-          } @else if (row.net.sub) {
-            <div class="sub">{{ row.net.sub }}</div>
+        @if (row.matchLines.length === 0) {
+          <div class="c-net num">
+            <div class="net" [class.primary]="row.netClass === 'primary'" [class.dividend]="row.netClass === 'dividend'">{{ row.net.main }}</div>
+            @if (compactRows()) {
+              <div class="sub">{{ row.dateLine }}</div>
+            } @else if (row.net.sub) {
+              <div class="sub">{{ row.net.sub }}</div>
+            }
+          </div>
+          @if (!compactRows() && row.tag) {
+            <div class="c-status"><app-tag [variant]="row.tag.variant">{{ row.tag.text }}</app-tag></div>
           }
-        </div>
-        @if (!compactRows()) {
-          <div class="c-status"><app-tag [variant]="row.tag.variant">{{ row.tag.text }}</app-tag></div>
+        } @else if (!compactRows() && singleMatch) {
+          <div class="c-net num">
+            <div class="net" [class.primary]="singleMatch.amountClass === 'primary'" [class.dividend]="singleMatch.amountClass === 'dividend'" [class.muted]="singleMatch.amountClass === 'muted'">{{ singleMatch.amount }}</div>
+            @if (singleMatch.detailParts.length) {
+              <div class="sub match-detail">
+                @for (part of singleMatch.detailParts; track part) {
+                  <span class="match-detail-part">{{ part }}</span>
+                }
+              </div>
+            }
+          </div>
+          <div class="c-status">
+            <app-tag [variant]="singleMatch.tag.variant">{{ singleMatch.tag.text }}</app-tag>
+            @if (singleMatch.reasonText) {
+              <div class="sub match-reason">{{ singleMatch.reasonText }}</div>
+            }
+          </div>
+        } @else if (!compactRows()) {
+          <div class="c-net num">
+            <div class="sub">{{ row.matchLines.length }} 家券商分列</div>
+          </div>
+          <div class="c-status"></div>
         }
         <div class="c-actions">
           @if (row.status === 'pending') {
@@ -164,6 +197,32 @@
             (click)="onRowAction({ id: row.id, event: $event })">⋯</button>
         </div>
       </div>
+      @if (row.matchLines.length > 1 || (compactRows() && row.matchLines.length > 0)) {
+        <div class="match-lines">
+          @for (line of row.matchLines; track $index) {
+            <div class="match-line">
+              <div class="match-line-head">
+                <span class="match-broker">{{ line.broker }}</span>
+                @if (line.paidLabel) { <span class="sub">{{ line.paidLabel }}</span> }
+              </div>
+              <div class="match-line-amount">
+                <span class="net" [class.primary]="line.amountClass === 'primary'" [class.dividend]="line.amountClass === 'dividend'" [class.muted]="line.amountClass === 'muted'">{{ line.amount }}</span>
+                @if (line.detailParts.length) {
+                  <span class="sub match-detail">
+                    @for (part of line.detailParts; track part) {
+                      <span class="match-detail-part">{{ part }}</span>
+                    }
+                  </span>
+                }
+              </div>
+              <div class="match-line-state">
+                <app-tag [variant]="line.tag.variant">{{ line.tag.text }}</app-tag>
+                @if (line.reasonText) { <span class="sub match-reason">{{ line.reasonText }}</span> }
+              </div>
+            </div>
+          }
+        </div>
+      }
       @if (row.reviewReason || row.sourceCorrected) {
         <div class="div-notes">
           @if (row.reviewReason) { <span>{{ row.reviewReason }}</span> }

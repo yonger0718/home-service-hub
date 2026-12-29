@@ -27,6 +27,10 @@
   color: var(--app-dividend);
 }
 
+.muted {
+  color: var(--app-text-muted);
+}
+
 .summary-note,
 .div-note,
 .result-meta,
@@ -224,6 +228,54 @@
   padding: 0 1rem 0.75rem calc(1rem + 52px);
 }
 
+.match-detail {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-2);
+  justify-content: flex-end;
+}
+
+.match-reason {
+  margin-top: var(--space-1);
+}
+
+.match-lines {
+  border-top: 1px dashed var(--app-border);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-4) var(--space-3) calc(var(--space-4) + 52px);
+}
+
+.match-line {
+  align-items: baseline;
+  display: flex;
+  flex-wrap: wrap;
+  font-variant-numeric: tabular-nums;
+  gap: var(--space-1) var(--space-4);
+  justify-content: space-between;
+}
+
+.match-line-head,
+.match-line-amount,
+.match-line-state {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-2);
+  min-width: 0;
+}
+
+.match-broker {
+  color: var(--app-text);
+  font-size: var(--fs-xs);
+  font-weight: 700;
+}
+
+.match-line-amount .match-detail {
+  justify-content: flex-start;
+}
+
 /* Inline receipt form under its row (Decision 9). */
 .receipt-form {
   background: var(--app-surface-soft);
@@ -328,6 +380,21 @@
 
   .div-notes {
     padding: 0 14px 10px;
+  }
+
+  .match-lines {
+    padding: var(--space-2) var(--space-3) var(--space-3);
+  }
+
+  .match-line {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: var(--space-1);
+  }
+
+  .match-line-amount {
+    flex-direction: column;
+    align-items: flex-start;
   }
 
   /* The same fields, stacked full width. */

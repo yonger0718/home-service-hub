@@ -1,11 +1,38 @@
-import { Dividend } from '../../../models/portfolio.model';
+import { Broker, Dividend, DividendMatchLine, DividendMatchState, brokerLabel } from '../../../models/portfolio.model';
 import { TagVariant } from '../../ui/tag/tag';
 import { formatNativeAmount, groupedInteger, isTwdCurrency } from '../money';
 import { StockSquare, stockSquare } from '../square';
-import { DividendStatus, dividendStatus, netAmountLines, payLine, statusTag } from './dividend-math';
+import {
+  DividendStatus,
+  dividendStatus,
+  hasMatchLines,
+  matchLineDisplay,
+  matchReasonLabel,
+  matchStateTag,
+  netAmountLines,
+  payLine,
+  shortMatchDate,
+  statusTag,
+} from './dividend-math';
 
 /** The page's status SegToggle: 全部 / 待收 / 已收款 / 舊資料. */
 export type DividendStatusFilter = 'all' | 'pending' | 'confirmed' | 'legacy';
+
+/** One broker share line under a foreign dividend row. */
+export interface DividendMatchLineView {
+  state: DividendMatchState;
+  broker: string;
+  paidLabel: string | null;
+  amount: string;
+  amountClass: 'primary' | 'dividend' | 'muted';
+  taxText: string | null;
+  grossText: string | null;
+  noteText: string | null;
+  detailParts: string[];
+  tag: { text: string; variant: TagVariant };
+  reasonText: string | null;
+  counted: boolean;
+}
 
 /** One `.div-row` of the dividends list (Decision 8). */
 export interface DividendRowView {
@@ -27,7 +54,10 @@ export interface DividendRowView {
   net: { main: string; sub: string | null };
   /** Pending rows in `--app-primary`, confirmed / legacy / unresolved in `--app-dividend`. */
   netClass: 'primary' | 'dividend';
-  tag: { text: string; variant: TagVariant };
+  /** Receipt status tag for TW rows and rows without match lines; null when `matchLines` is non-empty. */
+  tag: { text: string; variant: TagVariant } | null;
+  /** Per-broker match lines from the API; empty for Taiwan rows and legacy rows without match lines. */
+  matchLines: DividendMatchLineView[];
   reviewReason: string | null;
   sourceCorrected: boolean;
 }
@@ -39,8 +69,48 @@ const TAG_VARIANTS: Record<DividendStatus, TagVariant> = {
   unresolved: 'warning',
 };
 
+const MATCH_TAG_VARIANTS: Record<DividendMatchState, TagVariant> = {
+  matched: 'success',
+  estimated: 'primary',
+  overdue: 'danger',
+  received_no_estimate: 'accent',
+  ambiguous: 'warning',
+  no_symbol: 'warning',
+  tax_without_dividend: 'warning',
+};
+
 export function statusTagVariant(s: DividendStatus): TagVariant {
   return TAG_VARIANTS[s];
+}
+
+export function matchStateTagVariant(state: DividendMatchState): TagVariant {
+  return MATCH_TAG_VARIANTS[state] ?? 'neutral';
+}
+
+export function formatBrokerName(broker: Broker | string | null | undefined): string {
+  if (!broker) return '未指定券商';
+  return brokerLabel(broker as Broker) || broker;
+}
+
+export function dividendMatchLineView(line: DividendMatchLine, exDate: string | Date): DividendMatchLineView {
+  const display = matchLineDisplay(line);
+  const detailParts = [display.taxText, display.grossText, display.noteText].filter((p): p is string => !!p);
+  const amountClass: DividendMatchLineView['amountClass'] =
+    line.state === 'matched' ? 'dividend' : line.state === 'ambiguous' ? 'muted' : 'primary';
+  return {
+    state: line.state,
+    broker: formatBrokerName(line.broker),
+    paidLabel: line.state === 'matched' && line.paid_date ? `入帳 ${shortMatchDate(line.paid_date, exDate)}` : null,
+    amount: display.main,
+    amountClass,
+    taxText: display.taxText,
+    grossText: display.grossText,
+    noteText: display.noteText,
+    detailParts,
+    tag: { text: matchStateTag(line.state), variant: matchStateTagVariant(line.state) },
+    reasonText: matchReasonLabel(line.state, line.reason),
+    counted: line.counted,
+  };
 }
 
 /** 全部 lists every row; the other options their own status (unresolved rows only under 全部). */
@@ -80,6 +150,9 @@ export function dividendRow(d: Dividend, name: string | null, accountName: (id: 
   const net = netAmountLines(d);
   const exDate = exDateLabel(d.ex_dividend_date);
   const pay = payLine(d, accountName);
+  const matchLines = hasMatchLines(d)
+    ? d.match_lines!.map(line => dividendMatchLineView(line, d.ex_dividend_date))
+    : [];
   return {
     id: d.id,
     status,
@@ -92,7 +165,8 @@ export function dividendRow(d: Dividend, name: string | null, accountName: (id: 
     deductions: deductionLine(d),
     net: { main: net.main, sub: net.sub },
     netClass: status === 'pending' ? 'primary' : 'dividend',
-    tag: { text: statusTag(status), variant: statusTagVariant(status) },
+    tag: matchLines.length > 0 ? null : { text: statusTag(status), variant: statusTagVariant(status) },
+    matchLines,
     reviewReason: d.review_reason || null,
     sourceCorrected: !!d.source_correction,
   };

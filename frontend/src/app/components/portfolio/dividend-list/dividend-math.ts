@@ -1,4 +1,5 @@
-import { Dividend } from '../../../models/portfolio.model';
+import { Dividend, DividendMatchLine, DividendMatchState } from '../../../models/portfolio.model';
+import { formatMoney } from '../../ui/format';
 import { formatFxRate, formatNativeAmount, groupedInteger, isTwdCurrency, twdAmount } from '../money';
 
 export type DividendStatus = 'pending' | 'confirmed' | 'legacy' | 'unresolved';
@@ -68,6 +69,113 @@ const STATUS_TAGS: Record<DividendStatus, string> = {
 
 export function statusTag(s: DividendStatus): string {
   return STATUS_TAGS[s];
+}
+
+const MATCH_STATE_TAGS: Record<DividendMatchState, string> = {
+  matched: '已對上',
+  estimated: '估算中',
+  overdue: '逾期',
+  received_no_estimate: '有入帳無估算',
+  ambiguous: '待確認',
+  no_symbol: '無代號',
+  tax_without_dividend: '只有扣稅',
+};
+
+export function matchStateTag(state: DividendMatchState): string {
+  return MATCH_STATE_TAGS[state] ?? state;
+}
+
+const MATCH_REASON_LABELS: Record<string, string> = {
+  several_candidates: '有多筆符合條件的入帳',
+  amount_mismatch: '入帳金額與估算差距過大',
+  currency_mismatch: '入帳幣別與估算不同',
+  payment_may_be_among_later_rows: '入帳可能落在較晚除息日',
+  holder_unknown: '除息日前查無持股券商',
+  no_dividend_row: '同日查無對應股利入帳',
+  several_dividend_rows: '同日有多筆股利，無法指定歸屬',
+};
+
+/** Plain Chinese reason for ambiguous and tax_without_dividend lines; null for other states or empty reasons. */
+export function matchReasonLabel(state: DividendMatchState, reason: string | null | undefined): string | null {
+  if (state !== 'ambiguous' && state !== 'tax_without_dividend') return null;
+  const key = reason?.trim();
+  if (!key) return null;
+  return MATCH_REASON_LABELS[key] ?? key;
+}
+
+/** Whether a dividend row carries API match lines (and therefore drops the legacy 「舊資料 · 未核實」 label). */
+export function hasMatchLines(d: Dividend): boolean {
+  return Array.isArray(d.match_lines) && d.match_lines.length > 0;
+}
+
+/**
+ * Broker-side gross/tax/net on a matched GBp estimate are in pounds (GBP), while the estimate itself is in pence (GBp).
+ * Every other currency uses the line's currency directly.
+ */
+export function matchLineBrokerCurrency(line: DividendMatchLine): string {
+  return line.state === 'matched' && line.currency === 'GBp' ? 'GBP' : line.currency;
+}
+
+export interface MatchLineDisplay {
+  main: string;
+  taxText: string | null;
+  grossText: string | null;
+  noteText: string | null;
+}
+
+function finiteNumber(value: number | string | null | undefined): number | null {
+  if (value == null || value === '') return null;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
+/**
+ * Pure display mapping for a dividend match line:
+ * - matched: broker net as main amount, withheld tax in words and figures, and broker gross.
+ * - estimated / overdue: share estimate before tax, explicitly labelled 「稅前估算」 (no tax rate assumed).
+ * - ambiguous (share): share estimate before tax, labelled uncounted when `counted` is false.
+ */
+export function matchLineDisplay(line: DividendMatchLine): MatchLineDisplay {
+  if (line.state === 'matched') {
+    const currency = matchLineBrokerCurrency(line);
+    const taxNum = finiteNumber(line.tax);
+    const grossNum = finiteNumber(line.gross);
+    return {
+      main: formatMoney(line.net, { currency, sign: 'change' }),
+      taxText: taxNum === null ? null : `扣稅 ${formatMoney(Math.abs(taxNum), { currency })}`,
+      grossText: grossNum === null ? null : `稅前 ${formatMoney(grossNum, { currency })}`,
+      noteText: null,
+    };
+  }
+  if (line.state === 'estimated' || line.state === 'overdue') {
+    return {
+      main: formatMoney(line.estimate ?? line.amount, { currency: line.currency, sign: 'change' }),
+      taxText: null,
+      grossText: null,
+      noteText: '稅前估算',
+    };
+  }
+  if (line.state === 'ambiguous' && line.estimate != null) {
+    return {
+      main: formatMoney(line.estimate, { currency: line.currency }),
+      taxText: null,
+      grossText: null,
+      noteText: line.counted ? '稅前估算' : '稅前估算 · 未計入',
+    };
+  }
+  const taxNum = finiteNumber(line.tax);
+  const grossNum = finiteNumber(line.gross);
+  return {
+    main: formatMoney(line.net ?? line.amount, { currency: line.currency, sign: 'change' }),
+    taxText: taxNum === null ? null : `扣稅 ${formatMoney(Math.abs(taxNum), { currency: line.currency })}`,
+    grossText: grossNum === null ? null : `稅前 ${formatMoney(grossNum, { currency: line.currency })}`,
+    noteText: null,
+  };
+}
+
+/** 'MM/DD' when the date's year matches `exDate`, else 'YYYY/MM/DD'. */
+export function shortMatchDate(date: string, exDate: string | Date): string {
+  return shortDate(date, exDate);
 }
 
 function exYear(date: string | Date): string {

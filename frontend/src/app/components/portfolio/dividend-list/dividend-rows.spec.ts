@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
-import { Dividend } from '../../../models/portfolio.model';
+import { Dividend, DividendMatchLine } from '../../../models/portfolio.model';
 import { stockSquare } from '../square';
-import { deductionLine, dividendRow, exDateLabel, matchesStatus, perShareLine, statusTagVariant } from './dividend-rows';
+import { deductionLine, dividendRow, exDateLabel, matchStateTagVariant, matchesStatus, perShareLine, statusTagVariant } from './dividend-rows';
 
 let nextId = 1;
 function dv(overrides: Partial<Dividend>): Dividend {
@@ -90,6 +90,7 @@ describe('dividend rows', () => {
         net: { main: '+9,600', sub: null },
         netClass: 'primary',
         tag: { text: '待收', variant: 'primary' },
+        matchLines: [],
         reviewReason: null,
         sourceCorrected: false,
       });
@@ -111,6 +112,93 @@ describe('dividend rows', () => {
     it('shows a foreign row in TWD over its native amount, or native over — without fx', () => {
       expect(dividendRow(dv({ currency: 'USD', amount: 7.8, fx_rate_to_twd: '30.80' }), null, noAccounts).net).toEqual({ main: '+240', sub: '7.80 USD · 匯率 30.80' });
       expect(dividendRow(dv({ currency: 'USD', amount: 7.8, fx_rate_to_twd: null }), null, noAccounts).net).toEqual({ main: '+7.80 USD', sub: '—' });
+    });
+
+    it('drops the legacy tag and builds per-broker match line views when match_lines are present', () => {
+      const matchedLine: DividendMatchLine = {
+        state: 'matched',
+        counted: true,
+        rate_source: 'broker',
+        broker: 'FIRSTRADE',
+        symbol: 'ZZA',
+        market: 'US',
+        currency: 'USD',
+        day: '2026-04-20',
+        paid_date: '2026-04-20',
+        ex_date: '2026-04-10',
+        amount: '8.77',
+        estimate: '10.00',
+        gross: '10.00',
+        tax: '1.23',
+        net: '8.77',
+      };
+      const estimatedLine: DividendMatchLine = {
+        state: 'estimated',
+        counted: true,
+        rate_source: 'estimate',
+        broker: 'IB',
+        symbol: 'ZZA',
+        market: 'US',
+        currency: 'USD',
+        day: '2026-04-10',
+        ex_date: '2026-04-10',
+        amount: '5.00',
+        estimate: '5.00',
+      };
+      const row = dividendRow(
+        dv({
+          symbol: 'ZZA',
+          market: 'US',
+          currency: 'USD',
+          amount: 15,
+          ex_dividend_date: '2026-04-10',
+          receipt_status: 'legacy_unknown',
+          match_lines: [matchedLine, estimatedLine],
+        }),
+        null,
+        noAccounts,
+      );
+      expect(row.tag).toBeNull();
+      expect(row.matchLines).toEqual([
+        {
+          state: 'matched',
+          broker: 'Firstrade',
+          paidLabel: '入帳 04/20',
+          amount: '+8.77 USD',
+          amountClass: 'dividend',
+          taxText: '扣稅 1.23 USD',
+          grossText: '稅前 10.00 USD',
+          noteText: null,
+          detailParts: ['扣稅 1.23 USD', '稅前 10.00 USD'],
+          tag: { text: '已對上', variant: 'success' },
+          reasonText: null,
+          counted: true,
+        },
+        {
+          state: 'estimated',
+          broker: 'IB',
+          paidLabel: null,
+          amount: '+5.00 USD',
+          amountClass: 'primary',
+          taxText: null,
+          grossText: null,
+          noteText: '稅前估算',
+          detailParts: ['稅前估算'],
+          tag: { text: '估算中', variant: 'primary' },
+          reasonText: null,
+          counted: true,
+        },
+      ]);
+    });
+
+    it('maps every match state to an existing semantic tag variant', () => {
+      expect(matchStateTagVariant('matched')).toBe('success');
+      expect(matchStateTagVariant('estimated')).toBe('primary');
+      expect(matchStateTagVariant('overdue')).toBe('danger');
+      expect(matchStateTagVariant('received_no_estimate')).toBe('accent');
+      expect(matchStateTagVariant('ambiguous')).toBe('warning');
+      expect(matchStateTagVariant('no_symbol')).toBe('warning');
+      expect(matchStateTagVariant('tax_without_dividend')).toBe('warning');
     });
   });
 });

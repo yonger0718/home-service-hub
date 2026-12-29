@@ -1,7 +1,18 @@
 import { describe, expect, it } from 'vitest';
 
-import { Dividend } from '../../../models/portfolio.model';
-import { dividendStatus, dividendTotals, dividendTwdAmount, netAmountLines, payLine, statusTag } from './dividend-math';
+import { Dividend, DividendMatchLine } from '../../../models/portfolio.model';
+import {
+  dividendStatus,
+  dividendTotals,
+  dividendTwdAmount,
+  hasMatchLines,
+  matchLineDisplay,
+  matchReasonLabel,
+  matchStateTag,
+  netAmountLines,
+  payLine,
+  statusTag,
+} from './dividend-math';
 
 let nextId = 1;
 function dv(overrides: Partial<Dividend>): Dividend {
@@ -188,6 +199,93 @@ describe('dividend-math', () => {
 
     it('renders a foreign row without fx as the native amount over —', () => {
       expect(netAmountLines(dv({ amount: 7.8, currency: 'USD', fx_rate_to_twd: null }))).toEqual({ main: '+7.80 USD', sub: '—', twd: null });
+    });
+  });
+
+  describe('match state mapping', () => {
+    function ml(overrides: Partial<DividendMatchLine>): DividendMatchLine {
+      return {
+        state: 'matched',
+        counted: true,
+        rate_source: 'broker',
+        broker: 'FIRSTRADE',
+        symbol: 'ZZA',
+        market: 'US',
+        currency: 'USD',
+        day: '2026-04-15',
+        amount: '7.01',
+        ...overrides,
+      };
+    }
+
+    it('maps all seven match states to Chinese labels', () => {
+      expect(matchStateTag('matched')).toBe('已對上');
+      expect(matchStateTag('estimated')).toBe('估算中');
+      expect(matchStateTag('overdue')).toBe('逾期');
+      expect(matchStateTag('received_no_estimate')).toBe('有入帳無估算');
+      expect(matchStateTag('ambiguous')).toBe('待確認');
+      expect(matchStateTag('no_symbol')).toBe('無代號');
+      expect(matchStateTag('tax_without_dividend')).toBe('只有扣稅');
+    });
+
+    it('maps every schema reason code to plain Chinese for ambiguous and tax_without_dividend only', () => {
+      expect(matchReasonLabel('ambiguous', 'several_candidates')).toBe('有多筆符合條件的入帳');
+      expect(matchReasonLabel('ambiguous', 'amount_mismatch')).toBe('入帳金額與估算差距過大');
+      expect(matchReasonLabel('ambiguous', 'currency_mismatch')).toBe('入帳幣別與估算不同');
+      expect(matchReasonLabel('ambiguous', 'payment_may_be_among_later_rows')).toBe('入帳可能落在較晚除息日');
+      expect(matchReasonLabel('ambiguous', 'holder_unknown')).toBe('除息日前查無持股券商');
+      expect(matchReasonLabel('tax_without_dividend', 'no_dividend_row')).toBe('同日查無對應股利入帳');
+      expect(matchReasonLabel('tax_without_dividend', 'several_dividend_rows')).toBe('同日有多筆股利，無法指定歸屬');
+      expect(matchReasonLabel('matched', 'amount_mismatch')).toBeNull();
+      expect(matchReasonLabel('ambiguous', null)).toBeNull();
+    });
+
+    it('identifies rows with match_lines as losing the legacy label', () => {
+      expect(hasMatchLines(dv({ symbol: 'ZZA', market: 'US', currency: 'USD', match_lines: [ml({})] }))).toBe(true);
+      expect(hasMatchLines(dv({ symbol: 'ZZA', market: 'US', currency: 'USD', match_lines: [] }))).toBe(false);
+      expect(hasMatchLines(dv({ symbol: '00878', market: 'TW', currency: 'TWD' }))).toBe(false);
+    });
+
+    it('formats matched line with net amount, withheld tax, and gross', () => {
+      expect(matchLineDisplay(ml({ state: 'matched', gross: '10.01', tax: '3.00', net: '7.01', currency: 'USD' }))).toEqual({
+        main: '+7.01 USD',
+        taxText: '扣稅 3.00 USD',
+        grossText: '稅前 10.01 USD',
+        noteText: null,
+      });
+    });
+
+    it('formats matched GBp line broker amounts in GBP', () => {
+      expect(matchLineDisplay(ml({ state: 'matched', gross: '12.50', tax: '0.00', net: '12.50', currency: 'GBp' }))).toEqual({
+        main: '+12.50 GBP',
+        taxText: '扣稅 0.00 GBP',
+        grossText: '稅前 12.50 GBP',
+        noteText: null,
+      });
+    });
+
+    it('formats estimated and overdue lines as pre-tax estimates without assuming a tax rate', () => {
+      expect(matchLineDisplay(ml({ state: 'estimated', estimate: '14.50', amount: '14.50', gross: null, tax: null, net: null }))).toEqual({
+        main: '+14.50 USD',
+        taxText: null,
+        grossText: null,
+        noteText: '稅前估算',
+      });
+      expect(matchLineDisplay(ml({ state: 'overdue', estimate: '8.20', amount: '8.20', gross: null, tax: null, net: null }))).toEqual({
+        main: '+8.20 USD',
+        taxText: null,
+        grossText: null,
+        noteText: '稅前估算',
+      });
+    });
+
+    it('formats an uncounted ambiguous share line as pre-tax estimate not counted', () => {
+      expect(matchLineDisplay(ml({ state: 'ambiguous', reason: 'amount_mismatch', counted: false, estimate: '20.00', amount: '20.00' }))).toEqual({
+        main: '20.00 USD',
+        taxText: null,
+        grossText: null,
+        noteText: '稅前估算 · 未計入',
+      });
     });
   });
 });
