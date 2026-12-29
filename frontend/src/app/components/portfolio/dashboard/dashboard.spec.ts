@@ -537,6 +537,170 @@ describe('PortfolioDashboardComponent', () => {
     });
   });
 
+  describe('the owner\'s remark beside the lifetime XIRR (portfolio_xirr_note)', () => {
+    // An invented sentence: the real one is a setting on the host.
+    const remark = '示範註記：某券商的期初部位以成本入帳，全期報酬率略為高估。';
+    const xirrCard = (root: HTMLElement) => root.querySelectorAll('.kpi-card')[2] as HTMLElement;
+    const toggle = (root: HTMLElement) => root.querySelector('[data-testid="xirr-note-toggle"]') as HTMLButtonElement | null;
+    const detail = (root: HTMLElement) => root.querySelector('[data-testid="xirr-note-detail"]') as HTMLElement | null;
+    const incompleteToggle = (root: HTMLElement) => root.querySelector('[data-testid="xirr-incomplete-toggle"]') as HTMLButtonElement | null;
+
+    function withNote(extra: Partial<PortfolioSummary> = {}) {
+      portfolioService.getSummary.mockReturnValue(of(buildSummary({ portfolio_xirr_note: remark, ...extra })));
+      const fixture = createFixture();
+      return { fixture, root: fixture.nativeElement as HTMLElement };
+    }
+
+    function select(fixture: ReturnType<typeof createFixture>, range: string): void {
+      fixture.componentInstance.selectRange(range);
+      fixture.detectChanges();
+    }
+
+    it('renders nothing without a note: the card is as it was on every range', () => {
+      for (const note of [undefined, null, '', '   ']) {
+        portfolioService.getSummary.mockReturnValue(of(buildSummary({ portfolio_xirr_note: note })));
+        const fixture = createFixture();
+        const root = fixture.nativeElement as HTMLElement;
+        select(fixture, '5Y');
+
+        expect(xirrCard(root).querySelector('.value')?.textContent?.trim()).toBe('50.0%');
+        expect(footnote(root, 2)).toBe('5Y · 股票 · 全市場');
+        expect(toggle(root)).toBeNull();
+        expect(detail(root)).toBeNull();
+        fixture.destroy();
+      }
+    });
+
+    it('shows a closed 註記 button on 5Y, inside the card, and the figure stays', () => {
+      const { fixture, root } = withNote();
+      select(fixture, '5Y');
+
+      expect(xirrCard(root).querySelector('.value')?.textContent?.trim()).toBe('50.0%');
+      expect(footnote(root, 2)).toBe('5Y · 股票 · 全市場 · 註記');
+      const button = toggle(root)!;
+      expect(button.tagName).toBe('BUTTON');
+      expect(button.type).toBe('button');
+      expect(button.textContent?.trim()).toBe('註記');
+      expect(button.getAttribute('aria-expanded')).toBe('false');
+      expect(button.hasAttribute('aria-controls')).toBe(false);
+      expect(xirrCard(root).contains(button)).toBe(true);
+      expect(detail(root)).toBeNull();
+      // No tooltip: the text opens inside the card.
+      expect(fixture.debugElement.query(By.css('[data-testid="xirr-note-toggle"]')).injector.get(Tooltip, null)).toBeNull();
+    });
+
+    it('opens the remark inside the card on a click and closes it on the next', () => {
+      const { fixture, root } = withNote();
+      select(fixture, '5Y');
+
+      toggle(root)!.click();
+      fixture.detectChanges();
+
+      const opened = detail(root)!;
+      expect(opened.textContent?.trim()).toBe(remark);
+      expect(opened.id).toBe('xirr-note-detail');
+      expect(xirrCard(root).contains(opened)).toBe(true);
+      expect(toggle(root)!.getAttribute('aria-expanded')).toBe('true');
+      expect(toggle(root)!.getAttribute('aria-controls')).toBe('xirr-note-detail');
+
+      toggle(root)!.click();
+      fixture.detectChanges();
+
+      expect(detail(root)).toBeNull();
+      expect(toggle(root)!.getAttribute('aria-expanded')).toBe('false');
+    });
+
+    it('does not show the button on the window ranges', () => {
+      const { fixture, root } = withNote();
+
+      for (const range of ['1M', '3M', 'YTD', '1Y']) {
+        select(fixture, range);
+        expect(toggle(root)).toBeNull();
+        expect(detail(root)).toBeNull();
+        expect(footnote(root, 2)).toBe(`${range} · 股票 · 全市場`);
+      }
+    });
+
+    it('closes the remark when the range changes, and it is closed on the way back', () => {
+      const { fixture, root } = withNote();
+      select(fixture, '5Y');
+      toggle(root)!.click();
+      fixture.detectChanges();
+      expect(detail(root)).not.toBeNull();
+
+      select(fixture, '1Y');
+      expect(toggle(root)).toBeNull();
+      expect(detail(root)).toBeNull();
+
+      select(fixture, '5Y');
+      expect(toggle(root)!.getAttribute('aria-expanded')).toBe('false');
+      expect(detail(root)).toBeNull();
+    });
+
+    it('keeps an open remark open across a reload with the same text and closes it when the text changes', () => {
+      const { fixture, root } = withNote();
+      select(fixture, '5Y');
+      toggle(root)!.click();
+      fixture.detectChanges();
+
+      portfolioService.getSummary.mockReturnValue(of(buildSummary({ portfolio_xirr_note: remark })));
+      fixture.componentInstance.loadSummary();
+      vi.advanceTimersByTime(2000);
+      fixture.detectChanges();
+      expect(detail(root)!.textContent?.trim()).toBe(remark);
+
+      portfolioService.getSummary.mockReturnValue(of(buildSummary({ portfolio_xirr_note: '示範註記：另一句。' })));
+      fixture.componentInstance.loadSummary();
+      vi.advanceTimersByTime(2000);
+      fixture.detectChanges();
+      expect(toggle(root)!.getAttribute('aria-expanded')).toBe('false');
+      expect(detail(root)).toBeNull();
+    });
+
+    it('prints the remark as text: markup in it is shown, not run', () => {
+      const { fixture, root } = withNote({ portfolio_xirr_note: '<b>bold</b> <img src=x onerror="alert(1)"> & more' });
+      select(fixture, '5Y');
+      toggle(root)!.click();
+      fixture.detectChanges();
+
+      const opened = detail(root)!;
+      expect(opened.textContent?.trim()).toBe('<b>bold</b> <img src=x onerror="alert(1)"> & more');
+      expect(opened.children.length).toBe(0);
+    });
+
+    it('shows no button when there is no lifetime figure to remark on', () => {
+      const { fixture, root } = withNote({ portfolio_xirr: undefined });
+      select(fixture, '5Y');
+
+      expect(xirrCard(root).querySelector('.value')?.textContent?.trim()).toBe('—');
+      expect(toggle(root)).toBeNull();
+    });
+
+    it('is never on the card together with 資料不完整: a listed window shows that one, 5Y shows the remark', () => {
+      const { fixture, root } = withNote({
+        portfolio_xirr_3m: null,
+        portfolio_xirr_incomplete: { '3m': { opening_date: '2026-02-28', unpriced: [{ symbol: '0000T1', market: 'TW', reason: 'no_close_yet' }] } },
+      });
+
+      select(fixture, '3M');
+      expect(incompleteToggle(root)).not.toBeNull();
+      expect(toggle(root)).toBeNull();
+      expect(footnote(root, 2)).toBe('3M · 股票 · 全市場 · 資料不完整');
+      incompleteToggle(root)!.click();
+      fixture.detectChanges();
+      expect(detail(root)).toBeNull();
+
+      select(fixture, '5Y');
+      expect(incompleteToggle(root)).toBeNull();
+      expect(root.querySelector('[data-testid="xirr-incomplete-detail"]')).toBeNull();
+      expect(toggle(root)!.getAttribute('aria-expanded')).toBe('false');
+      toggle(root)!.click();
+      fixture.detectChanges();
+      expect(detail(root)!.textContent?.trim()).toBe(remark);
+      expect(root.querySelector('[data-testid="xirr-incomplete-detail"]')).toBeNull();
+    });
+  });
+
   describe('page header', () => {
     function header(fixture: ReturnType<typeof createFixture>): HTMLElement {
       return (fixture.nativeElement as HTMLElement).querySelector('app-page-header')!;

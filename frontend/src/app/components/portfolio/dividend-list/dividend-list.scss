@@ -27,6 +27,10 @@
   color: var(--app-dividend);
 }
 
+.muted {
+  color: var(--app-text-muted);
+}
+
 .summary-note,
 .div-note,
 .result-meta,
@@ -131,11 +135,13 @@
   }
 }
 
+$div-grid-columns: minmax(0, 1.7fr) 6.5rem minmax(0, 1fr) minmax(0, 1.2fr) minmax(0, 1.7fr) 7.5rem 9rem;
+
 .div-grid {
   align-items: center;
   display: grid;
   gap: 0.75rem;
-  grid-template-columns: minmax(0, 2fr) 6.5rem minmax(0, 1.2fr) minmax(0, 1.3fr) minmax(0, 1.1fr) 7.5rem 9rem;
+  grid-template-columns: $div-grid-columns;
   padding: 0.75rem 1rem;
 }
 
@@ -222,6 +228,130 @@
   flex-wrap: wrap;
   gap: 0.35rem 1rem;
   padding: 0 1rem 0.75rem calc(1rem + 52px);
+}
+
+.match-detail {
+  overflow-wrap: anywhere;
+}
+
+.match-detail-part {
+  white-space: nowrap;
+}
+
+.match-reason {
+  margin-top: var(--space-1);
+}
+
+.match-lines {
+  border-top: 1px dashed var(--app-border);
+  display: flex;
+  flex-direction: column;
+  padding: var(--space-1) 0 var(--space-2);
+}
+
+.match-line {
+  align-items: center;
+  display: grid;
+  font-variant-numeric: tabular-nums;
+  gap: 0.75rem;
+  grid-template-columns: $div-grid-columns;
+  padding: var(--space-2) 1rem;
+}
+
+.match-col-broker {
+  grid-column: 1;
+  min-width: 0;
+}
+
+.match-col-pay {
+  grid-column: 3;
+  min-width: 0;
+}
+
+.match-col-detail {
+  grid-column: 4;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.match-col-amount {
+  grid-column: 5;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.match-col-state {
+  grid-column: 6;
+  min-width: 0;
+}
+
+.match-broker {
+  color: var(--app-text);
+  font-size: var(--fs-xs);
+  font-weight: 700;
+}
+
+.broker-only-section {
+  margin-top: var(--space-6);
+}
+
+.broker-only-header {
+  align-items: baseline;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-3);
+  justify-content: space-between;
+  margin-bottom: var(--space-3);
+}
+
+.broker-only-title {
+  color: var(--app-text);
+  font-size: var(--fs-card-title);
+  font-weight: 800;
+  margin: 0;
+}
+
+.broker-only-grid {
+  align-items: center;
+  display: grid;
+  gap: var(--space-3);
+  grid-template-columns: 6.5rem minmax(0, 0.8fr) minmax(0, 0.8fr) minmax(0, 0.95fr) minmax(0, 0.95fr) minmax(0, 1.3fr) minmax(0, 1.3fr) 5rem;
+  padding: var(--space-3) var(--space-4);
+}
+
+.broker-only-state {
+  min-width: 0;
+}
+
+.broker-only-counted {
+  color: var(--app-text-muted);
+  font-size: var(--fs-xs);
+  font-weight: 700;
+
+  &.is-counted {
+    color: var(--app-text);
+  }
+}
+
+.broker-only-compact {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3);
+}
+
+.broker-only-compact-top,
+.broker-only-compact-amounts,
+.broker-only-compact-state {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-3);
+}
+
+.broker-only-compact-amounts {
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
 }
 
 /* Inline receipt form under its row (Decision 9). */
@@ -330,6 +460,37 @@
     padding: 0 14px 10px;
   }
 
+  /* Sheet width (760–1023 px, e.g. 820 px): horizontal table columns for match lines, never stacked. */
+  .match-lines {
+    padding: var(--space-1) 0 var(--space-2);
+  }
+
+  .match-line {
+    gap: var(--space-2) 0.75rem;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 0.85fr) minmax(0, 1.6fr) minmax(6rem, auto) 6.75rem;
+    padding: var(--space-2) 14px;
+  }
+
+  .match-col-broker {
+    grid-column: 1;
+  }
+
+  .match-col-pay {
+    grid-column: 2;
+  }
+
+  .match-col-detail {
+    grid-column: 3;
+  }
+
+  .match-col-amount {
+    grid-column: 4;
+  }
+
+  .match-col-state {
+    grid-column: 5;
+  }
+
   /* The same fields, stacked full width. */
   .receipt-form {
     padding: 10px 14px 14px;
@@ -343,6 +504,47 @@
       min-width: 0;
       width: 100%;
     }
+  }
+}
+
+/* Phone (< 760 px, e.g. 390 px): broker and right-aligned amount on line one; caption (may wrap) and state tag below. */
+.compact.phone {
+  .match-lines {
+    gap: var(--space-2);
+    padding: var(--space-2) 14px var(--space-3);
+  }
+
+  .match-line {
+    align-items: baseline;
+    gap: var(--space-1) var(--space-2);
+    grid-template-columns: minmax(0, 1fr) auto;
+    padding: 0;
+  }
+
+  .match-col-broker {
+    align-items: baseline;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 var(--space-2);
+    grid-column: 1;
+    grid-row: 1;
+  }
+
+  .match-col-amount {
+    grid-column: 2;
+    grid-row: 1;
+    justify-self: end;
+  }
+
+  .match-col-detail {
+    grid-column: 1;
+    grid-row: 2;
+  }
+
+  .match-col-state {
+    grid-column: 2;
+    grid-row: 2;
+    justify-self: end;
   }
 }
 

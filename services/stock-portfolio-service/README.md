@@ -115,15 +115,20 @@ as its estimate only when no broker row could be its payment.
 | `holder_unknown` | a share of no broker, and a broker's row of its symbol may be its payment |
 
 A line has `state`, `reason`, `counted`, `rate_source`, `broker`, `symbol`, `market`, `currency`, `day`, `amount`
-(what it stands for, in `currency`; added to a total only when `counted`), `dividend_id`, `ex_date`, `estimate` (the
-share), `cash_flow_id`, `paid_date`, `gross`, `tax`, `net`, `tax_row_ids`. `rate_source` is `broker` (the broker
-row's own rate), `estimate` (the estimate's: a share, or a pair whose broker row has no rate), `dividend_row` (a
-tax standing by itself without a rate: the highest rate of the counted dividend rows beside it) or `none`; a line
-with `none` is listed and never counted, by any reader. The rate of a line and whether it counts are decided once,
-when the line is made; a tax withheld on one row counts at that row's line's rate. In `GET /dividends`,
-`match_lines` of an item are the lines of its shares (empty for a TW row); `broker_only_lines` of the answer are
-the lines with no share on them, all of them whatever the filters and the page. Rows of the list alike in the sort
-column follow by what they show (ex-date, symbol, market, currency, amount, source), their ids last.
+(what it stands for, in `currency`; added to a total only when `counted`), `fx_rate_to_twd` (the exchange rate the
+line carries; null for a TWD line or a line without a rate), `amount_twd` (the TWD amount from
+`dividend_match_service.twd(line)`, quantised to cents with `ROUND_HALF_UP`, or null when `rate_source` is `none`),
+`broker_currency` (the currency token of the broker row whose `gross` / `tax` / `net` the line shows, or null on a
+share line without a broker row; on a `GBp` estimate matched by a `GBP` row, `currency` stays `GBp` and
+`broker_currency` is `GBP`), `dividend_id`, `ex_date`, `estimate` (the share), `cash_flow_id`, `paid_date`, `gross`,
+`tax`, `net`, `tax_row_ids`. `rate_source` is `broker` (the broker row's own rate), `estimate` (the estimate's: a
+share, or a pair whose broker row has no rate), `dividend_row` (a tax standing by itself without a rate: the highest
+rate of the counted dividend rows beside it) or `none`; a line with `none` is listed and never counted, by any
+reader. The rate of a line and whether it counts are decided once, when the line is made; a tax withheld on one row
+counts at that row's line's rate. In `GET /dividends`, `match_lines` of an item are the lines of its shares (empty
+for a TW row); `broker_only_lines` of the answer are the lines with no share on them, all of them whatever the
+filters and the page. Rows of the list alike in the sort column follow by what they show (ex-date, symbol, market,
+currency, amount, source), their ids last.
 
 Totals: the summary adds the counted lines dated up to today and shows cents. `total_dividends` of a snapshot row
 is the same sum up to the row's day, unrounded, rounded once to the four decimals of the column; the daily snapshot
@@ -137,6 +142,19 @@ the daily snapshot stored it before this rule); a row that was off keeps being o
 number alone, and rows dated before the first changed day are not read. After dividend rows were changed
 any other way, or to set such a row right, use `python -m scripts.refresh_snapshot_dividends <YYYY-MM-DD>` (dry
 run; `--apply` writes, `--list` prints every changed row). Only `total_dividends` is written.
+
+## Remark beside the lifetime XIRR
+
+`PORTFOLIO_LIFETIME_XIRR_NOTE` is an optional sentence of the owner's about the lifetime figure, for example that
+some opening positions were booked at cost on a later day than they were bought. `GET /summary` answers it as
+`portfolio_xirr_note` (a string, or null when the setting is unset, empty or blank) and the dashboard shows it
+behind a 註記 button on the XIRR card while the range of the lifetime figure (5Y) is selected. The service reads
+nothing into the text and changes no figure because of it.
+
+- One line: every run of white space, line breaks included, becomes one space; the ends are trimmed.
+- At most 200 characters. A longer value is cut to 200, the last of them an ellipsis.
+- Plain text. The page prints it as text; markup in it is shown, not run.
+- The sentence is written on the host (the service's `.env`, in double quotes) and is not kept in this repository.
 
 ## API auth (#117)
 

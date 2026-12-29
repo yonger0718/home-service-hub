@@ -8,7 +8,7 @@ import { PortfolioService } from '../../../services/portfolio.service';
 import { NotificationCenterService } from '../../../services/notification-center.service';
 import { injectToasts, toastText } from '../../../services/toast.service';
 import { guardedRetry } from '../../../services/toast-retry';
-import { BrokerAccount, Dividend, DividendQuery, ExDividendRecord } from '../../../models/portfolio.model';
+import { BrokerAccount, Dividend, DividendMatchLine, DividendQuery, ExDividendRecord } from '../../../models/portfolio.model';
 import { DialogModule } from 'primeng/dialog';
 import { FormsModule } from '@angular/forms';
 import { InputTextModule } from 'primeng/inputtext';
@@ -29,7 +29,7 @@ import { PageHeaderComponent } from '../../shell/page-header/page-header';
 import { allPages } from '../paging';
 import { periodLabel } from '../period';
 import { DividendTotals, dividendTotals } from './dividend-math';
-import { DividendStatusFilter, dividendRow, matchesStatus } from './dividend-rows';
+import { DividendStatusFilter, brokerOnlyLineView, dividendRow, matchesStatus } from './dividend-rows';
 
 /** 修改扣款 is offered on pending and confirmed TW/TWD rows: exactly the server's guard (market 'TW' and currency 'TWD'). */
 function deductionsEditable(d: Dividend): boolean {
@@ -123,6 +123,7 @@ export class PortfolioDividendListComponent implements OnInit, OnDestroy {
   menuItems: MenuItem[] = [];
 
   dividends = signal<Dividend[]>([]);
+  brokerOnlyLines = signal<DividendMatchLine[]>([]);
   total = signal<number>(0);
   loading = signal<boolean>(false);
   symbolNames = signal<Record<string, string>>({});
@@ -164,6 +165,16 @@ export class PortfolioDividendListComponent implements OnInit, OnDestroy {
   readonly accountNames = computed<ReadonlyMap<number, string>>(() => new Map(this.accounts().map(a => [a.id, a.nickname])));
   /** The receipt form's 收款帳戶 choices: active TWD accounts. */
   readonly receiptAccounts = computed(() => this.accounts().filter(a => a.is_active && a.currency === 'TWD'));
+
+  /** Portfolio-wide `total_dividends` from `GET /api/portfolio/summary` (never summed in the browser). */
+  readonly apiTotalDividends = signal<number | null>(null);
+  readonly apiTotalState = signal<'loading' | 'ready' | 'error'>('loading');
+  readonly apiTotalMeta = computed(() => {
+    const state = this.apiTotalState();
+    if (state === 'error') return '讀取失敗';
+    if (state === 'loading') return '—';
+    return '全部期間 · 不隨篩選';
+  });
 
   /** Filter-wide TWD totals (every row of the active filter, not the list page); null while loading or after a failure. */
   readonly summary = signal<(DividendTotals & { foreignWithoutFx: number }) | null>(null);
@@ -212,6 +223,7 @@ export class PortfolioDividendListComponent implements OnInit, OnDestroy {
     const accounts = this.accountNames();
     return this.listRows().map(d => ({ d, v: dividendRow(d, this.nameFor(d.symbol), id => accounts.get(id) ?? null) }));
   });
+  readonly brokerOnlyViews = computed(() => this.brokerOnlyLines().map(brokerOnlyLineView));
 
   /** The row whose inline receipt form is open; one at a time. */
   /** Bumped each time an inline form or the edit dialog opens or closes: a late answer (or 重試) acts on one only if it is still the one it was sent from. */
@@ -285,6 +297,7 @@ export class PortfolioDividendListComponent implements OnInit, OnDestroy {
         this.focusRowButton(row.id);
       }
       this.reload({ silent });
+      this.loadApiTotal();
       this.center.invalidate();
     };
     this.receiptSub?.unsubscribe();
@@ -368,6 +381,7 @@ export class PortfolioDividendListComponent implements OnInit, OnDestroy {
         this.focusRowAction(row.id);
       }
       this.reload({ silent });
+      this.loadApiTotal();
     };
     this.deductionsSub?.unsubscribe();
     this.deductionsSub = this.portfolioService.updateDividendDeductions(row.id, body).subscribe({
@@ -419,8 +433,10 @@ export class PortfolioDividendListComponent implements OnInit, OnDestroy {
   private filterDebounce: ReturnType<typeof setTimeout> | null = null;
   private fetchSeq = 0;
   private summarySeq = 0;
+  private apiTotalSeq = 0;
   private listSub?: Subscription;
   private summarySub?: Subscription;
+  private apiTotalSub?: Subscription;
   /** The in-flight receipt confirmation; cancelled on destroy, so a late response neither reloads nor toasts. */
   private receiptSub?: Subscription;
   /** The in-flight 修改扣款 request; cancelled on destroy like `receiptSub`. */
@@ -460,6 +476,7 @@ export class PortfolioDividendListComponent implements OnInit, OnDestroy {
     this.portfolioService.getSymbolNames().subscribe(map => this.symbolNames.set(map));
     this.loadUpcomingExDividends();
     this.loadAccounts();
+    this.loadApiTotal();
     this.reload();
   }
 
@@ -468,8 +485,35 @@ export class PortfolioDividendListComponent implements OnInit, OnDestroy {
     if (this.filterDebounce) clearTimeout(this.filterDebounce);
     this.listSub?.unsubscribe();
     this.summarySub?.unsubscribe();
+    this.apiTotalSub?.unsubscribe();
     this.receiptSub?.unsubscribe();
     this.deductionsSub?.unsubscribe();
+  }
+
+  private loadApiTotal(): void {
+    this.apiTotalSub?.unsubscribe();
+    const seq = ++this.apiTotalSeq;
+    this.apiTotalDividends.set(null);
+    this.apiTotalState.set('loading');
+    this.apiTotalSub = this.portfolioService.getSummary().subscribe({
+      next: summary => {
+        if (seq !== this.apiTotalSeq) return;
+        const raw = summary?.total_dividends;
+        const value = raw == null || (raw as unknown) === '' ? NaN : Number(raw);
+        if (!Number.isFinite(value)) {
+          this.apiTotalDividends.set(null);
+          this.apiTotalState.set('error');
+          return;
+        }
+        this.apiTotalDividends.set(value);
+        this.apiTotalState.set('ready');
+      },
+      error: () => {
+        if (seq !== this.apiTotalSeq) return;
+        this.apiTotalDividends.set(null);
+        this.apiTotalState.set('error');
+      },
+    });
   }
 
   /** `silent`: a failure raises no toast (a reload started from a save's error path must not replace that toast). */
@@ -482,6 +526,7 @@ export class PortfolioDividendListComponent implements OnInit, OnDestroy {
         if (seq !== this.fetchSeq) return;
         this.dividends.set(paged.items);
         this.total.set(paged.total);
+        this.brokerOnlyLines.set(paged.broker_only_lines ?? []);
         this.loading.set(false);
       },
       error: () => {
@@ -743,6 +788,7 @@ export class PortfolioDividendListComponent implements OnInit, OnDestroy {
   private deleted(): void {
     this.toasts.done('紀錄已刪除');
     this.reload();
+    this.loadApiTotal();
     this.center.invalidate();
   }
 
@@ -757,6 +803,7 @@ export class PortfolioDividendListComponent implements OnInit, OnDestroy {
       next: () => {
         if (session === this.dialogSession) this.showDialog.set(false);
         this.reload();
+        this.loadApiTotal();
         this.center.invalidate();
         this.toasts.done(id !== null ? '紀錄已更新' : '紀錄已新增');
       },

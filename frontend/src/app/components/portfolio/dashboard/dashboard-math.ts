@@ -258,6 +258,20 @@ export function incompleteXirrWindow(
   return (key && summary?.portfolio_xirr_incomplete?.[key]) || null;
 }
 
+/**
+ * The remark shown beside the lifetime XIRR: the summary's `portfolio_xirr_note`, trimmed, when the selected range
+ * shows the lifetime figure (5Y) and there is a figure to remark on. Null on every other range, without a figure,
+ * and for a missing, empty or blank note (an API that predates the field sends none).
+ */
+export function lifetimeXirrNote(
+  summary: Pick<PortfolioSummary, 'portfolio_xirr' | 'portfolio_xirr_note'> | null | undefined,
+  range: string,
+): string | null {
+  if (range !== '5Y' || summary?.portfolio_xirr == null) return null;
+  const note = typeof summary.portfolio_xirr_note === 'string' ? summary.portfolio_xirr_note.trim() : '';
+  return note || null;
+}
+
 /** Up to five of the symbols that had no price, then how many there are. */
 function namedSymbols(window: IncompleteXirrWindow): string {
   const symbols = window.unpriced.map(holding => holding.symbol);

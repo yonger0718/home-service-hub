@@ -157,6 +157,7 @@
             <div class="label">年化報酬率 XIRR</div>
             @let portfolioXirr = selectedPortfolioXirr();
             @let xirrIncomplete = selectedXirrIncomplete();
+            @let lifetimeNote = xirrNote();
             <div class="value" [class.up]="xirrSign(portfolioXirr) > 0" [class.down]="xirrSign(portfolioXirr) < 0">
               @if (xirrIncomplete) {
                 <!-- No tooltip here: the reason opens inside the card, from the 資料不完整 button below. -->
@@ -168,9 +169,12 @@
               }
             </div>
             <div class="kpi-card-footer">
-              <div class="meta">{{ range() }} · 股票 · 全市場@if (xirrIncomplete) { · <button type="button" class="incomplete-toggle" data-testid="xirr-incomplete-toggle" [attr.aria-expanded]="xirrIncompleteOpen()" [attr.aria-controls]="xirrIncompleteOpen() ? 'xirr-incomplete-detail' : null" (click)="toggleXirrIncomplete()">資料不完整<i class="pi" [class.pi-chevron-down]="!xirrIncompleteOpen()" [class.pi-chevron-up]="xirrIncompleteOpen()" aria-hidden="true"></i></button>}</div>
+              <div class="meta">{{ range() }} · 股票 · 全市場@if (xirrIncomplete) { · <button type="button" class="incomplete-toggle" data-testid="xirr-incomplete-toggle" [attr.aria-expanded]="xirrIncompleteOpen()" [attr.aria-controls]="xirrIncompleteOpen() ? 'xirr-incomplete-detail' : null" (click)="toggleXirrIncomplete()">資料不完整<i class="pi" [class.pi-chevron-down]="!xirrIncompleteOpen()" [class.pi-chevron-up]="xirrIncompleteOpen()" aria-hidden="true"></i></button>} @else if (lifetimeNote) { · <button type="button" class="incomplete-toggle" data-testid="xirr-note-toggle" [attr.aria-expanded]="xirrNoteOpen()" [attr.aria-controls]="xirrNoteOpen() ? 'xirr-note-detail' : null" (click)="toggleXirrNote()">註記<i class="pi" [class.pi-chevron-down]="!xirrNoteOpen()" [class.pi-chevron-up]="xirrNoteOpen()" aria-hidden="true"></i></button>}</div>
               @if (xirrIncomplete && xirrIncompleteOpen()) {
                 <p class="incomplete-detail" id="xirr-incomplete-detail" data-testid="xirr-incomplete-detail">{{ xirrIncompleteNote() }}</p>
+              } @else if (!xirrIncomplete && lifetimeNote && xirrNoteOpen()) {
+                <!-- The owner's own sentence, printed as text. -->
+                <p class="incomplete-detail" id="xirr-note-detail" data-testid="xirr-note-detail">{{ lifetimeNote }}</p>
               }
             </div>
           </div>

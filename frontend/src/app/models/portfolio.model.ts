@@ -251,7 +251,53 @@ export interface RecalcTriggerResponse {
   touched_symbols: string[];
 }
 
+export type DividendMatchState =
+  | 'matched'
+  | 'estimated'
+  | 'overdue'
+  | 'received_no_estimate'
+  | 'ambiguous'
+  | 'no_symbol'
+  | 'tax_without_dividend';
+
+export type DividendMatchReason =
+  | 'several_candidates'
+  | 'amount_mismatch'
+  | 'currency_mismatch'
+  | 'payment_may_be_among_later_rows'
+  | 'holder_unknown'
+  | 'no_dividend_row'
+  | 'several_dividend_rows';
+
+export type DividendMatchRateSource = 'broker' | 'estimate' | 'dividend_row' | 'none';
+
+export interface DividendMatchLine {
+  state: DividendMatchState;
+  reason?: DividendMatchReason | string | null;
+  counted: boolean;
+  rate_source: DividendMatchRateSource;
+  broker?: Broker | string | null;
+  symbol?: string | null;
+  market?: MarketCode | string | null;
+  currency: string;
+  day: string;
+  amount: number | string;
+  fx_rate_to_twd?: number | string | null;
+  amount_twd?: number | string | null;
+  broker_currency?: string | null;
+  dividend_id?: number | null;
+  ex_date?: string | null;
+  estimate?: number | string | null;
+  cash_flow_id?: number | null;
+  paid_date?: string | null;
+  gross?: number | string | null;
+  tax?: number | string | null;
+  net?: number | string | null;
+  tax_row_ids?: number[];
+}
+
 export interface Dividend {
+  match_lines?: DividendMatchLine[];
   receipt_status?: 'pending' | 'confirmed' | 'legacy_unknown' | 'unresolved';
   payment_date?: string | null;
   payment_date_source?: string | null;
@@ -377,6 +423,8 @@ export interface PortfolioSummary {
   portfolio_xirr_ytd: number | null;
   /** Windows whose XIRR is withheld for incomplete data; absent on an API from before the field (= none). */
   portfolio_xirr_incomplete?: Partial<Record<XirrWindowKey, IncompleteXirrWindow>>;
+  /** The owner's remark on the lifetime figure (`portfolio_xirr`), set on the host; plain text. Null or missing: none. */
+  portfolio_xirr_note?: string | null;
 }
 
 export interface NetworthPoint {
@@ -420,6 +468,10 @@ export interface ExDividendRecord {
 export interface Paged<T> {
   items: T[];
   total: number;
+}
+
+export interface PagedDividends extends Paged<Dividend> {
+  broker_only_lines?: DividendMatchLine[];
 }
 
 export interface TransactionQuery {

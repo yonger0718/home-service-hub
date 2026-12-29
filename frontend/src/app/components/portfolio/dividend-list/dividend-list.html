@@ -27,8 +27,8 @@
     @if (!isPhone()) {
       <app-bento class="kpi-card">
         <div class="label">已記錄股利</div>
-        <div class="value dividend">{{ formatCardAmount(totals?.recorded) }}</div>
-        <div class="meta">{{ totals ? '已確認 ＋ 舊資料' : '—' }}</div>
+        <div class="value dividend">{{ formatCardAmount(apiTotalDividends()) }}</div>
+        <div class="meta">{{ apiTotalMeta() }}</div>
       </app-bento>
     }
   </div>
@@ -111,7 +111,7 @@
   }
 </div>
 
-<div class="div-list" [class.compact]="compactRows()">
+<div class="div-list" [class.compact]="compactRows()" [class.phone]="isPhone()">
   @if (!compactRows() && rowViews().length > 0) {
     <p class="visually-hidden">股利紀錄，欄位：股票、除息日、發放 / 收款、每股 × 股數、淨額、狀態</p>
     <div class="div-head div-grid" aria-hidden="true">
@@ -120,6 +120,7 @@
   }
   @for (item of rowViews(); track item.d.id) {
     @let row = item.v;
+    @let singleMatch = row.matchLines.length === 1 ? row.matchLines[0] : null;
     <article class="div-row" [attr.data-row-id]="row.id">
       <div class="div-grid">
         <div class="c-stock">
@@ -128,42 +129,103 @@
           <div class="c-text">
             <div class="name-line">
               <span class="primary-name">{{ row.primary }}</span>
-              @if (compactRows()) { <app-tag [variant]="row.tag.variant">{{ row.tag.text }}</app-tag> }
+              @if (compactRows() && row.tag) { <app-tag [variant]="row.tag.variant">{{ row.tag.text }}</app-tag> }
             </div>
-            @if (compactRows()) { <div class="sub">{{ row.perShare }}</div> }
+            @if (compactRows()) {
+              <div class="sub">{{ row.matchLines.length > 0 ? row.perShare + ' · 除息 ' + row.exDate : row.perShare }}</div>
+            } @else if (singleMatch) {
+              <div class="sub match-broker">{{ singleMatch.broker }}</div>
+            }
           </div>
         </div>
         @if (!compactRows()) {
           <div class="c-ex">{{ row.exDate }}</div>
           <div class="c-pay">
-            <div>{{ row.pay.main }}</div>
-            @if (row.pay.sub) { <div class="sub">{{ row.pay.sub }}</div> }
+            @if (singleMatch && singleMatch.paidLabel) {
+              <div>{{ singleMatch.paidLabel }}</div>
+            } @else {
+              <div>{{ row.pay.main }}</div>
+              @if (row.pay.sub) { <div class="sub">{{ row.pay.sub }}</div> }
+            }
           </div>
           <div class="c-qty">
             <div>{{ row.perShare }}</div>
             @if (row.deductions) { <div class="sub">{{ row.deductions }}</div> }
           </div>
         }
-        <div class="c-net num">
-          <div class="net" [class.primary]="row.netClass === 'primary'" [class.dividend]="row.netClass === 'dividend'">{{ row.net.main }}</div>
-          @if (compactRows()) {
-            <div class="sub">{{ row.dateLine }}</div>
-          } @else if (row.net.sub) {
-            <div class="sub">{{ row.net.sub }}</div>
+        @if (row.matchLines.length === 0) {
+          <div class="c-net num">
+            <div class="net" [class.primary]="row.netClass === 'primary'" [class.dividend]="row.netClass === 'dividend'">{{ row.net.main }}</div>
+            @if (compactRows()) {
+              <div class="sub">{{ row.dateLine }}</div>
+            } @else if (row.net.sub) {
+              <div class="sub">{{ row.net.sub }}</div>
+            }
+          </div>
+          @if (!compactRows() && row.tag) {
+            <div class="c-status"><app-tag [variant]="row.tag.variant">{{ row.tag.text }}</app-tag></div>
           }
-        </div>
-        @if (!compactRows()) {
-          <div class="c-status"><app-tag [variant]="row.tag.variant">{{ row.tag.text }}</app-tag></div>
+        } @else if (!compactRows() && singleMatch) {
+          <div class="c-net num">
+            <div class="net" [class.primary]="singleMatch.amountClass === 'primary'" [class.dividend]="singleMatch.amountClass === 'dividend'" [class.muted]="singleMatch.amountClass === 'muted'">{{ singleMatch.amount }}</div>
+            @if (singleMatch.detailCaption) {
+              <div class="sub match-detail" [attr.aria-label]="singleMatch.detailCaption">@for (part of singleMatch.detailParts; track $index) {@if ($index > 0) {<span class="match-detail-sep" aria-hidden="true"> · </span>}<span class="match-detail-part">{{ part }}</span>}</div>
+            }
+          </div>
+          <div class="c-status">
+            <app-tag [variant]="singleMatch.tag.variant">{{ singleMatch.tag.text }}</app-tag>
+            @if (singleMatch.reasonText) {
+              <div class="sub match-reason">{{ singleMatch.reasonText }}</div>
+            }
+          </div>
+        } @else if (!compactRows()) {
+          <div class="c-net num">
+            <div class="sub">{{ row.matchLines.length }} 家券商分列</div>
+          </div>
+          <div class="c-status"></div>
         }
         <div class="c-actions">
           @if (row.status === 'pending') {
             <app-btn variant="secondary" [ariaLabel]="'確認收款 ' + row.primary" [ariaExpanded]="receiptRow()?.id === row.id"
               (click)="openReceipt(item.d)">確認收款</app-btn>
           }
-          <button type="button" class="row-action" [attr.aria-label]="'操作 ' + row.primary" aria-haspopup="menu"
-            (click)="onRowAction({ id: row.id, event: $event })">⋯</button>
+          @if (row.matchLines.length === 0) {
+            <button type="button" class="row-action" [attr.aria-label]="'操作 ' + row.primary" aria-haspopup="menu"
+              (click)="onRowAction({ id: row.id, event: $event })">⋯</button>
+          }
         </div>
       </div>
+      @if (row.matchLines.length > 1 || (compactRows() && row.matchLines.length > 0)) {
+        <div class="match-lines">
+          @for (line of row.matchLines; track $index) {
+            <div class="match-line">
+              <div class="match-col-broker">
+                <span class="match-broker">{{ line.broker }}</span>
+                @if (isPhone() && line.paidLabel) { <span class="sub">{{ line.paidLabel }}</span> }
+              </div>
+              @if (!isPhone()) {
+                <div class="match-col-pay">
+                  @if (line.paidLabel) { <span class="sub">{{ line.paidLabel }}</span> }
+                </div>
+              }
+              <div class="match-col-detail">
+                @if (isPhone()) {
+                  @if (line.phoneCaption) { <span class="sub match-detail">{{ line.phoneCaption }}</span> }
+                } @else if (line.detailCaption) {
+                  <span class="sub match-detail" [attr.aria-label]="line.detailCaption">@for (part of line.detailParts; track $index) {@if ($index > 0) {<span class="match-detail-sep" aria-hidden="true"> · </span>}<span class="match-detail-part">{{ part }}</span>}</span>
+                }
+              </div>
+              <div class="match-col-amount num">
+                <span class="net" [class.primary]="line.amountClass === 'primary'" [class.dividend]="line.amountClass === 'dividend'" [class.muted]="line.amountClass === 'muted'">{{ line.amount }}</span>
+              </div>
+              <div class="match-col-state">
+                <app-tag [variant]="line.tag.variant">{{ line.tag.text }}</app-tag>
+                @if (!isPhone() && line.reasonText) { <div class="sub match-reason">{{ line.reasonText }}</div> }
+              </div>
+            </div>
+          }
+        </div>
+      }
       @if (row.reviewReason || row.sourceCorrected) {
         <div class="div-notes">
           @if (row.reviewReason) { <span>{{ row.reviewReason }}</span> }
@@ -236,6 +298,62 @@
     (onPageChange)="onPageChange($event)"
     styleClass="hub-paginator">
   </p-paginator>
+}
+
+@if (brokerOnlyViews().length > 0) {
+  <section class="broker-only-section" aria-label="券商入帳、未對上估算">
+    <div class="broker-only-header">
+      <h3 class="broker-only-title">券商入帳、未對上估算</h3>
+      <span class="sub">共 {{ brokerOnlyViews().length }} 筆 · 不分頁全部顯示</span>
+    </div>
+    <div class="div-list broker-only-list" [class.compact]="compactRows()">
+      @if (!compactRows()) {
+        <div class="div-head broker-only-grid" aria-hidden="true">
+          <span>日期</span><span>代號</span><span>券商</span><span class="num">稅前</span><span class="num">扣稅</span><span class="num">淨額</span><span>狀態</span><span>合計</span>
+        </div>
+      }
+      @for (line of brokerOnlyViews(); track $index) {
+        <article class="div-row broker-only-row">
+          @if (!compactRows()) {
+            <div class="broker-only-grid">
+              <div>{{ line.day }}</div>
+              <div class="primary-name">{{ line.symbol }}</div>
+              <div>{{ line.broker }}</div>
+              <div class="num">{{ line.gross }}</div>
+              <div class="num">{{ line.tax }}</div>
+              <div class="num">
+                <div class="net" [class.dividend]="line.counted" [class.muted]="!line.counted">{{ line.net }}</div>
+                @if (line.netSub) { <div class="sub">{{ line.netSub }}</div> }
+              </div>
+              <div class="broker-only-state">
+                <app-tag [variant]="line.tag.variant">{{ line.tag.text }}</app-tag>
+                @if (line.reasonText) { <div class="sub match-reason">{{ line.reasonText }}</div> }
+              </div>
+              <div class="broker-only-counted" [class.is-counted]="line.counted">{{ line.countedText }}</div>
+            </div>
+          } @else {
+            <div class="broker-only-compact">
+              <div class="broker-only-compact-top">
+                <span class="primary-name">{{ line.symbol }}</span>
+                <span class="sub">{{ line.broker }} · {{ line.day }}</span>
+              </div>
+              <div class="broker-only-compact-amounts">
+                @if (line.gross !== '—' && (line.tax !== '—' || line.net === '—')) { <span>稅前 {{ line.gross }}</span> }
+                @if (line.tax !== '—') { <span>扣稅 {{ line.tax }}</span> }
+                <span class="net" [class.dividend]="line.counted" [class.muted]="!line.counted">淨額 {{ line.net }}</span>
+                @if (line.netSub) { <span class="sub">({{ line.netSub }})</span> }
+              </div>
+              <div class="broker-only-compact-state">
+                <app-tag [variant]="line.tag.variant">{{ line.tag.text }}</app-tag>
+                <span class="broker-only-counted" [class.is-counted]="line.counted">{{ line.countedText }}</span>
+                @if (line.reasonText) { <span class="sub match-reason">{{ line.reasonText }}</span> }
+              </div>
+            </div>
+          }
+        </article>
+      }
+    </div>
+  </section>
 }
 
 <p-menu #menu [model]="menuItems" [popup]="true" appendTo="body"></p-menu>

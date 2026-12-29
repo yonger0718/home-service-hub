@@ -1,4 +1,5 @@
 from datetime import date as date_type
+from decimal import ROUND_HALF_UP, Decimal
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 from typing import List, Literal, Optional
@@ -126,6 +127,22 @@ def delete_dividend(dividend_id: int, db: Session = Depends(get_db)):
         raise HTTPException(status_code=404, detail="Dividend not found")
     return {"message": "Dividend deleted"}
 
+_TWD_QUANTUM = Decimal("0.01")
+
+
+def _match_line_out(line: dividend_match_service.Line) -> schemas.DividendMatchLine:
+    """Build a ``DividendMatchLine`` from ``Line`` with ``amount_twd`` quantised to cents (matching other TWD
+    amounts in ``schemas.portfolio``)."""
+    amount_twd = (
+        dividend_match_service.twd(line).quantize(_TWD_QUANTUM, rounding=ROUND_HALF_UP)
+        if line.rate_source != dividend_match_service.RATE_NONE
+        else None
+    )
+    return schemas.DividendMatchLine.model_validate(line).model_copy(
+        update={"amount_twd": amount_twd}
+    )
+
+
 @router.get("/dividends", response_model=schemas.PagedDividends)
 def get_dividends(
     limit: int = Query(default=25, ge=1, le=100),
@@ -164,12 +181,12 @@ def get_dividends(
     out = []
     for item in items:
         row = schemas.Dividend.model_validate(item)
-        row.match_lines = [schemas.DividendMatchLine.model_validate(line) for line in shares.get(item.id, [])]
+        row.match_lines = [_match_line_out(line) for line in shares.get(item.id, [])]
         out.append(row)
     return {
         "items": out,
         "total": total,
-        "broker_only_lines": [line for line in lines if line.estimate is None],
+        "broker_only_lines": [_match_line_out(line) for line in lines if line.estimate is None],
     }
 
 

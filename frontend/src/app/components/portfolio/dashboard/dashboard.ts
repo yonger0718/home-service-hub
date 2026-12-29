@@ -58,6 +58,7 @@ import {
   incompleteXirrWindow,
   incompleteXirrNote,
   incompletePeriodPnlNote,
+  lifetimeXirrNote,
 } from './dashboard-math';
 import { FuturesCardComponent } from './futures-card/futures-card';
 import { hoverGuidePlugin } from './chart-guide.plugin';
@@ -214,6 +215,13 @@ export class PortfolioDashboardComponent implements OnInit {
     return incomplete ? incompleteXirrNote(incomplete) : '';
   });
 
+  /**
+   * The owner's remark on the lifetime XIRR, for the 註記 button of the XIRR card; null when there is nothing to
+   * show. Only 5Y shows the lifetime figure and 5Y is never listed as incomplete, so this and 資料不完整 are never
+   * on the card together.
+   */
+  readonly xirrNote = computed(() => lifetimeXirrNote(this.summary(), this.range()));
+
   /** The reason under 區間損益（資料不完整）: the listed opening day when there is one, else the flagged ends. */
   readonly periodPnlIncompleteNote = computed(() => {
     const incomplete = this.selectedXirrIncomplete();
@@ -230,6 +238,13 @@ export class PortfolioDashboardComponent implements OnInit {
   readonly periodPnlIncompleteOpen = signal(false);
   private readonly xirrIncompleteKey = computed(() => `${this.range()}|${this.selectedXirrIncomplete() !== null}`);
   private readonly periodPnlIncompleteKey = computed(() => `${this.range()}|${this.periodPnl()?.incomplete === true}`);
+  /** The 註記 of the lifetime XIRR, closed again whenever the range or the remark's own text changes. */
+  readonly xirrNoteOpen = signal(false);
+  private readonly xirrNoteKey = computed(() => `${this.range()}|${this.xirrNote() ?? ''}`);
+  private readonly closeXirrNote = effect(() => {
+    this.xirrNoteKey();
+    this.xirrNoteOpen.set(false);
+  });
   private readonly closeXirrIncomplete = effect(() => {
     this.xirrIncompleteKey();
     this.xirrIncompleteOpen.set(false);
@@ -475,6 +490,10 @@ export class PortfolioDashboardComponent implements OnInit {
 
   toggleXirrIncomplete(): void {
     this.xirrIncompleteOpen.update(open => !open);
+  }
+
+  toggleXirrNote(): void {
+    this.xirrNoteOpen.update(open => !open);
   }
 
   togglePeriodPnlIncomplete(): void {
