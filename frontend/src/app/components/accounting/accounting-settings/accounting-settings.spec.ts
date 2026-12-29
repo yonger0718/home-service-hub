@@ -397,7 +397,7 @@ describe('AccountingSettingsComponent', () => {
     expect(lockNote).toContain('頁面無法讀取目前狀態');
     expect(lockNote).toContain('ACCOUNTING_IMPORT_LOCKED');
     expect(lockNote).toContain('MOZE 匯入（含試算）會被拒絕');
-    expect(lockNote).toContain('原本唯讀的匯入記錄與排程也會開放編輯');
+    expect(lockNote).toContain('原本唯讀的匯入記錄與排程改為可編輯');
     expect(lockNote).not.toContain('未鎖定');
     expect(el.querySelector('.schedule-row')).toBeNull();
     const navigate = vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true);
