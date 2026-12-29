@@ -552,3 +552,89 @@ describe('tap tip placement', () => {
     expect(tipPlacement(340, 120, 358, 212, 1)).toMatchObject({ align: 'end' });
   });
 });
+
+describe('shared formatter equivalence (report-math)', () => {
+  const LEGACY_GROUPED = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 });
+  const legacyNum = (value: string | number | null | undefined): number => {
+    const n = Number(value ?? 0);
+    return Number.isFinite(n) ? n : 0;
+  };
+  const legacyN0 = (value: string | number | null | undefined): string => {
+    const n = Math.round(legacyNum(value));
+    return n < 0 ? `−${LEGACY_GROUPED.format(-n)}` : LEGACY_GROUPED.format(n);
+  };
+  const legacyDollars = (value: string | number | null | undefined): string => {
+    const n = Math.round(legacyNum(value)) || 0;
+    return n < 0 ? `−$${LEGACY_GROUPED.format(-n)}` : `$${LEGACY_GROUPED.format(n)}`;
+  };
+
+  const inputs: readonly (string | number | null | undefined)[] = [
+    0,
+    -0,
+    0.05,
+    -0.05,
+    0.4,
+    -0.4,
+    0.5,
+    -0.5,
+    0.51,
+    -0.51,
+    1.5,
+    -1.5,
+    2.5,
+    -2.5,
+    12.5,
+    -12.5,
+    99.94,
+    99.95,
+    -99.95,
+    100,
+    -100,
+    999.5,
+    -999.5,
+    1234,
+    -1234,
+    1e6,
+    -1e6,
+    1e9,
+    -1e9,
+    '0',
+    '-0',
+    '-0.4',
+    '41890',
+    '-490',
+    '99.95',
+    '',
+    'abc',
+    Number.NaN,
+    Number.POSITIVE_INFINITY,
+    Number.NEGATIVE_INFINITY,
+    null,
+    undefined,
+  ];
+
+  it('n0 matches legacyN0 on every input except negative zero (-0 becomes 0)', () => {
+    const diffs: { input: unknown; legacy: string; current: string }[] = [];
+    for (const input of inputs) {
+      const legacy = legacyN0(input);
+      const current = n0(input);
+      if (current !== legacy) {
+        diffs.push({ input, legacy, current });
+      }
+    }
+    expect(diffs).toEqual([
+      { input: -0, legacy: '-0', current: '0' },
+      { input: -0.05, legacy: '-0', current: '0' },
+      { input: -0.4, legacy: '-0', current: '0' },
+      { input: -0.5, legacy: '-0', current: '0' },
+      { input: '-0', legacy: '-0', current: '0' },
+      { input: '-0.4', legacy: '-0', current: '0' },
+    ]);
+  });
+
+  it('dollars matches legacyDollars identically on every input', () => {
+    for (const input of inputs) {
+      expect(dollars(input), `dollars(${String(input)})`).toBe(legacyDollars(input));
+    }
+  });
+});

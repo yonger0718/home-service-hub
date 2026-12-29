@@ -1,4 +1,5 @@
 import { BreakdownResponse, BreakdownRow, BreakdownTotals, ReportCompare, ReportMetric } from '../../../models/reports.model';
+import { formatMoney } from '../../ui/format';
 import { pad } from '../accounting-ui';
 import { addDays, daysBetween } from '../dates';
 
@@ -335,18 +336,14 @@ export function num(value: string | number | null | undefined): number {
   return Number.isFinite(n) ? n : 0;
 }
 
-const GROUPED = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 });
-
 /** `41,890`: grouped whole units, `−` for negatives, no symbol (the tables and chart labels). */
 export function n0(value: string | number | null | undefined): string {
-  const n = Math.round(num(value));
-  return n < 0 ? `−${GROUPED.format(-n)}` : GROUPED.format(n);
+  return formatMoney(Math.round(num(value)), { symbol: false });
 }
 
 /** `$1,250`, `−$50`: whole units with the dollar sign, the minus before it. */
 export function dollars(value: string | number | null | undefined): string {
-  const n = Math.round(num(value)) || 0;
-  return n < 0 ? `−$${GROUPED.format(-n)}` : `$${GROUPED.format(n)}`;
+  return formatMoney(Math.round(num(value)));
 }
 
 /** `23.5%`: one decimal; `—` when the base is 0. */
