@@ -358,6 +358,65 @@ describe('PortfolioDashboardComponent', () => {
     expect(fixture.nativeElement.textContent).toContain('3.2%');
   });
 
+  describe('window XIRR withheld for incomplete data (#604)', () => {
+    const incomplete3m = {
+      opening_date: '2026-02-28',
+      unpriced: [{ symbol: '033747', market: 'TW', reason: 'no_close_yet' as const }],
+    };
+    const xirrCard = (root: HTMLElement) => root.querySelectorAll('.kpi-card')[2] as HTMLElement;
+
+    it('shows 「—」 and 資料不完整 for the listed window, and the figure for the others', () => {
+      portfolioService.getSummary.mockReturnValue(
+        of(buildSummary({ portfolio_xirr_3m: null, portfolio_xirr_incomplete: { '3m': incomplete3m } })),
+      );
+      const fixture = createFixture();
+      const root = fixture.nativeElement as HTMLElement;
+
+      expect(xirrCard(root).querySelector('.value')?.textContent?.trim()).toBe('12.3%');
+      expect(footnote(root, 2)).toBe('1Y · 股票 · 全市場');
+
+      fixture.componentInstance.selectRange('3M');
+      fixture.detectChanges();
+
+      const placeholder = xirrCard(root).querySelector('.xirr-placeholder') as HTMLElement;
+      expect(placeholder.textContent?.trim()).toBe('—');
+      expect(placeholder.getAttribute('aria-label')).toBe('此期間的 XIRR 資料不完整說明');
+      expect(xirrCard(root).querySelector('.value')?.textContent).not.toContain('%');
+      expect(footnote(root, 2)).toBe('3M · 股票 · 全市場 · 資料不完整');
+      expect(xirrCard(root).querySelector('[data-testid="xirr-incomplete"]')?.textContent?.trim()).toBe('資料不完整');
+      expect(fixture.componentInstance.selectedXirrGapTooltip()).toBe(
+        '期初日（2026-02-28）有持股查不到收盤價或匯率，這段期間的報酬率不顯示：033747。',
+      );
+    });
+
+    it('hides a figure the API still sent for a listed window', () => {
+      portfolioService.getSummary.mockReturnValue(
+        of(buildSummary({ portfolio_xirr_3m: 0.9, portfolio_xirr_incomplete: { '3m': incomplete3m } })),
+      );
+      const fixture = createFixture();
+      fixture.componentInstance.selectRange('3M');
+      fixture.detectChanges();
+
+      expect(xirrCard(fixture.nativeElement).querySelector('.value')?.textContent?.trim()).toBe('—');
+      expect(fixture.componentInstance.selectedPortfolioXirr()).toBeNull();
+    });
+
+    it('keeps the ordinary gap text for a window that is null without a listing (API without the field)', () => {
+      portfolioService.getSummary.mockReturnValue(of(buildSummary({ portfolio_xirr_3m: null })));
+      const fixture = createFixture();
+      const root = fixture.nativeElement as HTMLElement;
+      fixture.componentInstance.selectRange('3M');
+      fixture.detectChanges();
+
+      const placeholder = xirrCard(root).querySelector('.xirr-placeholder') as HTMLElement;
+      expect(placeholder.textContent?.trim()).toBe('—');
+      expect(placeholder.getAttribute('aria-label')).toBe('缺少此期間的 XIRR 資料說明');
+      expect(footnote(root, 2)).toBe('3M · 股票 · 全市場');
+      expect(root.querySelector('[data-testid="xirr-incomplete"]')).toBeNull();
+      expect(fixture.componentInstance.selectedXirrGapTooltip()).toBe(fixture.componentInstance.xirrGapTooltip);
+    });
+  });
+
   describe('page header', () => {
     function header(fixture: ReturnType<typeof createFixture>): HTMLElement {
       return (fixture.nativeElement as HTMLElement).querySelector('app-page-header')!;
@@ -1615,6 +1674,45 @@ describe('PortfolioDashboardComponent', () => {
 
         expect(ret.querySelector('.chart-return-label')?.textContent?.trim()).toBe('區間損益（期貨資料接不上）');
         expect(ret.querySelector('app-amount-badge')?.textContent?.trim()).toBe('—');
+      });
+
+      it('reads 區間損益（資料不完整） and 「—」 when the first point left a holding out', () => {
+        portfolioService.getNetworthHistory.mockReturnValue(of([
+          { ...flowPoint('2026-09-01', '400000', '0', true), valuation_incomplete: true, unpriced: [{ symbol: '033747', market: 'TW', reason: 'no_close_yet' }] },
+          { ...flowPoint('2026-10-22', '1200000', '80000', true), valuation_incomplete: false, unpriced: [] },
+        ]));
+        const fixture = createFixture();
+        const ret = badge(fixture)!;
+        const label = ret.querySelector('.chart-return-label') as HTMLElement;
+
+        expect(label.textContent?.trim()).toBe('區間損益（資料不完整）');
+        expect(label.getAttribute('tabindex')).toBe('0');
+        expect(ret.querySelector('app-amount-badge')?.textContent?.trim()).toBe('—');
+        expect(fixture.componentInstance.periodPnlIncompleteTooltip).toBe('區間起點或終點當天有持股查不到收盤價或匯率，區間損益不顯示。');
+      });
+
+      it('reads 區間損益（資料不完整） when the last point left a holding out', () => {
+        portfolioService.getNetworthHistory.mockReturnValue(of([
+          { ...flowPoint('2026-09-01', '1000000', '0', true), valuation_incomplete: false, unpriced: [] },
+          { ...flowPoint('2026-10-22', '500000', '80000', true), valuation_incomplete: true, unpriced: [{ symbol: 'UUUU', market: 'US', reason: 'no_fx_rate' }] },
+        ]));
+        const ret = badge(createFixture())!;
+
+        expect(ret.querySelector('.chart-return-label')?.textContent?.trim()).toBe('區間損益（資料不完整）');
+        expect(ret.querySelector('app-amount-badge')?.textContent?.trim()).toBe('—');
+      });
+
+      it('shows the amount, with no note, for complete points and for an API without the field', () => {
+        portfolioService.getNetworthHistory.mockReturnValue(of([
+          { ...flowPoint('2026-09-01', '1000000', '0', true), valuation_incomplete: false, unpriced: [] },
+          flowPoint('2026-10-22', '1200000', '80000', true),
+        ]));
+        const ret = badge(createFixture())!;
+        const label = ret.querySelector('.chart-return-label') as HTMLElement;
+
+        expect(label.textContent?.trim()).toBe('區間損益（扣掉出入金）');
+        expect(label.hasAttribute('tabindex')).toBe(false);
+        expect(ret.querySelector('app-amount-badge')?.textContent?.trim()).toBe('+$120,000');
       });
 
       it('shows no badge for one point or for points without the flow fields', () => {

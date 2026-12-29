@@ -1,6 +1,15 @@
 import { Observable, map } from 'rxjs';
 
-import { Dividend, MarketCode, NetworthPoint, Paged, PortfolioSummary, StockHolding } from '../../../models/portfolio.model';
+import {
+  Dividend,
+  IncompleteXirrWindow,
+  MarketCode,
+  NetworthPoint,
+  Paged,
+  PortfolioSummary,
+  StockHolding,
+  XirrWindowKey,
+} from '../../../models/portfolio.model';
 import { MARKET_LABELS } from '../market';
 import { allPages } from '../paging';
 
@@ -235,11 +244,34 @@ function flowOf(point: NetworthPoint): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
+const XIRR_WINDOW_KEYS: Record<string, XirrWindowKey> = { '1M': '1m', '3M': '3m', YTD: 'ytd', '1Y': '1y' };
+
+/**
+ * The summary's listing for the selected range when its window XIRR is withheld for incomplete data, else null.
+ * 5Y shows the lifetime figure and is never listed; a summary without the field (older API) lists nothing.
+ */
+export function incompleteXirrWindow(
+  summary: Pick<PortfolioSummary, 'portfolio_xirr_incomplete'> | null | undefined,
+  range: string,
+): IncompleteXirrWindow | null {
+  const key = XIRR_WINDOW_KEYS[range];
+  return (key && summary?.portfolio_xirr_incomplete?.[key]) || null;
+}
+
+/** Tooltip of a withheld window XIRR: the opening day and up to five of the symbols that had no price. */
+export function incompleteXirrNote(window: IncompleteXirrWindow): string {
+  const symbols = window.unpriced.map(holding => holding.symbol);
+  const named = symbols.slice(0, 5).join('、') + (symbols.length > 5 ? ` 等 ${symbols.length} 檔` : '');
+  return `期初日（${window.opening_date}）有持股查不到收盤價或匯率，這段期間的報酬率不顯示：${named}。`;
+}
+
 /**
  * 區間損益 (deposits taken out) between the first and last RAW history point with stock data (all points when none
- * has any). null = no badge; amount null = 「—」 with the 期貨資料接不上 text.
+ * has any). null = no badge; amount null = 「—」 with the 期貨資料接不上 text, or with the 資料不完整 text when
+ * `incomplete`: the first or the last point's day had a held symbol with no price, so its row is too low and the
+ * difference would be wrong (a low end row is as wrong as a low start row).
  */
-export function periodPnl(points: readonly NetworthPoint[]): { amount: number | null } | null {
+export function periodPnl(points: readonly NetworthPoint[]): { amount: number | null; incomplete?: true } | null {
   if (points.length < 2) return null;
   const withStock = points.filter(point => !isCashOnlyPoint(point));
   const ends = withStock.length ? withStock : points;
@@ -249,6 +281,7 @@ export function periodPnl(points: readonly NetworthPoint[]): { amount: number | 
   const firstFlow = flowOf(first);
   const lastFlow = flowOf(last);
   if (firstFlow === null || lastFlow === null) return null;
+  if (first.valuation_incomplete === true || last.valuation_incomplete === true) return { amount: null, incomplete: true };
   if (first.net_flow_known === false || last.net_flow_known === false) return { amount: null };
   const amount = assetsTotal(last) - assetsTotal(first) - (lastFlow - firstFlow);
   return Number.isFinite(amount) ? { amount } : null;

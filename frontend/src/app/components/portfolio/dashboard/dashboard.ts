@@ -54,6 +54,8 @@ import {
   todayChange,
   assetsTotal,
   periodPnl,
+  incompleteXirrWindow,
+  incompleteXirrNote,
 } from './dashboard-math';
 import { FuturesCardComponent } from './futures-card/futures-card';
 import { hoverGuidePlugin } from './chart-guide.plugin';
@@ -151,6 +153,7 @@ export class PortfolioDashboardComponent implements OnInit {
   ];
 
   readonly xirrGapTooltip = '缺少此期間的淨值或價格資料。請執行資料重算後再重新整理。';
+  readonly periodPnlIncompleteTooltip = '區間起點或終點當天有持股查不到收盤價或匯率，區間損益不顯示。';
   readonly estimateHint = '估算・非可用現金';
 
   chartData: any = null;
@@ -193,10 +196,19 @@ export class PortfolioDashboardComponent implements OnInit {
     return this.periodReturn() >= 0;
   });
 
+  /** The selected window when its XIRR is withheld because its opening row left a holding out; null otherwise. */
+  readonly selectedXirrIncomplete = computed(() => incompleteXirrWindow(this.summary(), this.range()));
+
   readonly selectedPortfolioXirr = computed(() => {
     const summary = this.summary();
-    if (!summary) return null;
+    if (!summary || this.selectedXirrIncomplete()) return null;
     return this.selectedXirr(summary);
+  });
+
+  /** Tooltip of the portfolio XIRR 「—」: why the data is incomplete, else the ordinary gap text. */
+  readonly selectedXirrGapTooltip = computed(() => {
+    const incomplete = this.selectedXirrIncomplete();
+    return incomplete ? incompleteXirrNote(incomplete) : this.xirrGapTooltip;
   });
 
   readonly flatHoldings = computed(() =>

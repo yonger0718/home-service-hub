@@ -62,8 +62,10 @@ def test_price_history_endpoint_rejects_unknown_market(client) -> None:
 OLD_KEYS = {
     "date", "total_market_value", "total_cash_twd", "futures_equity_twd", "total_assets_twd", "total_cost",
     "total_unrealized_pnl", "total_dividends", "total_realized_pnl", "portfolio_xirr",
+    "valuation_incomplete", "unpriced",
 }
-# The snapshot trigger's answer also says what the row could not value (#604).
+# Every point says whether its day had a held symbol with no price (#604); OLD_KEYS below includes the two fields.
+# The snapshot trigger's answer also says what the row could not value.
 GAP_KEYS = {"not_valued", "stale_prices"}
 NO_GAPS = portfolio_snapshot_service.ValuationGaps()
 NOW = datetime(2026, 6, 1, tzinfo=timezone.utc)

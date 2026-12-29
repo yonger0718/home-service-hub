@@ -85,11 +85,34 @@ def _serialize_snapshot(row) -> dict:
     }
 
 
+def _add_valuation_flags(db: Session, rows: list, points: list[dict]) -> None:
+    """Mark each point whose day had a held symbol with no price: its stored market value leaves that holding
+    out, so a figure that starts or ends on it is not to be shown (#604). Computed here, never stored. An add-on
+    like the net flow: when the lookup fails the points go out without the two fields."""
+    try:
+        unpriced = networth_backfill_service.unpriced_holdings_on(db, [row.date for row in rows])
+        extra = [
+            {
+                "valuation_incomplete": bool(unpriced[row.date]),
+                "unpriced": [holding.as_dict() for holding in unpriced[row.date]],
+            }
+            for row in rows
+        ]
+    except Exception:
+        db.rollback()
+        logger.exception("unpriced-holdings lookup failed; answering history without valuation fields")
+        return
+    for point, add in zip(points, extra):
+        point.update(add)
+
+
 def _serialize_with_flows(db: Session, rows: list) -> list[dict]:
-    """Base points first; the net flow is an add-on that must never break the history answer."""
+    """Base points first; the valuation flags and the net flow are add-ons that must never break the history
+    answer."""
     points = [_serialize_snapshot(row) for row in rows]
     if not rows:
         return points
+    _add_valuation_flags(db, rows, points)
     try:
         flows = net_flow_service.flows_at(db, [r.date for r in rows])
         extra = [

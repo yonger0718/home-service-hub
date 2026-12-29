@@ -15,6 +15,8 @@ import {
   isCashOnlyPoint,
   millionsTick,
   periodPnl,
+  incompleteXirrWindow,
+  incompleteXirrNote,
   pendingRows,
   quoteTimeLabel,
   todayChange,
@@ -511,6 +513,48 @@ describe('millionsTick', () => {
   });
 });
 
+describe('incompleteXirrWindow', () => {
+  const window3m = { opening_date: '2026-02-28', unpriced: [{ symbol: '033747', market: 'TW', reason: 'no_close_yet' as const }] };
+
+  it('answers with the listing of the selected window only', () => {
+    const summary = { portfolio_xirr_incomplete: { '3m': window3m } };
+    expect(incompleteXirrWindow(summary, '3M')).toEqual(window3m);
+    expect(incompleteXirrWindow(summary, '1M')).toBeNull();
+    expect(incompleteXirrWindow(summary, 'YTD')).toBeNull();
+    expect(incompleteXirrWindow(summary, '1Y')).toBeNull();
+  });
+
+  it('maps every window range to its key', () => {
+    const summary = { portfolio_xirr_incomplete: { '1m': window3m, 'ytd': window3m, '1y': window3m } };
+    expect(incompleteXirrWindow(summary, '1M')).toEqual(window3m);
+    expect(incompleteXirrWindow(summary, 'YTD')).toEqual(window3m);
+    expect(incompleteXirrWindow(summary, '1Y')).toEqual(window3m);
+  });
+
+  it('never marks 5Y, which shows the lifetime figure', () => {
+    expect(incompleteXirrWindow({ portfolio_xirr_incomplete: { '1y': window3m } }, '5Y')).toBeNull();
+  });
+
+  it('treats a summary of an API without the field, or no summary, as complete', () => {
+    expect(incompleteXirrWindow({}, '3M')).toBeNull();
+    expect(incompleteXirrWindow(null, '3M')).toBeNull();
+  });
+});
+
+describe('incompleteXirrNote', () => {
+  it('names the opening day and the symbols', () => {
+    expect(incompleteXirrNote({ opening_date: '2026-02-28', unpriced: [
+      { symbol: '033747', market: 'TW', reason: 'no_close_yet' },
+      { symbol: 'UUUU', market: 'US', reason: 'no_fx_rate' },
+    ] })).toBe('期初日（2026-02-28）有持股查不到收盤價或匯率，這段期間的報酬率不顯示：033747、UUUU。');
+  });
+
+  it('names five symbols at most and counts the rest', () => {
+    const unpriced = ['A1', 'A2', 'A3', 'A4', 'A5', 'A6', 'A7'].map(symbol => ({ symbol, market: 'US', reason: 'no_close_yet' as const }));
+    expect(incompleteXirrNote({ opening_date: '2026-02-28', unpriced })).toContain('：A1、A2、A3、A4、A5 等 7 檔。');
+  });
+});
+
 describe('periodPnl', () => {
   const at = (total: string, flow?: string, known?: boolean) => {
     const p: any = row('2026-01-05', { market: total });
@@ -533,6 +577,42 @@ describe('periodPnl', () => {
 
   it('is the asset change minus the net deposits in the range', () => {
     expect(periodPnl([at('1000000', '0', true), at('1200000', '80000', true)])).toEqual({ amount: 120000 });
+  });
+
+  describe('an end whose row left a holding out (#604)', () => {
+    const flagged = (total: string, flow: string, incomplete: boolean | undefined) => {
+      const p: any = at(total, flow, true);
+      if (incomplete !== undefined) p.valuation_incomplete = incomplete;
+      return p as NetworthPoint;
+    };
+
+    it('shows no amount when the first point is incomplete', () => {
+      expect(periodPnl([flagged('400000', '0', true), flagged('1200000', '80000', false)])).toEqual({ amount: null, incomplete: true });
+    });
+
+    it('shows no amount when the last point is incomplete', () => {
+      expect(periodPnl([flagged('1000000', '0', false), flagged('500000', '80000', true)])).toEqual({ amount: null, incomplete: true });
+    });
+
+    it('is not held back by an incomplete point between the ends', () => {
+      expect(periodPnl([flagged('1000000', '0', false), flagged('300000', '0', true), flagged('1200000', '80000', false)])).toEqual({ amount: 120000 });
+    });
+
+    it('treats points of an API without the field as complete', () => {
+      expect(periodPnl([flagged('1000000', '0', undefined), flagged('1200000', '80000', undefined)])).toEqual({ amount: 120000 });
+    });
+
+    it('says incomplete rather than 期貨資料接不上 when both hold', () => {
+      const first: any = flagged('400000', '0', true);
+      first.net_flow_known = false;
+      expect(periodPnl([first, flagged('1200000', '80000', false)])).toEqual({ amount: null, incomplete: true });
+    });
+
+    it('still shows no badge when the flow fields are missing', () => {
+      const first: any = row('2026-01-05', { market: '400000' });
+      first.valuation_incomplete = true;
+      expect(periodPnl([first, flagged('1200000', '80000', false)])).toBeNull();
+    });
   });
 
   it('is null for fewer than two points', () => {

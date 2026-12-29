@@ -29,6 +29,30 @@ When a daily snapshot is written from the live summary, the service SHALL report
 - **WHEN** a holding is listed in `not_valued`
 - **THEN** the written row's `total_market_value`, `total_cost` and the other totals equal the summary's, as without the list
 
+### Requirement: History points say when their day had an unpriced holding
+
+Every point returned by `GET /api/portfolio/history`, at each interval, and the answer of `POST /api/portfolio/history/snapshot` SHALL carry `valuation_incomplete` and `unpriced`: whether a symbol held on the point's day had no close on or before that day or no FX rate on or before it, and which symbols. The two fields SHALL be computed when the history is read and SHALL NOT be stored; the stored totals SHALL be returned unchanged.
+
+#### Scenario: A day with an unpriced holding
+- **WHEN** a point's day has a held symbol with no `price_history` close on or before that day
+- **THEN** the point has `valuation_incomplete: true` and `unpriced` lists `{symbol, market, reason: "no_close_yet"}`
+
+#### Scenario: A foreign holding without an FX rate
+- **WHEN** a point's day has a held foreign symbol with a close and no rate for its currency on or before that day
+- **THEN** the point has `valuation_incomplete: true` and `unpriced` lists it with `reason: "no_fx_rate"`
+
+#### Scenario: A complete day
+- **WHEN** every symbol held on the point's day has a price
+- **THEN** the point has `valuation_incomplete: false` and `unpriced: []`
+
+#### Scenario: Downsampled points
+- **WHEN** the history is read with `interval=week` or `interval=month`
+- **THEN** each returned point carries the two fields of the row it keeps
+
+#### Scenario: The lookup never breaks the history answer
+- **WHEN** the lookup of unpriced holdings fails
+- **THEN** the points are returned without the two fields and the failure is logged
+
 ## MODIFIED Requirements
 
 ### Requirement: Manual snapshot trigger

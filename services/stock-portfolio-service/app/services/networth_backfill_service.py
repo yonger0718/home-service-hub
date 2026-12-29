@@ -34,7 +34,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import date as dt_date, timedelta
 from decimal import Decimal
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, Iterable, List, Optional
 
 from sqlalchemy import and_, case, delete, func, literal, not_, or_, select, union_all
 from sqlalchemy.orm import Session
@@ -42,13 +42,13 @@ from sqlalchemy.orm import Session
 from ..models import portfolio as portfolio_models
 from ..models.broker_account import BrokerAccount
 from ..models.cash_transaction import CashTransaction
-from ..models.portfolio import PositionSide
 from ..models.portfolio_snapshot import PortfolioSnapshot
 from ..models.price_history import PriceHistory
 from . import cash_account_service
 from . import dividend_match_service
 from . import market_data_service
 from . import sinopac_futures_series
+from . import unpriced_holdings
 from .portfolio_service import _load_adjusted_transactions, _pence_divisor
 from .quotes import fx_rate_service
 from .realized_pnl_service import iter_realized_events
@@ -594,9 +594,15 @@ def backfill_prices_range(
 # ---------- Phase 2: snapshot replay ----------
 
 
-def _trade_date_of(t: portfolio_models.Transaction) -> dt_date:
-    td = t.trade_date
-    return td.date() if hasattr(td, "date") else td
+_trade_date_of = unpriced_holdings.trade_date_of
+
+
+def unpriced_holdings_on(
+    db: Session, days: Iterable[dt_date]
+) -> Dict[dt_date, List[unpriced_holdings.UnpricedOnDay]]:
+    """For each of ``days``: the held symbols a replay of that day lists as ``unpriced`` or ``missing_fx``, the
+    holdings its row counts as 0. Loads the transactions the replay walks; see ``unpriced_holdings.unpriced_on``."""
+    return unpriced_holdings.unpriced_on(db, days, _load_adjusted_transactions(db))
 
 
 def _ex_date_of(d: portfolio_models.Dividend) -> dt_date:
@@ -1022,35 +1028,9 @@ def replay_snapshots_range(
 
         # Advance transactions up to and including ``cur``.
         while tx_i < len(transactions) and _trade_date_of(transactions[tx_i]) <= cur:
-            t = transactions[tx_i]
-            sym = t.symbol
-            market = (getattr(t, "market", "TW") or "TW").upper()
-            state_key = (sym, market)
-            tx_qty = Decimal(t.quantity)
-            tx_price = Decimal(t.price)
-            tx_fee = Decimal(t.fee or 0)
-            tx_fx = Decimal(getattr(t, "fx_rate_to_twd", None) or 1)
-            side = getattr(t, "position_side", None) or PositionSide.LONG
-            if not isinstance(side, PositionSide):
-                side = PositionSide(side)
-            if side is PositionSide.SHORT:
-                # SHORT excluded from long-side aggregates — see design.md decision 2.
-                tx_i += 1
-                continue
-            if t.type == portfolio_models.TransactionType.BUY:
-                qty[state_key] += tx_qty
-                cost[state_key] += tx_qty * tx_price * tx_fx + tx_fee * tx_fx
-                signed_net[state_key] += tx_qty
-            else:  # SELL
-                signed_net[state_key] -= tx_qty
-                if qty[state_key] > 0:
-                    avg = cost[state_key] / qty[state_key]
-                    sold = min(tx_qty, qty[state_key])
-                    qty[state_key] -= sold
-                    cost[state_key] -= sold * avg
-                    if qty[state_key] <= 0:
-                        qty[state_key] = 0
-                        cost[state_key] = Decimal("0")
+            unpriced_holdings.apply_long_transaction(
+                transactions[tx_i], qty, cost, signed_net
+            )
             tx_i += 1
 
         # Advance dividends up to and including ``cur``.
@@ -1141,7 +1121,7 @@ def replay_snapshots_range(
         valued_day_no += 1
         for (sym, market), q in qty.items():
             state_key = (sym, market)
-            if q <= 0 or signed_net.get(state_key, 0) <= 0:
+            if not unpriced_holdings.is_held(state_key, qty, signed_net):
                 continue
             price_row = price_map.get((sym, market, cur))
             if price_row is None:
@@ -1208,7 +1188,7 @@ def replay_snapshots_range(
             (
                 c
                 for s, c in cost.items()
-                if qty[s] > 0 and signed_net.get(s, 0) > 0
+                if unpriced_holdings.is_held(s, qty, signed_net)
             ),
             Decimal("0"),
         )

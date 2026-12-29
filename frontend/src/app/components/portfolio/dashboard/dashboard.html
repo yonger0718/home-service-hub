@@ -156,15 +156,16 @@
           <div class="kpi-card-body">
             <div class="label">年化報酬率 XIRR</div>
             @let portfolioXirr = selectedPortfolioXirr();
+            @let xirrIncomplete = selectedXirrIncomplete();
             <div class="value" [class.up]="xirrSign(portfolioXirr) > 0" [class.down]="xirrSign(portfolioXirr) < 0">
               @if (portfolioXirr == null) {
-                <span class="xirr-placeholder" tabindex="0" aria-label="缺少此期間的 XIRR 資料說明" [pTooltip]="xirrGapTooltip">—</span>
+                <span class="xirr-placeholder" tabindex="0" [attr.aria-label]="xirrIncomplete ? '此期間的 XIRR 資料不完整說明' : '缺少此期間的 XIRR 資料說明'" [pTooltip]="selectedXirrGapTooltip()">—</span>
               } @else {
                 {{ pct(portfolioXirr * 100) }}
               }
             </div>
             <div class="kpi-card-footer">
-              <div class="meta">{{ range() }} · 股票 · 全市場</div>
+              <div class="meta">{{ range() }} · 股票 · 全市場@if (xirrIncomplete) { · <span data-testid="xirr-incomplete">資料不完整</span>}</div>
             </div>
           </div>
         </app-bento>
@@ -190,7 +191,11 @@
                 <h3 class="card-title">淨值走勢{{ isMarketFiltered() ? ' · 全市場' : '' }}</h3>
                 @if (periodPnl(); as p) {
                   <span class="chart-return" data-testid="chart-period-pnl">
-                    <span class="chart-return-label">{{ p.amount === null ? '區間損益（期貨資料接不上）' : '區間損益（扣掉出入金）' }}</span>
+                    @if (p.incomplete) {
+                      <span class="chart-return-label chart-return-incomplete" tabindex="0" [pTooltip]="periodPnlIncompleteTooltip">區間損益（資料不完整）</span>
+                    } @else {
+                      <span class="chart-return-label">{{ p.amount === null ? '區間損益（期貨資料接不上）' : '區間損益（扣掉出入金）' }}</span>
+                    }
                     <app-amount-badge [value]="p.amount"></app-amount-badge>
                   </span>
                 }

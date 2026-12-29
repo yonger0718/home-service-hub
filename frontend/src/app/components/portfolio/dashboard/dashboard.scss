@@ -743,7 +743,8 @@ $holdings-cols: minmax(0, 2.2fr) minmax(0, 1fr) minmax(0, 1.2fr) minmax(0, 1.2fr
   font-size: var(--fs-label);
 }
 
-.xirr-placeholder {
+.xirr-placeholder,
+.chart-return-incomplete {
   cursor: help;
 }
 

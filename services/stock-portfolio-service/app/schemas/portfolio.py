@@ -298,6 +298,22 @@ class EstimatedMarketTotals(BaseModel):
     estimated_pnl_percent: Optional[Decimal] = None
 
 
+class UnpricedHolding(BaseModel):
+    """A symbol held on a day with no price to value it at: no close on or before the day, or a close in a
+    currency with no FX rate on or before the day. The snapshot row of that day counts it as 0."""
+
+    symbol: str
+    market: str
+    reason: Literal["no_close_yet", "no_fx_rate"]
+
+
+class IncompleteXirrWindow(BaseModel):
+    """Why a window XIRR is withheld: its opening snapshot row, of ``opening_date``, left these holdings out."""
+
+    opening_date: date
+    unpriced: List[UnpricedHolding]
+
+
 class PortfolioSummary(BaseModel):
     total_pending_dividends_net: Decimal = Decimal("0")
     estimated_pnl_with_dividends: Optional[Decimal] = None
@@ -319,6 +335,11 @@ class PortfolioSummary(BaseModel):
     portfolio_xirr_3m: Optional[Decimal] = None
     portfolio_xirr_1y: Optional[Decimal] = None
     portfolio_xirr_ytd: Optional[Decimal] = None
+    # Windows whose figure above is withheld (None) because the opening row is too low; a window that merely has
+    # no opening row is None and not listed here. Empty when nothing is withheld.
+    portfolio_xirr_incomplete: dict[Literal["1m", "3m", "1y", "ytd"], IncompleteXirrWindow] = Field(
+        default_factory=dict
+    )
     quotes_status: Literal["ok", "partial", "unavailable"] = "ok"
 
 
