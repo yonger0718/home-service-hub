@@ -2374,8 +2374,12 @@ describe('Dividend filter-wide summary', () => {
 
       expect(node.textContent).not.toContain('舊資料 · 未核實');
       expect(node.querySelector('.c-net .net')?.textContent?.trim()).toBe('+2,240');
-      expect(node.querySelector('.c-net .match-detail')?.textContent?.trim())
-        .toBe('70.00 USD · 匯率 32.00 · 扣稅 30.00 · 稅前 100.00 USD');
+      const detail = node.querySelector('.c-net .match-detail')!;
+      expect(detail.textContent?.trim()).toBe('70.00 USD · 匯率 32.00 · 扣稅 30.00 · 稅前 100.00 USD');
+      expect(detail.getAttribute('aria-label')).toBe('70.00 USD · 匯率 32.00 · 扣稅 30.00 · 稅前 100.00 USD');
+      const parts = Array.from(detail.querySelectorAll('.match-detail-part'));
+      expect(parts.map(part => part.textContent?.trim())).toEqual(['70.00 USD', '匯率 32.00', '扣稅 30.00', '稅前 100.00 USD']);
+      for (const part of parts) expect(getComputedStyle(part).whiteSpace).toBe('nowrap');
       expect(node.querySelector('.c-status app-tag')?.textContent?.trim()).toBe('已對上');
       expect(node.querySelector('.c-pay')?.textContent?.trim()).toBe('入帳 04/20');
       expect(node.querySelector('.c-stock .match-broker')?.textContent?.trim()).toBe('Firstrade');
@@ -2640,8 +2644,12 @@ describe('Dividend filter-wide summary', () => {
       expect(list.classList).not.toContain('phone');
       const sheetNode = el(fixture).querySelector('[data-row-id="707"]')!;
       expect(sheetNode.querySelector('.match-col-pay')?.textContent?.trim()).toBe('入帳 04/20');
-      expect(sheetNode.querySelector('.match-col-detail')?.textContent?.trim())
+      const sheetDetail = sheetNode.querySelector('.match-col-detail .match-detail')!;
+      expect(sheetDetail.textContent?.trim())
         .toBe('8.77 USD · 匯率 32.00 · 扣稅 1.23 · 稅前 10.00 USD');
+      expect(sheetDetail.getAttribute('aria-label')).toBe('8.77 USD · 匯率 32.00 · 扣稅 1.23 · 稅前 10.00 USD');
+      expect(Array.from(sheetDetail.querySelectorAll('.match-detail-part')).map(part => part.textContent?.trim()))
+        .toEqual(['8.77 USD', '匯率 32.00', '扣稅 1.23', '稅前 10.00 USD']);
       expect(sheetNode.querySelector('.match-col-amount')?.textContent?.trim()).toBe('+281');
       expect(sheetNode.querySelector('.match-col-state app-tag')?.textContent?.trim()).toBe('已對上');
 
@@ -2657,6 +2665,7 @@ describe('Dividend filter-wide summary', () => {
       expect(node.querySelector('.match-col-amount')?.textContent?.trim()).toBe('+281');
       expect(node.querySelector('.match-col-detail')?.textContent?.trim())
         .toBe('8.77 USD · 匯率 32.00 · 扣稅 1.23 · 稅前 10.00 USD');
+      expect(node.querySelectorAll('.match-col-detail .match-detail-part')).toHaveLength(0);
       expect(node.querySelector('.match-col-state app-tag')?.textContent?.trim()).toBe('已對上');
       fixture.destroy();
     });

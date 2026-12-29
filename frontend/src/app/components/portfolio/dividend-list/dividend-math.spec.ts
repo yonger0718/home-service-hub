@@ -308,6 +308,7 @@ describe('dividend-math', () => {
         taxText: '扣稅 30.00',
         grossText: '稅前 100.00 USD',
         noteText: null,
+        detailParts: ['70.00 USD', '匯率 32.00', '扣稅 30.00', '稅前 100.00 USD'],
       });
     });
 
@@ -328,6 +329,7 @@ describe('dividend-math', () => {
         taxText: '扣稅 1.88',
         grossText: '稅前 12.50 GBP',
         noteText: null,
+        detailParts: ['10.62 GBP', '匯率 41.00', '扣稅 1.88', '稅前 12.50 GBP'],
       });
     });
 
@@ -346,6 +348,7 @@ describe('dividend-math', () => {
         taxText: '扣稅 3.00',
         grossText: '稅前 10.01 USD',
         noteText: null,
+        detailParts: ['扣稅 3.00', '稅前 10.01 USD'],
       });
     });
 
@@ -356,6 +359,7 @@ describe('dividend-math', () => {
         taxText: null,
         grossText: null,
         noteText: null,
+        detailParts: [],
       });
     });
 
@@ -366,6 +370,7 @@ describe('dividend-math', () => {
         taxText: null,
         grossText: null,
         noteText: null,
+        detailParts: [],
       });
       expect(matchLineDisplay(ml({ state: 'matched', gross: 10, tax: 0, net: 10, currency: 'USD' }))).toEqual({
         main: '+10.00 USD',
@@ -373,6 +378,7 @@ describe('dividend-math', () => {
         taxText: null,
         grossText: null,
         noteText: null,
+        detailParts: [],
       });
     });
 
@@ -383,6 +389,7 @@ describe('dividend-math', () => {
         taxText: '扣稅 1.23',
         grossText: '稅前 10.00 USD',
         noteText: '未計入',
+        detailParts: ['扣稅 1.23', '稅前 10.00 USD', '未計入'],
       });
       expect(matchLineDisplay(ml({ state: 'matched', counted: false, gross: '10.00', tax: '0.00', net: '10.00', currency: 'USD' }))).toEqual({
         main: '10.00 USD',
@@ -390,6 +397,7 @@ describe('dividend-math', () => {
         taxText: null,
         grossText: null,
         noteText: '未計入',
+        detailParts: ['未計入'],
       });
     });
 
@@ -431,6 +439,7 @@ describe('dividend-math', () => {
         taxText: null,
         grossText: null,
         noteText: '稅前估算',
+        detailParts: ['14.50 USD', '匯率 32.00', '稅前估算'],
       });
       expect(matchLineDisplay(ml({
         state: 'overdue', estimate: '8.20', amount: '8.20', gross: null, tax: null, net: null,
@@ -441,6 +450,7 @@ describe('dividend-math', () => {
         taxText: null,
         grossText: null,
         noteText: '稅前估算',
+        detailParts: ['8.20 USD', '匯率 30.00', '稅前估算'],
       });
       expect(matchLineDisplay(ml({
         state: 'estimated', estimate: '14.50', amount: '14.50', gross: null, tax: null, net: null,
@@ -450,6 +460,7 @@ describe('dividend-math', () => {
         taxText: null,
         grossText: null,
         noteText: '稅前估算',
+        detailParts: ['稅前估算'],
       });
     });
 
@@ -460,6 +471,7 @@ describe('dividend-math', () => {
         taxText: null,
         grossText: null,
         noteText: '稅前估算 · 未計入',
+        detailParts: ['稅前估算', '未計入'],
       });
     });
   });

@@ -103,7 +103,7 @@ export function formatBrokerName(broker: Broker | string | null | undefined): st
 
 export function dividendMatchLineView(line: DividendMatchLine, exDate: string | Date): DividendMatchLineView {
   const display = matchLineDisplay(line);
-  const detailParts = [display.nativeText, display.taxText, display.grossText, display.noteText].filter((p): p is string => !!p);
+  const detailParts = display.detailParts;
   const reasonText = matchReasonLabel(line.state, line.reason);
   const detailCaption = detailParts.length ? detailParts.join(' · ') : null;
   const phoneParts = [...detailParts, reasonText].filter((p): p is string => !!p);

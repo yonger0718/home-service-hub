@@ -135,7 +135,7 @@
   }
 }
 
-$div-grid-columns: minmax(0, 2fr) 6.5rem minmax(0, 1.2fr) minmax(0, 1.3fr) minmax(0, 1.1fr) 7.5rem 9rem;
+$div-grid-columns: minmax(0, 1.7fr) 6.5rem minmax(0, 1fr) minmax(0, 1.2fr) minmax(0, 1.7fr) 7.5rem 9rem;
 
 .div-grid {
   align-items: center;
@@ -232,6 +232,10 @@ $div-grid-columns: minmax(0, 2fr) 6.5rem minmax(0, 1.2fr) minmax(0, 1.3fr) minma
 
 .match-detail {
   overflow-wrap: anywhere;
+}
+
+.match-detail-part {
+  white-space: nowrap;
 }
 
 .match-reason {
@@ -503,7 +507,7 @@ $div-grid-columns: minmax(0, 2fr) 6.5rem minmax(0, 1.2fr) minmax(0, 1.3fr) minma
   }
 }
 
-/* Phone (< 760 px, e.g. 390 px): at most two lines per match line; right-aligned amount matches Taiwan rows. */
+/* Phone (< 760 px, e.g. 390 px): broker and right-aligned amount on line one; caption (may wrap) and state tag below. */
 .compact.phone {
   .match-lines {
     gap: var(--space-2);

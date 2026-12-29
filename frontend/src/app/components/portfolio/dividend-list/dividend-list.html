@@ -169,7 +169,7 @@
           <div class="c-net num">
             <div class="net" [class.primary]="singleMatch.amountClass === 'primary'" [class.dividend]="singleMatch.amountClass === 'dividend'" [class.muted]="singleMatch.amountClass === 'muted'">{{ singleMatch.amount }}</div>
             @if (singleMatch.detailCaption) {
-              <div class="sub match-detail">{{ singleMatch.detailCaption }}</div>
+              <div class="sub match-detail" [attr.aria-label]="singleMatch.detailCaption">@for (part of singleMatch.detailParts; track $index) {@if ($index > 0) {<span class="match-detail-sep" aria-hidden="true"> · </span>}<span class="match-detail-part">{{ part }}</span>}</div>
             }
           </div>
           <div class="c-status">
@@ -209,8 +209,11 @@
                 </div>
               }
               <div class="match-col-detail">
-                @let caption = isPhone() ? line.phoneCaption : line.detailCaption;
-                @if (caption) { <span class="sub match-detail">{{ caption }}</span> }
+                @if (isPhone()) {
+                  @if (line.phoneCaption) { <span class="sub match-detail">{{ line.phoneCaption }}</span> }
+                } @else if (line.detailCaption) {
+                  <span class="sub match-detail" [attr.aria-label]="line.detailCaption">@for (part of line.detailParts; track $index) {@if ($index > 0) {<span class="match-detail-sep" aria-hidden="true"> · </span>}<span class="match-detail-part">{{ part }}</span>}</span>
+                }
               </div>
               <div class="match-col-amount num">
                 <span class="net" [class.primary]="line.amountClass === 'primary'" [class.dividend]="line.amountClass === 'dividend'" [class.muted]="line.amountClass === 'muted'">{{ line.amount }}</span>

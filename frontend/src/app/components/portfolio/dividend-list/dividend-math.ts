@@ -128,6 +128,8 @@ export interface MatchLineDisplay {
   taxText: string | null;
   grossText: string | null;
   noteText: string | null;
+  /** Individual unbreakable caption pieces in display order (e.g. `['70.00 USD', '匯率 32.00', '扣稅 30.00', '稅前 100.00 USD']`). */
+  detailParts: string[];
 }
 
 function finiteNumber(value: number | string | null | undefined): number | null {
@@ -144,18 +146,29 @@ export function formatMatchAmount(value: number | string | null | undefined, cur
   return formatMoney(value, counted ? { currency, sign: 'change' } : { currency });
 }
 
+/** Native figure and optional FX rate as separate unbreakable caption pieces (e.g. `['70.00 USD', '匯率 32.00']`). */
+export function matchNativeRateParts(
+  nativeValue: number | string | null | undefined,
+  currency: string,
+  fxRate: number | string | null | undefined,
+): string[] {
+  if (isTwdCurrency(currency)) return [];
+  const nativeNum = finiteNumber(nativeValue);
+  if (nativeNum === null) return [];
+  const parts = [formatMoney(nativeNum, { currency })];
+  const fx = finiteNumber(fxRate);
+  if (fx !== null && fx > 0) parts.push(`匯率 ${formatFxRate(fx)}`);
+  return parts;
+}
+
 /** Native figure with FX rate (e.g. `70.00 USD · 匯率 32.00`), or native alone without a rate. Never multiplies. */
 export function matchNativeRateCaption(
   nativeValue: number | string | null | undefined,
   currency: string,
   fxRate: number | string | null | undefined,
 ): string | null {
-  if (isTwdCurrency(currency)) return null;
-  const nativeNum = finiteNumber(nativeValue);
-  if (nativeNum === null) return null;
-  const native = formatMoney(nativeNum, { currency });
-  const fx = finiteNumber(fxRate);
-  return fx !== null && fx > 0 ? `${native} · 匯率 ${formatFxRate(fx)}` : native;
+  const parts = matchNativeRateParts(nativeValue, currency, fxRate);
+  return parts.length ? parts.join(' · ') : null;
 }
 
 function matchTaxAndGross(
@@ -185,6 +198,24 @@ function matchTaxAndGross(
   return { taxText, grossText };
 }
 
+function buildMatchLineDisplay(
+  main: string,
+  nativeParts: string[],
+  taxText: string | null,
+  grossText: string | null,
+  noteParts: string[],
+): MatchLineDisplay {
+  const detailParts = [...nativeParts, ...(taxText ? [taxText] : []), ...(grossText ? [grossText] : []), ...noteParts];
+  return {
+    main,
+    nativeText: nativeParts.length ? nativeParts.join(' · ') : null,
+    taxText,
+    grossText,
+    noteText: noteParts.length ? noteParts.join(' · ') : null,
+    detailParts,
+  };
+}
+
 /**
  * Pure display mapping for a dividend match line:
  * - When `amount_twd` is present: TWD main figure from `amount_twd` (same sign rule as Taiwan rows, never multiplied
@@ -196,84 +227,59 @@ function matchTaxAndGross(
 export function matchLineDisplay(line: DividendMatchLine): MatchLineDisplay {
   const currency = matchLineBrokerCurrency(line);
   const twdNum = finiteNumber(line.amount_twd);
-  const uncountedNote = line.counted ? null : '未計入';
+  const uncountedParts = line.counted ? [] : ['未計入'];
+  const preTaxNoteParts = line.counted ? ['稅前估算'] : ['稅前估算', '未計入'];
 
   if (line.state === 'matched') {
     const { taxText, grossText } = matchTaxAndGross(line.tax, line.gross, line.net, currency);
     if (twdNum !== null) {
-      return {
-        main: formatMatchAmount(twdNum, 'TWD', line.counted),
-        nativeText: matchNativeRateCaption(line.net, currency, line.fx_rate_to_twd),
+      return buildMatchLineDisplay(
+        formatMatchAmount(twdNum, 'TWD', line.counted),
+        matchNativeRateParts(line.net, currency, line.fx_rate_to_twd),
         taxText,
         grossText,
-        noteText: uncountedNote,
-      };
+        uncountedParts,
+      );
     }
-    return {
-      main: formatMatchAmount(line.net, currency, line.counted),
-      nativeText: null,
-      taxText,
-      grossText,
-      noteText: uncountedNote,
-    };
+    return buildMatchLineDisplay(formatMatchAmount(line.net, currency, line.counted), [], taxText, grossText, uncountedParts);
   }
   if (line.state === 'estimated' || line.state === 'overdue') {
     const nativeAmount = line.estimate ?? line.amount;
-    const noteText = line.counted ? '稅前估算' : '稅前估算 · 未計入';
     if (twdNum !== null) {
-      return {
-        main: formatMatchAmount(twdNum, 'TWD', line.counted),
-        nativeText: matchNativeRateCaption(nativeAmount, currency, line.fx_rate_to_twd),
-        taxText: null,
-        grossText: null,
-        noteText,
-      };
+      return buildMatchLineDisplay(
+        formatMatchAmount(twdNum, 'TWD', line.counted),
+        matchNativeRateParts(nativeAmount, currency, line.fx_rate_to_twd),
+        null,
+        null,
+        preTaxNoteParts,
+      );
     }
-    return {
-      main: formatMatchAmount(nativeAmount, currency, line.counted),
-      nativeText: null,
-      taxText: null,
-      grossText: null,
-      noteText,
-    };
+    return buildMatchLineDisplay(formatMatchAmount(nativeAmount, currency, line.counted), [], null, null, preTaxNoteParts);
   }
   if (line.state === 'ambiguous' && line.estimate != null) {
-    const noteText = line.counted ? '稅前估算' : '稅前估算 · 未計入';
     if (twdNum !== null) {
-      return {
-        main: formatMatchAmount(twdNum, 'TWD', line.counted),
-        nativeText: matchNativeRateCaption(line.estimate, currency, line.fx_rate_to_twd),
-        taxText: null,
-        grossText: null,
-        noteText,
-      };
+      return buildMatchLineDisplay(
+        formatMatchAmount(twdNum, 'TWD', line.counted),
+        matchNativeRateParts(line.estimate, currency, line.fx_rate_to_twd),
+        null,
+        null,
+        preTaxNoteParts,
+      );
     }
-    return {
-      main: formatMatchAmount(line.estimate, currency, line.counted),
-      nativeText: null,
-      taxText: null,
-      grossText: null,
-      noteText,
-    };
+    return buildMatchLineDisplay(formatMatchAmount(line.estimate, currency, line.counted), [], null, null, preTaxNoteParts);
   }
   const nativeAmount = line.net ?? line.amount;
   const { taxText, grossText } = matchTaxAndGross(line.tax, line.gross, nativeAmount, currency);
   if (twdNum !== null) {
-    return {
-      main: formatMatchAmount(twdNum, 'TWD', line.counted),
-      nativeText: matchNativeRateCaption(nativeAmount, currency, line.fx_rate_to_twd),
+    return buildMatchLineDisplay(
+      formatMatchAmount(twdNum, 'TWD', line.counted),
+      matchNativeRateParts(nativeAmount, currency, line.fx_rate_to_twd),
       taxText,
       grossText,
-      noteText: uncountedNote,
-    };
+      uncountedParts,
+    );
   }
-  return {
-    main: formatMatchAmount(nativeAmount, currency, line.counted),
-    nativeText: null,
-    taxText,
-    grossText,
-    noteText: uncountedNote,
-  };
+  return buildMatchLineDisplay(formatMatchAmount(nativeAmount, currency, line.counted), [], taxText, grossText, uncountedParts);
 }
 
 /** 'MM/DD' when the date's year matches `exDate`, else 'YYYY/MM/DD'. */
