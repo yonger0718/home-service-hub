@@ -797,6 +797,12 @@ $holdings-cols: minmax(0, 2.2fr) minmax(0, 1fr) minmax(0, 1.2fr) minmax(0, 1.2fr
   white-space: normal;
 }
 
+/* The toggle reaches 13px below its line (44px target on an 18px line); the reason starts clear of it, so the
+   target keeps its full height and the focus ring does not cross the first line of text. */
+.kpi-card-footer > .incomplete-detail {
+  margin-top: 14px;
+}
+
 /* Under the header row, across the card: a full-width item of the wrapping header. */
 .chart-head > .incomplete-detail {
   flex: 0 0 100%;
