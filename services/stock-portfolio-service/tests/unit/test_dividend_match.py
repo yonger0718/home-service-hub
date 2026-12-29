@@ -62,7 +62,9 @@ def test_one_row_within_the_tolerance_replaces_the_estimate_with_the_brokers_net
     assert (line.dividend_id, line.cash_flow_id, line.tax_row_ids) == (1, 7, (8,))
     assert (line.estimate, line.gross, line.tax, line.net, line.amount) == (D("10.00"), D("10.01"), D("3.00"), D("7.01"), D("7.01"))
     # It counts on the broker's day at the broker's rate, not on the ex-date.
-    assert (line.day, line.paid_date, line.ex_date, line.fx_rate_to_twd) == (EX + timedelta(days=4), EX + timedelta(days=4), EX, D("31"))
+    assert (line.day, line.paid_date, line.ex_date, line.fx_rate_to_twd, line.broker_currency) == (
+        EX + timedelta(days=4), EX + timedelta(days=4), EX, D("31"), "USD",
+    )
     assert dm.twd(line) == D("217.31")
 
 
@@ -70,7 +72,7 @@ def test_a_share_no_row_stands_against_counts_as_the_estimate_before_tax():
     line = only(match([estimate()], [trade()]))
 
     assert (line.state, line.counted, line.amount, line.day, line.fx_rate_to_twd) == (dm.ESTIMATED, True, D("10.00"), EX, D("30"))
-    assert (line.cash_flow_id, line.gross, line.tax, line.net) == (None, None, None, None)
+    assert (line.cash_flow_id, line.gross, line.tax, line.net, line.broker_currency) == (None, None, None, None, None)
 
 
 @pytest.mark.parametrize(
@@ -504,10 +506,10 @@ def test_a_tax_row_beside_several_like_dividend_rows_is_given_to_none_and_counts
 
     lines = match([], [trade()], rows)
 
-    assert [(line.cash_flow_id, line.state, line.reason, line.counted, line.amount) for line in lines] == [
-        (7, dm.RECEIVED, None, True, D("10.00")),
-        (9, dm.RECEIVED, None, True, D("10.00")),
-        (10, dm.TAX_ONLY, dm.SEVERAL_DIVIDEND_ROWS, True, D("-3.00")),
+    assert [(line.cash_flow_id, line.state, line.reason, line.counted, line.amount, line.broker_currency) for line in lines] == [
+        (7, dm.RECEIVED, None, True, D("10.00"), "USD"),
+        (9, dm.RECEIVED, None, True, D("10.00"), "USD"),
+        (10, dm.TAX_ONLY, dm.SEVERAL_DIVIDEND_ROWS, True, D("-3.00"), "USD"),
     ]
     # Whichever row it was withheld on, 17 was received.
     assert sum(line.amount for line in lines if line.counted) == D("17.00")
@@ -548,7 +550,9 @@ def test_a_pence_estimate_pairs_with_a_row_in_pounds_and_stays_in_pence():
     )
 
     line = only(lines)
-    assert (line.state, line.currency, line.amount, line.gross, line.estimate) == (dm.MATCHED, "GBp", D("1248.00"), D("12.48"), D("1250.00"))
+    assert (line.state, line.currency, line.broker_currency, line.amount, line.gross, line.estimate) == (
+        dm.MATCHED, "GBp", "GBP", D("1248.00"), D("12.48"), D("1250.00"),
+    )
     assert dm.twd(line) == D("511.68")
 
 

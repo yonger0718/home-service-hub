@@ -213,6 +213,9 @@ class DividendMatchLine(BaseModel):
     currency: str
     day: date
     amount: Decimal
+    fx_rate_to_twd: Optional[Decimal] = None
+    amount_twd: Optional[Decimal] = None
+    broker_currency: Optional[str] = None
     dividend_id: Optional[int] = None
     ex_date: Optional[date] = None
     estimate: Optional[Decimal] = None  # this broker's share of the estimate, before tax

@@ -152,6 +152,7 @@ class Line:
     gross: Optional[Decimal] = None
     tax: Optional[Decimal] = None
     net: Optional[Decimal] = None
+    broker_currency: Optional[str] = None
     tax_row_ids: tuple[int, ...] = ()
 
 
@@ -426,6 +427,7 @@ def match(
             dividend_id=share.estimate.id if share else None, ex_date=share.estimate.ex_date if share else None,
             estimate=share.amount if pair else None,
             cash_flow_id=row.id, paid_date=row.day, gross=row.amount, tax=tax, net=net,
+            broker_currency=row.currency,
             tax_row_ids=tuple(sorted(tax_row.id for tax_row in tax_rows)),
         )
         line_of[row.id] = line
@@ -514,7 +516,7 @@ def match(
                 counted=bool(counted_beside), broker=tax.broker, symbol=symbol,
                 market=_market_of(tax.broker, symbol, trades, estimates), currency=tax.currency, day=tax.day,
                 amount=tax.amount, fx_rate_to_twd=rate, rate_source=rate_source, cash_flow_id=tax.id,
-                paid_date=tax.day, tax=-tax.amount, tax_row_ids=(tax.id,),
+                paid_date=tax.day, tax=-tax.amount, broker_currency=tax.currency, tax_row_ids=(tax.id,),
             )
         )
     return sorted(lines, key=_line_order)
