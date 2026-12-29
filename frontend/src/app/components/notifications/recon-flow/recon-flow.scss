@@ -208,6 +208,7 @@ app-banner ::ng-deep .banner {
 .flow-progress-text {
   flex: none;
   font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
   font-weight: 800;
   white-space: nowrap;
 }
@@ -281,6 +282,10 @@ app-banner ::ng-deep .banner {
     color: var(--app-text-muted);
     font-size: var(--fs-label);
     font-weight: 700;
+  }
+
+  tbody td {
+    font-variant-numeric: tabular-nums;
   }
 
   td.differs {

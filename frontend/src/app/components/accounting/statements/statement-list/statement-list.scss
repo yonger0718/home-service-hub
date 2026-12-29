@@ -75,6 +75,10 @@
     text-align: right;
   }
 
+  td {
+    font-variant-numeric: tabular-nums;
+  }
+
   th:first-child,
   td:first-child {
     text-align: left;

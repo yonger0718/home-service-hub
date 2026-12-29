@@ -255,6 +255,7 @@
 .rp-figure-foot {
   color: var(--app-text-muted);
   font-size: var(--fs-label);
+  font-variant-numeric: tabular-nums;
   min-height: 1.2em;
 
   @media (max-width: 759.98px) {
@@ -268,8 +269,7 @@
   margin: -4px 0 0;
 }
 
-.rp-loading,
-.rp-soon {
+.rp-loading {
   color: var(--app-text-muted);
   font-size: var(--fs-sm);
   margin: 0;

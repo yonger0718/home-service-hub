@@ -139,6 +139,7 @@
 
 .chip-count {
   color: var(--app-text-muted);
+  font-variant-numeric: tabular-nums;
   font-weight: 600;
 }
 
@@ -173,6 +174,7 @@
 
 .sec-count {
   color: var(--app-text-muted);
+  font-variant-numeric: tabular-nums;
   font-weight: 600;
   letter-spacing: 0;
 }

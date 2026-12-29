@@ -11,7 +11,7 @@
 
   small { color: var(--app-text-muted); font-size: var(--fs-micro); font-weight: 700; }
   b { display: block; font-size: 1.5rem; font-variant-numeric: tabular-nums; }
-  .totals-line { color: var(--app-text-muted); font-size: var(--fs-micro); }
+  .totals-line { color: var(--app-text-muted); font-size: var(--fs-micro); font-variant-numeric: tabular-nums; }
   .excluded-hint, .unconverted-hint { display: block; font-weight: 400; }
 }
 
@@ -91,6 +91,7 @@
   border-radius: 4px;
   color: var(--app-primary);
   font-size: var(--fs-micro);
+  font-variant-numeric: tabular-nums;
   font-weight: 800;
   margin-left: 4px;
   padding: 0 4px;

@@ -59,25 +59,16 @@ export class ItemListComponent implements OnInit {
 
   items = signal<ItemResponse[]>([]);
   history = signal<InventoryTransactionResponse[]>([]);
-  /** Bumped each time the item form or the quick-action dialog opens: a late answer (or 重試) touches a dialog only if it is still the one it was sent from. */
+  /** Bumped each time the item form opens: a late answer (or 重試) touches a dialog only if it is still the one it was sent from. */
   private dialogSession = 0;
   private savingItem = false;
   private uploading = false;
   private deleting = false;
-  private actionBusy = false;
   private readonly adjusting = new Set<number>();
   displayDialog = false;
-  displayActionDialog = false;
   displayHistoryDialog = false;
   isEdit = false;
   lowStockOnly = false;
-
-  selectedItem: ItemResponse | null = null;
-  actionType: 'RESTOCK' | 'ADJUST' = 'RESTOCK';
-  quickActionTitle = '';
-  actionAmount = 1;
-  actualAmount = 0;
-  actionReason = '';
 
   newItem: ItemRequest & Partial<ItemResponse> = this.resetNewItem();
   searchKeyword = '';
@@ -264,41 +255,6 @@ export class ItemListComponent implements OnInit {
     });
   }
 
-  openQuickAction(item: ItemResponse, type: 'RESTOCK' | 'ADJUST') {
-    this.selectedItem = item;
-    this.actionType = type;
-    this.quickActionTitle = type === 'RESTOCK' ? '快速補貨' : '盤點修正';
-    this.actionAmount = 1;
-    this.actualAmount = item.quantity;
-    this.actionReason = '';
-    this.dialogSession++;
-    this.displayActionDialog = true;
-  }
-
-  submitAction() {
-    if (!this.selectedItem) {
-      return;
-    }
-
-    const payload: InventoryTransactionRequest = {
-      type: this.actionType,
-      operatorName: 'web-ui',
-      reason: this.actionReason || undefined
-    };
-
-    if (this.actionType === 'RESTOCK') {
-      payload.deltaQuantity = this.actionAmount;
-    } else {
-      payload.actualQuantity = this.actualAmount;
-    }
-
-    const successMessage = this.actionType === 'RESTOCK' ? '補貨成功' : '盤點修正成功';
-    const session = this.dialogSession;
-    this.submitTransaction(this.selectedItem.id, payload, successMessage, () => {
-      if (session === this.dialogSession) this.displayActionDialog = false;
-    });
-  }
-
   openHistory(item: ItemResponse) {
     this.itemService.getTransactions(item.id, 50).subscribe({
       next: rows => {
@@ -370,28 +326,6 @@ export class ItemListComponent implements OnInit {
       return false;
     }
     return true;
-  }
-
-  private submitTransaction(
-    itemId: number,
-    payload: InventoryTransactionRequest,
-    successMessage: string,
-    callback?: () => void
-  ) {
-    this.actionBusy = true;
-    this.itemService.createTransaction(itemId, payload).pipe(finalize(() => (this.actionBusy = false))).subscribe({
-      next: () => {
-        this.toasts.done(successMessage);
-        this.loadItems();
-        callback?.();
-      },
-      error: err => {
-        const text = err?.error?.message || '操作失敗';
-        this.toasts.error(text, {
-          retry: guardedRetry(err, this.toasts, text, () => this.actionBusy, () => this.submitTransaction(itemId, payload, successMessage, callback)),
-        });
-      }
-    });
   }
 
   private withQuantity(item: ItemResponse, quantity: number): ItemResponse {

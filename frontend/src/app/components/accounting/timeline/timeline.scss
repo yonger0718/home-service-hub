@@ -503,6 +503,7 @@ app-split-folder {
 
 .match-count {
   color: var(--app-text-muted);
+  font-variant-numeric: tabular-nums;
   font-weight: 700;
 }
 

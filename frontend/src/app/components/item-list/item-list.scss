@@ -146,6 +146,7 @@
 .inv-qty {
   align-items: baseline;
   display: flex;
+  font-variant-numeric: tabular-nums;
   gap: 4px;
   margin-top: 0.85rem;
 
@@ -252,10 +253,12 @@
 
 .history-delta-negative {
   color: var(--app-danger);
+  font-variant-numeric: tabular-nums;
 }
 
 .history-delta-positive {
   color: var(--app-success);
+  font-variant-numeric: tabular-nums;
 }
 
 @include bp.phone {

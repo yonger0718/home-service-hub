@@ -228,6 +228,11 @@
     opacity: 0.6;
   }
 
+  td:first-child,
+  .num {
+    font-variant-numeric: tabular-nums;
+  }
+
   .num {
     text-align: right;
   }
