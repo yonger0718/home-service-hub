@@ -39,7 +39,7 @@ _RECALC_LOCK = threading.Lock()
 _RESULTS_LOCK = threading.Lock()
 _PENDING_LOCK = threading.Lock()
 _CHAIN_RUNNING: bool = False
-_PENDING_CHAIN: Optional["_PendingChain"] = None
+_PENDING: dict[dt_date, "_PendingChain"] = {}
 _LATEST_RESULTS: dict[str, "ChainResult"] = {}
 _FLAG_ENV = "POST_IMPORT_RECALC_ENABLED"
 
@@ -88,6 +88,12 @@ class ChainResult:
 def is_enabled() -> bool:
     """Feature flag — `POST_IMPORT_RECALC_ENABLED=false` disables auto-scheduling."""
     return os.getenv(_FLAG_ENV, "true").strip().lower() not in {"false", "0", "no"}
+
+
+def is_chain_running() -> bool:
+    """Return whether a full recalc chain is currently active."""
+    with _PENDING_LOCK:
+        return _CHAIN_RUNNING
 
 
 def today_tw() -> dt_date:
@@ -150,12 +156,12 @@ def _serialize(result: ChainResult) -> dict:
 
 def reset_state_for_tests() -> None:
     """Drop in-memory state. Tests only."""
-    global _CHAIN_RUNNING, _PENDING_CHAIN
+    global _CHAIN_RUNNING
     with _RESULTS_LOCK:
         _LATEST_RESULTS.clear()
     with _PENDING_LOCK:
         _CHAIN_RUNNING = False
-        _PENDING_CHAIN = None
+        _PENDING.clear()
 
 
 # ---------- Chain steps ----------
@@ -461,24 +467,24 @@ def _merge_pending_locked(
     recalc_to: dt_date,
     touched_symbols: set[str],
 ) -> _PendingChain:
-    """Merge a follow-up request into the single pending slot. Caller holds ``_PENDING_LOCK``."""
-    global _PENDING_CHAIN
-    if _PENDING_CHAIN is None:
-        _PENDING_CHAIN = _PendingChain(
+    """Merge a follow-up request into the pending entry for ``recalc_to``. Caller holds ``_PENDING_LOCK``."""
+    entry = _PENDING.get(recalc_to)
+    if entry is None:
+        entry = _PendingChain(
             session_factory=session_factory,
             recalc_from=recalc_from,
             recalc_to=recalc_to,
             symbol_from={sym: recalc_from for sym in touched_symbols},
         )
+        _PENDING[recalc_to] = entry
     else:
-        _PENDING_CHAIN.recalc_from = min(_PENDING_CHAIN.recalc_from, recalc_from)
-        _PENDING_CHAIN.recalc_to = max(_PENDING_CHAIN.recalc_to, recalc_to)
+        entry.recalc_from = min(entry.recalc_from, recalc_from)
         for sym in touched_symbols:
-            prev = _PENDING_CHAIN.symbol_from.get(sym)
-            _PENDING_CHAIN.symbol_from[sym] = (
+            prev = entry.symbol_from.get(sym)
+            entry.symbol_from[sym] = (
                 recalc_from if prev is None else min(prev, recalc_from)
             )
-    return _PENDING_CHAIN
+    return entry
 
 
 def schedule_chain_sync(
@@ -491,90 +497,85 @@ def schedule_chain_sync(
     """Sync entrypoint for FastAPI ``BackgroundTasks`` (which calls regular callables).
 
     Serializes concurrent chain runs via ``_RECALC_LOCK`` and coalesces
-    full-chain requests arriving while a chain is active into one pending slot
-    (earliest ``recalc_from``, latest ``recalc_to``, per-symbol earliest start),
-    running one follow-up chain after the active run completes.
+    full-chain requests arriving while a chain is active per ``recalc_to`` end day
+    (earliest ``recalc_from``, per-symbol earliest start), draining pending end
+    days in chronological order after the active run completes.
 
     The lock is acquired here (sync, before spawning the event loop) so each
     ``asyncio.run`` below operates on its own loop without ever touching the
     shared lock primitive.
     """
-    global _CHAIN_RUNNING, _PENDING_CHAIN
-    cur_factory = session_factory
-    cur_from = recalc_from
-    cur_to = recalc_to
-    cur_symbols = set(touched_symbols)
-    cur_symbol_from: dict[str, dt_date] = {sym: cur_from for sym in cur_symbols}
+    global _CHAIN_RUNNING
+    symbols = set(touched_symbols)
     last: Optional[ChainResult] = None
     claimed = False
     try:
         with _PENDING_LOCK:
+            _merge_pending_locked(
+                session_factory,
+                recalc_from=recalc_from,
+                recalc_to=recalc_to,
+                touched_symbols=symbols,
+            )
             if _CHAIN_RUNNING:
-                _merge_pending_locked(
-                    cur_factory,
-                    recalc_from=cur_from,
-                    recalc_to=cur_to,
-                    touched_symbols=cur_symbols,
-                )
                 return None
             claimed = True
             _CHAIN_RUNNING = True
-            if _PENDING_CHAIN is not None:
-                cur_from = min(cur_from, _PENDING_CHAIN.recalc_from)
-                cur_to = max(cur_to, _PENDING_CHAIN.recalc_to)
-                for sym, start in _PENDING_CHAIN.symbol_from.items():
-                    prev = cur_symbol_from.get(sym)
-                    cur_symbol_from[sym] = start if prev is None else min(prev, start)
-                cur_symbols = set(cur_symbol_from)
-                _PENDING_CHAIN = None
+            pending: Optional[_PendingChain] = _PENDING.pop(min(_PENDING))
 
         with _RECALC_LOCK:
-            while True:
+            while pending is not None:
+                cur_symbols = set(pending.symbol_from)
                 run_kwargs: dict[str, Any] = {
-                    "recalc_from": cur_from,
-                    "recalc_to": cur_to,
+                    "recalc_from": pending.recalc_from,
+                    "recalc_to": pending.recalc_to,
                     "touched_symbols": cur_symbols,
                 }
-                if any(start != cur_from for start in cur_symbol_from.values()):
-                    run_kwargs["symbol_from"] = dict(cur_symbol_from)
+                if any(
+                    start != pending.recalc_from
+                    for start in pending.symbol_from.values()
+                ):
+                    run_kwargs["symbol_from"] = dict(pending.symbol_from)
                 try:
-                    last = asyncio.run(run_chain(cur_factory, **run_kwargs))
-                except Exception:  # noqa: BLE001 — drain any pending follow-up chain
+                    last = asyncio.run(
+                        run_chain(pending.session_factory, **run_kwargs)
+                    )
+                except Exception:  # noqa: BLE001 — drain remaining pending entries
                     logger.exception(
                         "post_import.chain_failed",
                         extra={
-                            "recalc_from": cur_from.isoformat(),
-                            "recalc_to": cur_to.isoformat(),
+                            "recalc_from": pending.recalc_from.isoformat(),
+                            "recalc_to": pending.recalc_to.isoformat(),
                             "touched_symbols": sorted(cur_symbols),
                         },
                     )
                     last = None
                 with _PENDING_LOCK:
-                    if _PENDING_CHAIN is None:
+                    if not _PENDING:
                         _CHAIN_RUNNING = False
                         claimed = False
                         return last
-                    pending = _PENDING_CHAIN
-                    _PENDING_CHAIN = None
-                cur_factory = pending.session_factory
-                cur_from = pending.recalc_from
-                cur_to = pending.recalc_to
-                cur_symbol_from = pending.symbol_from
-                cur_symbols = set(cur_symbol_from)
+                    pending = _PENDING.pop(min(_PENDING))
     except BaseException:
         if claimed:
-            left_pending: Optional[_PendingChain] = None
+            left_pending: list[_PendingChain] = []
             with _PENDING_LOCK:
                 _CHAIN_RUNNING = False
-                left_pending = _PENDING_CHAIN
+                left_pending = [_PENDING[end] for end in sorted(_PENDING)]
             claimed = False
-            if left_pending is not None:
+            if left_pending:
                 logger.error(
                     "post_import.chain_aborted_with_pending",
                     extra={
-                        "recalc_from": left_pending.recalc_from.isoformat(),
-                        "recalc_to": left_pending.recalc_to.isoformat(),
-                        "touched_symbols": sorted(left_pending.symbol_from),
+                        "pending_count": len(left_pending),
+                        "pending": [
+                            {
+                                "recalc_from": item.recalc_from.isoformat(),
+                                "recalc_to": item.recalc_to.isoformat(),
+                                "touched_symbols": sorted(item.symbol_from),
+                            }
+                            for item in left_pending
+                        ],
                     },
                 )
         raise
@@ -592,7 +593,7 @@ def request_chain(
     recalc_from: Optional[dt_date],
     require_symbols: bool = False,
 ) -> ScheduleOutcome:
-    """Schedule a post-import recalc chain or coalesce into the pending slot.
+    """Schedule a post-import recalc chain or coalesce into the pending entry for today.
 
     Never raises: any scheduling failure is logged and reported as
     ``ScheduleOutcome(status="false", recalc_from=None)`` so a committed write

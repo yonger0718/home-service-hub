@@ -432,6 +432,7 @@ def trigger_recalc(
     if not touched:
         raise HTTPException(status_code=409, detail="no transactions to recalc")
 
+    pending = post_import_orchestrator.is_chain_running()
     background_tasks.add_task(
         post_import_orchestrator.schedule_chain_sync,
         SessionLocal,
@@ -441,6 +442,7 @@ def trigger_recalc(
     )
     return {
         "recalc_scheduled": True,
+        "pending": pending,
         "start_date": start_date.isoformat(),
         "end_date": end_date.isoformat(),
         "touched_symbols": sorted(touched),

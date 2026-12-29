@@ -1205,12 +1205,12 @@ def test_direct_concurrent_schedule_chain_sync_coalesces_without_blocking(
     assert first_started.wait(timeout=5)
 
     try:
-        # Both calls return immediately (coalesced into the single pending slot).
+        # Both calls share the same end day and return immediately (coalesced into one pending entry).
         assert (
             orch.schedule_chain_sync(
                 _session_factory(db_session),
                 recalc_from=date(2025, 3, 10),
-                recalc_to=date(2025, 3, 22),
+                recalc_to=date(2025, 3, 25),
                 touched_symbols={"0050"},
             )
             is None
@@ -1236,7 +1236,7 @@ def test_direct_concurrent_schedule_chain_sync_coalesces_without_blocking(
     ]
 
 
-def test_pending_merge_keeps_max_recalc_to_when_later_recalc_to_arrives_first(
+def test_pending_different_recalc_to_runs_earliest_end_first(
     db_session, monkeypatch
 ):
     first_started = threading.Event()
@@ -1298,7 +1298,250 @@ def test_pending_merge_keeps_max_recalc_to_when_later_recalc_to_arrives_first(
     assert not worker.is_alive()
     assert runs == [
         (date(2025, 3, 15), date(2025, 3, 20), {"2330"}),
-        (date(2025, 3, 2), date(2025, 3, 28), {"0050", "2317"}),
+        (date(2025, 3, 2), date(2025, 3, 22), {"2317"}),
+        (date(2025, 3, 10), date(2025, 3, 28), {"0050"}),
+    ]
+
+
+def test_pending_explicit_end_recalc_and_trade_write_run_separate_chains(
+    client, db_session, monkeypatch
+):
+    frozen_today = date(2026, 3, 25)
+    monkeypatch.setattr(orch, "today_tw", lambda: frozen_today)
+    db_session.add(
+        portfolio_models.Transaction(
+            symbol="2330",
+            market="TW",
+            type=portfolio_models.TransactionType.BUY,
+            position_side=portfolio_models.PositionSide.LONG,
+            quantity=Decimal("100"),
+            price=Decimal("500"),
+            currency="TWD",
+            trade_date=datetime(2026, 1, 2, tzinfo=timezone.utc),
+            fee=Decimal("0"),
+            tax=Decimal("0"),
+        )
+    )
+    db_session.add(
+        portfolio_models.Transaction(
+            symbol="2317",
+            market="TW",
+            type=portfolio_models.TransactionType.BUY,
+            position_side=portfolio_models.PositionSide.LONG,
+            quantity=Decimal("100"),
+            price=Decimal("100"),
+            currency="TWD",
+            trade_date=datetime(2026, 1, 2, tzinfo=timezone.utc),
+            fee=Decimal("0"),
+            tax=Decimal("0"),
+        )
+    )
+    db_session.commit()
+
+    first_started = threading.Event()
+    release_first = threading.Event()
+    runs: list[tuple[date, date, set[str]]] = []
+
+    async def fake_run_chain(
+        session_factory, *, recalc_from, recalc_to, touched_symbols, symbol_from=None
+    ):
+        run_index = len(runs)
+        runs.append((recalc_from, recalc_to, set(touched_symbols)))
+        if run_index == 0:
+            first_started.set()
+            assert release_first.wait(timeout=5)
+        return orch.ChainResult(
+            state="completed",
+            started_at=datetime.now(timezone.utc).isoformat(),
+            finished_at=datetime.now(timezone.utc).isoformat(),
+        )
+
+    monkeypatch.setattr(orch, "run_chain", fake_run_chain)
+
+    worker = threading.Thread(
+        target=orch.schedule_chain_sync,
+        args=(_session_factory(db_session),),
+        kwargs={
+            "recalc_from": date(2026, 3, 20),
+            "recalc_to": frozen_today,
+            "touched_symbols": {"2330"},
+        },
+    )
+    worker.start()
+    assert first_started.wait(timeout=5)
+
+    try:
+        recalc_resp = client.post(
+            "/api/portfolio/imports/recalc",
+            json={"start_date": "2026-01-05", "end_date": "2026-01-31"},
+        )
+        assert recalc_resp.status_code == 200, recalc_resp.text
+        assert recalc_resp.json()["pending"] is True
+
+        tx_resp = client.post(
+            "/api/portfolio/transactions",
+            json=_tx_payload(symbol="0050", trade_date="2026-03-10T09:30:00+08:00"),
+        )
+        assert tx_resp.status_code == 200, tx_resp.text
+        assert tx_resp.headers["X-Recalc-Scheduled"] == "pending"
+        assert tx_resp.headers["X-Recalc-From"] == "2026-03-10"
+        assert len(runs) == 1
+    finally:
+        release_first.set()
+        worker.join(timeout=5)
+
+    assert not worker.is_alive()
+    assert runs == [
+        (date(2026, 3, 20), frozen_today, {"2330"}),
+        (date(2026, 1, 5), date(2026, 1, 31), {"2317", "2330"}),
+        (date(2026, 3, 10), frozen_today, {"0050"}),
+    ]
+    for start, end, _syms in runs[1:]:
+        assert end < date(2026, 2, 1) or start > date(2026, 3, 9)
+
+
+def test_pending_two_explicit_ranges_with_different_ends_run_earliest_end_first(
+    db_session, monkeypatch
+):
+    first_started = threading.Event()
+    release_first = threading.Event()
+    runs: list[tuple[date, date, set[str]]] = []
+
+    async def fake_run_chain(
+        session_factory, *, recalc_from, recalc_to, touched_symbols, symbol_from=None
+    ):
+        run_index = len(runs)
+        runs.append((recalc_from, recalc_to, set(touched_symbols)))
+        if run_index == 0:
+            first_started.set()
+            assert release_first.wait(timeout=5)
+        return orch.ChainResult(
+            state="completed",
+            started_at=datetime.now(timezone.utc).isoformat(),
+            finished_at=datetime.now(timezone.utc).isoformat(),
+        )
+
+    monkeypatch.setattr(orch, "run_chain", fake_run_chain)
+
+    worker = threading.Thread(
+        target=orch.schedule_chain_sync,
+        args=(_session_factory(db_session),),
+        kwargs={
+            "recalc_from": date(2025, 3, 15),
+            "recalc_to": date(2025, 3, 20),
+            "touched_symbols": {"2330"},
+        },
+    )
+    worker.start()
+    assert first_started.wait(timeout=5)
+
+    try:
+        assert (
+            orch.schedule_chain_sync(
+                _session_factory(db_session),
+                recalc_from=date(2025, 6, 1),
+                recalc_to=date(2025, 6, 30),
+                touched_symbols={"0050"},
+            )
+            is None
+        )
+        assert (
+            orch.schedule_chain_sync(
+                _session_factory(db_session),
+                recalc_from=date(2025, 1, 1),
+                recalc_to=date(2025, 1, 31),
+                touched_symbols={"2317"},
+            )
+            is None
+        )
+        assert len(runs) == 1
+    finally:
+        release_first.set()
+        worker.join(timeout=5)
+
+    assert not worker.is_alive()
+    assert runs == [
+        (date(2025, 3, 15), date(2025, 3, 20), {"2330"}),
+        (date(2025, 1, 1), date(2025, 1, 31), {"2317"}),
+        (date(2025, 6, 1), date(2025, 6, 30), {"0050"}),
+    ]
+
+
+def test_pending_two_requests_with_same_explicit_end_merge_from_earlier_start(
+    db_session, monkeypatch
+):
+    first_started = threading.Event()
+    release_first = threading.Event()
+    runs: list[tuple[date, date, set[str], dict[str, date] | None]] = []
+
+    async def fake_run_chain(
+        session_factory, *, recalc_from, recalc_to, touched_symbols, symbol_from=None
+    ):
+        run_index = len(runs)
+        runs.append(
+            (
+                recalc_from,
+                recalc_to,
+                set(touched_symbols),
+                dict(symbol_from) if symbol_from is not None else None,
+            )
+        )
+        if run_index == 0:
+            first_started.set()
+            assert release_first.wait(timeout=5)
+        return orch.ChainResult(
+            state="completed",
+            started_at=datetime.now(timezone.utc).isoformat(),
+            finished_at=datetime.now(timezone.utc).isoformat(),
+        )
+
+    monkeypatch.setattr(orch, "run_chain", fake_run_chain)
+
+    worker = threading.Thread(
+        target=orch.schedule_chain_sync,
+        args=(_session_factory(db_session),),
+        kwargs={
+            "recalc_from": date(2025, 3, 15),
+            "recalc_to": date(2025, 3, 20),
+            "touched_symbols": {"2330"},
+        },
+    )
+    worker.start()
+    assert first_started.wait(timeout=5)
+
+    try:
+        assert (
+            orch.schedule_chain_sync(
+                _session_factory(db_session),
+                recalc_from=date(2025, 1, 15),
+                recalc_to=date(2025, 1, 31),
+                touched_symbols={"0050"},
+            )
+            is None
+        )
+        assert (
+            orch.schedule_chain_sync(
+                _session_factory(db_session),
+                recalc_from=date(2025, 1, 5),
+                recalc_to=date(2025, 1, 31),
+                touched_symbols={"2317"},
+            )
+            is None
+        )
+        assert len(runs) == 1
+    finally:
+        release_first.set()
+        worker.join(timeout=5)
+
+    assert not worker.is_alive()
+    assert runs == [
+        (date(2025, 3, 15), date(2025, 3, 20), {"2330"}, None),
+        (
+            date(2025, 1, 5),
+            date(2025, 1, 31),
+            {"0050", "2317"},
+            {"0050": date(2025, 1, 15), "2317": date(2025, 1, 5)},
+        ),
     ]
 
 
@@ -1751,7 +1994,165 @@ def test_pending_request_still_runs_when_active_chain_raises(
         (date(2025, 3, 4), date(2025, 3, 25), {"0050"}),
     ]
     assert orch._CHAIN_RUNNING is False
-    assert orch._PENDING_CHAIN is None
+    assert orch._PENDING == {}
+
+
+def test_all_chains_raising_with_two_different_ends_attempts_both_and_clears_state(
+    db_session, monkeypatch
+):
+    first_started = threading.Event()
+    release_first = threading.Event()
+    runs: list[tuple[date, date, set[str]]] = []
+
+    async def failing_run_chain(
+        session_factory, *, recalc_from, recalc_to, touched_symbols, symbol_from=None
+    ):
+        run_index = len(runs)
+        runs.append((recalc_from, recalc_to, set(touched_symbols)))
+        if run_index == 0:
+            first_started.set()
+            assert release_first.wait(timeout=5)
+        raise RuntimeError(f"boom #{run_index}")
+
+    monkeypatch.setattr(orch, "run_chain", failing_run_chain)
+
+    worker = threading.Thread(
+        target=orch.schedule_chain_sync,
+        args=(_session_factory(db_session),),
+        kwargs={
+            "recalc_from": date(2025, 3, 15),
+            "recalc_to": date(2025, 3, 20),
+            "touched_symbols": {"2330"},
+        },
+    )
+    worker.start()
+    assert first_started.wait(timeout=5)
+
+    try:
+        assert (
+            orch.schedule_chain_sync(
+                _session_factory(db_session),
+                recalc_from=date(2025, 3, 10),
+                recalc_to=date(2025, 3, 28),
+                touched_symbols={"0050"},
+            )
+            is None
+        )
+        assert (
+            orch.schedule_chain_sync(
+                _session_factory(db_session),
+                recalc_from=date(2025, 3, 2),
+                recalc_to=date(2025, 3, 22),
+                touched_symbols={"2317"},
+            )
+            is None
+        )
+        assert len(runs) == 1
+    finally:
+        release_first.set()
+        worker.join(timeout=5)
+
+    assert not worker.is_alive()
+    assert runs == [
+        (date(2025, 3, 15), date(2025, 3, 20), {"2330"}),
+        (date(2025, 3, 2), date(2025, 3, 22), {"2317"}),
+        (date(2025, 3, 10), date(2025, 3, 28), {"0050"}),
+    ]
+    assert orch._CHAIN_RUNNING is False
+    assert orch._PENDING == {}
+
+
+def test_manual_recalc_reports_pending_false_when_idle_and_true_when_running(
+    client, db_session, monkeypatch
+):
+    db_session.add(
+        portfolio_models.Transaction(
+            symbol="2330",
+            market="TW",
+            type=portfolio_models.TransactionType.BUY,
+            position_side=portfolio_models.PositionSide.LONG,
+            quantity=Decimal("100"),
+            price=Decimal("500"),
+            currency="TWD",
+            trade_date=datetime(2025, 3, 1, tzinfo=timezone.utc),
+            fee=Decimal("0"),
+            tax=Decimal("0"),
+        )
+    )
+    db_session.commit()
+
+    first_started = threading.Event()
+    release_first = threading.Event()
+    pause_next = False
+    runs: list[tuple[date, date, set[str]]] = []
+
+    async def fake_run_chain(
+        session_factory, *, recalc_from, recalc_to, touched_symbols, symbol_from=None
+    ):
+        nonlocal pause_next
+        runs.append((recalc_from, recalc_to, set(touched_symbols)))
+        if pause_next:
+            pause_next = False
+            first_started.set()
+            assert release_first.wait(timeout=5)
+        return orch.ChainResult(
+            state="completed",
+            started_at=datetime.now(timezone.utc).isoformat(),
+            finished_at=datetime.now(timezone.utc).isoformat(),
+        )
+
+    monkeypatch.setattr(orch, "run_chain", fake_run_chain)
+
+    idle_resp = client.post(
+        "/api/portfolio/imports/recalc",
+        json={"start_date": "2025-03-01", "end_date": "2025-03-10"},
+    )
+    assert idle_resp.status_code == 200, idle_resp.text
+    assert idle_resp.json() == {
+        "recalc_scheduled": True,
+        "pending": False,
+        "start_date": "2025-03-01",
+        "end_date": "2025-03-10",
+        "touched_symbols": ["2330"],
+    }
+
+    runs.clear()
+    pause_next = True
+    worker = threading.Thread(
+        target=orch.schedule_chain_sync,
+        args=(_session_factory(db_session),),
+        kwargs={
+            "recalc_from": date(2025, 3, 20),
+            "recalc_to": TODAY,
+            "touched_symbols": {"2330"},
+        },
+    )
+    worker.start()
+    assert first_started.wait(timeout=5)
+
+    try:
+        busy_resp = client.post(
+            "/api/portfolio/imports/recalc",
+            json={"start_date": "2025-03-01", "end_date": "2025-03-15"},
+        )
+        assert busy_resp.status_code == 200, busy_resp.text
+        assert busy_resp.json() == {
+            "recalc_scheduled": True,
+            "pending": True,
+            "start_date": "2025-03-01",
+            "end_date": "2025-03-15",
+            "touched_symbols": ["2330"],
+        }
+        assert len(runs) == 1
+    finally:
+        release_first.set()
+        worker.join(timeout=5)
+
+    assert not worker.is_alive()
+    assert runs == [
+        (date(2025, 3, 20), TODAY, {"2330"}),
+        (date(2025, 3, 1), date(2025, 3, 15), {"2330"}),
+    ]
 
 
 def test_schedule_chain_sync_preparation_error_clears_running_flag_for_next_chain(
@@ -1781,7 +2182,7 @@ def test_schedule_chain_sync_preparation_error_clears_running_flag_for_next_chai
         )
 
     assert orch._CHAIN_RUNNING is False
-    assert orch._PENDING_CHAIN is None
+    assert orch._PENDING == {}
     assert runs == []
 
     result = orch.schedule_chain_sync(
@@ -1795,7 +2196,7 @@ def test_schedule_chain_sync_preparation_error_clears_running_flag_for_next_chai
     assert result.state == "completed"
     assert runs == [(date(2025, 3, 10), TODAY, {"2330"})]
     assert orch._CHAIN_RUNNING is False
-    assert orch._PENDING_CHAIN is None
+    assert orch._PENDING == {}
 
 
 # ---------- Scheduling failure and feature-flag behavior ----------
