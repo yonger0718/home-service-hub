@@ -14,7 +14,10 @@ close; ``--`` on a day the warrant did not trade), ``成交股數`` (volume, sha
 close is the day's closing price as the exchange prints it; nothing is derived from the bid and ask columns.
 
 Read strictly: anything that is not this shape raises :class:`ReportUnusable` with a fixed reason (no value of
-the answer is in the message), so that a changed or a half report is never taken for a day without closes.
+the answer is in the message), so that a changed or a half report is never taken for a day without closes. A row
+with a close carries its low and its high with the close (and the open, when printed) between them; a row
+without a close carries no price at all. Anything else is refused as a whole: the fill checks every ledger trade
+against a day's low and high, and a row with half a range would leave it nothing exact to check against.
 """
 
 from __future__ import annotations
@@ -176,10 +179,21 @@ def parse_warrant_report(
         high, low = _price(source[at[_HIGH]]), _price(source[at[_LOW]])
         if high is not None and low is not None and high < low:
             raise ReportUnusable("a high below its low")
+        opened, close = _price(source[at[_OPEN]]), _price(source[at[_CLOSE]])
+        # A warrant that traded has all four prices, and its open and close lie within its low and high. A row
+        # with a close and half a range, or a close outside its range, is not a row of this report: the fill
+        # sets every ledger trade against that range, and a missing end would leave nothing to set it against.
+        if close is not None and (high is None or low is None):
+            raise ReportUnusable("a close without a low and a high")
+        if close is None and (high is not None or low is not None or opened is not None):
+            raise ReportUnusable("a price without a close")
+        if close is not None and not low <= close <= high:
+            raise ReportUnusable("a close outside its low and high")
+        if opened is not None and not low <= opened <= high:
+            raise ReportUnusable("an open outside its low and high")
         rows.append(WarrantRow(
-            code=code, name=name, open=_price(source[at[_OPEN]]), high=high, low=low,
-            close=_price(source[at[_CLOSE]]), volume=_whole(source[at[_VOLUME]]),
-            turnover=_number(source[at[_TURNOVER]]),
+            code=code, name=name, open=opened, high=high, low=low, close=close,
+            volume=_whole(source[at[_VOLUME]]), turnover=_number(source[at[_TURNOVER]]),
         ))
     if 0 < len(rows) < min_rows:
         raise ReportUnusable("too few rows for a whole report")

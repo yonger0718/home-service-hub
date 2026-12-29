@@ -36,6 +36,7 @@ from app.services.broker_sync.warrant_close_fill import (
     BULL_BEAR,
     MARKET_CLOSED,
     NOT_LISTED,
+    NO_RANGE,
     OTHER_EXCHANGE,
     SOURCE,
     VERDICT_IDENTITY,
@@ -441,6 +442,72 @@ def test_a_stored_row_without_low_and_high_is_checked_by_the_ratio(db_session):
 
     assert (_line(report).verdict, _line(report, OTHER).verdict) == (VERDICT_WRITE, VERDICT_OUT_OF_RANGE)
     assert _line(report, OTHER).ratio_max == Decimal("2.097")
+
+
+@pytest.mark.parametrize("high, low", [("1.60", None), (None, "0.50")])
+def test_a_stored_row_with_one_end_of_its_range_is_set_against_nothing(db_session, high, low):
+    """The ratio is for a stored row with neither end. With one end the trade could be outside the known end and
+    still pass the ratio, so it is not compared at all and the symbol is not written."""
+    _held(db_session)
+    db_session.add(PriceHistory(
+        symbol=NAME, market="TW", date=_d(8), close=Decimal("1.50"), currency="TWD", source="manual",
+        high=Decimal(high) if high else None, low=Decimal(low) if low else None,
+    ))
+    db_session.commit()
+    exchange = _Exchange([_row()])
+
+    report = _fill(db_session, exchange)
+
+    line = _line(report)
+    assert (line.verdict, line.not_compared, line.not_compared_reason) == (VERDICT_UNVERIFIABLE, 1, NO_RANGE)
+    assert _days(db_session) == [_d(8)]     # the stored row only
+
+
+@pytest.mark.parametrize("high, low", [(None, "1.40"), ("1.60", None), (None, None)])
+def test_a_report_row_with_a_close_and_no_whole_range_is_never_checked_by_the_ratio(db_session, high, low):
+    """The reader refuses such a row. Should a report from anywhere else carry one: a trade at 1.20 against a
+    close of 1.50 is within the ratio, and below the known low of 1.40. No ratio decides, nothing is written."""
+    _held(db_session, buy="1.20")
+    half = WarrantRow(code=CODE, name=NAME, open=None, high=Decimal(high) if high else None,
+                      low=Decimal(low) if low else None, close=Decimal("1.50"), volume=1000, turnover=Decimal("1500"))
+    exchange = _Exchange([_row()], days={(_d(8), KIND_CALL): [half, FILLER]})
+
+    report = _fill(db_session, exchange)
+
+    line = _line(report)
+    assert (line.verdict, line.not_compared, line.not_compared_reason, line.written) == (
+        VERDICT_UNVERIFIABLE, 1, NO_RANGE, 0
+    )
+    assert _closes(db_session) == {}
+
+
+def test_an_answer_whose_row_has_a_close_and_half_a_range_writes_nothing_for_the_symbol(db_session):
+    """Through the reader: low 1.40, no high, close 1.50, a ledger trade at 1.20. The day's report is refused,
+    the symbol is failed as a whole, and the other symbol's days that need that report are not written either."""
+    _held(db_session, buy="1.20")
+
+    def answer(day, kind):
+        cells = lambda code, name, o, h, l, c: [code, name, "1,000", "1,500", o, h, l, c]   # noqa: E731
+        rows = [cells(f"03{index:04d}", f"虛構填充{index:04d}購01", "3.00", "3.00", "3.00", "3.00")
+                for index in range(1000, 1100)]
+        rows.append(cells(CODE, NAME, "1.50", "--" if day == _d(8) else "1.60", "1.40", "1.50"))
+        return {
+            "stat": "OK", "date": day.strftime("%Y%m%d"), "type": REPORT_TYPE[kind],
+            "tables": [{
+                "title": f"{roc_day(day)} 每日收盤行情(認購權證(不含牛證))",
+                "fields": ["證券代號", "證券名稱", "成交股數", "成交金額", "開盤價", "最高價", "最低價", "收盤價"],
+                "data": rows,
+            }],
+        }
+
+    report = _fill(
+        db_session, lambda day, kind: twse_warrant_report.parse_warrant_report(answer(day, kind), day, kind)
+    )
+
+    line = _line(report)
+    assert (line.verdict, line.written) == (VERDICT_FAILED, 0)
+    assert "a close without a low and a high" in line.failure
+    assert _closes(db_session) == {}
 
 
 def test_one_symbol_under_two_names_or_two_codes_is_not_written(db_session):

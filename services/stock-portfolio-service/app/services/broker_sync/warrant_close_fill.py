@@ -28,10 +28,12 @@ and stays without a price: no close is derived from the trade price.
 The check before a symbol is written, whole or not at all: every ledger trade of it is set against the report
 of its day. A trade made on the exchange lies within that day's low and high, both ends included, so that is the
 test; a trade outside it means the row is another warrant's or the trade is dated on another day. Where the
-day's row carries no low and high (a close someone stored before without them) the test is
-``WARRANT_RATIO_LOW <= close / trade price <= WARRANT_RATIO_HIGH``. A trade that cannot be set against anything
-(no price above zero, the warrant not listed or without a trade that day, the market closed that day, another
-currency) stops the symbol's rows as well (``unverifiable``). Adjustment rows (``adjustment_kind IS NOT NULL``)
+day's row carries no low and no high (a close someone stored before without them) the test is
+``WARRANT_RATIO_LOW <= close / trade price <= WARRANT_RATIO_HIGH``: that is for a stored row with neither end
+only. A row of a report always has both (the reader refuses one that does not), and a stored row with one end
+is set against nothing. A trade that cannot be set against anything (no price above zero, the warrant not listed
+or without a trade that day, the market closed that day, another currency, half a range stored for that day)
+stops the symbol's rows as well (``unverifiable``). Adjustment rows (``adjustment_kind IS NOT NULL``)
 are no trades, as in the whole-ledger fill.
 
 Add-only and safe to run again, with the read-back of :func:`close_fill._write`: a row that exists is never
@@ -106,6 +108,7 @@ BULL_BEAR = "bull/bear contract"
 # Why a trade could not be set against a report, besides the reasons of the whole-ledger fill.
 NOT_LISTED = "not listed that day"
 MARKET_CLOSED = "market closed that day"
+NO_RANGE = "half a low..high that day"
 
 # A listed warrant's code on the Taiwan Stock Exchange: six characters, 03 to 08, a digit or a letter last.
 # All digits is a call; a letter says call or put depending on the year, so both reports are asked.
@@ -524,7 +527,15 @@ def _judge(plan: _Plan, answers: dict[tuple[date, str], _Answer], note: str | No
             if row.close is None:
                 without.append((day, NO_CLOSE))
                 continue
+            if row.high is None or row.low is None:
+                # The reader refuses such a row; a report from anywhere else gets no ratio in its place.
+                without.append((day, NO_RANGE))
+                continue
             close, high, low = row.close, row.high, row.low
+        if (high is None) != (low is None):
+            # A stored row with one end of its range: the ratio is only for a row that has neither.
+            without.append((day, NO_RANGE))
+            continue
         ratio = close / price
         ratios.append(ratio)
         if high is not None and low is not None:
@@ -735,7 +746,7 @@ def fill_warrant_closes(
 
 
 __all__ = [
-    "BULL_BEAR", "DEFAULT_PAUSE", "LARGE_MOVE_PERCENT", "MARKET_CLOSED", "MAX_REQUESTS", "NOT_LISTED",
+    "BULL_BEAR", "DEFAULT_PAUSE", "LARGE_MOVE_PERCENT", "MARKET_CLOSED", "MAX_REQUESTS", "NOT_LISTED", "NO_RANGE",
     "OTHER_EXCHANGE", "SOURCE", "VERDICT_IDENTITY", "WARRANT_RATIO_HIGH", "WARRANT_RATIO_LOW",
     "WarrantCloseFillReport", "WarrantLine", "fill_warrant_closes", "last_day_taken",
 ]

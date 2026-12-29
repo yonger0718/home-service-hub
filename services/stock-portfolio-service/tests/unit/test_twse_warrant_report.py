@@ -138,9 +138,42 @@ def test_a_few_rows_are_not_taken_for_a_whole_report(answer):
 
 
 def test_a_printed_zero_is_no_price(answer):
-    _table(answer)["data"][0][9] = "0.00"
+    for cell in (6, 7, 8, 9):
+        _table(answer)["data"][0][cell] = "0.00"
 
-    assert _parse(answer).rows[0].close is None
+    first = _parse(answer).rows[0]
+    assert (first.open, first.high, first.low, first.close) == (None, None, None, None)
+
+
+@pytest.mark.parametrize(
+    "cell, value, reason",
+    [
+        (7, "--", "a close without a low and a high"),          # the high is missing
+        (8, "--", "a close without a low and a high"),          # the low is missing
+        (8, "0.00", "a close without a low and a high"),        # a printed zero is no low
+        (9, "--", "a price without a close"),
+        (9, "0.00", "a price without a close"),
+        (9, "1.60", "a close outside its low and high"),        # above the high of 1.56
+        (9, "1.40", "a close outside its low and high"),        # below the low of 1.44
+        (6, "1.40", "an open outside its low and high"),
+    ],
+)
+def test_a_row_with_a_close_carries_its_whole_range_or_the_report_is_refused(answer, cell, value, reason):
+    """The fill sets a ledger trade against the low and high of its day. A row with a close and half a range
+    would leave the trade nothing exact to be set against, so such a report is not read at all."""
+    _table(answer)["data"][0][cell] = value
+
+    with pytest.raises(ReportUnusable) as raised:
+        _parse(answer)
+
+    assert str(raised.value) == reason
+
+
+def test_a_close_on_an_end_of_its_range_is_read(answer):
+    _table(answer)["data"][0][9] = "1.56"      # the high
+    assert _parse(answer).rows[0].close == Decimal("1.56")
+    _table(answer)["data"][0][9] = "1.44"      # the low
+    assert _parse(answer).rows[0].close == Decimal("1.44")
 
 
 def test_the_reason_never_carries_a_value_of_the_answer(answer):
