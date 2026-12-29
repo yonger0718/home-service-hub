@@ -489,6 +489,101 @@ def _fetch_history_groups(grouped, period: str, rows: list[QuoteRow], skip) -> N
                 skip(symbol, str(exc), type(exc).__name__)
 
 
+@dataclass(frozen=True)
+class SymbolHistory:
+    """Daily bars of one symbol and the splits of the same period.
+
+    ``rows``: the prices are the source's ``Open``/``High``/``Low``/``Close`` of a request with
+    ``auto_adjust=False``. The source restates those for every split that came later and does not adjust them
+    for dividends; the dividend-adjusted series is ``Adj Close``, which is never read here.
+
+    ``splits``: ``(day, ratio)`` per split of the period, oldest first, from the ``Stock Splits`` column: ``day``
+    is the first day traded at the new share count and ``ratio`` the new shares per old share (2 for a
+    two-for-one split, 0.2 for a one-for-five reverse split). The price of a day before ``day`` as it was
+    quoted then is that day's ``Close`` times ``ratio``.
+    """
+
+    rows: list[QuoteRow]
+    splits: list[tuple[date_type, Decimal]]
+
+
+def fetch_history_with_splits(
+    symbol: str,
+    market: str,
+    period: str = "1mo",
+    *,
+    quiet: bool = False,
+) -> SymbolHistory | None:
+    """One symbol's daily bars over ``period`` with the splits of that period, in one history request.
+
+    ``None``: the source does not know the symbol, or has no bar in the period. Any other failure is raised, so
+    that the caller can tell "not found" from "could not be asked" (the exception's message may name the
+    symbol): a transport error, a rate limit, and an answer that carries an HTTP status instead of prices. A
+    market the source does not serve raises ``ValueError``. One case cannot be told apart: for the period
+    ``max`` the library looks the symbol's time zone up first and reports a lookup that failed like a symbol it
+    does not know; that reads as ``None`` here.
+
+    The bar of a session that is still open is dropped as in :func:`fetch_history`; a split dated on it is
+    kept, because it changes how every earlier day reads. ``quiet`` mutes the yfinance library's own logger
+    for the call.
+    """
+    from yfinance.exceptions import YFTickerMissingError
+
+    [(symbol, market)] = _normalize_items([(symbol, market)])
+    if market not in _SYMBOL_SUFFIX:
+        raise ValueError(f"unsupported market {market}")
+    yf_symbol = _yf_symbol(symbol, market)
+
+    with _library_log_muted(quiet):
+        ticker = yf.Ticker(yf_symbol)
+        try:
+            frame = ticker.history(
+                period=period, interval="1d", auto_adjust=False, actions=True, raise_errors=True
+            )
+        except YFTickerMissingError as exc:
+            if "status_code" in str(getattr(exc, "debug_info", "")):
+                raise  # the source answered with an error status, not with "no such symbol"
+            return None
+        if frame is None or frame.empty or "Close" not in frame:
+            return None
+        meta = ticker.get_history_metadata()
+    meta = meta if isinstance(meta, dict) else {}
+    currency = meta.get("currency")
+    if not isinstance(currency, str) or not currency.strip():
+        raise ValueError("missing currency")
+
+    splits: list[tuple[date_type, Decimal]] = []
+    if "Stock Splits" in frame:
+        for row_index, raw in frame["Stock Splits"].items():
+            ratio = _decimal_or_none(raw)
+            if ratio is not None and ratio > 0:
+                splits.append((_date_from_index(row_index), ratio))
+    splits.sort()
+
+    rows: list[QuoteRow] = []
+    for row_index, row in _drop_unfinished_session(frame, meta, _now_epoch()).iterrows():
+        close = _decimal_or_none(row.get("Close"))
+        if close is None or close <= 0:
+            continue
+        volume = row.get("Volume")
+        rows.append(
+            QuoteRow(
+                symbol=symbol,
+                market=market,
+                date=_date_from_index(row_index),
+                open=_decimal_or_none(row.get("Open")),
+                high=_decimal_or_none(row.get("High")),
+                low=_decimal_or_none(row.get("Low")),
+                close=close,
+                volume=int(volume) if volume is not None and not pd.isna(volume) else None,
+                currency=currency.strip(),
+            )
+        )
+    if not rows:
+        return None
+    return SymbolHistory(rows=rows, splits=splits)
+
+
 def backfill_range(
     db: Session,
     items: list[tuple[str, str]],

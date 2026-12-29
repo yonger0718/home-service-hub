@@ -161,6 +161,43 @@ python -m app.services.networth_backfill_service --rebuild-all
 
 Dry-run prints per-date realized-PnL diffs and does not write rows.
 
+## Historical closes for foreign holdings (`fill-history-closes`)
+
+The daily refresh stores the latest close of what is held today. A day in the past on which the ledger held a US or LSE symbol and `price_history` has no row has no value in a snapshot replay. This command fills those days for every US/LSE symbol the ledger ever held. Warrants and Taiwan symbols are not its business.
+
+```bash
+python -m app.cli.broker_sync fill-history-closes --dry-run     # prints the table, writes nothing
+python -m app.cli.broker_sync fill-history-closes               # writes, prints the same table with a `written` column
+python -m app.cli.broker_sync fill-history-closes --only US:VT --skip LSE:VWRA --pause 3
+```
+
+Order of work: back the database up, run the dry run and read its table, run the fill, then start the snapshot replay yourself (`POST /api/portfolio/history/backfill-networth`; the command prints the earliest day it wrote and never starts a replay). The exit code is non-zero only when the command itself fails, not when symbols are listed.
+
+**Which days.** Days on which the ledger held the symbol at the close (every broker together, counted as the replay counts: split-adjusted rows, shorts left out), that have no `price_history` row, up to the last US market day before the current day in New York (LSE: before the current day in UTC and in London, whichever is earlier). US days come from the market calendar in `us_market_calendar.py`. LSE, and a US holding in a year that calendar does not cover, take the days the source has a bar for; the "no close" count is then an upper bound and is printed as `<=N`.
+
+**Which value.** The history source is yfinance, asked per symbol with `Ticker.history(period=..., interval="1d", auto_adjust=False, actions=True)`. The column read is **`Close`**: the close restated for later splits and **not adjusted for dividends**. `Adj Close` is never read. The `Stock Splits` column of the same answer gives the splits.
+
+**Splits.** The stored value has to be on the share basis the replay counts that day in. For a day `d`:
+
+```
+stored close(d) = Close(d) × S(d) ÷ F(d)
+S(d) = product of the source's split ratios dated after d            (takes the restatement back)
+F(d) = product of the corporate_actions ratios with effective_date > d   (the factor the replay applies to a trade of day d)
+```
+
+A split the ledger knows nothing about (the broker booked it as shares, or the holding was sold before it) is in `S` only: the stored close is the price quoted on the day. A split recorded in `corporate_actions` is in both and cancels, so it is not undone twice: the replay reads the earlier trades at the new share count, and the earlier closes stay at the new share count too. Example with invented numbers: the source lists a 3-for-1 split on 10 September and shows 30.50 for 9 September; a holding of 4 shares bought at 90 with no recorded action gets 91.50 stored for 9 September; with the split recorded (ratio 3) the replay counts 12 shares at 30 and 30.50 is stored.
+
+**Checks before a symbol is written.**
+
+- Every ledger trade of the symbol (all brokers, long and short rows, at the price the replay reads) is compared with the close of its day, stored or from the source: close ÷ trade price has to be within 0.8–1.25. One trade outside it and nothing is written for the symbol (`out of range`, with the count and the lowest and highest ratio).
+- A trade without a price, on a day without a close, or in another currency than the close cannot be compared (`GBp` against `GBP` can: pence and pounds). With no comparable trade nothing is written (`unverifiable`).
+- A symbol the source does not know is listed as `not found`. No price is derived from the trades.
+- A request that fails is made once more after the pause; then the symbol is listed as `failed` and the next one is asked. Run the command again for those.
+
+**The table.** One row per symbol: market, held range, days to write, days found, days without a close, trades, trades compared, trades out of range, lowest..highest ratio, split dates taken back, the largest move between two consecutive closes of one holding (percent, absolute; stored and new closes together), verdict. Below it, every symbol whose largest move is above 30 % is listed with the two dates, and with the share-basis change that falls between them when there is one: a split undone wrongly shows up there. Such a symbol is still written when its trades pass the check; leave it out with `--skip MARKET:SYMBOL` until it is understood. The table goes to the terminal only; the log line `broker_sync.ledger_closes_filled` carries counts, no symbol and no price.
+
+Add-only and safe to run again: a row that exists is never changed (whatever its source), each symbol is committed by itself, and a second run writes only what is still missing. Rows are written with `source = 'yfinance'`, like the daily refresh.
+
 ## Name-map refresh
 
 Regenerate the bundled broker name map (used by CSV import to resolve Chinese names → tickers):
