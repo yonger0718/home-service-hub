@@ -68,7 +68,7 @@ Dividend records SHALL render as a list (a table-like grid at ≥ 1024px (the `p
 
 ### Requirement: Foreign dividend match lines and state tags
 
-Foreign rows with `match_lines` SHALL render each broker line separately via `formatMoney` with `tabular-nums`, `<app-tag>` Chinese states, and reasons for `ambiguous` / `tax_without_dividend`. With `amount_twd`, TWD SHALL be main (same sign rule as Taiwan rows; no browser multiplication) over native + rate; without it, native stays main with `未計入` when uncounted. Broker figures SHALL use `broker_currency` (`GBp` → `GBP` fallback), omit zero tax, and wrap within two lines below 760 px.
+Foreign rows with `match_lines` SHALL render each broker line via `formatMoney` (`tabular-nums`), Chinese `<app-tag>` states, and reasons for `ambiguous` / `tax_without_dividend`. With `amount_twd`, TWD SHALL be main (no browser multiplication) over native + rate; else native stays main (`未計入` if uncounted). Broker figures SHALL use `broker_currency` (`GBp` → `GBP`) and omit zero tax. Below 760 px, line one holds broker and amount; caption (MAY wrap) and tag follow without overflow.
 
 #### Scenario: Matched foreign line with TWD amount, rate, tax and gross
 - **GIVEN** a `ZZA` dividend row with one `matched` Firstrade line (`gross` 100.00, `tax` 30.00, `net` 70.00, `currency: USD`, `broker_currency: USD`, `fx_rate_to_twd: 32`, `amount_twd: 2240.00`, `paid_date` 2026-04-20, `counted: true`)
@@ -99,7 +99,7 @@ Foreign rows with `match_lines` SHALL render each broker line separately via `fo
 #### Scenario: Match lines stay compact without overflow below 760 px
 - **GIVEN** a foreign dividend row with match lines at 390 px phone width
 - **WHEN** the row renders
-- **THEN** each match line SHALL render in at most two lines (broker and right-aligned TWD amount on line one; native/rate/detail caption on the left and `<app-tag>` on the right on line two) with no horizontal overflow
+- **THEN** line one SHALL hold the broker and the right-aligned amount, the caption and the `<app-tag>` state tag SHALL follow below, the caption MAY wrap, and nothing SHALL overflow sideways
 
 ### Requirement: Unmatched broker dividend lines block
 
