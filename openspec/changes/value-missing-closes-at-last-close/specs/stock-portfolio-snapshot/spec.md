@@ -57,6 +57,11 @@ A daily snapshot row SHALL store `portfolio_xirr` only when `not_valued` is empt
 - **WHEN** a daily snapshot is written and `not_valued` is empty, with or without entries in `carried_prices` and `stale_prices`
 - **THEN** the row's `portfolio_xirr` is the summary's, worked out from the whole market value
 
+#### Scenario: Quoted, with no stored close yet
+- **WHEN** a daily snapshot is written, a TW holding has a live quote and `price_history` holds no close of it yet
+- **THEN** the holding is in the market value, `not_valued` is empty and the row's `portfolio_xirr` is stored
+- **AND** the history point of that day has `valuation_incomplete: true` until a close of the symbol is stored: the row is written from the live summary, the flag is read from the stored closes
+
 ### Requirement: History points say when their day had an unpriced holding
 
 Every point returned by `GET /api/portfolio/history`, at each interval, and the answer of `POST /api/portfolio/history/snapshot` SHALL carry `valuation_incomplete` and `unpriced`: whether a symbol held on the point's day had no close on or before that day or no FX rate on or before it, and which symbols. The two fields SHALL be computed when the history is read and SHALL NOT be stored; the stored totals SHALL be returned unchanged.

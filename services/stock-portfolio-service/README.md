@@ -56,7 +56,9 @@ summary left out or counted at an earlier price:
 
 Each list is logged as a warning (`portfolio_snapshot.carried_prices`, `.holdings_not_valued`, `.stale_prices`:
 date and holdings, no amounts). A row whose `not_valued` is not empty stores no `portfolio_xirr`; a carried or an
-old close does not withhold it.
+old close does not withhold it. The row is judged from the live summary, the `valuation_incomplete` flag of its
+history point from the stored closes: a TW holding with a quote and no stored close yet is in the row's value and
+rate, and the point is marked until its close is stored.
 
 A row of a day with an unpriced holding is too low, so figures built on it are withheld: `GET /summary` leaves a
 window's `portfolio_xirr_<window>` null and names it in `portfolio_xirr_incomplete` when its opening row is such a

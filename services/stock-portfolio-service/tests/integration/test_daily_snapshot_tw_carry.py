@@ -13,6 +13,8 @@ from decimal import Decimal
 from unittest.mock import patch
 
 import pytest
+from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 
 from app.models import portfolio as models
 from app.models.fx_rate import FXRate
@@ -197,6 +199,42 @@ def test_the_latest_close_on_or_before_the_day_is_the_one_carried(db_session):
     assert row.total_market_value == _net("1000", "60") + _net("2000", "25")
 
 
+def _seed_zero_close(db, symbol: str, day: date) -> None:
+    """A close of 0, which the table refuses (``ck_price_history_close_positive``): stored with the check switched
+    off for the one statement, to show the carry does not lean on the check."""
+    with pytest.raises(IntegrityError):
+        _seed(db, _close(symbol, day, "0"))
+    db.rollback()
+    db.execute(text("PRAGMA ignore_check_constraints = ON"))
+    try:
+        _seed(db, _close(symbol, day, "0"))
+    finally:
+        db.execute(text("PRAGMA ignore_check_constraints = OFF"))
+    assert db.get(PriceHistory, (symbol, "TW", day)).close == 0
+
+
+def test_a_later_close_of_zero_is_not_a_price_the_older_close_above_zero_is_carried(db_session):
+    _two_tw_holdings(db_session, unquoted_close_on=TODAY - timedelta(days=3))
+    _seed_zero_close(db_session, UNQUOTED, TODAY - timedelta(days=1))
+
+    row, gaps = _write(db_session, {QUOTED: _quote("60")})
+
+    assert gaps.carried_prices == [_carried(TODAY - timedelta(days=3))]
+    assert gaps.not_valued == []
+    assert row.total_market_value == _net("1000", "60") + _net("2000", "25")
+
+
+def test_only_closes_of_zero_stored_is_no_close_to_carry(db_session):
+    _two_tw_holdings(db_session, unquoted_close_on=None)
+    _seed_zero_close(db_session, UNQUOTED, TODAY - timedelta(days=1))
+
+    row, gaps = _write(db_session, {QUOTED: _quote("60")})
+
+    assert gaps.carried_prices == []
+    assert gaps.not_valued == [{"symbol": UNQUOTED, "market": "TW", "reason": "no_quote"}]
+    assert row.portfolio_xirr is None
+
+
 def test_a_quote_wins_over_a_stored_close(db_session):
     _two_tw_holdings(db_session)
 
@@ -271,6 +309,40 @@ def test_everything_priced_stores_the_summarys_row_and_xirr(db_session, rendered
     assert summary.portfolio_xirr is not None
     assert row.portfolio_xirr == summary.portfolio_xirr.quantize(Decimal("0.000001"))
     assert not [line for line in rendered_log_lines() if line["event"].startswith("portfolio_snapshot.")]
+
+
+def test_a_quoted_holding_with_no_stored_close_gets_a_rate_while_history_marks_the_day(client, db_session):
+    """The two tests are not the same (see ``write_today_snapshot_with_gaps``). The row is written from the live
+    summary: both holdings are quoted, nothing is left out, the rate is stored. The history point is judged from
+    the stored closes: one symbol has none yet, so the day is marked incomplete until its close is stored."""
+    _two_tw_holdings(db_session, unquoted_close_on=None)
+    _seed(db_session, _close(QUOTED, TODAY - timedelta(days=1), "59"))
+    quotes = {QUOTED: _quote("60"), UNQUOTED: _quote("30")}
+
+    with patch.object(portfolio_service, "get_stock_quotes", return_value=quotes):
+        written = client.post("/api/portfolio/history/snapshot")
+    assert written.status_code == 200
+    body = written.json()
+
+    assert body["not_valued"] == [] and body["carried_prices"] == []
+    assert Decimal(body["total_market_value"]) == _net("1000", "60") + _net("2000", "30")
+    assert body["portfolio_xirr"] is not None
+    assert db_session.get(PortfolioSnapshot, TODAY).portfolio_xirr is not None
+
+    listed = [{"symbol": UNQUOTED, "market": "TW", "reason": "no_close_yet"}]
+    assert body["valuation_incomplete"] is True and body["unpriced"] == listed
+    history = client.get(f"/api/portfolio/history?from={TODAY.isoformat()}&to={TODAY.isoformat()}&interval=day")
+    assert history.status_code == 200
+    (point,) = history.json()
+    assert point["valuation_incomplete"] is True and point["unpriced"] == listed
+    assert point["portfolio_xirr"] is not None
+
+    # Once the day's close is stored the same row reads as complete; nothing about the row changed.
+    _seed(db_session, _close(UNQUOTED, TODAY, "30"))
+    (point,) = client.get(
+        f"/api/portfolio/history?from={TODAY.isoformat()}&to={TODAY.isoformat()}&interval=day"
+    ).json()
+    assert point["valuation_incomplete"] is False and point["unpriced"] == []
 
 
 def test_the_dashboard_summary_does_not_carry(db_session):

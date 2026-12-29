@@ -18,6 +18,7 @@
 - [x] `carried_prices` on the snapshot result, the trigger's answer, the scheduler job's result and its `gaps` line; warning `portfolio_snapshot.carried_prices`; a carried close older than 7 days is in `stale_prices` too
 - [x] `portfolio_xirr` is NULL on a row whose `not_valued` is not empty
 - [x] Tests: carried and listed, the same row as a quote at that close, the replay's value less the estimated selling costs, stale after 7 days, latest close on or before the day, a quote wins, no stored close, FX missing, everything priced, the dashboard summary unchanged, job and route agree
+- [x] Review follow-ups: the stored-XIRR rule and `valuation_incomplete` are two tests, said so in the code and the spec; a quoted holding with no stored close gets a rate while its history point is marked; a later close of 0 is not carried over an older close above zero
 
 ## 3. Figures built on an incomplete row are withheld
 
