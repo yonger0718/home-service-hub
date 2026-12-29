@@ -105,7 +105,7 @@
 .chip.tag { background: var(--app-surface-soft); color: var(--app-text-muted); }
 
 .open-state { font-weight: 800; margin: 8px 0 0; }
-.open-amount { color: var(--app-primary); }
+.open-amount { color: var(--app-primary); font-variant-numeric: tabular-nums; }
 .settled { color: var(--app-success); }
 .debt-toggle {
   background: none;

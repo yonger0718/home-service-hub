@@ -233,6 +233,7 @@
 
 .fd-tile-value {
   font-size: 1.125rem;
+  font-variant-numeric: tabular-nums;
   font-weight: var(--fw-heavy);
   overflow-wrap: anywhere;
 }
@@ -278,6 +279,7 @@
   }
 
   .num {
+    font-variant-numeric: tabular-nums;
     text-align: right;
   }
 
@@ -297,6 +299,7 @@
 .fd-card-aside {
   color: var(--app-text-muted);
   font-size: var(--fs-sm);
+  font-variant-numeric: tabular-nums;
   position: absolute;
   right: var(--bento-pad, var(--space-6));
   top: var(--bento-pad, var(--space-6));
@@ -332,6 +335,12 @@
 
 .fd-fill-trade {
   font-size: var(--fs-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.fd-fill-costs,
+.fd-day-total-costs {
+  font-variant-numeric: tabular-nums;
 }
 
 .fd-fill-costs,
@@ -352,6 +361,7 @@
 
 .fd-amount {
   font-size: var(--fs-body);
+  font-variant-numeric: tabular-nums;
   font-weight: var(--fw-heavy);
   white-space: nowrap;
 }
@@ -441,6 +451,7 @@
 
 .fd-row-amount {
   flex: none;
+  font-variant-numeric: tabular-nums;
   font-weight: var(--fw-heavy);
   white-space: nowrap;
 }
@@ -519,6 +530,7 @@
 .fd-lot-amount {
   color: var(--app-text);
   flex: none;
+  font-variant-numeric: tabular-nums;
   font-weight: var(--fw-bold);
 }
 

@@ -56,6 +56,11 @@
 .due-when {
   color: var(--app-text-muted);
   font-size: var(--fs-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.due-amount {
+  font-variant-numeric: tabular-nums;
 }
 
 .ov-today {
@@ -103,6 +108,10 @@
   white-space: nowrap;
 }
 
+.today-net {
+  font-variant-numeric: tabular-nums;
+}
+
 .today-net.neg {
   color: var(--tone-neg, var(--c-red));
 }
@@ -130,6 +139,10 @@
   display: flex;
   gap: 8px;
   padding: 6px 0;
+
+  b {
+    font-variant-numeric: tabular-nums;
+  }
 }
 
 .ov-merchants-blank {
@@ -142,6 +155,7 @@
 
 .mer-rank {
   color: var(--app-text-muted);
+  font-variant-numeric: tabular-nums;
   min-width: 1.2em;
 }
 
@@ -156,6 +170,7 @@
 .mer-count {
   color: var(--app-text-muted);
   font-size: var(--fs-sm);
+  font-variant-numeric: tabular-nums;
 }
 
 .ov-todo .todo-row {
