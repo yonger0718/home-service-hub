@@ -168,12 +168,8 @@
         } @else if (!compactRows() && singleMatch) {
           <div class="c-net num">
             <div class="net" [class.primary]="singleMatch.amountClass === 'primary'" [class.dividend]="singleMatch.amountClass === 'dividend'" [class.muted]="singleMatch.amountClass === 'muted'">{{ singleMatch.amount }}</div>
-            @if (singleMatch.detailParts.length) {
-              <div class="sub match-detail">
-                @for (part of singleMatch.detailParts; track part) {
-                  <span class="match-detail-part">{{ part }}</span>
-                }
-              </div>
+            @if (singleMatch.detailCaption) {
+              <div class="sub match-detail">{{ singleMatch.detailCaption }}</div>
             }
           </div>
           <div class="c-status">
@@ -203,23 +199,21 @@
         <div class="match-lines">
           @for (line of row.matchLines; track $index) {
             <div class="match-line">
-              <div class="match-line-head">
+              <div class="match-col-broker">
                 <span class="match-broker">{{ line.broker }}</span>
+              </div>
+              <div class="match-col-pay">
                 @if (line.paidLabel) { <span class="sub">{{ line.paidLabel }}</span> }
               </div>
-              <div class="match-line-amount">
-                <span class="net" [class.primary]="line.amountClass === 'primary'" [class.dividend]="line.amountClass === 'dividend'" [class.muted]="line.amountClass === 'muted'">{{ line.amount }}</span>
-                @if (line.detailParts.length) {
-                  <span class="sub match-detail">
-                    @for (part of line.detailParts; track part) {
-                      <span class="match-detail-part">{{ part }}</span>
-                    }
-                  </span>
-                }
+              <div class="match-col-detail">
+                @if (line.detailCaption) { <span class="sub match-detail">{{ line.detailCaption }}</span> }
               </div>
-              <div class="match-line-state">
+              <div class="match-col-amount num">
+                <span class="net" [class.primary]="line.amountClass === 'primary'" [class.dividend]="line.amountClass === 'dividend'" [class.muted]="line.amountClass === 'muted'">{{ line.amount }}</span>
+              </div>
+              <div class="match-col-state">
                 <app-tag [variant]="line.tag.variant">{{ line.tag.text }}</app-tag>
-                @if (line.reasonText) { <span class="sub match-reason">{{ line.reasonText }}</span> }
+                @if (line.reasonText) { <div class="sub match-reason">{{ line.reasonText }}</div> }
               </div>
             </div>
           }
