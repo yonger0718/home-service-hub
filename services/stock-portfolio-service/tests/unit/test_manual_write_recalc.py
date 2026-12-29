@@ -1112,6 +1112,67 @@ def test_direct_concurrent_schedule_chain_sync_coalesces_without_blocking(
     ]
 
 
+def test_pending_request_still_runs_when_active_chain_raises(
+    db_session, monkeypatch
+):
+    first_started = threading.Event()
+    release_first = threading.Event()
+    runs: list[tuple[date, date, set[str]]] = []
+
+    async def fake_run_chain(session_factory, *, recalc_from, recalc_to, touched_symbols):
+        run_index = len(runs)
+        runs.append((recalc_from, recalc_to, set(touched_symbols)))
+        if run_index == 0:
+            first_started.set()
+            assert release_first.wait(timeout=5)
+            raise RuntimeError("unexpected failure outside chain steps")
+        return orch.ChainResult(
+            state="completed",
+            started_at=datetime.now(timezone.utc).isoformat(),
+            finished_at=datetime.now(timezone.utc).isoformat(),
+            recalc_from=recalc_from.isoformat(),
+            recalc_to=recalc_to.isoformat(),
+            touched_symbols=sorted(touched_symbols),
+        )
+
+    monkeypatch.setattr(orch, "run_chain", fake_run_chain)
+
+    worker = threading.Thread(
+        target=orch.schedule_chain_sync,
+        args=(_session_factory(db_session),),
+        kwargs={
+            "recalc_from": date(2025, 3, 15),
+            "recalc_to": date(2025, 3, 20),
+            "touched_symbols": {"2330"},
+        },
+    )
+    worker.start()
+    assert first_started.wait(timeout=5)
+
+    try:
+        assert (
+            orch.schedule_chain_sync(
+                _session_factory(db_session),
+                recalc_from=date(2025, 3, 4),
+                recalc_to=date(2025, 3, 25),
+                touched_symbols={"0050"},
+            )
+            is None
+        )
+        assert len(runs) == 1
+    finally:
+        release_first.set()
+        worker.join(timeout=5)
+
+    assert not worker.is_alive()
+    assert runs == [
+        (date(2025, 3, 15), date(2025, 3, 20), {"2330"}),
+        (date(2025, 3, 4), date(2025, 3, 25), {"0050"}),
+    ]
+    assert orch._CHAIN_RUNNING is False
+    assert orch._PENDING_CHAIN is None
+
+
 # ---------- Scheduling failure and feature-flag behavior ----------
 
 

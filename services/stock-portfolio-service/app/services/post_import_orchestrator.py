@@ -449,17 +449,29 @@ def schedule_chain_sync(
     cur_from = recalc_from
     cur_to = recalc_to
     cur_symbols = set(touched_symbols)
+    last: Optional[ChainResult] = None
     try:
         with _RECALC_LOCK:
             while True:
-                last = asyncio.run(
-                    run_chain(
-                        cur_factory,
-                        recalc_from=cur_from,
-                        recalc_to=cur_to,
-                        touched_symbols=cur_symbols,
+                try:
+                    last = asyncio.run(
+                        run_chain(
+                            cur_factory,
+                            recalc_from=cur_from,
+                            recalc_to=cur_to,
+                            touched_symbols=cur_symbols,
+                        )
                     )
-                )
+                except Exception:  # noqa: BLE001 — drain any pending follow-up chain
+                    logger.exception(
+                        "post_import.chain_failed",
+                        extra={
+                            "recalc_from": cur_from.isoformat(),
+                            "recalc_to": cur_to.isoformat(),
+                            "touched_symbols": sorted(cur_symbols),
+                        },
+                    )
+                    last = None
                 with _PENDING_LOCK:
                     if _PENDING_CHAIN is None:
                         _CHAIN_RUNNING = False
@@ -471,8 +483,19 @@ def schedule_chain_sync(
                 cur_to = pending.recalc_to
                 cur_symbols = pending.touched_symbols
     except BaseException:
+        left_pending: Optional[_PendingChain] = None
         with _PENDING_LOCK:
             _CHAIN_RUNNING = False
+            left_pending = _PENDING_CHAIN
+        if left_pending is not None:
+            logger.error(
+                "post_import.chain_aborted_with_pending",
+                extra={
+                    "recalc_from": left_pending.recalc_from.isoformat(),
+                    "recalc_to": left_pending.recalc_to.isoformat(),
+                    "touched_symbols": sorted(left_pending.touched_symbols),
+                },
+            )
         raise
 
 
