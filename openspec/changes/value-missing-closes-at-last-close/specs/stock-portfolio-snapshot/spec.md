@@ -22,7 +22,7 @@ When a daily snapshot is written from the live summary, the service SHALL report
 
 #### Scenario: The lists are logged
 - **WHEN** `not_valued` or `stale_prices` is not empty
-- **THEN** a warning `portfolio_snapshot.holdings_not_valued` or `portfolio_snapshot.stale_prices` is logged with the snapshot date and the list
+- **THEN** a warning `portfolio_snapshot.holdings_not_valued` or `portfolio_snapshot.stale_prices` is logged, and the line as the service renders it holds the snapshot date and the list
 - **AND** nothing is logged when both are empty
 
 #### Scenario: The row is unchanged

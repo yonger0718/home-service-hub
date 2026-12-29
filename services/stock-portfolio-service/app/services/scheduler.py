@@ -30,6 +30,7 @@ from datetime import date, datetime, time, timezone, timedelta
 from decimal import Decimal
 from typing import Callable, ContextManager
 
+import structlog
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 from datetime import timedelta as _timedelta
@@ -50,6 +51,8 @@ from .quotes import dispatcher as quote_dispatcher
 from .quotes import fx_rate_service as quote_fx_rate_service
 
 logger = logging.getLogger(__name__)
+# For a line whose fields must be readable in the log: the formatter drops the ``extra=`` of a stdlib line.
+log = structlog.get_logger(__name__)
 
 TW_TIMEZONE = "Asia/Taipei"
 _TW_OFFSET = timezone(timedelta(hours=8))
@@ -130,10 +133,15 @@ def run_portfolio_snapshot(session_factory: Callable[[], ContextManager]) -> dic
             "date": snapshot.date.isoformat(),
             "total_market_value": str(snapshot.total_market_value),
             "total_cost": str(snapshot.total_cost),
-            "not_valued": gaps.not_valued,
-            "stale_prices": gaps.stale_prices,
         },
     )
+    if gaps.not_valued or gaps.stale_prices:
+        log.warning(
+            "scheduler.portfolio_snapshot.gaps",
+            date=snapshot.date.isoformat(),
+            not_valued=gaps.not_valued,
+            stale_prices=gaps.stale_prices,
+        )
     return {
         "status": "ok",
         "date": snapshot.date.isoformat(),

@@ -20,7 +20,7 @@ The system SHALL provide a snapshot-replay function that, given an inclusive dat
 #### Scenario: Carried closes are listed in the result
 - **WHEN** replay values `S` at an earlier close on dates on which another symbol of the same market has a row
 - **THEN** the result's `carried_prices` holds one entry per run of consecutive valued dates with the same close: `symbol`, `market`, `close_date`, first and last date of the run, `days`, `reason = "no_close"`, `max_age_days` and `price_stale`
-- **AND** one log line `networth_backfill.replay.carried_price` is emitted per entry
+- **AND** one log line `networth_backfill.replay.carried_price` is emitted per entry, and the line as the service renders it holds the entry's fields
 
 #### Scenario: A close carried for more than 7 days is marked stale
 - **WHEN** the close a symbol is valued at is more than 7 calendar days older than a date of the run
@@ -34,7 +34,7 @@ The system SHALL provide a snapshot-replay function that, given an inclusive dat
 
 #### Scenario: Missing price treated as zero contribution
 - **WHEN** no `price_history` row exists for symbol `S` on date `D` or on any earlier date
-- **THEN** symbol `S` contributes zero to that date's market value, a WARN is logged once per symbol-date pair, and the result's `unpriced` lists `S` with the first and last date of the run and its number of days
+- **THEN** symbol `S` contributes zero to that date's market value, a WARN is logged once per symbol-date pair, the result's `unpriced` lists `S` with the first and last date of the run and its number of days, and one warning `networth_backfill.replay.unpriced` per run renders the same fields
 
 #### Scenario: A holding without an FX rate contributes zero and is listed
 - **WHEN** a held symbol's price is in a foreign currency that has no rate on or before `D`

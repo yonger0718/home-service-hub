@@ -56,7 +56,7 @@ def _write(db, summary):
         return snap_svc.write_today_snapshot_with_gaps(db, today=TODAY)
 
 
-def test_each_reason_a_holding_is_not_valued_is_listed(db_session, caplog):
+def test_each_reason_a_holding_is_not_valued_is_listed(db_session, rendered_log_lines):
     summary = _summary(
         _tw("2330"),
         _tw("033747", price=None),
@@ -65,8 +65,7 @@ def test_each_reason_a_holding_is_not_valued_is_listed(db_session, caplog):
         _foreign("VALU", market="LSE", fx=None),
     )
 
-    with caplog.at_level("WARNING"):
-        row, gaps = _write(db_session, summary)
+    row, gaps = _write(db_session, summary)
 
     assert gaps.not_valued == [
         {"symbol": "033747", "market": "TW", "reason": "no_quote"},
@@ -74,37 +73,38 @@ def test_each_reason_a_holding_is_not_valued_is_listed(db_session, caplog):
         {"symbol": "VALU", "market": "LSE", "reason": "no_fx_rate"},
     ]
     assert gaps.stale_prices == []
-    (record,) = [r for r in caplog.records if r.message == "portfolio_snapshot.holdings_not_valued"]
-    assert record.levelname == "WARNING"
-    assert record.holdings == gaps.not_valued and record.date == "2026-03-13"
+    # The line as the service writes it names every holding: the 15:30 job has no other place to say it.
+    (line,) = rendered_log_lines("portfolio_snapshot.holdings_not_valued")
+    assert line["level"] == "warning"
+    assert line["holdings"] == gaps.not_valued and line["date"] == "2026-03-13"
+    assert not rendered_log_lines("portfolio_snapshot.stale_prices")
     # The row is the summary's, as before.
     assert (row.total_market_value, row.total_cost, row.portfolio_xirr) == (
         Decimal("1000"), Decimal("800"), Decimal("0.12"),
     )
 
 
-def test_a_foreign_close_older_than_seven_days_is_listed_as_a_stale_price(db_session, caplog):
+def test_a_foreign_close_older_than_seven_days_is_listed_as_a_stale_price(db_session, rendered_log_lines):
     summary = _summary(
         _foreign("UUUU", price_date=date(2026, 3, 6)),  # 7 days: not stale
         _foreign("LEU", price_date=date(2026, 3, 5)),  # 8 days
     )
 
-    with caplog.at_level("WARNING"):
-        _row, gaps = _write(db_session, summary)
+    _row, gaps = _write(db_session, summary)
 
     assert gaps.not_valued == []
     assert gaps.stale_prices == [{"symbol": "LEU", "market": "US", "price_date": "2026-03-05", "age_days": 8}]
-    (record,) = [r for r in caplog.records if r.message == "portfolio_snapshot.stale_prices"]
-    assert record.holdings == gaps.stale_prices
-    assert not [r for r in caplog.records if r.message == "portfolio_snapshot.holdings_not_valued"]
+    (line,) = rendered_log_lines("portfolio_snapshot.stale_prices")
+    assert line["level"] == "warning"
+    assert line["holdings"] == gaps.stale_prices and line["date"] == "2026-03-13"
+    assert not rendered_log_lines("portfolio_snapshot.holdings_not_valued")
 
 
-def test_everything_valued_gives_empty_lists_and_no_warning(db_session, caplog):
-    with caplog.at_level("WARNING"):
-        _row, gaps = _write(db_session, _summary(_tw("2330"), _foreign("UUUU")))
+def test_everything_valued_gives_empty_lists_and_no_warning(db_session, rendered_log_lines):
+    _row, gaps = _write(db_session, _summary(_tw("2330"), _foreign("UUUU")))
 
     assert gaps.not_valued == [] and gaps.stale_prices == []
-    assert not [r for r in caplog.records if r.message.startswith("portfolio_snapshot.")]
+    assert not [line for line in rendered_log_lines() if line["event"].startswith("portfolio_snapshot.")]
 
 
 def test_write_today_snapshot_still_answers_with_the_row(db_session):
@@ -132,7 +132,25 @@ def test_snapshot_endpoint_answers_with_the_lists(client, db_session):
     assert body["stale_prices"] == [{"symbol": "LEU", "market": "US", "price_date": "2026-03-01", "age_days": 12}]
 
 
-def test_scheduler_job_reports_the_lists(caplog):
+def _run_job(gaps):
+    factory = MagicMock()
+    factory.return_value.__enter__.return_value = MagicMock()
+    factory.return_value.__exit__.return_value = False
+    snapshot = SimpleNamespace(date=TODAY, total_market_value=Decimal("1000"), total_cost=Decimal("800"))
+    with patch.object(
+        sched.portfolio_snapshot_service, "write_today_snapshot_with_gaps", return_value=(snapshot, gaps)
+    ):
+        return sched.run_portfolio_snapshot(factory)
+
+
+def test_scheduler_job_logs_nothing_about_gaps_when_there_are_none(rendered_log_lines):
+    result = _run_job(snap_svc.ValuationGaps(not_valued=[], stale_prices=[]))
+
+    assert result == {"status": "ok", "date": "2026-03-13", "not_valued": [], "stale_prices": []}
+    assert [line["event"] for line in rendered_log_lines()] == ["scheduler.portfolio_snapshot.done"]
+
+
+def test_scheduler_job_reports_the_lists(rendered_log_lines):
     db = MagicMock()
     factory = MagicMock()
     factory.return_value.__enter__.return_value = db
@@ -142,14 +160,15 @@ def test_scheduler_job_reports_the_lists(caplog):
         not_valued=[{"symbol": "XMHQ", "market": "US", "reason": "no_stored_close"}],
         stale_prices=[{"symbol": "LEU", "market": "US", "price_date": "2026-03-01", "age_days": 12}],
     )
-    with (
-        patch.object(sched.portfolio_snapshot_service, "write_today_snapshot_with_gaps", return_value=(snapshot, gaps)),
-        caplog.at_level("INFO"),
+    with patch.object(
+        sched.portfolio_snapshot_service, "write_today_snapshot_with_gaps", return_value=(snapshot, gaps)
     ):
         result = sched.run_portfolio_snapshot(factory)
 
     assert result == {
         "status": "ok", "date": "2026-03-13", "not_valued": gaps.not_valued, "stale_prices": gaps.stale_prices,
     }
-    (record,) = [r for r in caplog.records if r.message == "scheduler.portfolio_snapshot.done"]
-    assert record.not_valued == gaps.not_valued and record.stale_prices == gaps.stale_prices
+    (line,) = rendered_log_lines("scheduler.portfolio_snapshot.gaps")
+    assert line["level"] == "warning" and line["date"] == "2026-03-13"
+    assert line["not_valued"] == gaps.not_valued and line["stale_prices"] == gaps.stale_prices
+    assert len(rendered_log_lines("scheduler.portfolio_snapshot.done")) == 1

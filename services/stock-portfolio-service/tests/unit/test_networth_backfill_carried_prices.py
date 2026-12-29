@@ -155,7 +155,7 @@ def test_a_closed_market_carry_older_than_seven_days_is_listed_as_stale(db_sessi
     assert _snaps(db_session)[end].total_market_value == Decimal("5100") + Decimal(5 * 12 * 30)
 
 
-def test_a_symbol_never_priced_still_counts_zero_and_is_listed(db_session, caplog):
+def test_a_symbol_never_priced_still_counts_zero_and_is_listed(db_session, caplog, rendered_log_lines):
     _buy(db_session, "2330", 10, "500", MON)
     _buy(db_session, "033747", 1000, "2", MON)
     for d in (MON, TUE):
@@ -174,6 +174,12 @@ def test_a_symbol_never_priced_still_counts_zero_and_is_listed(db_session, caplo
     ]
     assert result.carried_prices == []
     assert sum(r.message == "networth_backfill.replay.missing_price" for r in caplog.records) == 2
+    # The per-day warning renders no symbol; the run's own line does.
+    (line,) = rendered_log_lines("networth_backfill.replay.unpriced")
+    assert line["level"] == "warning"
+    assert {k: line[k] for k in ("symbol", "market", "from", "to", "days")} == {
+        "symbol": "033747", "market": "TW", "from": "2026-03-02", "to": "2026-03-03", "days": 2,
+    }
 
 
 def test_a_symbol_bought_before_its_first_close_is_unpriced_until_that_close(db_session):
@@ -272,7 +278,7 @@ def test_a_new_close_ends_the_run_and_a_later_gap_starts_another(db_session):
     assert snaps[days[4]].total_market_value == Decimal("5100") + Decimal("2400")
 
 
-def test_a_holding_with_no_fx_rate_counts_zero_and_is_listed(db_session, caplog):
+def test_a_holding_with_no_fx_rate_counts_zero_and_is_listed(db_session, caplog, rendered_log_lines):
     _buy(db_session, "2330", 10, "500", MON)
     _buy(db_session, "UUUU", 5, "10", MON, market="US", currency="USD", fx="30")
     for d in (MON, TUE):
@@ -291,6 +297,11 @@ def test_a_holding_with_no_fx_rate_counts_zero_and_is_listed(db_session, caplog)
         {"symbol": "UUUU", "market": "US", "currency": "USD", "from": "2026-03-02", "to": "2026-03-02", "days": 1}
     ]
     assert any(r.message == "networth_backfill.replay.missing_fx_rate" for r in caplog.records)
+    (line,) = rendered_log_lines("networth_backfill.replay.missing_fx")
+    assert line["level"] == "warning"
+    assert {k: line[k] for k in ("symbol", "market", "currency", "from", "to", "days")} == {
+        "symbol": "UUUU", "market": "US", "currency": "USD", "from": "2026-03-02", "to": "2026-03-02", "days": 1,
+    }
 
 
 def test_an_fx_rate_of_an_earlier_day_is_used_without_a_note(db_session):
@@ -323,7 +334,7 @@ def test_dry_run_fills_the_lists_and_writes_nothing(db_session, capsys):
     assert [(u.symbol, u.days) for u in result.unpriced] == [("033747", 2)]
 
 
-def test_carried_runs_are_logged_once_each_and_stale_ones_as_warnings(db_session, caplog):
+def test_carried_runs_are_logged_once_each_and_stale_ones_as_warnings(db_session, rendered_log_lines):
     start, end = date(2026, 3, 2), date(2026, 3, 13)
     _buy(db_session, "2330", 10, "500", start)
     _buy(db_session, "0050", 20, "100", start)
@@ -335,14 +346,18 @@ def test_carried_runs_are_logged_once_each_and_stale_ones_as_warnings(db_session
     _seed_price(db_session, symbol="0050", d=start, close="110")
     db_session.commit()
 
-    with caplog.at_level("INFO"):
-        nbs.replay_snapshots_range(db_session, start, end)
+    result = nbs.replay_snapshots_range(db_session, start, end)
 
-    logged = [r for r in caplog.records if r.message == "networth_backfill.replay.carried_price"]
-    assert sorted((r.symbol, r.levelname, r.price_stale) for r in logged) == [
-        ("0050", "WARNING", True),
-        ("2317", "INFO", False),
+    logged = rendered_log_lines("networth_backfill.replay.carried_price")
+    assert sorted((line["symbol"], line["level"], line["price_stale"]) for line in logged) == [
+        ("0050", "warning", True),
+        ("2317", "info", False),
     ]
+    # Each line is the listed entry, whole.
+    fields = ("symbol", "market", "close_date", "from", "to", "days", "reason", "max_age_days", "price_stale")
+    assert sorted(({k: line[k] for k in fields} for line in logged), key=lambda entry: entry["symbol"]) == sorted(
+        (nbs.serialize_carried_price(c) for c in result.carried_prices), key=lambda entry: entry["symbol"]
+    )
 
 
 def test_run_backfill_passes_the_lists_on(db_session, monkeypatch):

@@ -36,6 +36,7 @@ from datetime import date as dt_date, timedelta
 from decimal import Decimal
 from typing import Any, Callable, Dict, Iterable, List, Optional
 
+import structlog
 from sqlalchemy import and_, case, delete, func, literal, not_, or_, select, union_all
 from sqlalchemy.orm import Session
 
@@ -54,6 +55,9 @@ from .quotes import fx_rate_service
 from .realized_pnl_service import iter_realized_events
 
 logger = logging.getLogger(__name__)
+# The replay's notes go through structlog: the service's formatter renders a structlog line's fields and drops
+# the ``extra=`` of a stdlib one, and a note that does not name its symbol and days says nothing.
+log = structlog.get_logger(__name__)
 
 DEFAULT_THROTTLE_SEC = 1.5
 RETRY_DELAYS_SEC = (2.0, 5.0)
@@ -1286,28 +1290,26 @@ def replay_snapshots_range(
             price_stale=price_stale,
         )
         result.carried_prices.append(carried)
-        logger.log(
-            logging.WARNING if price_stale else logging.INFO,
-            "networth_backfill.replay.carried_price",
-            extra=serialize_carried_price(carried),
+        (log.warning if price_stale else log.info)(
+            "networth_backfill.replay.carried_price", **serialize_carried_price(carried)
         )
     for (sym, market), run in unpriced_log.runs():
-        result.unpriced.append(
-            UnpricedHolding(
-                symbol=sym, market=market, from_date=run.from_date, to_date=run.to_date, days=run.days
-            )
+        unpriced = UnpricedHolding(
+            symbol=sym, market=market, from_date=run.from_date, to_date=run.to_date, days=run.days
         )
+        result.unpriced.append(unpriced)
+        log.warning("networth_backfill.replay.unpriced", **serialize_unpriced(unpriced))
     for (sym, market), run in missing_fx_log.runs():
-        result.missing_fx.append(
-            MissingFxRate(
-                symbol=sym,
-                market=market,
-                currency=run.ident[0],
-                from_date=run.from_date,
-                to_date=run.to_date,
-                days=run.days,
-            )
+        missing = MissingFxRate(
+            symbol=sym,
+            market=market,
+            currency=run.ident[0],
+            from_date=run.from_date,
+            to_date=run.to_date,
+            days=run.days,
         )
+        result.missing_fx.append(missing)
+        log.warning("networth_backfill.replay.missing_fx", **serialize_missing_fx(missing))
 
     if stale_candidates and not dry_run:
         delete_result = db.execute(

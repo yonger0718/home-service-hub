@@ -8,6 +8,7 @@
 ## 2. Daily snapshot lists what it could not value
 
 - [x] `snapshot_valuation_gaps` and `write_today_snapshot_with_gaps`; warnings `portfolio_snapshot.holdings_not_valued` and `portfolio_snapshot.stale_prices`
+- [x] The new log lines name their holdings in the service's rendered output (structlog lines; tested against the app's formatter)
 - [x] `POST /api/portfolio/history/snapshot` and the scheduler job carry `not_valued` and `stale_prices`
 - [x] Tests: each reason, stale foreign close, nothing to list, row unchanged, endpoint, scheduler job
 

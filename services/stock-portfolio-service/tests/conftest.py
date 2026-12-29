@@ -1,8 +1,12 @@
+import io
+import json
+import logging
 import os
 
 os.environ.setdefault("SCHEDULER_ENABLED", "false")
 
 import pytest
+import structlog
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -92,6 +96,41 @@ def _fresh_post_import_results():
     orch.reset_state_for_tests()
     yield
     orch.reset_state_for_tests()
+
+
+@pytest.fixture()
+def rendered_log_lines(monkeypatch):
+    """What the service writes to its log, as it writes it: logging is configured as the app configures it
+    (JSON), and the handler it installs writes to a buffer instead of stdout. Call the fixture for the lines so
+    far, parsed, optionally those of one event.
+
+    A field a line does not render is a field nobody reading the log sees, which a look at the log record
+    (``caplog``) cannot tell: ``extra=`` of a stdlib logger call is not rendered at all.
+    """
+    from app import logging_config
+
+    root = logging.getLogger()
+    handlers_before, level_before = list(root.handlers), root.level
+    structlog_before = structlog.get_config() if structlog.is_configured() else None
+    monkeypatch.delenv("LOG_FORMAT", raising=False)
+    monkeypatch.setattr(logging_config, "_CONFIGURED", False)
+    logging_config.configure_logging()
+    (handler,) = [h for h in root.handlers if h not in handlers_before]
+    buffer = io.StringIO()
+    handler.setStream(buffer)
+
+    def lines(event=None):
+        parsed = [json.loads(line) for line in buffer.getvalue().splitlines() if line.strip()]
+        return [line for line in parsed if event is None or line.get("event") == event]
+
+    yield lines
+
+    root.handlers[:] = handlers_before
+    root.setLevel(level_before)
+    if structlog_before is None:
+        structlog.reset_defaults()
+    else:
+        structlog.configure(**structlog_before)
 
 
 @pytest.fixture()

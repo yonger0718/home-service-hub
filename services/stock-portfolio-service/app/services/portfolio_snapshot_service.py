@@ -13,6 +13,7 @@ from datetime import date as dt_date, datetime, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Optional
 
+import structlog
 from sqlalchemy.orm import Session
 
 from ..models.broker_account import BrokerAccount
@@ -21,6 +22,9 @@ from ..models.portfolio_snapshot import PortfolioSnapshot
 from . import cash_account_service, portfolio_service, sinopac_futures_series
 
 logger = logging.getLogger(__name__)
+# Lines that must name their holdings go through structlog: the service's formatter renders a structlog line's
+# fields and drops the ``extra=`` of a stdlib one.
+log = structlog.get_logger(__name__)
 
 _TW_OFFSET = timezone(timedelta(hours=8))
 
@@ -122,15 +126,9 @@ def write_today_snapshot_with_gaps(
     summary = portfolio_service.get_portfolio_summary(db)
     gaps = snapshot_valuation_gaps(summary, target)
     if gaps.not_valued:
-        logger.warning(
-            "portfolio_snapshot.holdings_not_valued",
-            extra={"date": target.isoformat(), "holdings": gaps.not_valued},
-        )
+        log.warning("portfolio_snapshot.holdings_not_valued", date=target.isoformat(), holdings=gaps.not_valued)
     if gaps.stale_prices:
-        logger.warning(
-            "portfolio_snapshot.stale_prices",
-            extra={"date": target.isoformat(), "holdings": gaps.stale_prices},
-        )
+        log.warning("portfolio_snapshot.stale_prices", date=target.isoformat(), holdings=gaps.stale_prices)
     sinopac_futures_series.futures_lock(db, shared=True)
     futures = sinopac_futures_series.equity_at(db, target)
     cash_total_twd, skipped = cash_account_service.get_total_balance_in(
