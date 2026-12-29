@@ -1291,6 +1291,50 @@ def test_pending_request_still_runs_when_active_chain_raises(
     assert orch._PENDING_CHAIN is None
 
 
+def test_schedule_chain_sync_preparation_error_clears_running_flag_for_next_chain(
+    db_session, monkeypatch
+):
+    runs: list[tuple[date, date, set[str]]] = []
+
+    async def fake_run_chain(session_factory, *, recalc_from, recalc_to, touched_symbols):
+        runs.append((recalc_from, recalc_to, set(touched_symbols)))
+        return orch.ChainResult(
+            state="completed",
+            started_at=datetime.now(timezone.utc).isoformat(),
+            finished_at=datetime.now(timezone.utc).isoformat(),
+            recalc_from=recalc_from.isoformat(),
+            recalc_to=recalc_to.isoformat(),
+            touched_symbols=sorted(touched_symbols),
+        )
+
+    monkeypatch.setattr(orch, "run_chain", fake_run_chain)
+
+    with pytest.raises(TypeError):
+        orch.schedule_chain_sync(
+            _session_factory(db_session),
+            recalc_from=date(2025, 3, 10),
+            recalc_to=TODAY,
+            touched_symbols=123,  # type: ignore[arg-type] — non-iterable triggers preparation error
+        )
+
+    assert orch._CHAIN_RUNNING is False
+    assert orch._PENDING_CHAIN is None
+    assert runs == []
+
+    result = orch.schedule_chain_sync(
+        _session_factory(db_session),
+        recalc_from=date(2025, 3, 10),
+        recalc_to=TODAY,
+        touched_symbols={"2330"},
+    )
+
+    assert result is not None
+    assert result.state == "completed"
+    assert runs == [(date(2025, 3, 10), TODAY, {"2330"})]
+    assert orch._CHAIN_RUNNING is False
+    assert orch._PENDING_CHAIN is None
+
+
 # ---------- Scheduling failure and feature-flag behavior ----------
 
 

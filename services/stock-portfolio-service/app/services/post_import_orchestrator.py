@@ -429,28 +429,30 @@ def schedule_chain_sync(
     shared lock primitive.
     """
     global _CHAIN_RUNNING, _PENDING_CHAIN
-    with _PENDING_LOCK:
-        if _CHAIN_RUNNING:
-            _merge_pending_locked(
-                session_factory,
-                recalc_from=recalc_from,
-                recalc_to=recalc_to,
-                touched_symbols=touched_symbols,
-            )
-            return None
-        _CHAIN_RUNNING = True
-        if _PENDING_CHAIN is not None:
-            recalc_from = min(recalc_from, _PENDING_CHAIN.recalc_from)
-            recalc_to = max(recalc_to, _PENDING_CHAIN.recalc_to)
-            touched_symbols = set(touched_symbols) | _PENDING_CHAIN.touched_symbols
-            _PENDING_CHAIN = None
-
     cur_factory = session_factory
     cur_from = recalc_from
     cur_to = recalc_to
     cur_symbols = set(touched_symbols)
     last: Optional[ChainResult] = None
+    claimed = False
     try:
+        with _PENDING_LOCK:
+            if _CHAIN_RUNNING:
+                _merge_pending_locked(
+                    cur_factory,
+                    recalc_from=cur_from,
+                    recalc_to=cur_to,
+                    touched_symbols=cur_symbols,
+                )
+                return None
+            claimed = True
+            _CHAIN_RUNNING = True
+            if _PENDING_CHAIN is not None:
+                cur_from = min(cur_from, _PENDING_CHAIN.recalc_from)
+                cur_to = max(cur_to, _PENDING_CHAIN.recalc_to)
+                cur_symbols = cur_symbols | _PENDING_CHAIN.touched_symbols
+                _PENDING_CHAIN = None
+
         with _RECALC_LOCK:
             while True:
                 try:
@@ -475,6 +477,7 @@ def schedule_chain_sync(
                 with _PENDING_LOCK:
                     if _PENDING_CHAIN is None:
                         _CHAIN_RUNNING = False
+                        claimed = False
                         return last
                     pending = _PENDING_CHAIN
                     _PENDING_CHAIN = None
@@ -483,20 +486,26 @@ def schedule_chain_sync(
                 cur_to = pending.recalc_to
                 cur_symbols = pending.touched_symbols
     except BaseException:
-        left_pending: Optional[_PendingChain] = None
-        with _PENDING_LOCK:
-            _CHAIN_RUNNING = False
-            left_pending = _PENDING_CHAIN
-        if left_pending is not None:
-            logger.error(
-                "post_import.chain_aborted_with_pending",
-                extra={
-                    "recalc_from": left_pending.recalc_from.isoformat(),
-                    "recalc_to": left_pending.recalc_to.isoformat(),
-                    "touched_symbols": sorted(left_pending.touched_symbols),
-                },
-            )
+        if claimed:
+            left_pending: Optional[_PendingChain] = None
+            with _PENDING_LOCK:
+                _CHAIN_RUNNING = False
+                left_pending = _PENDING_CHAIN
+            claimed = False
+            if left_pending is not None:
+                logger.error(
+                    "post_import.chain_aborted_with_pending",
+                    extra={
+                        "recalc_from": left_pending.recalc_from.isoformat(),
+                        "recalc_to": left_pending.recalc_to.isoformat(),
+                        "touched_symbols": sorted(left_pending.touched_symbols),
+                    },
+                )
         raise
+    finally:
+        if claimed:
+            with _PENDING_LOCK:
+                _CHAIN_RUNNING = False
 
 
 def request_chain(
