@@ -7,7 +7,10 @@ the check that compares them.
 
 from __future__ import annotations
 
+import json
 import logging
+import os
+import stat
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 
@@ -38,7 +41,18 @@ from app.services.broker_sync.warrant_close_fill import (
     VERDICT_IDENTITY,
     fill_warrant_closes,
 )
-from app.services.twse_warrant_report import KIND_CALL, KIND_PUT, ReportUnusable, WarrantReport, WarrantRow
+from app.services import twse_warrant_report
+from app.services.twse_warrant_report import (
+    KIND_CALL,
+    KIND_PUT,
+    REPORT_TYPE,
+    CacheDirUnusable,
+    ReportCache,
+    ReportUnusable,
+    WarrantReport,
+    WarrantRow,
+    roc_day,
+)
 
 BUY, SELL = TransactionType.BUY, TransactionType.SELL
 # Tuesday 2025-09-16, noon in Taipei: Monday the 15th is the last day taken.
@@ -51,6 +65,15 @@ PUT_NAME = "虛構乙測試41售01"
 PUT_CODE = "03990P"
 OTHER = "虛構丙測試42購01"
 OTHER_CODE = "039903"
+
+
+@pytest.fixture(autouse=True)
+def no_network(monkeypatch):
+    """No test of this file may reach the exchange, whatever it forgets to fake."""
+    def refuse(*args, **kwargs):
+        raise AssertionError("a test asked the network")
+
+    monkeypatch.setattr(twse_warrant_report.requests, "get", refuse)
 
 
 def _d(day: int) -> date:
@@ -765,6 +788,246 @@ def test_a_bad_option_or_too_many_reports_ends_with_an_error_and_writes_nothing(
 
     assert code == 2 and message in err
     assert exchange.asked == [] and _closes(db_session) == {}
+
+
+# ---- the saved answers (--cache-dir) ----
+
+_FIELDS = ["暫停交易", "證券代號", "證券名稱", "成交股數", "成交筆數", "成交金額", "開盤價", "最高價", "最低價", "收盤價",
+           "漲跌(+/-)", "漲跌價差", "最後揭示買價", "最後揭示買量", "最後揭示賣價", "最後揭示賣量", "本益比", "標的代號",
+           "標的名稱", "標的收盤價/指數"]
+_TITLE = {KIND_CALL: "每日收盤行情(認購權證(不含牛證))", KIND_PUT: "每日收盤行情(認售權證(不含熊證))"}
+
+
+def _cell(value) -> str:
+    return "--" if value is None else f"{value:,}"
+
+
+def _answer(report: WarrantReport) -> bytes:
+    """A report as the exchange sends it: the layout of the fixture, built from the fake's rows."""
+    data = [
+        ["", row.code, row.name, _cell(row.volume), "1", _cell(row.turnover), _cell(row.open), _cell(row.high),
+         _cell(row.low), _cell(row.close), "<p> </p>", "0.00", "0.00", "0", "0.00", "0", "0.00", None, None, "0.00"]
+        for row in report.rows
+    ]
+    table = {"title": f"{roc_day(report.day)} {_TITLE[report.kind]}", "fields": _FIELDS, "data": data}
+    return json.dumps(
+        {"tables": [{} for _ in range(9)] + [table], "type": REPORT_TYPE[report.kind], "stat": "OK",
+         "date": report.day.strftime("%Y%m%d")},
+        ensure_ascii=False,
+    ).encode("utf-8")
+
+
+class _Wire:
+    """The fake exchange one level lower: it answers with bytes, as the network does."""
+
+    def __init__(self, exchange: _Exchange):
+        self.exchange = exchange
+
+    @property
+    def asked(self):
+        return self.exchange.asked
+
+    def __call__(self, day, kind) -> bytes:
+        return _answer(self.exchange(day, kind))
+
+
+@pytest.fixture()
+def small_reports(monkeypatch):
+    """The fakes list a handful of warrants; a real report has thousands and fewer than 100 is refused."""
+    monkeypatch.setattr(twse_warrant_report, "MIN_ROWS", 1)
+
+
+def _mode(path) -> int:
+    return stat.S_IMODE(os.lstat(path).st_mode)
+
+
+def _cached_cli(db_session, argv, wire, capsys):
+    code = cli_main(
+        ["fill-warrant-closes", *argv], db_factory=lambda: db_session, warrant_answer_fetch=wire, now=NOW,
+        today=TODAY, sleep=lambda seconds: None,
+    )
+    out = capsys.readouterr()
+    return code, out.out, out.err
+
+
+def test_the_answers_of_a_dry_run_are_saved_and_the_real_run_reads_them_without_asking(
+    db_session, tmp_path, capsys, small_reports
+):
+    _held(db_session)
+    cache_dir = tmp_path / "answers"
+    wire = _Wire(_Exchange([_row()]))
+
+    code, out, _err = _cached_cli(db_session, ["--dry-run", "--cache-dir", str(cache_dir)], wire, capsys)
+
+    assert code == 0 and _closes(db_session) == {} and len(wire.asked) == 5
+    assert f"answers: 0 from the cache, 5 fetched ({cache_dir})" in out
+    assert f"  to write them: fill-warrant-closes --cache-dir {cache_dir}" in out
+    names = sorted(path.name for path in cache_dir.iterdir())
+    assert names == [f"MI_INDEX_202509{day:02d}_0999.json" for day in (8, 9, 10, 11, 12)]
+    assert _mode(cache_dir) == 0o700 and {_mode(path) for path in cache_dir.iterdir()} == {0o600}
+
+    def nobody(day, kind):
+        raise AssertionError("the exchange was asked although the answer is saved")
+
+    code, out, _err = _cached_cli(db_session, ["--cache-dir", str(cache_dir)], nobody, capsys)
+
+    assert code == 0 and _days(db_session) == [_d(8), _d(9), _d(10), _d(11)]
+    assert f"answers: 5 from the cache, 0 fetched ({cache_dir})" in out
+    assert "4 day(s) written" in out
+
+
+def test_the_table_is_the_same_with_and_without_saved_answers(db_session, tmp_path, capsys, small_reports):
+    _held(db_session)
+    _held(db_session, OTHER, buy="0.62", sell="0.90")
+    rows = [_row(), _row(OTHER_CODE, OTHER, "0.64")]
+
+    _code, plain, _err = _cli(db_session, ["fill-warrant-closes", "--dry-run"], _Exchange(rows), capsys)
+    _code, first, _err = _cached_cli(db_session, ["--dry-run", "--cache-dir", str(tmp_path / "a")],
+                                     _Wire(_Exchange(rows)), capsys)
+    _code, again, _err = _cached_cli(db_session, ["--dry-run", "--cache-dir", str(tmp_path / "a")],
+                                     _Wire(_Exchange([])), capsys)
+
+    def table(text):
+        return [line for line in text.splitlines()
+                if not line.startswith(("answers:", "  to write them:", "closes of the ledger"))]
+
+    assert table(plain) == table(first) == table(again)
+
+
+def test_a_saved_answer_that_cannot_be_read_is_refused_and_not_asked_for_again(
+    db_session, tmp_path, capsys, small_reports
+):
+    _held(db_session)
+    cache_dir = tmp_path / "answers"
+    _cached_cli(db_session, ["--dry-run", "--cache-dir", str(cache_dir)], _Wire(_Exchange([_row()])), capsys)
+    broken = cache_dir / "MI_INDEX_20250909_0999.json"
+    broken.write_bytes(broken.read_bytes()[:200])
+    wire = _Wire(_Exchange([_row()]))
+
+    code, out, _err = _cached_cli(db_session, ["--cache-dir", str(cache_dir)], wire, capsys)
+
+    assert code == 0 and wire.asked == [] and _closes(db_session) == {}
+    assert "failed (1 day(s) without a usable report, first 2025-09-09: saved answer: not JSON)" in out
+    assert "answers: 4 from the cache, 0 fetched" in out
+
+    code, out, _err = _cached_cli(db_session, ["--cache-dir", str(cache_dir), "--refresh"], wire, capsys)
+
+    assert code == 0 and len(wire.asked) == 5 and len(_days(db_session)) == 4
+    assert "answers: 0 from the cache, 5 fetched" in out
+    assert twse_warrant_report.parse_warrant_report(broken.read_bytes(), _d(9), KIND_CALL).rows
+
+
+def test_a_saved_answer_for_another_day_is_refused(tmp_path, small_reports):
+    cache = ReportCache(tmp_path / "answers", _Wire(_Exchange([_row()])))
+    cache(_d(8), KIND_CALL)
+    os.replace(cache.path(_d(8), KIND_CALL), cache.path(_d(9), KIND_CALL))
+
+    with pytest.raises(ReportUnusable) as raised:
+        cache(_d(9), KIND_CALL)
+
+    assert str(raised.value) == "saved answer: the answer is for another date"
+    assert (cache.from_cache, cache.fetched) == (0, 1)
+
+
+def test_an_answer_the_strict_reader_refuses_is_not_saved(tmp_path, small_reports):
+    cache = ReportCache(tmp_path / "answers", lambda day, kind: b"<html>busy</html>")
+
+    with pytest.raises(ReportUnusable):
+        cache(_d(8), KIND_CALL)
+
+    assert list((tmp_path / "answers").iterdir()) == [] and cache.fetched == 0
+
+
+def test_a_day_saved_in_one_category_is_asked_for_in_the_other_only(db_session, tmp_path, small_reports):
+    _held(db_session, PUT_CODE, buy="0.52", sell="0.48")
+    wire = _Wire(_Exchange(puts=[_row(PUT_CODE, PUT_NAME, "0.50")]))
+    cache = ReportCache(tmp_path / "answers", wire)
+    for day in (8, 9, 10, 11, 12):
+        cache(_d(day), KIND_PUT)
+    wire.asked.clear()
+    cache = ReportCache(tmp_path / "answers", wire)
+
+    report = _fill(db_session, cache)
+
+    assert sorted(wire.asked) == [(_d(day), KIND_CALL) for day in (8, 9, 10, 11, 12)]
+    assert (cache.from_cache, cache.fetched) == (5, 5)
+    assert _line(report, PUT_CODE).verdict == VERDICT_WRITE and len(_days(db_session, PUT_CODE)) == 4
+
+
+def test_a_day_the_market_did_not_trade_is_saved_like_any_other_answer(tmp_path, small_reports):
+    wire = _Wire(_Exchange([_row()], closed=[_d(10)]))
+    cache = ReportCache(tmp_path / "answers", wire)
+
+    assert cache(_d(10), KIND_CALL).rows == [] and cache(_d(10), KIND_CALL).rows == []
+    assert (len(wire.asked), cache.fetched, cache.from_cache) == (1, 1, 1)
+
+
+def test_the_cache_directory_has_to_be_the_user_s_own_and_closed_to_others(tmp_path, small_reports):
+    open_dir = tmp_path / "open"
+    open_dir.mkdir(mode=0o755)
+    os.chmod(open_dir, 0o755)
+    a_file = tmp_path / "file"
+    a_file.write_text("x")
+    real = tmp_path / "real"
+    real.mkdir(mode=0o700)
+    link = tmp_path / "link"
+    link.symlink_to(real, target_is_directory=True)
+
+    for directory, why in ((open_dir, "open to the group or to others"), (a_file, "not a directory"),
+                           (link, "not a directory")):
+        with pytest.raises(CacheDirUnusable) as raised:
+            ReportCache(directory)
+        assert why in str(raised.value) and str(tmp_path) not in str(raised.value)
+
+    made = tmp_path / "deeper" / "answers"
+    ReportCache(made)
+    assert _mode(made) == 0o700
+
+
+def test_an_open_cache_directory_stops_the_command_before_anything_is_asked(
+    db_session, tmp_path, capsys, small_reports
+):
+    _held(db_session)
+    open_dir = tmp_path / "open"
+    open_dir.mkdir()
+    os.chmod(open_dir, 0o750)
+    wire = _Wire(_Exchange([_row()]))
+
+    code, _out, err = _cached_cli(db_session, ["--cache-dir", str(open_dir)], wire, capsys)
+
+    assert code == 2 and "open to the group or to others" in err
+    assert wire.asked == [] and _closes(db_session) == {} and list(open_dir.iterdir()) == []
+
+
+def test_refresh_goes_with_a_cache_directory(db_session, capsys):
+    _held(db_session)
+    wire = _Wire(_Exchange([_row()]))
+
+    code, _out, err = _cached_cli(db_session, ["--refresh"], wire, capsys)
+
+    assert code == 2 and "--refresh goes with --cache-dir" in err and wire.asked == []
+
+
+def test_a_file_is_written_under_another_name_and_renamed_and_a_stale_one_is_cleared(tmp_path, small_reports):
+    cache = ReportCache(tmp_path / "answers", _Wire(_Exchange([_row()])))
+    stale = cache.directory / f".{cache.path(_d(8), KIND_CALL).name}.{os.getpid()}.tmp"
+    stale.write_bytes(b"half")
+
+    cache(_d(8), KIND_CALL)
+
+    assert [path.name for path in cache.directory.iterdir()] == ["MI_INDEX_20250908_0999.json"]
+
+
+def test_without_the_option_nothing_is_saved(db_session, tmp_path, capsys, monkeypatch, small_reports):
+    monkeypatch.chdir(tmp_path)
+    _held(db_session)
+
+    wire = _Wire(_Exchange([_row()]))
+
+    code, out, _err = _cached_cli(db_session, ["--dry-run"], wire, capsys)
+
+    assert code == 0 and len(wire.asked) == 5 and "4 day(s) would be written" in out
+    assert "answers:" not in out and list(tmp_path.iterdir()) == []
 
 
 def test_the_last_day_taken_is_the_day_before_the_current_day_in_taipei():

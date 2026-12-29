@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import shlex
 import sys
 import unicodedata
 from collections import Counter
@@ -49,6 +50,7 @@ from app.services.broker_sync.warrant_close_fill import (
     WarrantCloseFillReport,
     fill_warrant_closes,
 )
+from app.services.twse_warrant_report import AnswerFetch, ReportCache, parse_warrant_report
 from app.services.broker_sync.connections import (
     BrokerSyncError,
     CompleteResult,
@@ -362,7 +364,8 @@ def _build_parser() -> argparse.ArgumentParser:
             "trade of it lies within the low and high the report prints for the trade's day; otherwise it is "
             "listed and nothing is written for it. A warrant no report lists stays without a price: nothing is "
             "derived from the trades. Prints one row per symbol. A dry run asks the exchange for the same "
-            "reports as a real run. No replay is started. Take a backup first and run with --dry-run first. Do "
+            "reports as a real run; with --cache-dir the answers are kept and the real run reads them instead "
+            "of asking again. No replay is started. Take a backup first and run with --dry-run first. Do "
             "not run it while another writer of price_history is active (the daily close jobs)."
         ),
     )
@@ -385,6 +388,20 @@ def _build_parser() -> argparse.ArgumentParser:
             "Refuse to start when more reports than this would be asked for, one per day and category "
             f"(default {WARRANT_MAX_REQUESTS})"
         ),
+    )
+    p_warrants.add_argument(
+        "--cache-dir", default=None, metavar="DIR",
+        help=(
+            "Keep the exchange's answers in DIR (one file per day and category) and read a saved answer instead "
+            "of asking again: give the same DIR to the dry run and to the real run, and the real run uses "
+            "exactly the answers the dry run judged. A saved answer that cannot be read as the report is refused "
+            "and not asked for again by itself. DIR is created with mode 700; one the group or others can reach "
+            "is refused. Without this option nothing is saved"
+        ),
+    )
+    p_warrants.add_argument(
+        "--refresh", action="store_true",
+        help="With --cache-dir: read no saved answer, ask for every report and replace the saved files",
     )
 
     return parser
@@ -1556,7 +1573,9 @@ def _pad(text: str, width: int) -> str:
     return text + " " * max(width - _display_width(text), 0)
 
 
-def _print_warrant_close_fill(report: WarrantCloseFillReport, today: date, options: str) -> None:
+def _print_warrant_close_fill(
+    report: WarrantCloseFillReport, today: date, options: str, cache: ReportCache | None = None
+) -> None:
     """One row per warrant, then what needs a look. Printed to the terminal only: the log line has the counts."""
     header = ["symbol", "held", "to write", "found", "no close", "not listed", "trades", "compared",
               "not compared", "bad", "ratio", "max 1-day", "verdict"]
@@ -1589,6 +1608,8 @@ def _print_warrant_close_fill(report: WarrantCloseFillReport, today: date, optio
         f"{report.reports_asked} report(s) asked, {report.reports_failed} not usable, "
         f"{report.days_closed} day(s) the market did not trade"
     )
+    if cache is not None:
+        print(f"answers: {cache.from_cache} from the cache, {cache.fetched} fetched ({cache.directory})")
     for row in table:
         print("  ".join(_pad(cell, width) for cell, width in zip(row, widths)).rstrip())
     print("columns:")
@@ -1691,6 +1712,7 @@ def _cmd_fill_warrant_closes(
     db: Session,
     args: argparse.Namespace,
     fetch: ReportFetch | None,
+    answer_fetch: AnswerFetch | None,
     now: datetime | None,
     today: date | None,
     sleep: Callable[[float], None] | None,
@@ -1711,6 +1733,20 @@ def _cmd_fill_warrant_closes(
     if args.max_requests < 1:
         print("error: --max-requests takes a whole number, one or more", file=sys.stderr)
         return 2
+    cache = None
+    if args.cache_dir is not None:
+        if not args.cache_dir.strip():
+            print("error: --cache-dir takes a directory", file=sys.stderr)
+            return 2
+        cache = ReportCache(args.cache_dir, answer_fetch, refresh=args.refresh)  # CacheDirUnusable: a ValueError
+        fetch = cache
+        options += f" --cache-dir {shlex.quote(str(cache.directory))}"
+    elif args.refresh:
+        print("error: --refresh goes with --cache-dir", file=sys.stderr)
+        return 2
+    elif fetch is None and answer_fetch is not None:
+        def fetch(day: date, kind: str):  # the given answers, read as strictly as the exchange's
+            return parse_warrant_report(answer_fetch(day, kind), day, kind)
 
     def progress(done: int, total: int) -> None:
         if done % 20 == 0 or done == total:
@@ -1721,7 +1757,7 @@ def _cmd_fill_warrant_closes(
         db, dry_run=args.dry_run, only=named["only"], skip=named["skip"], fetch=fetch, now=now,
         pause=args.pause, max_requests=args.max_requests, progress=progress, **kwargs,
     )
-    _print_warrant_close_fill(report, today or ledger_today(), options)
+    _print_warrant_close_fill(report, today or ledger_today(), options, cache)
     return 0
 
 
@@ -1738,6 +1774,7 @@ def main(
     now: datetime | None = None,
     ledger_close_fetch: SymbolHistoryFetch | None = None,
     warrant_report_fetch: ReportFetch | None = None,
+    warrant_answer_fetch: AnswerFetch | None = None,
 ) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
@@ -1786,7 +1823,9 @@ def main(
         if args.command == "fill-history-closes":
             return _cmd_fill_history_closes(db, args, ledger_close_fetch, now, today, sleep)
         if args.command == "fill-warrant-closes":
-            return _cmd_fill_warrant_closes(db, args, warrant_report_fetch, now, today, sleep)
+            return _cmd_fill_warrant_closes(
+                db, args, warrant_report_fetch, warrant_answer_fetch, now, today, sleep
+            )
         parser.error(f"unknown command: {args.command}")
         return 2
     except PlaidApiError as exc:
