@@ -1,16 +1,21 @@
 ## Why
 
-`GET /api/portfolio/dividends` now answers per-broker `match_lines` for every foreign dividend row and `broker_only_lines` for broker cash rows that sit on no estimate, and `GET /api/portfolio/summary` computes `total_dividends` using the same match rules. The dividends page still showed foreign rows as gross estimates labelled 「舊資料 · 未核實」, summed 已記錄股利 in the browser from gross rows, and hid unmatched broker rows.
+`GET /api/portfolio/dividends` now answers per-broker `match_lines` for every foreign dividend row and `broker_only_lines` for broker cash rows that sit on no estimate, and `GET /api/portfolio/summary` computes `total_dividends` using the same match rules. The dividends page still showed foreign rows as gross estimates labelled 「舊資料 · 未核實」, summed 已記錄股利 in the browser from gross rows, counted rows with match lines as 舊資料, displayed foreign match lines only in native currency without TWD valuation, and hid counted loose tax amounts under 「—」.
 
 ## What Changes
 
-- Foreign dividend rows with `match_lines` drop 「舊資料 · 未核實」 and render each broker share line separately (never blended): `matched` lines show the broker net as the main amount with withheld tax in words and figures (e.g. 「扣稅 1.23 USD」) and gross beside it; `estimated` and `overdue` lines show the pre-tax estimate labelled 「稅前估算」 without assuming any tax rate.
-- Every match line renders an `<app-tag>` using existing semantic tones with explicit Chinese text for all seven states (`matched` 已對上, `estimated` 估算中, `overdue` 逾期, `received_no_estimate` 有入帳無估算, `ambiguous` 待確認, `no_symbol` 無代號, `tax_without_dividend` 只有扣稅), and shows plain Chinese reason phrases for `ambiguous` and `tax_without_dividend`.
-- The top-right 已記錄股利 card reads `total_dividends` from `GET /api/portfolio/summary` via `PortfolioService.getSummary()` instead of summing rows in the browser, showing footnote 「全部期間 · 不隨篩選」 when ready, 「—」 while loading, and 「—」 with 「讀取失敗」 on failure.
-- Non-empty `broker_only_lines` render in an unpaged 「券商入帳、未對上估算」 block showing date, symbol (or 無代號), broker, gross / tax / net in the line's currency, state tag (with reason when applicable), and whether the line counts toward totals (計入合計 / 未計入). An empty list renders nothing.
-- Taiwan rows and foreign rows without `match_lines` keep their existing display.
+- **Portfolio service (`GET /api/portfolio/dividends`)**:
+  - `dividend_match_service.Line` adds optional `broker_currency` (the broker row's currency token, or `None` on a share line without a broker row), without altering line membership, order, `amount`, `counted`, `rate_source`, or totals.
+  - `DividendMatchLine` exposes `fx_rate_to_twd`, `amount_twd` (from `dividend_match_service.twd(line)` quantised to cents with `ROUND_HALF_UP`, or `null` when `rate_source` is `none`), and `broker_currency` on both `match_lines` and `broker_only_lines`.
+- **Dividends page (`frontend-dividend-records`)**:
+  - Rows carrying non-empty `match_lines` are no longer 舊資料: they drop 「舊資料 · 未核實」 and the row `⋯` menu, are excluded from the 舊資料帳面 card (amount and count) and from the 舊資料 status filter, and remain visible under 全部 and under source / date / search filters.
+  - Foreign match lines display the TWD figure from `amount_twd` on top via `formatMoney` (same sign rule as Taiwan rows, never multiplied in the browser) with the native amount and FX rate underneath (e.g. `70.00 USD · 匯率 32.00`), plus withheld tax and gross on `matched` lines (`扣稅 30.00 · 稅前 100.00 USD`) or `稅前估算` on `estimated` / `overdue` lines. Broker figures use `broker_currency` when present (`GBp` → `GBP` fallback only when absent). When `amount_twd` is null or omitted, the native amount stays the main figure with `未計入` when uncounted.
+  - Every match line renders an `<app-tag>` using existing semantic tones with explicit Chinese text for all seven states and plain Chinese reason phrases for `ambiguous` and `tax_without_dividend`.
+  - The top-right 已記錄股利 card reads `total_dividends` from `GET /api/portfolio/summary` via `PortfolioService.getSummary()`, showing footnote `全部期間 · 不隨篩選` when ready, `—` while loading, and `—` with `讀取失敗` on failure (hidden below 760 px).
+  - Non-empty `broker_only_lines` render in an unpaged `券商入帳、未對上估算` block showing the two-level TWD + native layout in the `淨額` column when `amount_twd` is present; counted `tax_without_dividend` lines display the negative TWD amount from `amount_twd` with the negative native figure beneath, while uncounted `tax_without_dividend` lines keep `—`.
+  - Taiwan rows and foreign rows without `match_lines` keep their existing display.
 
-Not in this change: any change to the portfolio backend service or to the dashboard lifetime XIRR note.
+Not in this change: any change to the dashboard files, global styles, shared UI components, migrations, or stored data.
 
 ## Removed on purpose
 
@@ -18,6 +23,6 @@ Not in this change: any change to the portfolio backend service or to the dashbo
 
 ## Impact
 
-- Specs: `frontend-dividend-records` (modified summary row and timeline requirements; added foreign match lines and broker-only lines requirements).
-- Code: `frontend/src/app/models/portfolio.model.ts`, `frontend/src/app/services/portfolio.service.ts`, `frontend/src/app/components/portfolio/dividend-list/` and its unit/component tests.
-- Deploy: safe with an older API (absent `match_lines` and `broker_only_lines` fall back to the previous row display and hide the broker-only block).
+- Specs: `stock-portfolio-dividend-broker-match` (added requirement for `fx_rate_to_twd`, `amount_twd`, `broker_currency` on match lines; added as ADDED because `match-broker-dividends` is not archived yet) and `frontend-dividend-records` (modified summary row and timeline requirements; added foreign match lines and broker-only lines requirements).
+- Code: `services/stock-portfolio-service/app/{services/dividend_match_service.py,schemas/portfolio.py,routers/portfolio.py}`, `services/stock-portfolio-service/tests/unit/`, `services/stock-portfolio-service/README.md`, `frontend/src/app/models/portfolio.model.ts`, `frontend/src/app/services/portfolio.service.ts`, `frontend/src/app/components/portfolio/dividend-list/` and its unit/component tests.
+- Deploy: safe with an older API (absent `match_lines`, `broker_only_lines`, `fx_rate_to_twd`, `amount_twd`, and `broker_currency` fall back cleanly to native figures and the previous display).

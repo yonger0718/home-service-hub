@@ -115,15 +115,20 @@ as its estimate only when no broker row could be its payment.
 | `holder_unknown` | a share of no broker, and a broker's row of its symbol may be its payment |
 
 A line has `state`, `reason`, `counted`, `rate_source`, `broker`, `symbol`, `market`, `currency`, `day`, `amount`
-(what it stands for, in `currency`; added to a total only when `counted`), `dividend_id`, `ex_date`, `estimate` (the
-share), `cash_flow_id`, `paid_date`, `gross`, `tax`, `net`, `tax_row_ids`. `rate_source` is `broker` (the broker
-row's own rate), `estimate` (the estimate's: a share, or a pair whose broker row has no rate), `dividend_row` (a
-tax standing by itself without a rate: the highest rate of the counted dividend rows beside it) or `none`; a line
-with `none` is listed and never counted, by any reader. The rate of a line and whether it counts are decided once,
-when the line is made; a tax withheld on one row counts at that row's line's rate. In `GET /dividends`,
-`match_lines` of an item are the lines of its shares (empty for a TW row); `broker_only_lines` of the answer are
-the lines with no share on them, all of them whatever the filters and the page. Rows of the list alike in the sort
-column follow by what they show (ex-date, symbol, market, currency, amount, source), their ids last.
+(what it stands for, in `currency`; added to a total only when `counted`), `fx_rate_to_twd` (the exchange rate the
+line carries; null for a TWD line or a line without a rate), `amount_twd` (the TWD amount from
+`dividend_match_service.twd(line)`, quantised to cents with `ROUND_HALF_UP`, or null when `rate_source` is `none`),
+`broker_currency` (the currency token of the broker row whose `gross` / `tax` / `net` the line shows, or null on a
+share line without a broker row; on a `GBp` estimate matched by a `GBP` row, `currency` stays `GBp` and
+`broker_currency` is `GBP`), `dividend_id`, `ex_date`, `estimate` (the share), `cash_flow_id`, `paid_date`, `gross`,
+`tax`, `net`, `tax_row_ids`. `rate_source` is `broker` (the broker row's own rate), `estimate` (the estimate's: a
+share, or a pair whose broker row has no rate), `dividend_row` (a tax standing by itself without a rate: the highest
+rate of the counted dividend rows beside it) or `none`; a line with `none` is listed and never counted, by any
+reader. The rate of a line and whether it counts are decided once, when the line is made; a tax withheld on one row
+counts at that row's line's rate. In `GET /dividends`, `match_lines` of an item are the lines of its shares (empty
+for a TW row); `broker_only_lines` of the answer are the lines with no share on them, all of them whatever the
+filters and the page. Rows of the list alike in the sort column follow by what they show (ex-date, symbol, market,
+currency, amount, source), their ids last.
 
 Totals: the summary adds the counted lines dated up to today and shows cents. `total_dividends` of a snapshot row
 is the same sum up to the row's day, unrounded, rounded once to the four decimals of the column; the daily snapshot
