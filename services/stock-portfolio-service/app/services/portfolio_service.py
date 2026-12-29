@@ -672,6 +672,27 @@ def _get_quote_status(active_symbols: List[str], quotes: Dict[str, Dict]) -> str
     return "ok"
 
 
+LIFETIME_XIRR_NOTE_ENV = "PORTFOLIO_LIFETIME_XIRR_NOTE"
+LIFETIME_XIRR_NOTE_MAX_CHARS = 200
+
+
+def lifetime_xirr_note() -> Optional[str]:
+    """The remark shown beside the lifetime XIRR, from the setting ``PORTFOLIO_LIFETIME_XIRR_NOTE``.
+
+    The setting is free text the owner writes on the host; nothing in the service depends on what it says. It is
+    read each time, so a change needs a restart only as far as the process environment does. Every run of white
+    space, line breaks included, becomes one space and the ends are trimmed, so the note is one line. Unset,
+    empty or only white space: no note (``None``). Longer than ``LIFETIME_XIRR_NOTE_MAX_CHARS`` characters: cut
+    to that length, the last character an ellipsis, so a reader can tell it was cut.
+    """
+    text = " ".join((os.getenv(LIFETIME_XIRR_NOTE_ENV) or "").split())
+    if not text:
+        return None
+    if len(text) > LIFETIME_XIRR_NOTE_MAX_CHARS:
+        return text[: LIFETIME_XIRR_NOTE_MAX_CHARS - 1].rstrip() + "…"
+    return text
+
+
 def _env_decimal(name: str, default: str) -> Decimal:
     val = os.getenv(name)
     if not val:
@@ -1528,6 +1549,7 @@ def get_portfolio_summary(
             portfolio_xirr_1y=portfolio_windowed_xirr["1y"],
             portfolio_xirr_ytd=portfolio_windowed_xirr["ytd"],
             portfolio_xirr_incomplete=portfolio_xirr_incomplete,
+            portfolio_xirr_note=lifetime_xirr_note(),
             quotes_status=quote_status,
         )
 

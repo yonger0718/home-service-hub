@@ -18,6 +18,7 @@ import {
   incompleteXirrWindow,
   incompleteXirrNote,
   incompletePeriodPnlNote,
+  lifetimeXirrNote,
   pendingRows,
   quoteTimeLabel,
   todayChange,
@@ -553,6 +554,35 @@ describe('incompleteXirrNote', () => {
   it('names five symbols at most and counts the rest', () => {
     const unpriced = ['A1', 'A2', 'A3', 'A4', 'A5', 'A6', 'A7'].map(symbol => ({ symbol, market: 'US', reason: 'no_close_yet' as const }));
     expect(incompleteXirrNote({ opening_date: '2026-02-28', unpriced })).toContain('：A1、A2、A3、A4、A5 等 7 檔。');
+  });
+});
+
+describe('lifetimeXirrNote', () => {
+  const summary = { portfolio_xirr: 0.05, portfolio_xirr_note: '  示範註記：一句話。  ' };
+
+  it('is the trimmed note on 5Y, the range of the lifetime figure', () => {
+    expect(lifetimeXirrNote(summary, '5Y')).toBe('示範註記：一句話。');
+  });
+
+  it('is null on the window ranges', () => {
+    for (const range of ['1M', '3M', 'YTD', '1Y']) expect(lifetimeXirrNote(summary, range)).toBeNull();
+  });
+
+  it('is null without a note, with a blank one, and with something that is not text', () => {
+    for (const note of [undefined, null, '', ' \n ']) {
+      expect(lifetimeXirrNote({ portfolio_xirr: 0.05, portfolio_xirr_note: note }, '5Y')).toBeNull();
+    }
+    expect(lifetimeXirrNote({ portfolio_xirr: 0.05, portfolio_xirr_note: 7 as unknown as string }, '5Y')).toBeNull();
+  });
+
+  it('is null without a lifetime figure, and without a summary', () => {
+    expect(lifetimeXirrNote({ portfolio_xirr: undefined, portfolio_xirr_note: '一句話' }, '5Y')).toBeNull();
+    expect(lifetimeXirrNote(null, '5Y')).toBeNull();
+    expect(lifetimeXirrNote(undefined, '5Y')).toBeNull();
+  });
+
+  it('keeps a figure of zero: zero is a figure', () => {
+    expect(lifetimeXirrNote({ portfolio_xirr: 0, portfolio_xirr_note: '一句話' }, '5Y')).toBe('一句話');
   });
 });
 

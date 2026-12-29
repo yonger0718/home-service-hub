@@ -377,6 +377,8 @@ export interface PortfolioSummary {
   portfolio_xirr_ytd: number | null;
   /** Windows whose XIRR is withheld for incomplete data; absent on an API from before the field (= none). */
   portfolio_xirr_incomplete?: Partial<Record<XirrWindowKey, IncompleteXirrWindow>>;
+  /** The owner's remark on the lifetime figure (`portfolio_xirr`), set on the host; plain text. Null or missing: none. */
+  portfolio_xirr_note?: string | null;
 }
 
 export interface NetworthPoint {

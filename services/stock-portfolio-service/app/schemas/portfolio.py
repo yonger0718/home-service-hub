@@ -340,6 +340,9 @@ class PortfolioSummary(BaseModel):
     portfolio_xirr_incomplete: dict[Literal["1m", "3m", "1y", "ytd"], IncompleteXirrWindow] = Field(
         default_factory=dict
     )
+    # The owner's own remark on the lifetime figure (``portfolio_xirr``), from the setting
+    # ``PORTFOLIO_LIFETIME_XIRR_NOTE``; None when the setting is empty. Plain text, one line.
+    portfolio_xirr_note: Optional[str] = None
     quotes_status: Literal["ok", "partial", "unavailable"] = "ok"
 
 

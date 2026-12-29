@@ -138,6 +138,19 @@ number alone, and rows dated before the first changed day are not read. After di
 any other way, or to set such a row right, use `python -m scripts.refresh_snapshot_dividends <YYYY-MM-DD>` (dry
 run; `--apply` writes, `--list` prints every changed row). Only `total_dividends` is written.
 
+## Remark beside the lifetime XIRR
+
+`PORTFOLIO_LIFETIME_XIRR_NOTE` is an optional sentence of the owner's about the lifetime figure, for example that
+some opening positions were booked at cost on a later day than they were bought. `GET /summary` answers it as
+`portfolio_xirr_note` (a string, or null when the setting is unset, empty or blank) and the dashboard shows it
+behind a 註記 button on the XIRR card while the range of the lifetime figure (5Y) is selected. The service reads
+nothing into the text and changes no figure because of it.
+
+- One line: every run of white space, line breaks included, becomes one space; the ends are trimmed.
+- At most 200 characters. A longer value is cut to 200, the last of them an ellipsis.
+- Plain text. The page prints it as text; markup in it is shown, not run.
+- The sentence is written on the host (the service's `.env`, in double quotes) and is not kept in this repository.
+
 ## API auth (#117)
 
 Bearer tokens with per-label scopes, from `shared_lib.token_auth` (installed in `app/main.py`; the configuration is
