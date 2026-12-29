@@ -390,10 +390,15 @@ describe('AccountingSettingsComponent', () => {
     expect(el.querySelector('.import-report')?.textContent).not.toContain('same_date');
   });
 
-  it('shows the static lock state and links 週期／分期 to the reminder centre', () => {
+  it('shows the server-configured lock note without claiming a live lock state and links 週期／分期 to the reminder centre', () => {
     // Spec "Schedule list moved to 提醒中心".
-    expect(el.querySelector('.lock-row .r')?.textContent?.trim()).toBe('未鎖定（切換後鎖定）');
-    expect(el.querySelector('.lock-note')?.textContent).toContain('ACCOUNTING_IMPORT_LOCKED');
+    expect(el.querySelector('.lock-row .r')?.textContent?.trim()).toBe('由伺服器設定');
+    const lockNote = el.querySelector('.lock-note')?.textContent?.trim() ?? '';
+    expect(lockNote).toContain('頁面無法讀取目前狀態');
+    expect(lockNote).toContain('ACCOUNTING_IMPORT_LOCKED');
+    expect(lockNote).toContain('MOZE 匯入（含試算）會被拒絕');
+    expect(lockNote).toContain('原本唯讀的匯入記錄與排程也會開放編輯');
+    expect(lockNote).not.toContain('未鎖定');
     expect(el.querySelector('.schedule-row')).toBeNull();
     const navigate = vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true);
     (el.querySelector('.schedules-link') as HTMLButtonElement).click();
