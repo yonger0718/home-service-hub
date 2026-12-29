@@ -258,11 +258,20 @@ export function incompleteXirrWindow(
   return (key && summary?.portfolio_xirr_incomplete?.[key]) || null;
 }
 
-/** Tooltip of a withheld window XIRR: the opening day and up to five of the symbols that had no price. */
-export function incompleteXirrNote(window: IncompleteXirrWindow): string {
+/** Up to five of the symbols that had no price, then how many there are. */
+function namedSymbols(window: IncompleteXirrWindow): string {
   const symbols = window.unpriced.map(holding => holding.symbol);
-  const named = symbols.slice(0, 5).join('、') + (symbols.length > 5 ? ` 等 ${symbols.length} 檔` : '');
-  return `期初日（${window.opening_date}）有持股查不到收盤價或匯率，這段期間的報酬率不顯示：${named}。`;
+  return symbols.slice(0, 5).join('、') + (symbols.length > 5 ? ` 等 ${symbols.length} 檔` : '');
+}
+
+/** Why a window XIRR is withheld: the opening day and the symbols that had no price on it. */
+export function incompleteXirrNote(window: IncompleteXirrWindow): string {
+  return `期初日（${window.opening_date}）有持股查不到收盤價或匯率，這段期間的報酬率不顯示：${namedSymbols(window)}。`;
+}
+
+/** Why 區間損益 of a range is withheld for the opening day of its window: the same facts as `incompleteXirrNote`. */
+export function incompletePeriodPnlNote(window: IncompleteXirrWindow): string {
+  return `期初日（${window.opening_date}）有持股查不到收盤價或匯率，區間損益不顯示：${namedSymbols(window)}。`;
 }
 
 /**
@@ -270,18 +279,31 @@ export function incompleteXirrNote(window: IncompleteXirrWindow): string {
  * has any). null = no badge; amount null = 「—」 with the 期貨資料接不上 text, or with the 資料不完整 text when
  * `incomplete`: the first or the last point's day had a held symbol with no price, so its row is too low and the
  * difference would be wrong (a low end row is as wrong as a low start row).
+ *
+ * The incomplete check comes before everything that could hide it: a flagged point is never skipped as a cash-only
+ * row (its day had a holding, whatever the row holds), and a flagged end says so even when the flow fields are
+ * missing, where an unflagged range shows no badge.
+ *
+ * `openingIncomplete`: the summary lists the window of the range as opening on a day with an unpriced holding. The
+ * points of 3M / YTD / 1Y are one row a week, so the first of them can be days after that opening day and unflagged
+ * while the window XIRR is withheld; the amount is withheld on the same condition.
  */
-export function periodPnl(points: readonly NetworthPoint[]): { amount: number | null; incomplete?: true } | null {
+export function periodPnl(
+  points: readonly NetworthPoint[],
+  openingIncomplete = false,
+): { amount: number | null; incomplete?: true } | null {
   if (points.length < 2) return null;
-  const withStock = points.filter(point => !isCashOnlyPoint(point));
+  const withStock = points.filter(point => point.valuation_incomplete === true || !isCashOnlyPoint(point));
   const ends = withStock.length ? withStock : points;
   const first = ends[0];
   const last = ends[ends.length - 1];
   if (first === last) return null;
+  if (openingIncomplete || first.valuation_incomplete === true || last.valuation_incomplete === true) {
+    return { amount: null, incomplete: true };
+  }
   const firstFlow = flowOf(first);
   const lastFlow = flowOf(last);
   if (firstFlow === null || lastFlow === null) return null;
-  if (first.valuation_incomplete === true || last.valuation_incomplete === true) return { amount: null, incomplete: true };
   if (first.net_flow_known === false || last.net_flow_known === false) return { amount: null };
   const amount = assetsTotal(last) - assetsTotal(first) - (lastFlow - firstFlow);
   return Number.isFinite(amount) ? { amount } : null;

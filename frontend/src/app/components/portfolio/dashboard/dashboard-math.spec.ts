@@ -17,6 +17,7 @@ import {
   periodPnl,
   incompleteXirrWindow,
   incompleteXirrNote,
+  incompletePeriodPnlNote,
   pendingRows,
   quoteTimeLabel,
   todayChange,
@@ -555,6 +556,22 @@ describe('incompleteXirrNote', () => {
   });
 });
 
+describe('incompletePeriodPnlNote', () => {
+  it('names the opening day and the symbols, worded for 區間損益', () => {
+    expect(incompletePeriodPnlNote({ opening_date: '2026-02-28', unpriced: [
+      { symbol: '033747', market: 'TW', reason: 'no_close_yet' },
+      { symbol: 'UUUU', market: 'US', reason: 'no_fx_rate' },
+    ] })).toBe('期初日（2026-02-28）有持股查不到收盤價或匯率，區間損益不顯示：033747、UUUU。');
+  });
+
+  it('names five symbols at most and counts the rest', () => {
+    const unpriced = ['A1', 'A2', 'A3', 'A4', 'A5', 'A6'].map(symbol => ({ symbol, market: 'US', reason: 'no_close_yet' as const }));
+    expect(incompletePeriodPnlNote({ opening_date: '2026-02-28', unpriced })).toBe(
+      '期初日（2026-02-28）有持股查不到收盤價或匯率，區間損益不顯示：A1、A2、A3、A4、A5 等 6 檔。',
+    );
+  });
+});
+
 describe('periodPnl', () => {
   const at = (total: string, flow?: string, known?: boolean) => {
     const p: any = row('2026-01-05', { market: total });
@@ -608,10 +625,52 @@ describe('periodPnl', () => {
       expect(periodPnl([first, flagged('1200000', '80000', false)])).toEqual({ amount: null, incomplete: true });
     });
 
-    it('still shows no badge when the flow fields are missing', () => {
+    it('is withheld when the caller says the opening day of the range is incomplete, whatever the points say', () => {
+      const points = [flagged('1000000', '0', false), flagged('1200000', '80000', false)];
+      expect(periodPnl(points)).toEqual({ amount: 120000 });
+      expect(periodPnl(points, false)).toEqual({ amount: 120000 });
+      expect(periodPnl(points, true)).toEqual({ amount: null, incomplete: true });
+      // Also for points of an API without the flags or the flows; and still no badge without two points.
+      expect(periodPnl([row('2026-01-05', { market: '400000' }), row('2026-01-06', { market: '500000' })], true)).toEqual({ amount: null, incomplete: true });
+      expect(periodPnl([flagged('1000000', '0', false)], true)).toBeNull();
+      expect(periodPnl([], true)).toBeNull();
+    });
+
+    it('says incomplete even when the flow fields are missing, where an unflagged range shows no badge', () => {
       const first: any = row('2026-01-05', { market: '400000' });
+      const last: any = row('2026-01-06', { market: '1200000' });
+      expect(periodPnl([first, last])).toBeNull();
       first.valuation_incomplete = true;
-      expect(periodPnl([first, flagged('1200000', '80000', false)])).toBeNull();
+      expect(periodPnl([first, last])).toEqual({ amount: null, incomplete: true });
+    });
+
+    it('never drops a flagged end as a cash-only row: a flagged day had a holding, whatever its row holds', () => {
+      // All five stock columns 0: the row looks like a cash-only one and would be skipped for the next point.
+      const emptyButFlagged = (date: string, flow: string) => {
+        const p: any = cashOnly(date, '300000', flow);
+        p.valuation_incomplete = true;
+        return p as NetworthPoint;
+      };
+      const complete = (date: string, market: string, flow: string) => {
+        const p: any = stock(date, market, flow);
+        p.valuation_incomplete = false;
+        return p as NetworthPoint;
+      };
+
+      expect(
+        periodPnl([emptyButFlagged('2026-01-05', '0'), complete('2026-01-06', '1000000', '0'), complete('2026-01-07', '1200000', '0')]),
+      ).toEqual({ amount: null, incomplete: true });
+      expect(
+        periodPnl([complete('2026-01-05', '1000000', '0'), complete('2026-01-06', '1200000', '0'), emptyButFlagged('2026-01-07', '0')]),
+      ).toEqual({ amount: null, incomplete: true });
+      // After a truly cash-only start the flagged row is the first one with a holding.
+      expect(
+        periodPnl([cashOnly('2026-01-04', '300000', '0'), emptyButFlagged('2026-01-05', '0'), complete('2026-01-06', '1000000', '0')]),
+      ).toEqual({ amount: null, incomplete: true });
+      // A cash-only end that is not flagged is skipped as before.
+      expect(
+        periodPnl([cashOnly('2026-01-04', '300000', '0'), complete('2026-01-05', '1000000', '0'), complete('2026-01-06', '1200000', '0')]),
+      ).toEqual({ amount: 200000 });
     });
   });
 

@@ -18,4 +18,5 @@
 - [x] Summary: a window whose opening row is of such a day gets no XIRR and is listed in `portfolio_xirr_incomplete`
 - [x] History points and the snapshot trigger's answer carry `valuation_incomplete` and `unpriced`
 - [x] Dashboard: 「—」 with 資料不完整 on the XIRR card and on 區間損益; an answer without the fields counts as complete
+- [x] Review round: the history lookup runs in a SAVEPOINT and keeps the futures lock; the currency of a day is that of the latest close; the run lists are capped at 1000 with totals; the two notes are in-card buttons, not tooltips; 區間損益 also follows the listed opening day; a flagged point is never skipped
 - [x] Tests: the lookup (never priced, first close after the purchase, sold before the day, FX missing, complete, same listing as the replay, query count), the summary, the history points per interval, the two displays and the old answer shape

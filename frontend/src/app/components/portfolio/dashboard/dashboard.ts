@@ -7,6 +7,7 @@ import {
   OnInit,
   ViewChild,
   computed,
+  effect,
   inject,
   signal,
 } from '@angular/core';
@@ -56,6 +57,7 @@ import {
   periodPnl,
   incompleteXirrWindow,
   incompleteXirrNote,
+  incompletePeriodPnlNote,
 } from './dashboard-math';
 import { FuturesCardComponent } from './futures-card/futures-card';
 import { hoverGuidePlugin } from './chart-guide.plugin';
@@ -153,7 +155,7 @@ export class PortfolioDashboardComponent implements OnInit {
   ];
 
   readonly xirrGapTooltip = '缺少此期間的淨值或價格資料。請執行資料重算後再重新整理。';
-  readonly periodPnlIncompleteTooltip = '區間起點或終點當天有持股查不到收盤價或匯率，區間損益不顯示。';
+  readonly periodPnlEndsNote = '區間起點或終點當天有持股查不到收盤價或匯率，區間損益不顯示。';
   readonly estimateHint = '估算・非可用現金';
 
   chartData: any = null;
@@ -173,7 +175,8 @@ export class PortfolioDashboardComponent implements OnInit {
     return points.length ? this.seriesValues(points[points.length - 1]) : null;
   });
 
-  readonly periodPnl = computed(() => periodPnl(this.rawPoints()));
+  /** Withheld for a flagged first or last point, and for a range whose window the summary lists as incomplete. */
+  readonly periodPnl = computed(() => periodPnl(this.rawPoints(), this.selectedXirrIncomplete() !== null));
 
   /** Not displayed. Falls back as the 持股淨值 colour when 區間損益 is 「—」, hidden or $0. */
   readonly periodReturn = computed(() => {
@@ -205,10 +208,35 @@ export class PortfolioDashboardComponent implements OnInit {
     return this.selectedXirr(summary);
   });
 
-  /** Tooltip of the portfolio XIRR 「—」: why the data is incomplete, else the ordinary gap text. */
-  readonly selectedXirrGapTooltip = computed(() => {
+  /** The reason under the XIRR card's 資料不完整 button: the opening day and the symbols with no price. */
+  readonly xirrIncompleteNote = computed(() => {
     const incomplete = this.selectedXirrIncomplete();
-    return incomplete ? incompleteXirrNote(incomplete) : this.xirrGapTooltip;
+    return incomplete ? incompleteXirrNote(incomplete) : '';
+  });
+
+  /** The reason under 區間損益（資料不完整）: the listed opening day when there is one, else the flagged ends. */
+  readonly periodPnlIncompleteNote = computed(() => {
+    const incomplete = this.selectedXirrIncomplete();
+    return incomplete ? incompletePeriodPnlNote(incomplete) : this.periodPnlEndsNote;
+  });
+
+  /**
+   * Whether each reason is open. Closed again whenever its key changes: the range, or the note going away or coming
+   * back. The keys are computed strings, so a reload that hands out new summary and point objects and leaves the
+   * note as it is does not change them and keeps an open reason open. The closing is an effect, not something read
+   * with the button: while the note is away nothing would read it, and a note that came back would still be open.
+   */
+  readonly xirrIncompleteOpen = signal(false);
+  readonly periodPnlIncompleteOpen = signal(false);
+  private readonly xirrIncompleteKey = computed(() => `${this.range()}|${this.selectedXirrIncomplete() !== null}`);
+  private readonly periodPnlIncompleteKey = computed(() => `${this.range()}|${this.periodPnl()?.incomplete === true}`);
+  private readonly closeXirrIncomplete = effect(() => {
+    this.xirrIncompleteKey();
+    this.xirrIncompleteOpen.set(false);
+  });
+  private readonly closePeriodPnlIncomplete = effect(() => {
+    this.periodPnlIncompleteKey();
+    this.periodPnlIncompleteOpen.set(false);
   });
 
   readonly flatHoldings = computed(() =>
@@ -443,6 +471,14 @@ export class PortfolioDashboardComponent implements OnInit {
       return;
     }
     this.loadNetworthHistory();
+  }
+
+  toggleXirrIncomplete(): void {
+    this.xirrIncompleteOpen.update(open => !open);
+  }
+
+  togglePeriodPnlIncomplete(): void {
+    this.periodPnlIncompleteOpen.update(open => !open);
   }
 
   selectMarketFilter(value: string): void {
