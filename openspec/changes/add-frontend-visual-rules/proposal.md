@@ -8,7 +8,7 @@ The frontend has tokens (`--space-*`, `--radius-*`, `--fs-*`, elevation) and sca
 - `CLAUDE.md` gains a short 「前端視覺規則」 section: a summary that points at the spec.
 - An audit of `frontend/src/app` and `frontend/src/styles.scss` against the rules, listing file, line, rule and intended fix. The list is kept outside the repository and goes to the owner first. This change does not edit any frontend code.
 
-Fixes follow as separate pull requests per page or component after the dividends page PR 3, following the owner rulings of 2026-12-29 recorded in `design.md` D5 (A1 – A3, B4 – B6, C1 and the batch order), each with the visual check above.
+Fixes follow as separate pull requests, one per batch; batch 1 (objective items) may precede the dividends page PR 3, batch 2 onward waits for it to merge, as recorded in the scheduling ruling of `design.md` D5.
 
 ## Non-goals
 
