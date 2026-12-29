@@ -255,13 +255,66 @@ describe('dividend-math', () => {
       });
     });
 
-    it('formats matched GBp line broker amounts in GBP', () => {
+    it('formats matched GBp line broker amounts in GBP and omits zero tax and duplicate gross', () => {
       expect(matchLineDisplay(ml({ state: 'matched', gross: '12.50', tax: '0.00', net: '12.50', currency: 'GBp' }))).toEqual({
         main: '+12.50 GBP',
-        taxText: '扣稅 0.00 GBP',
-        grossText: '稅前 12.50 GBP',
+        taxText: null,
+        grossText: null,
         noteText: null,
       });
+    });
+
+    it('prints no tax text when tax is zero (numeric or string) and shows the amount once', () => {
+      expect(matchLineDisplay(ml({ state: 'matched', gross: '10.00', tax: '0.00', net: '10.00', currency: 'USD' }))).toEqual({
+        main: '+10.00 USD',
+        taxText: null,
+        grossText: null,
+        noteText: null,
+      });
+      expect(matchLineDisplay(ml({ state: 'matched', gross: 10, tax: 0, net: 10, currency: 'USD' }))).toEqual({
+        main: '+10.00 USD',
+        taxText: null,
+        grossText: null,
+        noteText: null,
+      });
+    });
+
+    it('marks an uncounted matched line as 未計入 without a plus sign', () => {
+      expect(matchLineDisplay(ml({ state: 'matched', counted: false, gross: '10.00', tax: '1.23', net: '8.77', currency: 'USD' }))).toEqual({
+        main: '8.77 USD',
+        taxText: '扣稅 1.23 USD',
+        grossText: '稅前 10.00 USD',
+        noteText: '未計入',
+      });
+      expect(matchLineDisplay(ml({ state: 'matched', counted: false, gross: '10.00', tax: '0.00', net: '10.00', currency: 'USD' }))).toEqual({
+        main: '10.00 USD',
+        taxText: null,
+        grossText: null,
+        noteText: '未計入',
+      });
+    });
+
+    it('applies one sign rule across all seven states: + when counted, no sign when not counted', () => {
+      const states: DividendMatchLine['state'][] = [
+        'matched',
+        'estimated',
+        'overdue',
+        'received_no_estimate',
+        'ambiguous',
+        'no_symbol',
+        'tax_without_dividend',
+      ];
+      for (const state of states) {
+        const base: Partial<DividendMatchLine> =
+          state === 'estimated' || state === 'overdue' || state === 'ambiguous'
+            ? { state, estimate: '10.00', amount: '10.00', gross: null, tax: null, net: null }
+            : { state, gross: '10.00', tax: '0.00', net: '10.00', amount: '10.00' };
+        const counted = matchLineDisplay(ml({ ...base, counted: true }));
+        const uncounted = matchLineDisplay(ml({ ...base, counted: false }));
+        expect(counted.main, `${state} counted`).toBe('+10.00 USD');
+        expect(uncounted.main, `${state} uncounted`).toBe('10.00 USD');
+        expect(uncounted.noteText, `${state} uncounted note`).toContain('未計入');
+      }
     });
 
     it('formats estimated and overdue lines as pre-tax estimates without assuming a tax rate', () => {

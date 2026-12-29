@@ -170,6 +170,8 @@ describe('dividend rows', () => {
           grossText: '稅前 10.00 USD',
           noteText: null,
           detailParts: ['扣稅 1.23 USD', '稅前 10.00 USD'],
+          detailCaption: '扣稅 1.23 USD · 稅前 10.00 USD',
+          phoneCaption: '扣稅 1.23 USD · 稅前 10.00 USD',
           tag: { text: '已對上', variant: 'success' },
           reasonText: null,
           counted: true,
@@ -184,11 +186,55 @@ describe('dividend rows', () => {
           grossText: null,
           noteText: '稅前估算',
           detailParts: ['稅前估算'],
+          detailCaption: '稅前估算',
+          phoneCaption: '稅前估算',
           tag: { text: '估算中', variant: 'primary' },
           reasonText: null,
           counted: true,
         },
       ]);
+    });
+
+    it('marks an uncounted matched line muted with 未計入 and no plus sign', () => {
+      const row = dividendRow(
+        dv({
+          symbol: 'ZZK',
+          market: 'US',
+          currency: 'USD',
+          amount: 10,
+          ex_dividend_date: '2026-04-10',
+          receipt_status: 'legacy_unknown',
+          match_lines: [{
+            state: 'matched',
+            counted: false,
+            rate_source: 'broker',
+            broker: 'FIRSTRADE',
+            symbol: 'ZZK',
+            market: 'US',
+            currency: 'USD',
+            day: '2026-04-20',
+            paid_date: '2026-04-20',
+            amount: '10.00',
+            estimate: '10.00',
+            gross: '10.00',
+            tax: '0.00',
+            net: '10.00',
+          }],
+        }),
+        null,
+        noAccounts,
+      );
+      expect(row.matchLines[0]).toMatchObject({
+        amount: '10.00 USD',
+        amountClass: 'muted',
+        taxText: null,
+        grossText: null,
+        noteText: '未計入',
+        detailCaption: '未計入',
+        phoneCaption: '未計入',
+        tag: { text: '已對上', variant: 'success' },
+        counted: false,
+      });
     });
 
     it('maps every match state to an existing semantic tag variant', () => {
@@ -223,7 +269,7 @@ describe('dividend rows', () => {
         broker: 'Firstrade',
         gross: '10.00 USD',
         tax: '3.00 USD',
-        net: '7.00 USD',
+        net: '+7.00 USD',
         tag: { text: '有入帳無估算', variant: 'accent' },
         reasonText: null,
         counted: true,
@@ -247,7 +293,7 @@ describe('dividend rows', () => {
         symbol: '無代號',
         broker: 'IB',
         gross: '4.50 USD',
-        tax: '0.00 USD',
+        tax: '—',
         net: '4.50 USD',
         tag: { text: '無代號', variant: 'warning' },
         countedText: '未計入',
