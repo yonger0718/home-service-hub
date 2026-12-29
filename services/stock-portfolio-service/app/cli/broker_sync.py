@@ -5,7 +5,9 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import shlex
 import sys
+import unicodedata
 from collections import Counter
 from datetime import date, datetime
 from enum import Enum
@@ -38,6 +40,17 @@ from app.services.broker_sync.close_fill import (
     fill_closes,
     fill_ledger_closes,
 )
+from app.services.broker_sync.warrant_close_fill import (
+    DEFAULT_PAUSE as WARRANT_DEFAULT_PAUSE,
+    MAX_REQUESTS as WARRANT_MAX_REQUESTS,
+    VERDICT_IDENTITY,
+    WARRANT_RATIO_HIGH,
+    WARRANT_RATIO_LOW,
+    ReportFetch,
+    WarrantCloseFillReport,
+    fill_warrant_closes,
+)
+from app.services.twse_warrant_report import AnswerFetch, ReportCache, parse_warrant_report
 from app.services.broker_sync.connections import (
     BrokerSyncError,
     CompleteResult,
@@ -337,6 +350,58 @@ def _build_parser() -> argparse.ArgumentParser:
     p_history.add_argument(
         "--pause", type=float, default=DEFAULT_PAUSE, metavar="SECONDS",
         help=f"Seconds between two requests to the history source (default {DEFAULT_PAUSE})",
+    )
+
+    p_warrants = sub.add_parser(
+        "fill-warrant-closes",
+        help="Fill the daily closes of every TW warrant the ledger ever held (add-only; checked per symbol)",
+        description=(
+            "Fill the daily closes of every Taiwan warrant the ledger ever held, on the days it was held and has "
+            "no close, from the exchange's daily closing report of the warrant categories (MI_INDEX, types 0999 "
+            "and 0999P; the column read is the closing price). Add-only: a stored close is never changed. A "
+            "warrant is matched on each day's report by its code, or by its name when the ledger's symbol is the "
+            "name; the close is stored under the ledger's symbol. A symbol is written only when every ledger "
+            "trade of it lies within the low and high the report prints for the trade's day; otherwise it is "
+            "listed and nothing is written for it. A warrant no report lists stays without a price: nothing is "
+            "derived from the trades. Prints one row per symbol. A dry run asks the exchange for the same "
+            "reports as a real run; with --cache-dir the answers are kept and the real run reads them instead "
+            "of asking again. No replay is started. Take a backup first and run with --dry-run first. Do "
+            "not run it while another writer of price_history is active (the daily close jobs)."
+        ),
+    )
+    p_warrants.add_argument("--dry-run", action="store_true", help="Print the table; write nothing")
+    p_warrants.add_argument(
+        "--only", action="append", default=None, metavar="SYMBOL",
+        help="Do this ledger symbol only (a code, or a name used as the symbol); may be given more than once",
+    )
+    p_warrants.add_argument(
+        "--skip", action="append", default=None, metavar="SYMBOL",
+        help="Leave this ledger symbol out; may be given more than once",
+    )
+    p_warrants.add_argument(
+        "--pause", type=float, default=WARRANT_DEFAULT_PAUSE, metavar="SECONDS",
+        help=f"Seconds between two requests to the exchange (default {WARRANT_DEFAULT_PAUSE})",
+    )
+    p_warrants.add_argument(
+        "--max-requests", type=int, default=WARRANT_MAX_REQUESTS, metavar="N",
+        help=(
+            "Refuse to start when more reports than this would be asked for, one per day and category "
+            f"(default {WARRANT_MAX_REQUESTS})"
+        ),
+    )
+    p_warrants.add_argument(
+        "--cache-dir", default=None, metavar="DIR",
+        help=(
+            "Keep the exchange's answers in DIR (one file per day and category) and read a saved answer instead "
+            "of asking again: give the same DIR to the dry run and to the real run, and the real run uses "
+            "exactly the answers the dry run judged. A saved answer that cannot be read as the report is refused "
+            "and not asked for again by itself. DIR is created with mode 700; one the group or others can reach "
+            "is refused. Without this option nothing is saved"
+        ),
+    )
+    p_warrants.add_argument(
+        "--refresh", action="store_true",
+        help="With --cache-dir: read no saved answer, ask for every report and replace the saved files",
     )
 
     return parser
@@ -1379,8 +1444,10 @@ def _print_ledger_close_fill(report: LedgerCloseFillReport, today: date, options
     print("  trades        ledger trades of the symbol, all brokers, long and short; adjustment rows are no trades")
     print("  compared      of them: set against the close of their day; bad: of those, outside 0.8-1.25")
     print("  not compared  of them: no price, no close that day, or another currency; these stop the rows of a symbol")
-    print("                that has rows to write. \"-\" here and under splits: the symbol has nothing to write and")
-    print("                the source was not asked; its trades were set against the stored closes only")
+    print("                that has rows to write. \"-\" here and under splits: the source was not asked for this")
+    print("                symbol, so its trades were set against the stored closes only. A symbol with nothing to")
+    print("                write is not asked, unless its stored closes move more than 30%: then it is asked and")
+    print("                shows counts")
     print("  ratio         lowest..highest close / trade price")
     print("  splits        dates on which a split of the source was taken back")
     print("  max 1-day     largest move between two consecutive closes of one holding, on the closes as they are")
@@ -1497,6 +1564,203 @@ def _cmd_fill_history_closes(
     return 0
 
 
+def _display_width(text: str) -> int:
+    """Terminal columns of a string: a wide or full-width character takes two."""
+    return sum(2 if unicodedata.east_asian_width(char) in ("W", "F") else 1 for char in text)
+
+
+def _pad(text: str, width: int) -> str:
+    return text + " " * max(width - _display_width(text), 0)
+
+
+def _print_warrant_close_fill(
+    report: WarrantCloseFillReport, today: date, options: str, cache: ReportCache | None = None
+) -> None:
+    """One row per warrant, then what needs a look. Printed to the terminal only: the log line has the counts."""
+    header = ["symbol", "held", "to write", "found", "no close", "not listed", "trades", "compared",
+              "not compared", "bad", "ratio", "max 1-day", "verdict"]
+    if not report.dry_run:
+        header.append("written")
+    table = [header]
+    for line in report.symbols:
+        with_reason = line.failure and line.verdict in (VERDICT_FAILED, VERDICT_NOT_FOUND)
+        cells = [
+            line.symbol,
+            f"{line.held_from.isoformat()}..{line.held_to.isoformat()}" if line.held_from else "-",
+            str(line.days_needed),
+            str(line.days_found) if line.asked else "-",
+            str(line.days_without_close) if line.asked else "-",
+            str(line.days_not_listed) if line.asked else "-",
+            str(line.trades),
+            str(line.compared),
+            str(line.not_compared),
+            str(line.out_of_range),
+            f"{line.ratio_min}..{line.ratio_max}" if line.ratio_min is not None else "-",
+            f"{line.max_change}%" if line.max_change is not None else "-",
+            f"{line.verdict} ({line.failure})" if with_reason else line.verdict,
+        ]
+        if not report.dry_run:
+            cells.append(str(line.written))
+        table.append(cells)
+    widths = [max(_display_width(row[index]) for row in table) for index in range(len(header))]
+    print(
+        f"closes of the ledger's warrants: {len(report.symbols)} TW warrant(s) held at a close; "
+        f"{report.reports_asked} report(s) asked, {report.reports_failed} not usable, "
+        f"{report.days_closed} day(s) the market did not trade"
+    )
+    if cache is not None:
+        print(f"answers: {cache.from_cache} from the cache, {cache.fetched} fetched ({cache.directory})")
+    for row in table:
+        print("  ".join(_pad(cell, width) for cell, width in zip(row, widths)).rstrip())
+    print("columns:")
+    print("  to write      held weekdays without a stored close, less the days the market did not trade")
+    print("  found         of them: days the exchange's report has a close for")
+    print("  no close      of them: days the report lists the warrant without a trade; nothing is written for those")
+    print("  not listed    of them: days the report does not list the warrant")
+    print("                \"-\" in these three: no report was asked for this symbol")
+    print("  trades        ledger trades of the symbol, long and short; adjustment rows are no trades")
+    print("  compared      of them: set against the report of their day; bad: of those, outside that day's low..high")
+    print(
+        f"                (a stored row without low and high: close / trade price outside "
+        f"{WARRANT_RATIO_LOW.normalize():f}-{WARRANT_RATIO_HIGH.normalize():f})"
+    )
+    print("  not compared  of them: no price, not listed or no trade that day, the market closed that day, or another")
+    print("                currency; these stop the rows of a symbol that has rows to write")
+    print("  ratio         lowest..highest close / trade price (shown for a look; the test is low..high)")
+    print("  max 1-day     largest move between two consecutive closes of one holding, on the closes as they are")
+    print("                stored after this run (a dry run: as they would be)")
+
+    def listed(verdict: str, detail) -> list[str]:
+        return [f"{line.symbol}{detail(line)}" for line in report.symbols if line.verdict == verdict]
+
+    def not_compared(line) -> str:
+        if not line.not_compared:
+            return " (no trade to compare)"
+        return (
+            f" ({line.not_compared} trade(s) not compared, first {line.not_compared_first.isoformat()}: "
+            f"{line.not_compared_reason})"
+        )
+
+    def bad_days(line) -> str:
+        days = ", ".join(day.isoformat() for day in line.out_of_range_days[:5])
+        more = len(line.out_of_range_days) - 5
+        return f" ({line.out_of_range} trade(s): {days}{f' and {more} more' if more > 0 else ''})"
+
+    for verdict, what, detail in (
+        (VERDICT_OUT_OF_RANGE, "a trade is outside the low..high of its day", bad_days),
+        (VERDICT_UNVERIFIABLE, "a trade could not be set against a report", not_compared),
+        (VERDICT_IDENTITY, "the reports list the symbol under more than one code or name",
+         lambda line: f" ({line.note})" if line.note else ""),
+        (VERDICT_NOT_FOUND, "no report lists the warrant; it stays without a price",
+         lambda line: f" ({line.failure})" if line.failure else ""),
+        (VERDICT_FAILED, "an error, or a report that could not be used; run again",
+         lambda line: f" ({line.failure})"),
+    ):
+        names = listed(verdict, detail)
+        if names:
+            print(f"{verdict}, nothing written ({what}): {', '.join(names)}")
+    matched = [(line.symbol, line.listed_as) for line in report.symbols if line.listed_as is not None]
+    if matched:
+        print("matched in the exchange's reports (ledger symbol -> code, name):")
+        for symbol, (code, name) in matched:
+            print(f"  {symbol} -> {code} {name}")
+    adjusted = [(line.symbol, line.adjustments) for line in report.symbols if line.adjustments]
+    if adjusted:
+        names = ", ".join(f"{symbol} ({count})" for symbol, count in adjusted)
+        print(
+            f"note: {sum(count for _symbol, count in adjusted)} adjustment row(s) not compared "
+            f"(adjustment_kind is set: bookkeeping, no trade): {names}"
+        )
+    if report.large_moves:
+        print(f"largest single-day change over {LARGE_MOVE_PERCENT}% (usual for a warrant; listed for a look):")
+        for move in report.large_moves:
+            more = f"; {move.others} more move(s) over {LARGE_MOVE_PERCENT}%" if move.others else ""
+            print(
+                f"  {move.symbol} {move.percent}% ({move.day_from.isoformat()} -> {move.day_to.isoformat()}){more}"
+            )
+    else:
+        print(f"largest single-day change over {LARGE_MOVE_PERCENT}%: none")
+    if report.not_in_ledger:
+        print(f"note: named but not in the ledger: {', '.join(report.not_in_ledger)}")
+    if report.skipped:
+        print(f"note: left out by name: {', '.join(report.skipped)}")
+    if report.never_held:
+        print(f"note: {report.never_held} warrant(s) with trades were never held at a close; nothing to fill")
+
+    rerun = f"fill-warrant-closes{options}"
+    if report.dry_run:
+        print(f"dry run: nothing was written; {report.days_written} day(s) would be written")
+        print(f"  to write them: {rerun}")
+    else:
+        print(f"{report.days_written} day(s) written")
+    if report.replay_from is not None:
+        body = json.dumps({"from": report.replay_from.isoformat(), "to": today.isoformat(), "phase": "snapshots"})
+        stale = "would be stale" if report.dry_run else "are stale"
+        print(
+            f"snapshots from {report.replay_from.isoformat()} on {stale} and need a replay; none was started. "
+            "To run it:"
+        )
+        print(f"  POST {REPLAY_ROUTE} {body}")
+        if not report.dry_run:
+            print(
+                "note: that day is the earliest this run wrote. If an earlier run wrote rows too (also one that "
+                "stopped half way), replay from the earliest day of all the runs."
+            )
+
+
+def _cmd_fill_warrant_closes(
+    db: Session,
+    args: argparse.Namespace,
+    fetch: ReportFetch | None,
+    answer_fetch: AnswerFetch | None,
+    now: datetime | None,
+    today: date | None,
+    sleep: Callable[[float], None] | None,
+) -> int:
+    named: dict[str, list[str] | None] = {"only": None, "skip": None}
+    options = ""
+    for option in named:
+        for value in getattr(args, option) or []:
+            symbol = value.strip().upper()
+            if not symbol:
+                print(f"error: --{option} takes a ledger symbol", file=sys.stderr)
+                return 2
+            named[option] = (named[option] or []) + [symbol]
+            options += f" --{option} {symbol}"
+    if not (math.isfinite(args.pause) and args.pause >= 0):
+        print("error: --pause takes a finite number of seconds, zero or more", file=sys.stderr)
+        return 2
+    if args.max_requests < 1:
+        print("error: --max-requests takes a whole number, one or more", file=sys.stderr)
+        return 2
+    cache = None
+    if args.cache_dir is not None:
+        if not args.cache_dir.strip():
+            print("error: --cache-dir takes a directory", file=sys.stderr)
+            return 2
+        cache = ReportCache(args.cache_dir, answer_fetch, refresh=args.refresh)  # CacheDirUnusable: a ValueError
+        fetch = cache
+        options += f" --cache-dir {shlex.quote(str(cache.directory))}"
+    elif args.refresh:
+        print("error: --refresh goes with --cache-dir", file=sys.stderr)
+        return 2
+    elif fetch is None and answer_fetch is not None:
+        def fetch(day: date, kind: str):  # the given answers, read as strictly as the exchange's
+            return parse_warrant_report(answer_fetch(day, kind), day, kind)
+
+    def progress(done: int, total: int) -> None:
+        if done % 20 == 0 or done == total:
+            print(f"asked {done} of {total} report(s)", file=sys.stderr, flush=True)
+
+    kwargs = {"sleep": sleep} if sleep is not None else {}
+    report = fill_warrant_closes(
+        db, dry_run=args.dry_run, only=named["only"], skip=named["skip"], fetch=fetch, now=now,
+        pause=args.pause, max_requests=args.max_requests, progress=progress, **kwargs,
+    )
+    _print_warrant_close_fill(report, today or ledger_today(), options, cache)
+    return 0
+
+
 def main(
     argv: Sequence[str] | None = None,
     *,
@@ -1509,6 +1773,8 @@ def main(
     close_fetch: HistoryFetch | None = None,
     now: datetime | None = None,
     ledger_close_fetch: SymbolHistoryFetch | None = None,
+    warrant_report_fetch: ReportFetch | None = None,
+    warrant_answer_fetch: AnswerFetch | None = None,
 ) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
@@ -1556,6 +1822,10 @@ def main(
             return _cmd_fill_closes(db, args, close_fetch, now, today)
         if args.command == "fill-history-closes":
             return _cmd_fill_history_closes(db, args, ledger_close_fetch, now, today, sleep)
+        if args.command == "fill-warrant-closes":
+            return _cmd_fill_warrant_closes(
+                db, args, warrant_report_fetch, warrant_answer_fetch, now, today, sleep
+            )
         parser.error(f"unknown command: {args.command}")
         return 2
     except PlaidApiError as exc:

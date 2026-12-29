@@ -45,7 +45,7 @@ class PriceHistory(Base):
     volume = Column(BigInteger, nullable=True)
     turnover = Column(Numeric(20, 2), nullable=True)
     currency = Column(String(8), nullable=False, default="TWD", server_default="TWD")
-    source = Column(String(16), nullable=False)  # "TWSE" | "TPEx" | "yfinance"
+    source = Column(String(16), nullable=False)  # "TWSE" | "TPEx" | "yfinance" | "TWSE-warrant"
     created_at = Column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
