@@ -1,0 +1,67 @@
+## MODIFIED Requirements
+
+### Requirement: Concurrent chains are serialized
+
+The orchestrator SHALL hold a process-wide thread lock (`_RECALC_LOCK`) so that at most one chain runs at a time, and SHALL keep a single thread-safe pending slot for full-chain requests that arrive while a chain is running. A request arriving during an active chain SHALL NOT start a second concurrent chain and SHALL NOT queue a separate full replay per request; it SHALL merge into the single pending slot by earliest `recalc_from`, latest `recalc_to`, and union of `touched_symbols`, and run once after the active chain finishes.
+
+#### Scenario: Second chain waits for first
+- **WHEN** chain A is running for `recalc_from = 2031-05-10` with `touched_symbols = {"2330"}` and a second full-chain request arrives for `recalc_from = 2031-05-05` with `touched_symbols = {"0050"}`
+- **THEN** no second chain SHALL run concurrently with chain A
+- **AND** once chain A completes, the orchestrator SHALL run one follow-up chain with `recalc_from = 2031-05-05` and `touched_symbols = {"0050", "2330"}`
+
+#### Scenario: Several requests arriving during a running chain coalesce into one follow-up run
+- **WHEN** chain A is running and three requests arrive in succession with `recalc_from` dates `2031-05-09`, `2031-05-03`, and `2031-05-07` and symbols `{"2330"}`, `{"0050"}`, and `{"2317"}`
+- **THEN** the orchestrator SHALL execute at most one follow-up chain after chain A completes
+- **AND** that follow-up chain SHALL use `recalc_from = 2031-05-03` and `touched_symbols = {"0050", "2317", "2330"}`
+
+## ADDED Requirements
+
+### Requirement: Manual ledger writes schedule the post-import recalc chain
+
+After a committed manual write to transactions, dividends, or broker cash flows, the service SHALL schedule the post-import recalc chain from the earliest affected date through today (`Asia/Taipei`) for the touched symbols. Writes that change no snapshot-read field, or run with `POST_IMPORT_RECALC_ENABLED` disabled, SHALL schedule nothing.
+
+#### Scenario: Creating a transaction schedules recalculation from its trade date
+- **WHEN** `POST /api/portfolio/transactions` commits a BUY for `0050` dated `2031-05-05` while no chain is running and auto-recalc is enabled
+- **THEN** the orchestrator SHALL be scheduled with `recalc_from = 2031-05-05` and `touched_symbols = {"0050"}`
+
+#### Scenario: Updating a transaction date or symbol covers the earlier date and both symbols
+- **WHEN** `PUT /api/portfolio/transactions/{id}` moves a `2330` transaction from `2031-05-10` to `2031-05-04` and changes its symbol to `0050`
+- **THEN** the orchestrator SHALL be scheduled with `recalc_from = 2031-05-04` and `touched_symbols = {"0050", "2330"}`
+
+#### Scenario: Updating a transaction date later still starts from the old earlier date
+- **WHEN** `PUT /api/portfolio/transactions/{id}` moves a `2330` transaction from `2031-05-04` to `2031-05-10`
+- **THEN** the orchestrator SHALL be scheduled with `recalc_from = 2031-05-04`
+
+#### Scenario: Deleting a transaction schedules recalculation from the deleted row's date
+- **WHEN** `DELETE /api/portfolio/transactions/{id}` deletes a `2330` transaction dated `2031-05-06`
+- **THEN** the orchestrator SHALL be scheduled with `recalc_from = 2031-05-06` and `touched_symbols = {"2330"}`
+
+#### Scenario: No-op update schedules nothing
+- **WHEN** `PUT /api/portfolio/transactions/{id}` changes only `name` while leaving every field read by snapshots unchanged
+- **THEN** the update SHALL succeed with header `X-Recalc-Scheduled: false` and no `X-Recalc-From` header
+- **AND** the orchestrator SHALL NOT be scheduled
+
+#### Scenario: Manual broker cash row schedules recalculation without requiring a symbol
+- **WHEN** `POST /api/portfolio/broker-cash-flows` commits a `FIRSTRADE` deposit dated `2031-05-08` with `symbol = null`
+- **THEN** the orchestrator SHALL be scheduled with `recalc_from = 2031-05-08` and `touched_symbols = set()`
+
+#### Scenario: Manual dividend write schedules recalculation from its effective date
+- **WHEN** `POST /api/portfolio/dividends` commits a dividend for `2330` with `ex_dividend_date = 2031-05-05`
+- **THEN** the orchestrator SHALL be scheduled with `recalc_from = 2031-05-05` and `touched_symbols = {"2330"}`
+
+### Requirement: Manual write responses report recalculation headers without failing the write
+
+Every manual write route SHALL keep its existing response body schema and SHALL emit response headers `X-Recalc-Scheduled` (`true`, `false`, or `pending`) and `X-Recalc-From` (`YYYY-MM-DD`, omitted when `X-Recalc-Scheduled` is `false`). The ledger write SHALL commit before scheduling; a scheduling exception SHALL be logged and SHALL NOT fail or roll back the committed write.
+
+#### Scenario: Scheduled write emits true and recalc start date headers
+- **WHEN** `POST /api/portfolio/transactions` commits a trade dated `2031-05-05` while no chain is running
+- **THEN** the response SHALL keep the `Transaction` body schema with headers `X-Recalc-Scheduled: true` and `X-Recalc-From: 2031-05-05`
+
+#### Scenario: Write arriving during a running chain reports pending
+- **WHEN** a recalculation chain is already running and `POST /api/portfolio/transactions` commits a trade dated `2031-05-03`
+- **THEN** the response SHALL succeed with headers `X-Recalc-Scheduled: pending` and `X-Recalc-From: 2031-05-03`
+- **AND** no second concurrent chain SHALL be started; the pending request SHALL run once after the active chain finishes
+
+#### Scenario: Scheduling failure never fails the committed write
+- **WHEN** `POST /api/portfolio/transactions` commits a trade and scheduling the recalculation raises an exception
+- **THEN** the transaction SHALL remain committed and the response SHALL succeed with header `X-Recalc-Scheduled: false` and no `X-Recalc-From` header
