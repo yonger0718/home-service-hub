@@ -22,6 +22,7 @@
     color: var(--app-text);
     display: block;
     font-size: 1.1rem;
+    font-variant-numeric: tabular-nums;
     font-weight: var(--fw-heavy);
     line-height: 1;
   }
@@ -103,11 +104,11 @@
 }
 
 .positive {
-  color: var(--app-trend-positive);
+  color: var(--app-trend-positive-ink);
 }
 
 .negative {
-  color: var(--app-trend-negative);
+  color: var(--app-trend-negative-ink);
 }
 
 .buy {
@@ -141,6 +142,11 @@
   margin-left: 0.5rem;
   min-height: 44px;
   min-width: 44px;
+
+  &:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 4px var(--app-focus-ring);
+  }
 }
 
 @media (max-width: 480px) {

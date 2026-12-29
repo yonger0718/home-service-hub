@@ -179,12 +179,12 @@
 
 .pos {
   background: var(--app-trend-positive-soft);
-  color: var(--app-trend-positive);
+  color: var(--app-trend-positive-pill-ink);
 }
 
 .neg {
   background: var(--app-trend-negative-soft);
-  color: var(--app-trend-negative);
+  color: var(--app-trend-negative-pill-ink);
 }
 
 .caption {
@@ -224,7 +224,7 @@
   }
 
   &.plus {
-    background: var(--app-primary);
+    background: var(--app-primary-ink-bg, var(--app-primary));
     border-radius: var(--radius-md);
     color: var(--app-on-primary);
     font-size: var(--fs-h2);

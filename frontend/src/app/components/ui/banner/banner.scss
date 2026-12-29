@@ -79,6 +79,11 @@
     opacity: 0.5;
     cursor: not-allowed;
   }
+
+  &:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 4px var(--app-focus-ring);
+  }
 }
 
 /* Phones: the action is a 44 x 44 px touch target (as the app's other controls below 760 px); the banner may grow a
@@ -104,4 +109,9 @@
   background: transparent;
   color: var(--app-text-muted);
   cursor: pointer;
+
+  &:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 4px var(--app-focus-ring);
+  }
 }

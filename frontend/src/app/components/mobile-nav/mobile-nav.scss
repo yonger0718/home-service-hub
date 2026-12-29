@@ -75,10 +75,10 @@
 .m-plus {
   align-items: center;
   align-self: flex-start;
-  background: var(--app-primary);
+  background: var(--app-primary-ink-bg, var(--app-primary));
   border-radius: 50%;
-  box-shadow: 0 8px 20px rgba(83, 58, 253, 0.35);
-  color: #fff;
+  box-shadow: var(--app-raised-shadow);
+  color: var(--app-on-primary);
   display: flex;
   flex: 0 0 56px;
   font-size: 1.9rem;
@@ -96,7 +96,7 @@
   }
 
   &:focus-visible {
-    box-shadow: 0 0 0 4px var(--app-focus-ring), 0 8px 20px rgba(83, 58, 253, 0.35);
+    box-shadow: 0 0 0 4px var(--app-focus-ring), var(--app-raised-shadow);
     outline: none;
   }
 }

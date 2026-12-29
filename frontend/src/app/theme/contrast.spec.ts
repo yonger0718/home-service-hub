@@ -747,3 +747,64 @@ describe('state marks do not take the market colours', () => {
     for (const rule of [/\.seg-futures\s*\{([^}]*)\}/, /&\.futures\s*\{([^}]*)\}/]) expect(rule.exec(text)?.[1]).toMatch(/background:\s*var\(--app-slate\)/);
   });
 });
+
+describe('muted text contrast (A1)', () => {
+  it('light --app-text-muted is #5f6673', () => {
+    expect(light['--app-text-muted']).toBe('#5f6673');
+  });
+
+  it.each([
+    ['light', light],
+    ['dark', dark],
+  ])('%s theme: --app-text-muted ≥ 4.5:1 on --app-surface, --app-bg and --app-surface-soft', (_name, theme) => {
+    const ink = hex(theme, '--app-text-muted');
+    for (const surface of ['--app-surface', '--app-bg', '--app-surface-soft']) {
+      expect(ratio(ink, hex(theme, surface)), `${_name} muted on ${surface}`).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+});
+
+describe('primary soft ink contrast (A2)', () => {
+  it('--app-primary keeps its brand values; --app-primary-soft-ink overrides only in dark', () => {
+    expect(light['--app-primary']).toBe('#533afd');
+    expect(dark['--app-primary']).toBe('#8b7dff');
+    expect(light['--app-primary-soft-ink']).toBe('var(--app-primary)');
+    expect(dark['--app-primary-soft-ink']).toBe('#b3a8ff');
+  });
+
+  it.each([
+    ['light', light],
+    ['dark', dark],
+  ])('%s theme: --app-primary-soft-ink ≥ 4.5:1 on --app-primary-soft over every surface', (_name, theme) => {
+    const ink = resolve(theme, theme['--app-primary-soft-ink']);
+    for (const surface of ['--app-surface', '--app-bg', '--app-surface-soft']) {
+      const bg = composite(rgba(theme, '--app-primary-soft'), hex(theme, surface));
+      expect(ratio(ink, bg), `${_name} primary-soft-ink on ${surface}`).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
+  it('shell and shared primitives use --app-primary-soft-ink on --app-primary-soft', () => {
+    expect(block(btnScss, '.btn-soft')).toMatch(/color:\s*var\(--app-primary-soft-ink\)/);
+    expect(block(src('src/app/components/ui/tag/tag.scss'), '.tag-primary')).toMatch(/color:\s*var\(--app-primary-soft-ink\)/);
+    expect(block(src('src/app/components/ui/reward-state-tag/reward-state-tag.scss'), ".rst[data-state='posted']")).toMatch(/color:\s*var\(--app-primary-soft-ink\)/);
+    const sidebar = stripComments(src('src/app/components/sidebar/sidebar.scss'));
+    expect(sidebar.match(/color:\s*var\(--app-primary-soft-ink\)/g)).toHaveLength(2);
+    expect(stripComments(src('src/app/components/shell/sub-nav/sub-nav.scss'))).toMatch(/color:\s*var\(--app-primary-soft-ink\)/);
+  });
+});
+
+describe('mobile nav plus button and settings preview contrast', () => {
+  it('mobile-nav .m-plus uses ink background, on-primary text and elevation token (no purple glow)', () => {
+    const plus = block(src('src/app/components/mobile-nav/mobile-nav.scss'), '.m-plus');
+    expect(plus).toMatch(/background:\s*var\(--app-primary-ink-bg,\s*var\(--app-primary\)\)/);
+    expect(plus).toMatch(/color:\s*var\(--app-on-primary\)/);
+    expect(plus).toMatch(/box-shadow:\s*var\(--app-raised-shadow\)/);
+    expect(plus).not.toContain('rgba(83, 58, 253');
+  });
+
+  it('settings preview pills use the trend pill ink pair', () => {
+    const settings = src('src/app/components/settings/settings.scss');
+    expect(block(settings, '.pos')).toMatch(/color:\s*var\(--app-trend-positive-pill-ink\)/);
+    expect(block(settings, '.neg')).toMatch(/color:\s*var\(--app-trend-negative-pill-ink\)/);
+  });
+});
