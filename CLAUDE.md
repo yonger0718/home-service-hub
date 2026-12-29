@@ -123,3 +123,13 @@ npx pm2 start ecosystem.config.js   # start all services at once
 - **Java structure**: Standard Spring layered architecture under `com.inventory.item` — controller → service → repository, with DTOs via MapStruct, Lombok for boilerplate.
 - **Testing**: Java tests use H2 in-memory DB. Python tests are split into `unit/` and `integration/` directories.
 - **Observability**: Each service has `tracing.py` or Spring auto-config for OpenTelemetry. Traces flow through the OTel Collector (ports 4317/4318).
+
+## 前端視覺規則
+
+完整條文在 `openspec/specs/frontend-design-system/spec.md`（「視覺判斷規則」與「交付前視覺驗收」；歸檔前在 `openspec/changes/add-frontend-visual-rules/`）。已有 token 或測試涵蓋的規則以那邊為準，這裡只放摘要：
+
+- 圓角、間距只用 `--radius-*`、`--space-*`，不新增級距；按鈕與輸入框 `--radius-ctl`，`--radius-pill` 只給藥丸型標籤與徽章（膠囊形篩選鈕與操作鈕屬既有手稿造型，不列為違規）。組內間距小於組間間距。
+- 對齊同一條基準線；每個區塊一個視覺重點，核心數字最顯眼；輔助文字對比至少 4.5:1。
+- 不新增漸層與發光；陰影只用 elevation token；狀態不能只靠顏色；不編造功能。
+- 手機與寬版的分界只有 760px（820px 是寬版）。
+- 改前端畫面的 PR，完成前要用虛構種子資料在瀏覽器截圖：1440、820、390，淺色與深色各一。截圖不進 repo，也不貼進 PR；PR 只寫頁面、寬度、主題與結果。開不了瀏覽器就明說沒驗收。
