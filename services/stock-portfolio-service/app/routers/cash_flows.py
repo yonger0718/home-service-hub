@@ -5,16 +5,16 @@ import uuid
 from datetime import date
 from decimal import Decimal
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Response
 from sqlalchemy.orm import Session
 
-from ..database import get_db
+from ..database import SessionLocal, get_db
 from ..models import portfolio as portfolio_models
 from ..models.broker_account import BrokerAccount, BrokerEnum
 from ..models.cash_transaction import CashTxnType
 from ..schemas import cash_account as cash_schemas
 from ..schemas import portfolio as schemas
-from ..services import cash_account_service, cash_flow_service
+from ..services import cash_account_service, cash_flow_service, post_import_orchestrator
 
 router = APIRouter(prefix="/api/portfolio", tags=["Portfolio Cash Flows"])
 
@@ -93,6 +93,8 @@ def get_broker_cash_flow_rows(
 )
 def create_broker_cash_flow(
     payload: schemas.BrokerCashFlowIn,
+    background_tasks: BackgroundTasks,
+    response: Response,
     db: Session = Depends(get_db),
 ):
     """Manual per-broker cash entry.
@@ -113,6 +115,8 @@ def create_broker_cash_flow(
             raise HTTPException(status_code=422, detail="symbol is not a plain symbol")
         if broker_value == portfolio_models.Broker.TW_CATHAY.value:
             raise HTTPException(status_code=422, detail="a symbol is stored with a foreign broker's cash row only")
+    wrote_row = False
+    touched_symbols: set[str] = set()
     if broker_value == portfolio_models.Broker.TW_CATHAY.value:
         account_id = (
             db.query(BrokerAccount.id)
@@ -141,6 +145,7 @@ def create_broker_cash_flow(
                 note=payload.note,
             ),
         )
+        wrote_row = True
     else:
         if payload.import_fingerprint:
             fingerprint = payload.import_fingerprint
@@ -150,7 +155,7 @@ def create_broker_cash_flow(
                 f"{payload.type.value}|{uuid.uuid4().hex}"
             )
             fingerprint = hashlib.sha256(raw.encode("utf-8")).hexdigest()
-        cash_flow_service.write_cash_flows(
+        write_result = cash_flow_service.write_cash_flows(
             db,
             [
                 cash_flow_service.CashFlowRow(
@@ -166,6 +171,21 @@ def create_broker_cash_flow(
                 )
             ],
         )
+        wrote_row = write_result.created > 0
+        normalized_symbol = (
+            cash_flow_service.cash_flow_symbol(payload.symbol)
+            if payload.symbol
+            else None
+        )
+        if normalized_symbol:
+            touched_symbols = {normalized_symbol}
+    post_import_orchestrator.schedule_write_recalc(
+        background_tasks,
+        response,
+        SessionLocal,
+        recalc_from=payload.date if wrote_row else None,
+        touched_symbols=touched_symbols if wrote_row else set(),
+    )
     balances = cash_flow_service.list_balances(db, as_of_date=payload.date)
     for row in balances:
         if row["broker"] == broker_value and row["currency"] == payload.currency:

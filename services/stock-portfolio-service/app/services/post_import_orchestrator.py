@@ -24,7 +24,7 @@ import os
 import threading
 from dataclasses import dataclass, field
 from datetime import date as dt_date, datetime, timedelta, timezone
-from typing import Callable, ContextManager, Optional
+from typing import Any, Callable, ContextManager, Optional
 
 from . import (
     dividend_reconciliation_service,
@@ -37,11 +37,28 @@ logger = logging.getLogger(__name__)
 _TW_OFFSET = timezone(timedelta(hours=8))
 _RECALC_LOCK = threading.Lock()
 _RESULTS_LOCK = threading.Lock()
+_PENDING_LOCK = threading.Lock()
+_CHAIN_RUNNING: bool = False
+_PENDING_CHAIN: Optional["_PendingChain"] = None
 _LATEST_RESULTS: dict[str, "ChainResult"] = {}
 _FLAG_ENV = "POST_IMPORT_RECALC_ENABLED"
 
 
 # ---------- Public types ----------
+
+
+@dataclass
+class _PendingChain:
+    session_factory: Callable[[], ContextManager]
+    recalc_from: dt_date
+    recalc_to: dt_date
+    touched_symbols: set[str]
+
+
+@dataclass(frozen=True)
+class ScheduleOutcome:
+    status: str  # "true" | "false" | "pending"
+    recalc_from: Optional[dt_date] = None
 
 
 @dataclass
@@ -133,8 +150,12 @@ def _serialize(result: ChainResult) -> dict:
 
 def reset_state_for_tests() -> None:
     """Drop in-memory state. Tests only."""
+    global _CHAIN_RUNNING, _PENDING_CHAIN
     with _RESULTS_LOCK:
         _LATEST_RESULTS.clear()
+    with _PENDING_LOCK:
+        _CHAIN_RUNNING = False
+        _PENDING_CHAIN = None
 
 
 # ---------- Chain steps ----------
@@ -366,28 +387,174 @@ async def run_chain_quotes_only(
     return result
 
 
+def _merge_pending_locked(
+    session_factory: Callable[[], ContextManager],
+    *,
+    recalc_from: dt_date,
+    recalc_to: dt_date,
+    touched_symbols: set[str],
+) -> _PendingChain:
+    """Merge a follow-up request into the single pending slot. Caller holds ``_PENDING_LOCK``."""
+    global _PENDING_CHAIN
+    if _PENDING_CHAIN is None:
+        _PENDING_CHAIN = _PendingChain(
+            session_factory=session_factory,
+            recalc_from=recalc_from,
+            recalc_to=recalc_to,
+            touched_symbols=set(touched_symbols),
+        )
+    else:
+        _PENDING_CHAIN.recalc_from = min(_PENDING_CHAIN.recalc_from, recalc_from)
+        _PENDING_CHAIN.recalc_to = max(_PENDING_CHAIN.recalc_to, recalc_to)
+        _PENDING_CHAIN.touched_symbols |= touched_symbols
+    return _PENDING_CHAIN
+
+
 def schedule_chain_sync(
     session_factory: Callable[[], ContextManager],
     *,
     recalc_from: dt_date,
     recalc_to: dt_date,
     touched_symbols: set[str],
-) -> ChainResult:
+) -> Optional[ChainResult]:
     """Sync entrypoint for FastAPI ``BackgroundTasks`` (which calls regular callables).
 
-    Serializes concurrent chain runs via ``_RECALC_LOCK``. The lock is acquired
-    here (sync, before spawning the event loop) so each ``asyncio.run`` below
-    operates on its own loop without ever touching the shared lock primitive.
+    Serializes concurrent chain runs via ``_RECALC_LOCK`` and coalesces
+    full-chain requests arriving while a chain is active into one pending slot
+    (earliest ``recalc_from``, latest ``recalc_to``, union of ``touched_symbols``),
+    running one follow-up chain after the active run completes.
+
+    The lock is acquired here (sync, before spawning the event loop) so each
+    ``asyncio.run`` below operates on its own loop without ever touching the
+    shared lock primitive.
     """
-    with _RECALC_LOCK:
-        return asyncio.run(
-            run_chain(
+    global _CHAIN_RUNNING, _PENDING_CHAIN
+    with _PENDING_LOCK:
+        if _CHAIN_RUNNING:
+            _merge_pending_locked(
                 session_factory,
                 recalc_from=recalc_from,
                 recalc_to=recalc_to,
                 touched_symbols=touched_symbols,
             )
+            return None
+        _CHAIN_RUNNING = True
+        if _PENDING_CHAIN is not None:
+            recalc_from = min(recalc_from, _PENDING_CHAIN.recalc_from)
+            recalc_to = max(recalc_to, _PENDING_CHAIN.recalc_to)
+            touched_symbols = set(touched_symbols) | _PENDING_CHAIN.touched_symbols
+            _PENDING_CHAIN = None
+
+    cur_factory = session_factory
+    cur_from = recalc_from
+    cur_to = recalc_to
+    cur_symbols = set(touched_symbols)
+    try:
+        with _RECALC_LOCK:
+            while True:
+                last = asyncio.run(
+                    run_chain(
+                        cur_factory,
+                        recalc_from=cur_from,
+                        recalc_to=cur_to,
+                        touched_symbols=cur_symbols,
+                    )
+                )
+                with _PENDING_LOCK:
+                    if _PENDING_CHAIN is None:
+                        _CHAIN_RUNNING = False
+                        return last
+                    pending = _PENDING_CHAIN
+                    _PENDING_CHAIN = None
+                cur_factory = pending.session_factory
+                cur_from = pending.recalc_from
+                cur_to = pending.recalc_to
+                cur_symbols = pending.touched_symbols
+    except BaseException:
+        with _PENDING_LOCK:
+            _CHAIN_RUNNING = False
+        raise
+
+
+def request_chain(
+    background_tasks: Any,
+    session_factory: Callable[[], ContextManager],
+    *,
+    touched_symbols: set[str],
+    recalc_from: Optional[dt_date],
+    require_symbols: bool = False,
+) -> ScheduleOutcome:
+    """Schedule a post-import recalc chain or coalesce into the pending slot.
+
+    Never raises: any scheduling failure is logged and reported as
+    ``ScheduleOutcome(status="false", recalc_from=None)`` so a committed write
+    still succeeds.
+    """
+    if recalc_from is None or (require_symbols and not touched_symbols):
+        return ScheduleOutcome(status="false", recalc_from=None)
+    try:
+        if not is_enabled():
+            return ScheduleOutcome(status="false", recalc_from=None)
+        recalc_to = today_tw()
+        effective_from = recalc_to if recalc_from > recalc_to else recalc_from
+        with _PENDING_LOCK:
+            if _CHAIN_RUNNING:
+                pending = _merge_pending_locked(
+                    session_factory,
+                    recalc_from=effective_from,
+                    recalc_to=recalc_to,
+                    touched_symbols=touched_symbols,
+                )
+                return ScheduleOutcome(status="pending", recalc_from=pending.recalc_from)
+        background_tasks.add_task(
+            schedule_chain_sync,
+            session_factory,
+            recalc_from=effective_from,
+            recalc_to=recalc_to,
+            touched_symbols=set(touched_symbols),
         )
+        return ScheduleOutcome(status="true", recalc_from=effective_from)
+    except Exception:  # noqa: BLE001 — write already committed; never fail the request
+        logger.exception(
+            "post_import.schedule_failed",
+            extra={
+                "recalc_from": recalc_from.isoformat() if recalc_from else None,
+                "touched_symbols": sorted(touched_symbols),
+            },
+        )
+        return ScheduleOutcome(status="false", recalc_from=None)
+
+
+def schedule_write_recalc(
+    background_tasks: Any,
+    response: Any,
+    session_factory: Callable[[], ContextManager],
+    *,
+    recalc_from: Optional[dt_date],
+    touched_symbols: set[str],
+) -> ScheduleOutcome:
+    """Schedule a post-write recalc chain and set ``X-Recalc-*`` response headers."""
+    try:
+        outcome = request_chain(
+            background_tasks,
+            session_factory,
+            touched_symbols=touched_symbols,
+            recalc_from=recalc_from,
+            require_symbols=False,
+        )
+    except Exception:  # noqa: BLE001 — write already committed; never fail the request
+        logger.exception(
+            "post_import.schedule_failed",
+            extra={
+                "recalc_from": recalc_from.isoformat() if recalc_from else None,
+                "touched_symbols": sorted(touched_symbols),
+            },
+        )
+        outcome = ScheduleOutcome(status="false", recalc_from=None)
+    response.headers["X-Recalc-Scheduled"] = outcome.status
+    if outcome.recalc_from is not None:
+        response.headers["X-Recalc-From"] = outcome.recalc_from.isoformat()
+    return outcome
 
 
 def schedule_quotes_refresh_sync(

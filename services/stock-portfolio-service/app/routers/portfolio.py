@@ -1,11 +1,11 @@
-from datetime import date as date_type
+from datetime import date as date_type, datetime
 from decimal import ROUND_HALF_UP, Decimal
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Response
 from sqlalchemy.orm import Session
 from typing import List, Literal, Optional
-from ..database import get_db
+from ..database import SessionLocal, get_db
 from ..schemas import portfolio as schemas
-from ..services import dividend_match_service, portfolio_service
+from ..services import dividend_match_service, portfolio_service, post_import_orchestrator
 from ..services.dividend_receipt_service import confirm_receipt, ReceiptConflict
 from ..services.dividend_deduction_service import DeductionError, DividendNotFound, update_deductions
 from sqlalchemy.exc import IntegrityError, OperationalError
@@ -16,19 +16,108 @@ router = APIRouter(
     tags=["Portfolio"]
 )
 
+
+def _date_of(value: datetime | date_type) -> date_type:
+    return value.date() if isinstance(value, datetime) else value
+
+
+def _norm_dt(value: object) -> object:
+    if isinstance(value, datetime):
+        return portfolio_service._resolve_sort_trade_date(value)
+    return value
+
+
+def _norm_dec(value: object) -> Optional[Decimal]:
+    if value is None:
+        return None
+    return Decimal(value)
+
+
+def _transaction_snapshot_state(row: models.Transaction) -> tuple:
+    """Fields of a Transaction read by snapshots, cash legs, or dividend matching."""
+    return (
+        portfolio_service._normalize_symbol_for_market(
+            row.symbol, getattr(row, "market", "TW")
+        ),
+        (getattr(row, "market", "TW") or "TW").upper(),
+        row.type,
+        getattr(row, "position_side", models.PositionSide.LONG),
+        _norm_dec(row.quantity),
+        _norm_dec(row.price),
+        (getattr(row, "currency", "TWD") or "TWD").strip(),
+        _norm_dec(getattr(row, "fx_rate_to_twd", None)),
+        _norm_dt(row.trade_date),
+        _norm_dec(getattr(row, "fee", None) or Decimal("0")),
+        _norm_dec(getattr(row, "tax", None) or Decimal("0")),
+        getattr(row, "broker", None),
+        bool(getattr(row, "paid_with_points", False)),
+    )
+
+
+def _dividend_effective_date(row: models.Dividend) -> date_type:
+    if row.receipt_status == "confirmed" and row.receipt_date is not None:
+        return row.receipt_date
+    return _date_of(row.ex_dividend_date)
+
+
+def _dividend_snapshot_state(row: models.Dividend) -> tuple:
+    """Fields of a Dividend read by snapshots, cash legs, or dividend matching."""
+    return (
+        portfolio_service._normalize_symbol_for_market(
+            row.symbol, getattr(row, "market", "TW")
+        ),
+        (getattr(row, "market", "TW") or "TW").upper(),
+        _norm_dec(row.amount),
+        (getattr(row, "currency", "TWD") or "TWD").strip(),
+        _norm_dec(getattr(row, "fx_rate_to_twd", None)),
+        _norm_dt(row.ex_dividend_date),
+        _norm_dec(getattr(row, "fee", None) or Decimal("0")),
+        _norm_dec(getattr(row, "tax", None) or Decimal("0")),
+        int(getattr(row, "stock_dividend_shares", 0) or 0),
+    )
+
 @router.get("/summary", response_model=schemas.PortfolioSummary)
 def get_summary(db: Session = Depends(get_db)):
     return portfolio_service.get_portfolio_summary(db)
 
 @router.post("/transactions", response_model=schemas.Transaction)
-def create_transaction(transaction: schemas.TransactionCreate, db: Session = Depends(get_db)):
+def create_transaction(
+    transaction: schemas.TransactionCreate,
+    background_tasks: BackgroundTasks,
+    response: Response,
+    db: Session = Depends(get_db),
+):
     try:
-        return portfolio_service.create_transaction(db, transaction)
+        created = portfolio_service.create_transaction(db, transaction)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    post_import_orchestrator.schedule_write_recalc(
+        background_tasks,
+        response,
+        SessionLocal,
+        recalc_from=_date_of(created.trade_date),
+        touched_symbols={created.symbol},
+    )
+    return created
 
 @router.put("/transactions/{transaction_id}", response_model=schemas.Transaction)
-def update_transaction(transaction_id: int, transaction: schemas.TransactionCreate, db: Session = Depends(get_db)):
+def update_transaction(
+    transaction_id: int,
+    transaction: schemas.TransactionCreate,
+    background_tasks: BackgroundTasks,
+    response: Response,
+    db: Session = Depends(get_db),
+):
+    existing = db.get(models.Transaction, transaction_id)
+    before = _transaction_snapshot_state(existing) if existing is not None else None
+    old_date = _date_of(existing.trade_date) if existing is not None else None
+    old_symbol = (
+        portfolio_service._normalize_symbol_for_market(
+            existing.symbol, getattr(existing, "market", "TW")
+        )
+        if existing is not None
+        else None
+    )
     try:
         updated = portfolio_service.update_transaction(db, transaction_id, transaction)
     except ValueError as exc:
@@ -36,16 +125,52 @@ def update_transaction(transaction_id: int, transaction: schemas.TransactionCrea
 
     if not updated:
         raise HTTPException(status_code=404, detail="Transaction not found")
+
+    if before is not None and before == _transaction_snapshot_state(updated):
+        recalc_from = None
+        touched_symbols: set[str] = set()
+    else:
+        new_date = _date_of(updated.trade_date)
+        recalc_from = min(old_date, new_date) if old_date is not None else new_date
+        touched_symbols = {s for s in (old_symbol, updated.symbol) if s}
+    post_import_orchestrator.schedule_write_recalc(
+        background_tasks,
+        response,
+        SessionLocal,
+        recalc_from=recalc_from,
+        touched_symbols=touched_symbols,
+    )
     return updated
 
 @router.delete("/transactions/{transaction_id}")
-def delete_transaction(transaction_id: int, db: Session = Depends(get_db)):
+def delete_transaction(
+    transaction_id: int,
+    background_tasks: BackgroundTasks,
+    response: Response,
+    db: Session = Depends(get_db),
+):
+    existing = db.get(models.Transaction, transaction_id)
+    old_date = _date_of(existing.trade_date) if existing is not None else None
+    old_symbol = (
+        portfolio_service._normalize_symbol_for_market(
+            existing.symbol, getattr(existing, "market", "TW")
+        )
+        if existing is not None
+        else None
+    )
     try:
         success = portfolio_service.delete_transaction(db, transaction_id)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if not success:
         raise HTTPException(status_code=404, detail="Transaction not found")
+    post_import_orchestrator.schedule_write_recalc(
+        background_tasks,
+        response,
+        SessionLocal,
+        recalc_from=old_date,
+        touched_symbols={old_symbol} if old_symbol else set(),
+    )
     return {"message": "Transaction deleted"}
 
 @router.get("/transactions/brokers", response_model=list[str])
@@ -98,15 +223,44 @@ def get_transactions(
     return {"items": items, "total": total}
 
 @router.post("/dividends", response_model=schemas.Dividend)
-def create_dividend(dividend: schemas.DividendCreate, db: Session = Depends(get_db)):
+def create_dividend(
+    dividend: schemas.DividendCreate,
+    background_tasks: BackgroundTasks,
+    response: Response,
+    db: Session = Depends(get_db),
+):
     try:
-        return portfolio_service.create_dividend(db, dividend)
+        created = portfolio_service.create_dividend(db, dividend)
     except (ReceiptConflict, IntegrityError) as exc:
         db.rollback()
         raise HTTPException(status_code=409, detail="Dividend already exists or requires explicit resolution") from exc
+    post_import_orchestrator.schedule_write_recalc(
+        background_tasks,
+        response,
+        SessionLocal,
+        recalc_from=_dividend_effective_date(created),
+        touched_symbols={created.symbol},
+    )
+    return created
 
 @router.put("/dividends/{dividend_id}", response_model=schemas.Dividend)
-def update_dividend(dividend_id: int, dividend: schemas.DividendCreate, db: Session = Depends(get_db)):
+def update_dividend(
+    dividend_id: int,
+    dividend: schemas.DividendCreate,
+    background_tasks: BackgroundTasks,
+    response: Response,
+    db: Session = Depends(get_db),
+):
+    existing = db.get(models.Dividend, dividend_id)
+    before = _dividend_snapshot_state(existing) if existing is not None else None
+    old_date = _dividend_effective_date(existing) if existing is not None else None
+    old_symbol = (
+        portfolio_service._normalize_symbol_for_market(
+            existing.symbol, getattr(existing, "market", "TW")
+        )
+        if existing is not None
+        else None
+    )
     try:
         updated = portfolio_service.update_dividend(db, dividend_id, dividend)
     except ReceiptConflict as exc:
@@ -114,10 +268,38 @@ def update_dividend(dividend_id: int, dividend: schemas.DividendCreate, db: Sess
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     if not updated:
         raise HTTPException(status_code=404, detail="Dividend not found")
+    if before is not None and before == _dividend_snapshot_state(updated):
+        recalc_from = None
+        touched_symbols: set[str] = set()
+    else:
+        new_date = _dividend_effective_date(updated)
+        recalc_from = min(old_date, new_date) if old_date is not None else new_date
+        touched_symbols = {s for s in (old_symbol, updated.symbol) if s}
+    post_import_orchestrator.schedule_write_recalc(
+        background_tasks,
+        response,
+        SessionLocal,
+        recalc_from=recalc_from,
+        touched_symbols=touched_symbols,
+    )
     return updated
 
 @router.delete("/dividends/{dividend_id}")
-def delete_dividend(dividend_id: int, db: Session = Depends(get_db)):
+def delete_dividend(
+    dividend_id: int,
+    background_tasks: BackgroundTasks,
+    response: Response,
+    db: Session = Depends(get_db),
+):
+    existing = db.get(models.Dividend, dividend_id)
+    old_date = _dividend_effective_date(existing) if existing is not None else None
+    old_symbol = (
+        portfolio_service._normalize_symbol_for_market(
+            existing.symbol, getattr(existing, "market", "TW")
+        )
+        if existing is not None
+        else None
+    )
     try:
         success = portfolio_service.delete_dividend(db, dividend_id)
     except ReceiptConflict as exc:
@@ -125,6 +307,13 @@ def delete_dividend(dividend_id: int, db: Session = Depends(get_db)):
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     if not success:
         raise HTTPException(status_code=404, detail="Dividend not found")
+    post_import_orchestrator.schedule_write_recalc(
+        background_tasks,
+        response,
+        SessionLocal,
+        recalc_from=old_date,
+        touched_symbols={old_symbol} if old_symbol else set(),
+    )
     return {"message": "Dividend deleted"}
 
 _TWD_QUANTUM = Decimal("0.01")
@@ -191,21 +380,59 @@ def get_dividends(
 
 
 @router.post("/dividends/{dividend_id}/confirm-receipt", response_model=schemas.Dividend)
-def confirm_dividend_receipt(dividend_id: int, confirmation: schemas.ReceiptConfirmation, db: Session = Depends(get_db)):
+def confirm_dividend_receipt(
+    dividend_id: int,
+    confirmation: schemas.ReceiptConfirmation,
+    background_tasks: BackgroundTasks,
+    response: Response,
+    db: Session = Depends(get_db),
+):
+    existing = db.get(models.Dividend, dividend_id)
+    was_confirmed = existing is not None and existing.receipt_status == "confirmed"
     try:
-        return confirm_receipt(db, dividend_id, confirmation.receipt_date, confirmation.account_id, confirmation.revision)
+        confirmed = confirm_receipt(db, dividend_id, confirmation.receipt_date, confirmation.account_id, confirmation.revision)
     except (ReceiptConflict, IntegrityError) as exc:
         db.rollback()
         raise HTTPException(status_code=409, detail=str(exc) if isinstance(exc, ReceiptConflict) else "Receipt conflicts with existing ledger; reload") from exc
     except OperationalError as exc:
         db.rollback()
         raise HTTPException(status_code=409, detail="Concurrent receipt or database contention; reload before retry") from exc
+    if was_confirmed:
+        recalc_from = None
+        touched_symbols: set[str] = set()
+    else:
+        recalc_from = confirmed.receipt_date or _date_of(confirmed.ex_dividend_date)
+        touched_symbols = {confirmed.symbol}
+    post_import_orchestrator.schedule_write_recalc(
+        background_tasks,
+        response,
+        SessionLocal,
+        recalc_from=recalc_from,
+        touched_symbols=touched_symbols,
+    )
+    return confirmed
 
 
 @router.patch("/dividends/{dividend_id}/deductions", response_model=schemas.Dividend)
-def update_dividend_deductions(dividend_id: int, body: schemas.DeductionsUpdate, db: Session = Depends(get_db)):
+def update_dividend_deductions(
+    dividend_id: int,
+    body: schemas.DeductionsUpdate,
+    background_tasks: BackgroundTasks,
+    response: Response,
+    db: Session = Depends(get_db),
+):
+    existing = db.get(models.Dividend, dividend_id)
+    before_deductions = (
+        (
+            _norm_dec(existing.amount),
+            _norm_dec(getattr(existing, "fee", None) or Decimal("0")),
+            _norm_dec(getattr(existing, "tax", None) or Decimal("0")),
+        )
+        if existing is not None
+        else None
+    )
     try:
-        return update_deductions(db, dividend_id, body.fee, body.tax, body.revision)
+        updated = update_deductions(db, dividend_id, body.fee, body.tax, body.revision)
     except DividendNotFound as exc:
         raise HTTPException(status_code=404, detail="dividend not found") from exc
     except DeductionError as exc:
@@ -219,3 +446,24 @@ def update_dividend_deductions(dividend_id: int, body: schemas.DeductionsUpdate,
     except IntegrityError as exc:
         db.rollback()
         raise HTTPException(status_code=409, detail="deductions conflict with the ledger; reload") from exc
+    after_deductions = (
+        _norm_dec(updated.amount),
+        _norm_dec(getattr(updated, "fee", None) or Decimal("0")),
+        _norm_dec(getattr(updated, "tax", None) or Decimal("0")),
+    )
+    if updated.receipt_status != "confirmed" or (
+        before_deductions is not None and before_deductions == after_deductions
+    ):
+        recalc_from = None
+        touched_symbols: set[str] = set()
+    else:
+        recalc_from = updated.receipt_date or _date_of(updated.ex_dividend_date)
+        touched_symbols = {updated.symbol}
+    post_import_orchestrator.schedule_write_recalc(
+        background_tasks,
+        response,
+        SessionLocal,
+        recalc_from=recalc_from,
+        touched_symbols=touched_symbols,
+    )
+    return updated
