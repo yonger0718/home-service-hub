@@ -126,7 +126,7 @@ npx pm2 start ecosystem.config.js   # start all services at once
 
 ## 前端視覺規則
 
-完整條文在 `openspec/specs/frontend-design-system/spec.md`（「視覺判斷規則」與「交付前視覺驗收」；歸檔前在 `openspec/changes/add-frontend-visual-rules/`）。已有 token 或測試涵蓋的規則以那邊為準，這裡只放摘要：
+完整條文在 `openspec/specs/frontend-design-system/spec.md`（「視覺規則：…」六條與「交付前視覺驗收」；歸檔前在 `openspec/changes/add-frontend-visual-rules/`）。已有 token 或測試涵蓋的規則以那邊為準，這裡只放摘要：
 
 - 圓角、間距只用 `--radius-*`、`--space-*`，不新增級距；按鈕與輸入框 `--radius-ctl`，`--radius-pill` 只給藥丸型標籤與徽章（膠囊形篩選鈕與操作鈕屬既有手稿造型，不列為違規）。組內間距小於組間間距。
 - 對齊同一條基準線；每個區塊一個視覺重點，核心數字最顯眼；輔助文字對比至少 4.5:1。
