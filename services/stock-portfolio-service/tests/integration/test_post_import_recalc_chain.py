@@ -326,6 +326,12 @@ def test_quotes_refresh_chain_writes_today_price_snapshot_and_single_step_status
                 "snapshots_written": 1,
                 "stale_rows_deleted": 0,
                 "errors": [],
+                "carried_prices": [],
+                "market_closed_carries": 0,
+                "unpriced": [],
+                "missing_fx": [],
+                "valuation_notes_total": {"carried_prices": 0, "unpriced": 0, "missing_fx": 0},
+                "valuation_notes_truncated": [],
             },
             "error": None,
         }

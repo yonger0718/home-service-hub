@@ -672,7 +672,9 @@ def test_replay_missing_symbol_price_contributes_zero(db_session, caplog):
     price for ONE holding contributes 0 to MV — snapshot is still written
     with the partial MV from the other holdings. Only when EVERY held
     symbol's price is missing (the data-gap case) does the date get
-    skipped; see ``test_replay_skips_data_gap_day_and_preserves_last_trading_mv``.
+    skipped. "Missing" means no close on or before the day: a symbol with
+    an earlier close is valued at it (#604), see
+    ``test_networth_backfill_carried_prices``.
     """
     priced_sym = "2330"
     unpriced_sym = "0050"
@@ -1570,12 +1572,15 @@ def test_replay_forward_fill_advances_saturday_dividend(db_session: Any) -> None
     assert snaps[date(2024, 9, 14)].portfolio_xirr is None
 
 
-def test_replay_skips_data_gap_day_and_preserves_last_trading_mv(
+def test_replay_values_a_day_without_the_held_symbols_row_at_its_last_close(
     db_session: Any,
 ) -> None:
-    """A trading day where every held symbol's price lookup misses must
-    NOT produce a `mv=0 cost>0` snapshot row, and must NOT poison
-    ``last_trading_mv`` for downstream forward-fills.
+    """A trading day where the held symbol's own row is missing is valued
+    at the symbol's last close (#604): the day gets its row, a stale
+    ``mv=0 cost>0`` row on it is overwritten, and the next days are not
+    affected. Before #604 such a day was skipped as a data gap; that still
+    holds when no held symbol can be valued at all, see
+    ``test_every_held_symbol_unpriced_is_still_a_data_gap_day``.
     """
     sym = "2330"
     _seed_tx(
@@ -1588,11 +1593,10 @@ def test_replay_skips_data_gap_day_and_preserves_last_trading_mv(
     )
     _seed_price(db_session, symbol=sym, d=date(2024, 9, 11), close="510")
     _seed_price(db_session, symbol=sym, d=date(2024, 9, 13), close="520")
-    # Gap day: 2024-09-12 (Thu) — price_history has SOMEONE else's row
-    # so it passes the `trading_dates` membership check, but no row for 2330.
+    # 2024-09-12 (Thu) — price_history has SOMEONE else's row so it
+    # passes the `trading_dates` membership check, but no row for 2330.
     _seed_price(db_session, symbol="0050", d=date(2024, 9, 12), close="170")
-    # Pre-seed a stale `MV=0 cost>0` row on the gap day to confirm the
-    # guard routes through the stale-candidate DELETE path.
+    # Pre-seed a stale `MV=0 cost>0` row on that day.
     db_session.add(
         PortfolioSnapshot(
             date=date(2024, 9, 12),
@@ -1611,11 +1615,15 @@ def test_replay_skips_data_gap_day_and_preserves_last_trading_mv(
     )
 
     snaps = {s.date: s for s in db_session.query(PortfolioSnapshot).all()}
-    assert date(2024, 9, 12) not in snaps  # gap day not written
     assert snaps[date(2024, 9, 11)].total_market_value == Decimal("5100")
+    assert snaps[date(2024, 9, 12)].total_market_value == Decimal("5100")
+    assert snaps[date(2024, 9, 12)].total_cost == Decimal("5000")
     assert snaps[date(2024, 9, 13)].total_market_value == Decimal("5200")
-    # Stale row on the gap day was deleted by the end-of-replay DELETE
-    assert result.stale_rows_deleted == 1
+    # The stale row was rewritten, not deleted.
+    assert result.stale_rows_deleted == 0
+    assert [(c.symbol, c.from_date, c.to_date) for c in result.carried_prices] == [
+        (sym, date(2024, 9, 12), date(2024, 9, 12))
+    ]
 
 
 def test_replay_deletes_stale_zero_mv_positive_cost_row_on_skipped_date(

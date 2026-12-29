@@ -338,6 +338,21 @@ export interface StockHolding {
   xirr_ytd: number | null;
 }
 
+/** A symbol held on a day with no price to value it at; the snapshot row of that day counts it as 0. */
+export interface UnpricedHolding {
+  symbol: string;
+  market: string;
+  reason: 'no_close_yet' | 'no_fx_rate';
+}
+
+/** Why a window XIRR is withheld: its opening snapshot row, of `opening_date`, left these holdings out. */
+export interface IncompleteXirrWindow {
+  opening_date: string;
+  unpriced: UnpricedHolding[];
+}
+
+export type XirrWindowKey = '1m' | '3m' | '1y' | 'ytd';
+
 export interface PortfolioSummary {
   total_pending_dividends_net?: number | string;
   estimated_pnl_with_dividends?: number | string | null;
@@ -360,6 +375,8 @@ export interface PortfolioSummary {
   portfolio_xirr_3m: number | null;
   portfolio_xirr_1y: number | null;
   portfolio_xirr_ytd: number | null;
+  /** Windows whose XIRR is withheld for incomplete data; absent on an API from before the field (= none). */
+  portfolio_xirr_incomplete?: Partial<Record<XirrWindowKey, IncompleteXirrWindow>>;
 }
 
 export interface NetworthPoint {
@@ -376,6 +393,9 @@ export interface NetworthPoint {
   /** Σ external flows through this date, TWD (4-decimal string); absent on responses cached before D3. */
   net_flow_twd?: string;
   net_flow_known?: boolean;
+  /** The day had a held symbol with no price, so the row's market value leaves it out; absent = complete. */
+  valuation_incomplete?: boolean;
+  unpriced?: UnpricedHolding[];
 }
 
 export interface CorporateAction {

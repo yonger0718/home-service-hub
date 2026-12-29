@@ -228,6 +228,8 @@ def test_summary_aggregate_xirr_includes_closed_position_sell_cashflow(
     db_session.add(_sell("5471", closed_sell_flow[0], qty=100, price=Decimal("10")))
     db_session.add(_snapshot(window_start, market_value="2000"))
     db_session.add(_price("0050", window_start))
+    # Held on the opening day: without a close it would make the window incomplete (#604).
+    db_session.add(_price("5471", window_start))
     db_session.commit()
     mock_get_quotes.return_value = {
         "0050": {

@@ -283,6 +283,7 @@ class _Summary:
     total_unrealized_pnl = Decimal("200")
     total_dividends = Decimal("0")
     portfolio_xirr = None
+    holdings: list = []
 
 
 # --- imports serialise -------------------------------------------------------------------------------------

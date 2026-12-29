@@ -156,15 +156,22 @@
           <div class="kpi-card-body">
             <div class="label">年化報酬率 XIRR</div>
             @let portfolioXirr = selectedPortfolioXirr();
+            @let xirrIncomplete = selectedXirrIncomplete();
             <div class="value" [class.up]="xirrSign(portfolioXirr) > 0" [class.down]="xirrSign(portfolioXirr) < 0">
-              @if (portfolioXirr == null) {
+              @if (xirrIncomplete) {
+                <!-- No tooltip here: the reason opens inside the card, from the 資料不完整 button below. -->
+                <span class="xirr-withheld" role="img" aria-label="資料不完整，不顯示報酬率">—</span>
+              } @else if (portfolioXirr == null) {
                 <span class="xirr-placeholder" tabindex="0" aria-label="缺少此期間的 XIRR 資料說明" [pTooltip]="xirrGapTooltip">—</span>
               } @else {
                 {{ pct(portfolioXirr * 100) }}
               }
             </div>
             <div class="kpi-card-footer">
-              <div class="meta">{{ range() }} · 股票 · 全市場</div>
+              <div class="meta">{{ range() }} · 股票 · 全市場@if (xirrIncomplete) { · <button type="button" class="incomplete-toggle" data-testid="xirr-incomplete-toggle" [attr.aria-expanded]="xirrIncompleteOpen()" [attr.aria-controls]="xirrIncompleteOpen() ? 'xirr-incomplete-detail' : null" (click)="toggleXirrIncomplete()">資料不完整<i class="pi" [class.pi-chevron-down]="!xirrIncompleteOpen()" [class.pi-chevron-up]="xirrIncompleteOpen()" aria-hidden="true"></i></button>}</div>
+              @if (xirrIncomplete && xirrIncompleteOpen()) {
+                <p class="incomplete-detail" id="xirr-incomplete-detail" data-testid="xirr-incomplete-detail">{{ xirrIncompleteNote() }}</p>
+              }
             </div>
           </div>
         </app-bento>
@@ -190,7 +197,11 @@
                 <h3 class="card-title">淨值走勢{{ isMarketFiltered() ? ' · 全市場' : '' }}</h3>
                 @if (periodPnl(); as p) {
                   <span class="chart-return" data-testid="chart-period-pnl">
-                    <span class="chart-return-label">{{ p.amount === null ? '區間損益（期貨資料接不上）' : '區間損益（扣掉出入金）' }}</span>
+                    @if (p.incomplete) {
+                      <button type="button" class="chart-return-label incomplete-toggle" data-testid="period-pnl-incomplete-toggle" [attr.aria-expanded]="periodPnlIncompleteOpen()" [attr.aria-controls]="periodPnlIncompleteOpen() ? 'period-pnl-incomplete-detail' : null" (click)="togglePeriodPnlIncomplete()">區間損益（資料不完整）<i class="pi" [class.pi-chevron-down]="!periodPnlIncompleteOpen()" [class.pi-chevron-up]="periodPnlIncompleteOpen()" aria-hidden="true"></i></button>
+                    } @else {
+                      <span class="chart-return-label">{{ p.amount === null ? '區間損益（期貨資料接不上）' : '區間損益（扣掉出入金）' }}</span>
+                    }
                     <app-amount-badge [value]="p.amount"></app-amount-badge>
                   </span>
                 }
@@ -202,6 +213,10 @@
                 [value]="range()"
                 (change)="selectRange($event)"
               ></app-seg-toggle>
+              <!-- The reason, under the header row and inside the card: it covers neither the title nor the range buttons. -->
+              @if (periodPnl()?.incomplete && periodPnlIncompleteOpen()) {
+                <p class="incomplete-detail" id="period-pnl-incomplete-detail" data-testid="period-pnl-incomplete-detail">{{ periodPnlIncompleteNote() }}</p>
+              }
             </div>
             @let legendData = chartLegend();
             @if (legendData) {

@@ -8,10 +8,12 @@ from __future__ import annotations
 
 import logging
 from collections import Counter
+from dataclasses import dataclass, field
 from datetime import date as dt_date, datetime, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Optional
 
+import structlog
 from sqlalchemy.orm import Session
 
 from ..models.broker_account import BrokerAccount
@@ -20,6 +22,9 @@ from ..models.portfolio_snapshot import PortfolioSnapshot
 from . import cash_account_service, portfolio_service, sinopac_futures_series
 
 logger = logging.getLogger(__name__)
+# Lines that must name their holdings go through structlog: the service's formatter renders a structlog line's
+# fields and drops the ``extra=`` of a stdlib one.
+log = structlog.get_logger(__name__)
 
 _TW_OFFSET = timezone(timedelta(hours=8))
 
@@ -42,10 +47,73 @@ def _snapshot_realized_pnl(db: Session) -> Decimal:
     )
 
 
+NOT_VALUED_NO_QUOTE = "no_quote"  # a TW holding without a live quote
+NOT_VALUED_NO_STORED_CLOSE = "no_stored_close"  # a foreign holding with no close in price_history at all
+NOT_VALUED_NO_FX_RATE = "no_fx_rate"  # a foreign holding with a close but no live rate for its currency
+
+
+@dataclass(frozen=True)
+class ValuationGaps:
+    """What the live summary could not value, or valued at an old price, when a daily snapshot was written.
+
+    ``not_valued``: ``{symbol, market, reason}`` of each holding that is left out of the row's market value while
+    its cost is counted. ``stale_prices``: ``{symbol, market, price_date, age_days}`` of each foreign holding
+    counted at a stored close more than ``PRICE_STALE_AFTER_DAYS`` days older than the snapshot day.
+    """
+
+    not_valued: list[dict] = field(default_factory=list)
+    stale_prices: list[dict] = field(default_factory=list)
+
+
+def snapshot_valuation_gaps(summary: object, target: dt_date) -> ValuationGaps:
+    """Read the gaps off the summary's holdings; the summary itself is not changed.
+
+    A TW holding is not valued when it has no quote (price 0, see ``get_portfolio_summary``); a foreign one when
+    its market value is ``None``: no stored close, or a close and no FX rate.
+    """
+    from .networth_backfill_service import PRICE_STALE_AFTER_DAYS
+
+    not_valued: list[dict] = []
+    stale_prices: list[dict] = []
+    for holding in summary.holdings:
+        market = (holding.market or "TW").upper()
+        if market == "TW":
+            if not holding.current_price or holding.current_price <= 0:
+                not_valued.append({"symbol": holding.symbol, "market": market, "reason": NOT_VALUED_NO_QUOTE})
+            continue
+        if holding.market_value is None:
+            reason = NOT_VALUED_NO_STORED_CLOSE if holding.native_close is None else NOT_VALUED_NO_FX_RATE
+            not_valued.append({"symbol": holding.symbol, "market": market, "reason": reason})
+            continue
+        if holding.price_date is not None:
+            age_days = (target - holding.price_date).days
+            if age_days > PRICE_STALE_AFTER_DAYS:
+                stale_prices.append(
+                    {
+                        "symbol": holding.symbol,
+                        "market": market,
+                        "price_date": holding.price_date.isoformat(),
+                        "age_days": age_days,
+                    }
+                )
+    return ValuationGaps(not_valued=not_valued, stale_prices=stale_prices)
+
+
 def write_today_snapshot(
     db: Session, *, today: Optional[dt_date] = None
 ) -> PortfolioSnapshot:
+    """``write_today_snapshot_with_gaps`` for a caller that only wants the row."""
+    return write_today_snapshot_with_gaps(db, today=today)[0]
+
+
+def write_today_snapshot_with_gaps(
+    db: Session, *, today: Optional[dt_date] = None
+) -> tuple[PortfolioSnapshot, ValuationGaps]:
     """Build the live summary and upsert a row for ``today`` (TW calendar).
+
+    Answers with the row and with what the summary could not value (``snapshot_valuation_gaps``). The row's numbers
+    are the summary's either way: a holding that is not valued is out of the market value and in the cost, as on
+    the dashboard. It is logged as a warning and handed to the caller, so it is never left out without a word.
 
     The shared futures lock (spec §6.2) is taken after the stock summary (its own futures value is not used here, and
     anything it might commit cannot release the lock) and before the cash and futures reads, so the series written is
@@ -56,6 +124,11 @@ def write_today_snapshot(
     """
     target = today or _today_tw()
     summary = portfolio_service.get_portfolio_summary(db)
+    gaps = snapshot_valuation_gaps(summary, target)
+    if gaps.not_valued:
+        log.warning("portfolio_snapshot.holdings_not_valued", date=target.isoformat(), holdings=gaps.not_valued)
+    if gaps.stale_prices:
+        log.warning("portfolio_snapshot.stale_prices", date=target.isoformat(), holdings=gaps.stale_prices)
     sinopac_futures_series.futures_lock(db, shared=True)
     futures = sinopac_futures_series.equity_at(db, target)
     cash_total_twd, skipped = cash_account_service.get_total_balance_in(
@@ -77,7 +150,7 @@ def write_today_snapshot(
     merged = db.merge(row)
     db.commit()
     db.refresh(merged)
-    return merged
+    return merged, gaps
 
 
 def _is_cash_only_row(row: PortfolioSnapshot) -> bool:

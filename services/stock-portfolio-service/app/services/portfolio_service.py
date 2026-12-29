@@ -21,6 +21,7 @@ from . import symbol_map_service
 from . import cash_account_service
 from . import dividend_match_service
 from . import sinopac_futures_series
+from . import unpriced_holdings
 from .quotes import fx_rate_service as live_fx_rate_service
 from shared_lib import get_tracer
 tracer = get_tracer("stock-portfolio-service")
@@ -1362,16 +1363,35 @@ def get_portfolio_summary(db: Session) -> schemas.PortfolioSummary:
         portfolio_windowed_xirr: Dict[str, Optional[Decimal]] = {
             window: None for window in _XIRR_WINDOWS
         }
+        # A window whose opening row was written while a held symbol had no price is not computed: the row is
+        # too low by that holding, so the figure would come out too high (#604). The window is listed instead.
+        portfolio_xirr_incomplete: Dict[str, schemas.IncompleteXirrWindow] = {}
         if total_market_value > 0:
-            for window, window_start in window_starts.items():
-                snapshot = (
+            opening_rows = {
+                window: (
                     db.query(PortfolioSnapshot)
                     .filter(PortfolioSnapshot.date <= window_start)
                     .filter(PortfolioSnapshot.date >= window_start - timedelta(days=7))
                     .order_by(PortfolioSnapshot.date.desc())
                     .first()
                 )
+                for window, window_start in window_starts.items()
+            }
+            unpriced_by_day = unpriced_holdings.unpriced_on(
+                db,
+                {row.date for row in opening_rows.values() if row is not None},
+                adjusted_transactions,
+            )
+            for window, window_start in window_starts.items():
+                snapshot = opening_rows[window]
                 if snapshot is None:
+                    continue
+                unpriced = unpriced_by_day[snapshot.date]
+                if unpriced:
+                    portfolio_xirr_incomplete[window] = schemas.IncompleteXirrWindow(
+                        opening_date=snapshot.date,
+                        unpriced=[schemas.UnpricedHolding(**holding.as_dict()) for holding in unpriced],
+                    )
                     continue
                 portfolio_windowed_xirr[window] = _calculate_windowed_xirr(
                     window_start,
@@ -1448,6 +1468,7 @@ def get_portfolio_summary(db: Session) -> schemas.PortfolioSummary:
             portfolio_xirr_3m=portfolio_windowed_xirr["3m"],
             portfolio_xirr_1y=portfolio_windowed_xirr["1y"],
             portfolio_xirr_ytd=portfolio_windowed_xirr["ytd"],
+            portfolio_xirr_incomplete=portfolio_xirr_incomplete,
             quotes_status=quote_status,
         )
 

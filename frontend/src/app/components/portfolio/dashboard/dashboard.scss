@@ -747,6 +747,68 @@ $holdings-cols: minmax(0, 2.2fr) minmax(0, 1fr) minmax(0, 1.2fr) minmax(0, 1.2fr
   cursor: help;
 }
 
+/* 資料不完整 (#604): the note is a button that opens its reason inside the card; the look of the futures page's
+   平倉明細 toggle and its expansion. The box is 44px tall for the finger and takes 18px of the line it sits in
+   (the negative margins), so a card with the collapsed note is as tall as one without. */
+.incomplete-toggle {
+  align-items: center;
+  background: none;
+  border: 0;
+  border-radius: var(--radius-sm);
+  color: var(--app-primary);
+  cursor: pointer;
+  display: inline-flex;
+  font: inherit;
+  font-weight: var(--fw-bold);
+  gap: 4px;
+  margin-block: -13px;
+  min-height: 44px;
+  padding: 0;
+  white-space: nowrap;
+
+  i {
+    font-size: var(--fs-micro);
+  }
+
+  &:hover {
+    text-decoration: underline;
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--app-primary);
+    outline-offset: 2px;
+  }
+}
+
+.chart-return .incomplete-toggle {
+  font-size: var(--fs-label);
+}
+
+.incomplete-detail {
+  border-left: 2px solid var(--app-border);
+  color: var(--app-text-muted);
+  font-size: var(--fs-label);
+  font-weight: 400;
+  line-height: 1.5;
+  margin: 8px 0 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  padding-left: 10px;
+  white-space: normal;
+}
+
+/* The toggle reaches 13px below its line (44px target on an 18px line); the reason starts clear of it, so the
+   target keeps its full height and the focus ring does not cross the first line of text. */
+.kpi-card-footer > .incomplete-detail {
+  margin-top: 14px;
+}
+
+/* Under the header row, across the card: a full-width item of the wrapping header. */
+.chart-head > .incomplete-detail {
+  flex: 0 0 100%;
+  margin-top: -0.5rem;
+}
+
 .market-badge {
   background: var(--app-accent-soft);
   border: 1px solid var(--app-accent-soft-strong);

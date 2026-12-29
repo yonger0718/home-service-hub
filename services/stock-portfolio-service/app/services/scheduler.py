@@ -30,6 +30,7 @@ from datetime import date, datetime, time, timezone, timedelta
 from decimal import Decimal
 from typing import Callable, ContextManager
 
+import structlog
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 from datetime import timedelta as _timedelta
@@ -50,6 +51,8 @@ from .quotes import dispatcher as quote_dispatcher
 from .quotes import fx_rate_service as quote_fx_rate_service
 
 logger = logging.getLogger(__name__)
+# For a line whose fields must be readable in the log: the formatter drops the ``extra=`` of a stdlib line.
+log = structlog.get_logger(__name__)
 
 TW_TIMEZONE = "Asia/Taipei"
 _TW_OFFSET = timezone(timedelta(hours=8))
@@ -120,7 +123,7 @@ def run_portfolio_snapshot(session_factory: Callable[[], ContextManager]) -> dic
     """
     try:
         with session_factory() as db:
-            snapshot = portfolio_snapshot_service.write_today_snapshot(db)
+            snapshot, gaps = portfolio_snapshot_service.write_today_snapshot_with_gaps(db)
     except Exception as exc:  # noqa: BLE001 — scheduler must not die
         logger.exception("scheduler.portfolio_snapshot.failed", extra={"error": str(exc)})
         return {"status": "failed", "error": str(exc)}
@@ -132,7 +135,19 @@ def run_portfolio_snapshot(session_factory: Callable[[], ContextManager]) -> dic
             "total_cost": str(snapshot.total_cost),
         },
     )
-    return {"status": "ok", "date": snapshot.date.isoformat()}
+    if gaps.not_valued or gaps.stale_prices:
+        log.warning(
+            "scheduler.portfolio_snapshot.gaps",
+            date=snapshot.date.isoformat(),
+            not_valued=gaps.not_valued,
+            stale_prices=gaps.stale_prices,
+        )
+    return {
+        "status": "ok",
+        "date": snapshot.date.isoformat(),
+        "not_valued": gaps.not_valued,
+        "stale_prices": gaps.stale_prices,
+    }
 
 
 def _event_row_to_historical(row, source: str) -> HistoricalDividendEvent:

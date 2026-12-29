@@ -19,13 +19,41 @@ All routes are prefixed `/api/portfolio` (Angular dev proxies `/api/portfolio` h
 | `GET`  | `/dividend-events?year=YYYY` | merged TWSE TWT48U + TWT49U + TPEx OTC dividend rows |
 | `GET`  | `/price-history?symbol=&from=&to=` | per-symbol daily OHLC |
 | `POST` | `/price-history/backfill?date=YYYY-MM-DD&market=TWSE\|TPEX\|BOTH` | one-day market backfill |
-| `GET`  | `/history?from=&to=&interval=day\|week\|month` | networth time series |
-| `POST` | `/history/snapshot`, `/history/backfill-networth` | snapshot management |
+| `GET`  | `/history?from=&to=&interval=day\|week\|month` | networth time series; each point carries `valuation_incomplete` and `unpriced`, see "Holdings without a price" |
+| `POST` | `/history/snapshot`, `/history/backfill-networth` | snapshot management; both answers say what could not be valued, see "Holdings without a price" |
 | `GET`  | `/corporate-actions?symbol=&from=&to=` | face-value-change rows |
 | `POST` | `/corporate-actions/backfill?year=YYYY` | scrape TWSE TWTB8U and persist for one year |
 | `GET`  | `/symbol-map`, `POST` `/symbol-map/refresh`, `POST` `/symbol-map/backfill` | name→ticker map |
 | `GET`  | `/dividends?limit=&offset=&symbol=&date_from=&date_to=&source=&sort=` | dividend rows as `{items, total, broker_only_lines}`; a foreign item carries `match_lines`, see "Foreign dividends: estimate and broker row" |
 | `GET`  | `/broker-cash-flows/rows?broker=&date_from=&date_to=&type=&offset=&limit=` | stored broker cash rows, newest first, as `{items, total, offset, limit}` (read only; dates inclusive; `limit` ≤ 200; an item has `symbol`, null when the row has none; no fingerprint; `TW_CATHAY` is empty, its cash is under `/accounts/{id}/cash-transactions`) |
+
+## Holdings without a price
+
+The snapshot replay (`POST /history/backfill-networth`, and the chain after every import and broker sync) values a
+held symbol with no close on the day at its latest close on or before the day. Its answer, and the
+`networth_backfill` step detail of `GET /imports/recalc/status`, list what that touched:
+
+- `carried_prices`: runs of days on which a symbol was valued at an earlier close while its market had closes
+  (`reason: "no_close"`), and every run whose close got more than 7 days old (`price_stale: true`).
+  `market_closed_carries` counts the ordinary case, a foreign market's holiday, without listing it.
+- `unpriced`: held symbols with no close on or before the day. They count 0 while their cost is counted.
+- `missing_fx`: held symbols whose currency has no rate on or before the day. They count 0 too.
+
+Each of the three lists holds at most 1000 runs, the earliest (by first day). `valuation_notes_total` gives the
+number of runs the replay found per list (`carried_prices`, `unpriced`, `missing_fx`) and
+`valuation_notes_truncated` names the lists that are cut, `[]` when none is. The log follows the same bound: a
+line per kept run and one warning `networth_backfill.replay.notes_truncated` for the rest.
+
+The daily snapshot (`POST /history/snapshot`, the 15:30 job) keeps the live summary's totals and says what the
+summary left out: `not_valued` (`no_quote`, `no_stored_close`, `no_fx_rate`) and `stale_prices` (a foreign close
+more than 7 days old that was counted). Both are logged as warnings.
+
+A row of a day with an unpriced holding is too low, so figures built on it are withheld: `GET /summary` leaves a
+window's `portfolio_xirr_<window>` null and names it in `portfolio_xirr_incomplete` when its opening row is such a
+row, and every history point carries `valuation_incomplete` and `unpriced` (computed when read, not stored) so the
+dashboard can show 「—」 for 區間損益. On the dashboard each of the two is 「—」 with a 資料不完整 button that opens the
+reason inside its card (an expandable note, not a tooltip); 區間損益 is also withheld when the summary lists the
+window of the selected range. Nothing is repaired by this: the values are returned as stored.
 
 ## Foreign dividends: estimate and broker row
 
