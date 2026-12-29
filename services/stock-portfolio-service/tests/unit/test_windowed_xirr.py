@@ -110,6 +110,8 @@ def test_window_start_uses_calendar_windows() -> None:
 
 
 def test_calculate_windowed_xirr_includes_edge_date_cashflows() -> None:
+    # Without an opening day (a holding's window): the first day's flows count. The portfolio's window passes
+    # the opening row's day instead, see test_windowed_xirr_opening_day.py (#608).
     captured = {}
 
     def fake_xirr(cashflows):

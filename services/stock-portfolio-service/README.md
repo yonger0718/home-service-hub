@@ -65,6 +65,13 @@ dashboard can show 「—」 for 區間損益. On the dashboard each of the two 
 reason inside its card (an expandable note, not a tooltip); 區間損益 is also withheld when the summary lists the
 window of the selected range. Nothing is repaired by this: the values are returned as stored.
 
+A portfolio window (`portfolio_xirr_1m`, `_3m`, `_1y`, `_ytd`) opens with the latest snapshot row on or before its
+first day, at most 7 days back. The row is an end-of-day figure: its market value is put in on the row's own day and
+the flows of the window are the trades and dividends dated after that day, up to today. A trade on the row's day is
+in the row and is not added again; a trade between an older row and the first day is a flow (#608). A holding's own
+window opens with the quantity held before the first day at that day's close, so there the first day's trades are
+flows.
+
 ## Foreign dividends: estimate and broker row
 
 A foreign dividend is stored twice: the estimate in `dividends` (per symbol and ex-date, before tax) and what the

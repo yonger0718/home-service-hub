@@ -242,17 +242,33 @@ def _calculate_windowed_xirr(
     cashflows: List[Tuple[date_type, Decimal]],
     opening_mv: Optional[Decimal],
     closing_mv: Decimal,
+    *,
+    opening_date: Optional[date_type] = None,
 ) -> Optional[Decimal]:
+    """XIRR of a window: the opening value put in, the flows of the window, ``closing_mv`` taken out today.
+
+    Two ways to open, and in both every flow is counted once:
+
+    - ``opening_date`` not given (a holding's window): ``opening_mv`` is the position held before
+      ``window_start`` (``_quantity_at_window_start``) and the flows are those of ``window_start`` to today,
+      the first day included.
+    - ``opening_date`` given (the portfolio's window): ``opening_mv`` is an end-of-day figure of that day, a
+      snapshot row's market value. What was traded or paid on that day is in it or behind it, so the value is
+      dated that day and the flows are those after it, up to today (#608). The day may lie before
+      ``window_start`` when no row exists for the first day; the flows in between then count too.
+    """
     windowed_flows: List[Tuple[date_type, Decimal]] = []
+    opening_day = opening_date if opening_date is not None else window_start
     if opening_mv is not None and opening_mv > Decimal("0"):
-        windowed_flows.append((window_start, -opening_mv))
+        windowed_flows.append((opening_day, -opening_mv))
 
     windowed_flows.extend(
         sorted(
             [
                 (cf_date, amount)
                 for cf_date, amount in cashflows
-                if window_start <= cf_date <= today
+                if (opening_date < cf_date if opening_date is not None else window_start <= cf_date)
+                and cf_date <= today
             ],
             key=lambda item: item[0],
         )
@@ -1434,12 +1450,14 @@ def get_portfolio_summary(
                         unpriced=[schemas.UnpricedHolding(**holding.as_dict()) for holding in unpriced],
                     )
                     continue
+                # The row is the end of its own day: dated that day, with the flows after it (#608).
                 portfolio_windowed_xirr[window] = _calculate_windowed_xirr(
                     window_start,
                     today,
                     all_cashflows,
                     snapshot.total_market_value,
                     total_market_value,
+                    opening_date=snapshot.date,
                 )
 
         # Sum realised P&L across every symbol with realized events (long close +

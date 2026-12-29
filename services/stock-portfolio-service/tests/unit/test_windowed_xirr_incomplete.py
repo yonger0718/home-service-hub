@@ -89,8 +89,20 @@ def test_the_day_of_the_row_actually_used_decides_not_the_window_start(mock_get_
     db_session.add(_snapshot(date(2026, 4, 26)))
     db_session.add(_buy("033747", date(2026, 4, 27), qty=1000))
     db_session.commit()
+    # Quoted today, so today's value holds it: its buy after the row's day is a flow of the window (#608).
+    monkeypatch.setattr(portfolio_service, "date_type", FrozenDate)
+    mock_get_quotes.return_value = {
+        **_quote(),
+        "033747": {
+            "symbol": "033747",
+            "name": "033747",
+            "current_price": Decimal("10.5"),
+            "yesterday_close": Decimal("10.5"),
+            "time": "13:30:00",
+        },
+    }
 
-    summary = _summary(db_session, mock_get_quotes, monkeypatch)
+    summary = portfolio_service.get_portfolio_summary(db_session)
 
     assert summary.portfolio_xirr_1m is not None
     assert summary.portfolio_xirr_incomplete == {}
