@@ -36,7 +36,7 @@ Ruling: none of these is decoration under the rule. What the rule restricts is a
 
 ### D5. Audit rulings & Step 3 guardrails (ruled 2026-12-29)
 
-The owner reviewed the read-only audit of `frontend/src/app` and `frontend/src/styles.scss` and ruled on each deferred group and fix condition. All fix work stays after the dividends page PR 3, one PR per batch, reviewed with real test runs before merge.
+The owner reviewed the read-only audit of `frontend/src/app` and `frontend/src/styles.scss` and ruled on each deferred group and fix condition. Fix work lands one PR per batch, reviewed with real test runs before merge; when each batch may start is in the scheduling ruling at the end of this decision.
 
 **Tokens and layers**
 
@@ -68,6 +68,13 @@ The owner reviewed the read-only audit of `frontend/src/app` and `frontend/src/s
 3. Visual styling, alignment, nested radii (B4) and spacing batch (B5 weights and PrimeIcon-matched inline SVGs; exact and non-exact spacing with before/after screenshots; calendar corner dots and `seg-toggle` inactive weight wait for two-option screenshot approval).
 4. Dividends page batch (`dividend-list`), after the dividends page PR 3 merges.
 5. Final cleanup PR (PR 6): A3 `--z-nav`, clearing `app.scss` and shrinking allowlists after zero-reference check, and removing `networth-chart`, `corporate-actions-panel` and `shared/list-item` after zero-reference check.
+
+**Scheduling ruling (2026-12-29, evening; replaces "all fix work after the dividends page PR 3")**
+
+- Batch 1 (objective items) may be written, reviewed and merged before the dividends page PR 3. It lands as two PRs: the shell and shared UI items first, the remaining objective items (status copy, `report-math.ts` with its equivalence tests, confirmed dead code, page-level contrast and `tabular-nums`) second, after the first has merged, because both touch `styles.scss`.
+- Batch 2 and every later batch start only after the dividends page PR 3 has merged.
+- A set of files is changed by one side at a time: a batch does not touch files that an open PR of another change is editing.
+- Each PR is reviewed by a reviewer who runs the tests; the author's own test report does not count. Merging and deploying stay the owner's decision.
 
 ## Rules already covered elsewhere
 
