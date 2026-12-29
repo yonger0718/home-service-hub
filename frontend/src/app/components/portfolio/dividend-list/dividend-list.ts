@@ -173,7 +173,7 @@ export class PortfolioDividendListComponent implements OnInit, OnDestroy {
     const state = this.apiTotalState();
     if (state === 'error') return '讀取失敗';
     if (state === 'loading') return '—';
-    return '依核對規則計入';
+    return '全部期間 · 不隨篩選';
   });
 
   /** Filter-wide TWD totals (every row of the active filter, not the list page); null while loading or after a failure. */

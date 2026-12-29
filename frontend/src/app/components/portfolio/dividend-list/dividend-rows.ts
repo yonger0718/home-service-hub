@@ -1,11 +1,12 @@
 import { Broker, Dividend, DividendMatchLine, DividendMatchState, brokerLabel } from '../../../models/portfolio.model';
-import { formatMoney } from '../../ui/format';
+import { displayedSign, formatMoney } from '../../ui/format';
 import { TagVariant } from '../../ui/tag/tag';
 import { formatNativeAmount, groupedInteger, isTwdCurrency } from '../money';
 import { StockSquare, stockSquare } from '../square';
 import {
   DividendStatus,
   dividendStatus,
+  formatMatchAmount,
   hasMatchLines,
   matchLineDisplay,
   matchReasonLabel,
@@ -30,6 +31,10 @@ export interface DividendMatchLineView {
   grossText: string | null;
   noteText: string | null;
   detailParts: string[];
+  /** Single caption joining tax, gross and note with ` · `, or null when empty. */
+  detailCaption: string | null;
+  /** Phone caption joining `detailParts` and `reasonText` with ` · `, so long reasons wrap cleanly. */
+  phoneCaption: string | null;
   tag: { text: string; variant: TagVariant };
   reasonText: string | null;
   counted: boolean;
@@ -96,8 +101,11 @@ export function formatBrokerName(broker: Broker | string | null | undefined): st
 export function dividendMatchLineView(line: DividendMatchLine, exDate: string | Date): DividendMatchLineView {
   const display = matchLineDisplay(line);
   const detailParts = [display.taxText, display.grossText, display.noteText].filter((p): p is string => !!p);
+  const reasonText = matchReasonLabel(line.state, line.reason);
+  const detailCaption = detailParts.length ? detailParts.join(' · ') : null;
+  const phoneParts = [...detailParts, reasonText].filter((p): p is string => !!p);
   const amountClass: DividendMatchLineView['amountClass'] =
-    line.state === 'matched' ? 'dividend' : line.state === 'ambiguous' ? 'muted' : 'primary';
+    !line.counted ? 'muted' : line.state === 'matched' ? 'dividend' : 'primary';
   return {
     state: line.state,
     broker: formatBrokerName(line.broker),
@@ -108,8 +116,10 @@ export function dividendMatchLineView(line: DividendMatchLine, exDate: string | 
     grossText: display.grossText,
     noteText: display.noteText,
     detailParts,
+    detailCaption,
+    phoneCaption: phoneParts.length ? phoneParts.join(' · ') : null,
     tag: { text: matchStateTag(line.state), variant: matchStateTagVariant(line.state) },
-    reasonText: matchReasonLabel(line.state, line.reason),
+    reasonText,
     counted: line.counted,
   };
 }
@@ -162,13 +172,15 @@ export interface BrokerOnlyLineView {
 export function brokerOnlyLineView(line: DividendMatchLine): BrokerOnlyLineView {
   const currency = line.currency;
   const taxNum = line.tax != null && line.tax !== '' && Number.isFinite(Number(line.tax)) ? Math.abs(Number(line.tax)) : null;
+  const formattedTax = taxNum === null ? null : formatMoney(taxNum, { currency });
+  const hasTax = taxNum !== null && formattedTax !== null && displayedSign(taxNum, formattedTax) !== 0;
   return {
     day: exDateLabel(line.day),
     symbol: line.symbol?.trim() ? line.symbol.trim() : '無代號',
     broker: formatBrokerName(line.broker),
     gross: formatMoney(line.gross, { currency }),
-    tax: taxNum === null ? '—' : formatMoney(taxNum, { currency }),
-    net: formatMoney(line.net, { currency }),
+    tax: hasTax ? formattedTax! : '—',
+    net: formatMatchAmount(line.net, currency, line.counted),
     tag: { text: matchStateTag(line.state), variant: matchStateTagVariant(line.state) },
     reasonText: matchReasonLabel(line.state, line.reason),
     counted: line.counted,

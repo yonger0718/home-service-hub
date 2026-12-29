@@ -1,5 +1,5 @@
 import { Dividend, DividendMatchLine, DividendMatchState } from '../../../models/portfolio.model';
-import { formatMoney } from '../../ui/format';
+import { displayedSign, formatMoney } from '../../ui/format';
 import { formatFxRate, formatNativeAmount, groupedInteger, isTwdCurrency, twdAmount } from '../money';
 
 export type DividendStatus = 'pending' | 'confirmed' | 'legacy' | 'unresolved';
@@ -129,47 +129,71 @@ function finiteNumber(value: number | string | null | undefined): number | null 
   return Number.isFinite(n) ? n : null;
 }
 
+/** Counted amounts carry `+` like Taiwan rows; uncounted amounts carry no `+` sign. */
+export function formatMatchAmount(value: number | string | null | undefined, currency: string, counted: boolean): string {
+  return formatMoney(value, counted ? { currency, sign: 'change' } : { currency });
+}
+
+function matchTaxAndGross(
+  taxValue: number | string | null | undefined,
+  grossValue: number | string | null | undefined,
+  netValue: number | string | null | undefined,
+  currency: string,
+): { taxText: string | null; grossText: string | null } {
+  const taxNum = finiteNumber(taxValue);
+  const grossNum = finiteNumber(grossValue);
+  const netNum = finiteNumber(netValue);
+  const formattedTax = taxNum === null ? null : formatMoney(Math.abs(taxNum), { currency });
+  const hasTax = taxNum !== null && formattedTax !== null && displayedSign(taxNum, formattedTax) !== 0;
+  const taxText = hasTax ? `扣稅 ${formattedTax}` : null;
+  const formattedGross = grossNum === null ? null : formatMoney(grossNum, { currency });
+  const formattedNet = netNum === null ? null : formatMoney(netNum, { currency });
+  const grossEqualsNet = formattedGross !== null && formattedNet !== null && formattedGross === formattedNet;
+  const grossText = formattedGross === null || (!hasTax && grossEqualsNet) ? null : `稅前 ${formattedGross}`;
+  return { taxText, grossText };
+}
+
 /**
  * Pure display mapping for a dividend match line:
- * - matched: broker net as main amount, withheld tax in words and figures, and broker gross.
- * - estimated / overdue: share estimate before tax, explicitly labelled 「稅前估算」 (no tax rate assumed).
- * - ambiguous (share): share estimate before tax, labelled uncounted when `counted` is false.
+ * - One sign rule across all seven states: counted amounts show `+` (same as Taiwan rows); uncounted amounts omit `+`.
+ * - Zero tax prints nothing for tax (and omits gross when gross equals net).
+ * - Uncounted lines carry `未計入` across all states (including `matched` with `counted: false`).
+ * - estimated / overdue / ambiguous (share): share estimate before tax, explicitly labelled 「稅前估算」.
  */
 export function matchLineDisplay(line: DividendMatchLine): MatchLineDisplay {
+  const currency = matchLineBrokerCurrency(line);
+  const uncountedNote = line.counted ? null : '未計入';
   if (line.state === 'matched') {
-    const currency = matchLineBrokerCurrency(line);
-    const taxNum = finiteNumber(line.tax);
-    const grossNum = finiteNumber(line.gross);
+    const { taxText, grossText } = matchTaxAndGross(line.tax, line.gross, line.net, currency);
     return {
-      main: formatMoney(line.net, { currency, sign: 'change' }),
-      taxText: taxNum === null ? null : `扣稅 ${formatMoney(Math.abs(taxNum), { currency })}`,
-      grossText: grossNum === null ? null : `稅前 ${formatMoney(grossNum, { currency })}`,
-      noteText: null,
+      main: formatMatchAmount(line.net, currency, line.counted),
+      taxText,
+      grossText,
+      noteText: uncountedNote,
     };
   }
   if (line.state === 'estimated' || line.state === 'overdue') {
     return {
-      main: formatMoney(line.estimate ?? line.amount, { currency: line.currency, sign: 'change' }),
-      taxText: null,
-      grossText: null,
-      noteText: '稅前估算',
-    };
-  }
-  if (line.state === 'ambiguous' && line.estimate != null) {
-    return {
-      main: formatMoney(line.estimate, { currency: line.currency }),
+      main: formatMatchAmount(line.estimate ?? line.amount, currency, line.counted),
       taxText: null,
       grossText: null,
       noteText: line.counted ? '稅前估算' : '稅前估算 · 未計入',
     };
   }
-  const taxNum = finiteNumber(line.tax);
-  const grossNum = finiteNumber(line.gross);
+  if (line.state === 'ambiguous' && line.estimate != null) {
+    return {
+      main: formatMatchAmount(line.estimate, currency, line.counted),
+      taxText: null,
+      grossText: null,
+      noteText: line.counted ? '稅前估算' : '稅前估算 · 未計入',
+    };
+  }
+  const { taxText, grossText } = matchTaxAndGross(line.tax, line.gross, line.net ?? line.amount, currency);
   return {
-    main: formatMoney(line.net ?? line.amount, { currency: line.currency, sign: 'change' }),
-    taxText: taxNum === null ? null : `扣稅 ${formatMoney(Math.abs(taxNum), { currency: line.currency })}`,
-    grossText: grossNum === null ? null : `稅前 ${formatMoney(grossNum, { currency: line.currency })}`,
-    noteText: null,
+    main: formatMatchAmount(line.net ?? line.amount, currency, line.counted),
+    taxText,
+    grossText,
+    noteText: uncountedNote,
   };
 }
 

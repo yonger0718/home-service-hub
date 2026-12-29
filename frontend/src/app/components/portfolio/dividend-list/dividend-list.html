@@ -193,8 +193,10 @@
             <app-btn variant="secondary" [ariaLabel]="'確認收款 ' + row.primary" [ariaExpanded]="receiptRow()?.id === row.id"
               (click)="openReceipt(item.d)">確認收款</app-btn>
           }
-          <button type="button" class="row-action" [attr.aria-label]="'操作 ' + row.primary" aria-haspopup="menu"
-            (click)="onRowAction({ id: row.id, event: $event })">⋯</button>
+          @if (row.matchLines.length === 0) {
+            <button type="button" class="row-action" [attr.aria-label]="'操作 ' + row.primary" aria-haspopup="menu"
+              (click)="onRowAction({ id: row.id, event: $event })">⋯</button>
+          }
         </div>
       </div>
       @if (row.matchLines.length > 1 || (compactRows() && row.matchLines.length > 0)) {
@@ -332,8 +334,8 @@
                 <span class="sub">{{ line.broker }} · {{ line.day }}</span>
               </div>
               <div class="broker-only-compact-amounts">
-                <span>稅前 {{ line.gross }}</span>
-                <span>扣稅 {{ line.tax }}</span>
+                @if (line.tax !== '—' || line.net === '—') { <span>稅前 {{ line.gross }}</span> }
+                @if (line.tax !== '—') { <span>扣稅 {{ line.tax }}</span> }
                 <span class="net" [class.dividend]="line.counted">淨額 {{ line.net }}</span>
               </div>
               <div class="broker-only-compact-state">
