@@ -2,77 +2,103 @@
 
 ### Requirement: Summary row
 
-The dividends screen SHALL render summary cards using the `CONTEXT.md` vocabulary: 已確認收款 (count; footnote 已寫入現金帳), 有效待收 (count; value in `--app-primary`; footnote 納入預估含息損益), 舊資料帳面 (count; footnote 收款未核實; swatch drawn dashed), and 已記錄股利 (value in `var(--app-dividend)`; footnote 依核對規則計入). When 舊資料帳面 is 0 its card SHALL be omitted and three cards render. At < 760px only 已確認收款 and 有效待收 SHALL be shown. 已記錄股利 SHALL display `total_dividends` from `GET /api/portfolio/summary` (reusing `PortfolioService.getSummary()`) formatted through `formatMoney`, and SHALL NEVER be computed by summing dividend rows in the browser. While `GET /api/portfolio/summary` is loading, 已記錄股利 SHALL show 「—」 (meta 「—」); if it fails, 已記錄股利 SHALL show 「—」 with meta 「讀取失敗」 and SHALL NOT fall back to a browser-side sum. The remaining cards (已確認收款, 有效待收, 舊資料帳面) SHALL continue to aggregate the active filter's rows with the 100-row paging, 50-request cap and notes (`⋯ 僅載入前 5,000 筆`, `不含外幣 n 筆`). A note SHALL explain that pending dividends count toward 預估含息損益 but not toward available cash, that amounts under review are excluded, and that legacy receipts are unverified. The 即將除權息提醒 strip SHALL stay on the page, below the note.
+The dividends screen SHALL render summary cards using the `CONTEXT.md` vocabulary: 已確認收款 (count; footnote 已寫入現金帳), 有效待收 (count; value in `--app-primary`; footnote 納入預估含息損益), 舊資料帳面 (count; footnote 收款未核實; swatch drawn dashed), and 已記錄股利 (value in `var(--app-dividend)`; footnote 全部期間 · 不隨篩選). When 舊資料帳面 is 0 its card SHALL be omitted and three cards render. 已記錄股利 SHALL display `total_dividends` from `GET /api/portfolio/summary` (reusing `PortfolioService.getSummary()`) formatted through `formatMoney`, MUST NOT include 有效待收, and SHALL NEVER be computed by summing dividend rows in the browser; while loading it SHALL show 「—」 (footnote 「—」), and if it fails it SHALL show 「—」 with footnote 「讀取失敗」 without falling back to a browser-side sum. At < 760px only 已確認收款 and 有效待收 SHALL be shown. A note SHALL explain that pending dividends count toward 預估含息損益 but not toward available cash, that amounts under review are excluded, and that legacy receipts are unverified. The remaining figures (已確認收款, 有效待收, 舊資料帳面) SHALL be TWD totals computed client-side over every row of the active filter, each dividend converted by its own `fx_rate_to_twd`, with the same 100-row paging, 50-request cap and notes (`⋯ 僅載入前 5,000 筆`, `不含外幣 n 筆`) as the transactions cards. 有效待收 SHALL be the sum of rows with `receipt_status = pending` (owner decision) and MAY differ from the dashboard's server figure `total_pending_dividends_net`. The 即將除權息提醒 strip SHALL stay on the page, below the note.
 
-#### Scenario: Recorded dividends come from the portfolio summary API
-- **GIVEN** the filtered dividend rows sum to 58,920 TWD and `GET /api/portfolio/summary` returns `total_dividends` 44,321.40
-- **WHEN** the summary renders at desktop width
-- **THEN** 已記錄股利 SHALL display `$44,321` in `var(--app-dividend)` with footnote `依核對規則計入`
-
-#### Scenario: Summary API fails
-- **GIVEN** `GET /api/portfolio/summary` errors after the dividend list has loaded
-- **WHEN** the summary renders at desktop width
-- **THEN** 已記錄股利 SHALL display 「—」 with footnote 「讀取失敗」 and SHALL NOT show a browser-side sum
+#### Scenario: Recorded dividends exclude pending
+- **GIVEN** confirmed 37,578, legacy 21,342, pending 14,600, and `GET /api/portfolio/summary` returns `total_dividends` 58,920
+- **WHEN** the summary renders
+- **THEN** 已記錄股利 SHALL show `$58,920` and SHALL NOT include pending 14,600
 
 #### Scenario: No legacy receipts
 - **GIVEN** no legacy dividend rows
 - **WHEN** the summary renders at 1440 px
 - **THEN** three summary cards SHALL render (已確認收款, 有效待收, 已記錄股利)
 
+#### Scenario: Cumulative dividend uses violet
+- **WHEN** the summary renders
+- **THEN** the 已記錄股利 value uses `var(--app-dividend)`
+
+#### Scenario: Recorded dividends come from the portfolio summary API
+- **GIVEN** the filtered dividend rows sum to 58,920 TWD and `GET /api/portfolio/summary` returns `total_dividends` 44,321.40
+- **WHEN** the summary renders at desktop width, including after a filter or search is applied
+- **THEN** 已記錄股利 SHALL display `$44,321` in `var(--app-dividend)` with footnote `全部期間 · 不隨篩選`
+
+#### Scenario: Summary API fails
+- **GIVEN** `GET /api/portfolio/summary` errors after the dividend list has loaded
+- **WHEN** the summary renders at desktop width
+- **THEN** 已記錄股利 SHALL display 「—」 with footnote 「讀取失敗」 and SHALL NOT show a browser-side sum
+
 ### Requirement: Violet dividend timeline
 
-Dividend records SHALL render as a list (a table-like grid at ≥ 1024px (the `panes` layout mode; phone and sheet widths use the compact rows)) with: stock square, name + code, 除息日, 發放 / 收款, `per-share × qty` with deductions beneath, net amount, and a status tag. Taiwan rows and rows without `match_lines` SHALL keep their existing net formatting, colours (`var(--app-dividend)` for received and legacy rows, `--app-primary` for pending rows), and receipt status tags (待收, 已收款, 舊資料 · 未核實, 待人工釐清). Foreign rows whose API item carries one or more `match_lines` SHALL drop the 「舊資料 · 未核實」 label and display their match lines instead. The list SHALL continue to use `<app-filter-bar>`: search and the status `SegToggle` (全部 / 待收 / 已收款 / 舊資料) inline; date range, 股利來源 and sort behind 篩選, with the active date range and source as removable chips.
+Dividend records SHALL render as a list (a table-like grid at ≥ 1024px (the `panes` layout mode; phone and sheet widths use the compact rows)) with: stock square, name + code, 除息日, 發放 / 收款 (預定 date with its source, or 收款 date with the receiving account), `per-share × qty` with deductions beneath, net amount, and a status tag. Net amounts SHALL use `var(--app-dividend)` for received and legacy rows and `--app-primary` for pending rows. Status tags SHALL read 待收, 已收款 or 舊資料 · 未核實. Foreign rows whose API item carries one or more `match_lines` SHALL drop the `舊資料 · 未核實` label, omit the row `⋯` menu button (every menu action is blocked for such rows), and render their match lines instead. The list SHALL use `<app-filter-bar>`: search and the status `SegToggle` (全部 / 待收 / 已收款 / 舊資料) inline; date range, 股利來源 and sort behind 篩選, with the active date range and source as removable chips. The status filter SHALL page the loaded filter-wide set client-side (the API has no status filter). Rows with `receipt_status = unresolved` SHALL carry a fourth tag 待人工釐清, count in none of the four figures and be listed only under 全部. No period is shown beside the name, since the dividend model has no such field.
+
+#### Scenario: Dividend row uses violet
+- **WHEN** a received dividend row renders
+- **THEN** its amount is rendered in `var(--app-dividend)` and its tag reads 已收款
+
+#### Scenario: Status filter
+- **WHEN** the owner selects 待收
+- **THEN** only pending rows SHALL be listed
+
+#### Scenario: Source behind 篩選
+- **WHEN** the owner picks 手動 under 股利來源 behind 篩選
+- **THEN** only manual dividends SHALL be listed, the 篩選 button SHALL read `篩選 1` and a chip `來源：手動` SHALL appear under the bar
 
 #### Scenario: Taiwan dividend row stays unchanged
 - **GIVEN** a Taiwan dividend row with `receipt_status = confirmed` and no `match_lines`
 - **WHEN** the list renders
-- **THEN** its net amount SHALL render in `var(--app-dividend)` and its tag SHALL read `已收款`
+- **THEN** its net amount SHALL render in `var(--app-dividend)`, its tag SHALL read `已收款`, and its `⋯` button SHALL remain rendered
 
 #### Scenario: Foreign row with match lines drops legacy label
 - **GIVEN** a foreign dividend row for `ZZA` with `receipt_status = legacy_unknown` and one `matched` match line
 - **WHEN** the list renders
-- **THEN** the row SHALL NOT display `舊資料 · 未核實`
+- **THEN** the row SHALL NOT display `舊資料 · 未核實` and SHALL NOT render the `⋯` menu button
 
 ## ADDED Requirements
 
 ### Requirement: Foreign dividend match lines and state tags
 
-For each foreign dividend row whose API response includes non-empty `match_lines`, the list SHALL render every match line separately without blending amounts across brokers. All figures SHALL be formatted through `formatMoney` with `font-variant-numeric: tabular-nums`.
-- For a `matched` line, the displayed amount SHALL be the broker's `net`, accompanied by the withheld tax in words and figures (e.g. `扣稅 1.23 USD`) and the broker's `gross` (`稅前 10.00 USD`).
-- For an `estimated` or `overdue` line, the displayed amount SHALL be the broker share `estimate`, explicitly labelled `稅前估算`, without assuming any withholding tax rate.
-- Every match line SHALL carry an `<app-tag>` using existing semantic tones and explicit text (never colour alone): `matched` → `已對上`, `estimated` → `估算中`, `overdue` → `逾期`, `received_no_estimate` → `有入帳無估算`, `ambiguous` → `待確認`, `no_symbol` → `無代號`, `tax_without_dividend` → `只有扣稅`.
-- For `ambiguous` and `tax_without_dividend` lines, the `reason` code SHALL be displayed in plain Chinese (`several_candidates`, `amount_mismatch`, `currency_mismatch`, `payment_may_be_among_later_rows`, `holder_unknown`, `no_dividend_row`, `several_dividend_rows`).
-- Below the 760 px phone boundary, match lines SHALL stack cleanly so tax text and tags wrap under the amount with no clipping or horizontal overflow at 390 px.
+Foreign dividend rows with non-empty `match_lines` SHALL render each broker line separately without blending amounts, formatting every figure via `formatMoney` with `tabular-nums`. Each line SHALL display an `<app-tag>` with Chinese state text, `+` only when counted, `未計入` when uncounted, and plain Chinese reasons for `ambiguous` and `tax_without_dividend`. Zero tax SHALL omit tax text, and below 760 px lines SHALL wrap cleanly within two lines.
 
 #### Scenario: Matched foreign line with tax
-- **GIVEN** a `ZZA` dividend row with one `matched` Firstrade line (`gross` 10.00, `tax` 1.23, `net` 8.77 USD, `paid_date` 2026-04-20)
+- **GIVEN** a `ZZA` dividend row with one `matched` Firstrade line (`gross` 10.00, `tax` 1.23, `net` 8.77 USD, `paid_date` 2026-04-20, `counted: true`)
 - **WHEN** the row renders
 - **THEN** it SHALL display `+8.77 USD`, `扣稅 1.23 USD`, `稅前 10.00 USD`, and an `<app-tag>` reading `已對上`
 
-#### Scenario: Multi-broker foreign dividend is not blended
-- **GIVEN** a `ZZA` dividend row with one `matched` Firstrade line (`net` 14.00 USD, `tax` 6.00 USD) and one `estimated` IB line (`estimate` 10.00 USD)
+#### Scenario: Matched GBp estimate with zero tax
+- **GIVEN** a `GBp` dividend row for `ZZE` matched by a broker line (`gross` 12.50, `tax` 0.00, `net` 12.50, `currency: GBp`, `counted: true`)
 - **WHEN** the row renders
-- **THEN** both lines SHALL render separately with their broker names, amounts, details, and tags (`已對上` and `估算中`)
+- **THEN** the broker amount SHALL display `+12.50 GBP` without dividing or multiplying, and SHALL NOT print `扣稅` or duplicate gross
+
+#### Scenario: Multi-broker foreign dividend is not blended and aligns to table columns
+- **GIVEN** a `ZZA` dividend row with one `matched` Firstrade line (`net` 14.00 USD, `tax` 6.00 USD, `counted: true`) and one `estimated` IB line (`estimate` 10.00 USD, `counted: true`)
+- **WHEN** the row renders at wide widths (1440 px and 820 px)
+- **THEN** both lines SHALL render separately in table columns with amounts right-aligned in the net column and tags in the status column (`已對上` and `估算中`)
 - **AND** no blended total (`24.00 USD`) SHALL be shown
 
 #### Scenario: Estimated and overdue lines are labelled pre-tax
-- **GIVEN** an `estimated` line of 12.00 USD and an `overdue` line of 6.50 USD
+- **GIVEN** an `estimated` line of 12.00 USD (`counted: true`) and an `overdue` line of 6.50 USD (`counted: true`)
 - **WHEN** the rows render
-- **THEN** each SHALL display its estimate with `稅前估算` and tags `估算中` and `逾期` respectively, with no assumed tax deduction
+- **THEN** each SHALL display its estimate with `+`, `稅前估算`, and tags `估算中` and `逾期` respectively, with no assumed tax deduction
 
-#### Scenario: Ambiguous line shows plain Chinese reason
-- **GIVEN** an `ambiguous` line with `reason = amount_mismatch`
+#### Scenario: Uncounted lines omit plus sign and show 未計入
+- **GIVEN** a `matched` line with `counted: false` and an `ambiguous` line with `reason = amount_mismatch` and `counted: false`
+- **WHEN** the rows render
+- **THEN** neither amount SHALL carry a `+` sign, both SHALL display `未計入`, and the `ambiguous` line SHALL show `<app-tag>` `待確認` with `入帳金額與估算差距過大`
+
+#### Scenario: Match lines stay compact without overflow below 760 px
+- **GIVEN** a foreign dividend row with match lines at 390 px phone width
 - **WHEN** the row renders
-- **THEN** its tag SHALL read `待確認` and the row SHALL show `入帳金額與估算差距過大`
+- **THEN** each match line SHALL render in at most two lines (broker and right-aligned amount on line one; caption on the left and `<app-tag>` on the right on line two) with no horizontal overflow
 
 ### Requirement: Unmatched broker dividend lines block
 
-When `GET /api/portfolio/dividends` returns a non-empty `broker_only_lines` array, the page SHALL render an unpaged section titled `券商入帳、未對上估算` displaying every returned line with: date (`YYYY/MM/DD`), symbol (or `無代號` when empty), broker name, `gross`, `tax`, and `net` formatted via `formatMoney` in the line's currency (`—` when absent), its `<app-tag>` state label (plus plain Chinese reason for `ambiguous` and `tax_without_dividend`), and whether it counts in the total (`計入合計` or `未計入`). When `broker_only_lines` is empty or omitted, the section SHALL render nothing.
+When `GET /api/portfolio/dividends` returns a non-empty `broker_only_lines` array, the page SHALL render an unpaged `券商入帳、未對上估算` section once across all pages. Each row SHALL display date (`YYYY/MM/DD`), symbol (or `無代號`), broker, `formatMoney` currency amounts (`—` when absent), `<app-tag>` state label (with Chinese reason when applicable), and `計入合計` or `未計入`. When `broker_only_lines` is empty or omitted, the section SHALL render nothing.
 
 #### Scenario: Broker-only lines are shown with state and counted indicator
 - **GIVEN** `broker_only_lines` contains a `received_no_estimate` line (`ZZB`, `counted: true`), a `no_symbol` line (`symbol: null`, `counted: false`), and a `tax_without_dividend` line (`ZZC`, `reason: no_dividend_row`, `counted: false`)
-- **WHEN** the dividends page renders
-- **THEN** the `券商入帳、未對上估算` block SHALL display all three rows with their dates, symbols (`ZZB`, `無代號`, `ZZC`), brokers, currency amounts, tags (`有入帳無估算`, `無代號`, `只有扣稅`), reason text (`同日查無對應股利入帳`), and counted labels (`計入合計`, `未計入`, `未計入`)
+- **WHEN** the dividends page renders (including on page 2 of the paginated list)
+- **THEN** the `券商入帳、未對上估算` block SHALL render once with all three rows showing their dates, symbols (`ZZB`, `無代號`, `ZZC`), brokers, currency amounts (`+` on counted net, no `+` on uncounted), tags (`有入帳無估算`, `無代號`, `只有扣稅`), reason text (`同日查無對應股利入帳`), and counted labels (`計入合計`, `未計入`, `未計入`)
 
 #### Scenario: Empty broker-only list renders nothing
 - **GIVEN** `broker_only_lines` is `[]`
