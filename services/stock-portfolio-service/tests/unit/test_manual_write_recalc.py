@@ -6,18 +6,22 @@ import threading
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
+from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 from fastapi import BackgroundTasks
 
 from app.models import portfolio as portfolio_models
 from app.models.broker_account import BrokerAccount, BrokerEnum
+from app.services import dividend_history_service as history
 from app.services import portfolio_snapshot_service
 from app.services import post_import_orchestrator as orch
 
 TW = timezone(timedelta(hours=8))
 TODAY = date(2025, 3, 25)
+_TWT49U_FIXTURE = (Path(__file__).parents[1] / "fixtures/twt49u-2026-09.json").read_bytes()
 
 
 @pytest.fixture(autouse=True)
@@ -285,7 +289,7 @@ def test_create_update_delete_foreign_dividend_schedules_recalc_and_skips_noop(
         {
             "recalc_from": date(2025, 3, 11),
             "recalc_to": TODAY,
-            "touched_symbols": {"VOO"},
+            "touched_symbols": set(),
         }
     ]
 
@@ -300,7 +304,7 @@ def test_create_update_delete_foreign_dividend_schedules_recalc_and_skips_noop(
     assert "X-Recalc-From" not in noop_resp.headers
     assert calls == []
 
-    # Moving ex-date earlier and changing symbol covers earlier date and both symbols.
+    # Moving ex-date earlier covers the earlier date and touches no symbols.
     edit_resp = client.put(
         f"/api/portfolio/dividends/{div_id}",
         json={
@@ -316,7 +320,7 @@ def test_create_update_delete_foreign_dividend_schedules_recalc_and_skips_noop(
         {
             "recalc_from": date(2025, 3, 4),
             "recalc_to": TODAY,
-            "touched_symbols": {"VOO", "VT"},
+            "touched_symbols": set(),
         }
     ]
 
@@ -330,7 +334,7 @@ def test_create_update_delete_foreign_dividend_schedules_recalc_and_skips_noop(
         {
             "recalc_from": date(2025, 3, 4),
             "recalc_to": TODAY,
-            "touched_symbols": {"VT"},
+            "touched_symbols": set(),
         }
     ]
 
@@ -385,7 +389,7 @@ def test_confirm_receipt_and_deductions_schedule_recalc_and_skip_noops(
         {
             "recalc_from": date(2025, 3, 18),
             "recalc_to": TODAY,
-            "touched_symbols": {"2330"},
+            "touched_symbols": set(),
         }
     ]
     div = confirm_resp.json()
@@ -417,7 +421,7 @@ def test_confirm_receipt_and_deductions_schedule_recalc_and_skip_noops(
         {
             "recalc_from": date(2025, 3, 18),
             "recalc_to": TODAY,
-            "touched_symbols": {"2330"},
+            "touched_symbols": set(),
         }
     ]
     div = confirmed_ded.json()
@@ -432,6 +436,145 @@ def test_confirm_receipt_and_deductions_schedule_recalc_and_skip_noops(
     assert noop_ded.headers["X-Recalc-Scheduled"] == "false"
     assert "X-Recalc-From" not in noop_ded.headers
     assert calls == []
+
+
+def _seed_tw_9802_position(db_session) -> BrokerAccount:
+    account = BrokerAccount(
+        broker=BrokerEnum.CATHAY,
+        nickname="0000-tw-9802-acct",
+        currency="TWD",
+        opening_balance=Decimal("0"),
+        opening_date=date(2026, 1, 1),
+        is_active=True,
+    )
+    db_session.add(account)
+    db_session.add(
+        portfolio_models.Transaction(
+            symbol="9802",
+            market="TW",
+            type=portfolio_models.TransactionType.BUY,
+            position_side=portfolio_models.PositionSide.LONG,
+            quantity=Decimal("1000"),
+            price=Decimal("100"),
+            currency="TWD",
+            trade_date=datetime(2026, 9, 1, tzinfo=timezone.utc),
+            fee=Decimal("0"),
+            tax=Decimal("0"),
+        )
+    )
+    db_session.commit()
+    db_session.refresh(account)
+    return account
+
+
+def _run_step_dividends_with_fixture(
+    db_session,
+    touched_symbols: set[str],
+    recalc_from: date,
+    recalc_to: date,
+) -> orch.StepResult:
+    with (
+        patch.object(history, "_http_get", return_value=_TWT49U_FIXTURE),
+        patch.object(history, "_http_post_form", return_value={"tables": [{"data": []}]}),
+        patch.object(history, "_fetch_detail_raw", return_value=(None, None)),
+    ):
+        return orch._step_dividends(
+            _session_factory(db_session),
+            touched_symbols,
+            recalc_from,
+            recalc_to,
+        )
+
+
+def test_delete_pending_tw_dividend_is_not_undone_by_scheduled_dividend_step(
+    client, db_session, monkeypatch
+):
+    reconcile_today = date(2026, 9, 12)
+    monkeypatch.setattr(orch, "today_tw", lambda: reconcile_today)
+    _seed_tw_9802_position(db_session)
+    _run_step_dividends_with_fixture(
+        db_session, {"9802"}, date(2026, 9, 1), reconcile_today
+    )
+    pending = db_session.query(portfolio_models.Dividend).one()
+    assert pending.receipt_status == "pending"
+
+    calls = _capture_scheduled_chains(monkeypatch)
+    resp = client.delete(f"/api/portfolio/dividends/{pending.id}")
+
+    assert resp.status_code == 200, resp.text
+    assert resp.headers["X-Recalc-Scheduled"] == "true"
+    assert resp.headers["X-Recalc-From"] == "2026-09-10"
+    assert calls == [
+        {
+            "recalc_from": date(2026, 9, 10),
+            "recalc_to": reconcile_today,
+            "touched_symbols": set(),
+        }
+    ]
+
+    step = _run_step_dividends_with_fixture(
+        db_session,
+        calls[0]["touched_symbols"],
+        calls[0]["recalc_from"],
+        calls[0]["recalc_to"],
+    )
+    assert step.status == "skipped"
+    assert db_session.query(portfolio_models.Dividend).count() == 0
+
+
+def test_create_tw_dividend_stays_pending_after_scheduled_dividend_step_and_confirms(
+    client, db_session, monkeypatch
+):
+    reconcile_today = date(2026, 9, 12)
+    monkeypatch.setattr(orch, "today_tw", lambda: reconcile_today)
+    monkeypatch.setattr(portfolio_snapshot_service, "_today_tw", lambda: reconcile_today)
+    account = _seed_tw_9802_position(db_session)
+
+    calls = _capture_scheduled_chains(monkeypatch)
+    create_resp = client.post(
+        "/api/portfolio/dividends",
+        json={
+            "symbol": "9802",
+            "market": "TW",
+            "amount": "3090",
+            "currency": "TWD",
+            "ex_dividend_date": "2026-09-10T00:00:00+08:00",
+        },
+    )
+
+    assert create_resp.status_code == 200, create_resp.text
+    div = create_resp.json()
+    assert div["receipt_status"] == "pending"
+    assert calls == [
+        {
+            "recalc_from": date(2026, 9, 10),
+            "recalc_to": reconcile_today,
+            "touched_symbols": set(),
+        }
+    ]
+
+    step = _run_step_dividends_with_fixture(
+        db_session,
+        calls[0]["touched_symbols"],
+        calls[0]["recalc_from"],
+        calls[0]["recalc_to"],
+    )
+    assert step.status == "skipped"
+    db_session.expire_all()
+    saved = db_session.get(portfolio_models.Dividend, div["id"])
+    assert saved is not None
+    assert saved.receipt_status == "pending"
+
+    confirm_resp = client.post(
+        f"/api/portfolio/dividends/{saved.id}/confirm-receipt",
+        json={
+            "receipt_date": "2026-09-11",
+            "account_id": account.id,
+            "revision": saved.revision,
+        },
+    )
+    assert confirm_resp.status_code == 200, confirm_resp.text
+    assert confirm_resp.json()["receipt_status"] == "confirmed"
 
 
 # ---------- Broker cash flow write route ----------
@@ -487,7 +630,7 @@ def test_create_broker_cash_flow_with_symbol_and_duplicate_skip(client, monkeypa
         {
             "recalc_from": date(2025, 3, 9),
             "recalc_to": TODAY,
-            "touched_symbols": {"VOO"},
+            "touched_symbols": set(),
         }
     ]
 

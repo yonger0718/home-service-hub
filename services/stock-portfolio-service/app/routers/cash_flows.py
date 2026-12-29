@@ -116,7 +116,6 @@ def create_broker_cash_flow(
         if broker_value == portfolio_models.Broker.TW_CATHAY.value:
             raise HTTPException(status_code=422, detail="a symbol is stored with a foreign broker's cash row only")
     wrote_row = False
-    touched_symbols: set[str] = set()
     if broker_value == portfolio_models.Broker.TW_CATHAY.value:
         account_id = (
             db.query(BrokerAccount.id)
@@ -172,19 +171,12 @@ def create_broker_cash_flow(
             ],
         )
         wrote_row = write_result.created > 0
-        normalized_symbol = (
-            cash_flow_service.cash_flow_symbol(payload.symbol)
-            if payload.symbol
-            else None
-        )
-        if normalized_symbol:
-            touched_symbols = {normalized_symbol}
     post_import_orchestrator.schedule_write_recalc(
         background_tasks,
         response,
         SessionLocal,
         recalc_from=payload.date if wrote_row else None,
-        touched_symbols=touched_symbols if wrote_row else set(),
+        touched_symbols=set(),
     )
     balances = cash_flow_service.list_balances(db, as_of_date=payload.date)
     for row in balances:

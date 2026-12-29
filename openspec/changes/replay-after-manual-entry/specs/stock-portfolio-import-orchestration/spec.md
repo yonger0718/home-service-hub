@@ -18,7 +18,7 @@ The orchestrator SHALL hold a process-wide thread lock (`_RECALC_LOCK`) so that 
 
 ### Requirement: Manual ledger writes schedule the post-import recalc chain
 
-After a committed manual write to transactions, dividends, or broker cash flows, the service SHALL schedule the post-import recalc chain from the earliest affected date through today (`Asia/Taipei`) for the touched symbols. Writes that change no snapshot-read field, or run with `POST_IMPORT_RECALC_ENABLED` disabled, SHALL schedule nothing.
+After a committed manual write to transactions, dividends, or broker cash flows, the service SHALL schedule the post-import recalc chain from the earliest affected date through today (`Asia/Taipei`). Transaction writes SHALL pass their touched symbols; dividend and broker cash flow writes SHALL pass `touched_symbols = set()` so `_step_dividends` is skipped. Writes that change no snapshot-read field, or run with `POST_IMPORT_RECALC_ENABLED` disabled, SHALL schedule nothing.
 
 #### Scenario: Creating a transaction schedules recalculation from its trade date
 - **WHEN** `POST /api/portfolio/transactions` commits a BUY for `0050` dated `2031-05-05` while no chain is running and auto-recalc is enabled
@@ -41,13 +41,14 @@ After a committed manual write to transactions, dividends, or broker cash flows,
 - **THEN** the update SHALL succeed with header `X-Recalc-Scheduled: false` and no `X-Recalc-From` header
 - **AND** the orchestrator SHALL NOT be scheduled
 
-#### Scenario: Manual broker cash row schedules recalculation without requiring a symbol
-- **WHEN** `POST /api/portfolio/broker-cash-flows` commits a `FIRSTRADE` deposit dated `2031-05-08` with `symbol = null`
-- **THEN** the orchestrator SHALL be scheduled with `recalc_from = 2031-05-08` and `touched_symbols = set()`
+#### Scenario: Manual broker cash row schedules recalculation without touching symbols
+- **WHEN** `POST /api/portfolio/broker-cash-flows` commits a `FIRSTRADE` deposit dated `2031-05-08` with `symbol = null` (or a foreign `dividend_cash` row with a symbol)
+- **THEN** the orchestrator SHALL be scheduled with `touched_symbols = set()` so `_step_dividends` is skipped and the chain only replays snapshots
 
-#### Scenario: Manual dividend write schedules recalculation from its effective date
-- **WHEN** `POST /api/portfolio/dividends` commits a dividend for `2330` with `ex_dividend_date = 2031-05-05`
-- **THEN** the orchestrator SHALL be scheduled with `recalc_from = 2031-05-05` and `touched_symbols = {"2330"}`
+#### Scenario: Manual dividend write schedules recalculation without running Taiwan dividend reconciliation
+- **WHEN** `POST /api/portfolio/dividends` commits a dividend for `2330` with `ex_dividend_date = 2031-05-05` (or `DELETE /api/portfolio/dividends/{id}` deletes a pending Taiwan dividend)
+- **THEN** the orchestrator SHALL be scheduled with `recalc_from = 2031-05-05` and `touched_symbols = set()`
+- **AND** `_step_dividends` SHALL be skipped so exchange reconciliation does not re-insert a deleted pending Taiwan dividend or mark a manual Taiwan dividend `unresolved`
 
 ### Requirement: Manual write responses report recalculation headers without failing the write
 

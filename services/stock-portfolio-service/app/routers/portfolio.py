@@ -239,7 +239,7 @@ def create_dividend(
         response,
         SessionLocal,
         recalc_from=_dividend_effective_date(created),
-        touched_symbols={created.symbol},
+        touched_symbols=set(),
     )
     return created
 
@@ -254,13 +254,6 @@ def update_dividend(
     existing = db.get(models.Dividend, dividend_id)
     before = _dividend_snapshot_state(existing) if existing is not None else None
     old_date = _dividend_effective_date(existing) if existing is not None else None
-    old_symbol = (
-        portfolio_service._normalize_symbol_for_market(
-            existing.symbol, getattr(existing, "market", "TW")
-        )
-        if existing is not None
-        else None
-    )
     try:
         updated = portfolio_service.update_dividend(db, dividend_id, dividend)
     except ReceiptConflict as exc:
@@ -270,17 +263,15 @@ def update_dividend(
         raise HTTPException(status_code=404, detail="Dividend not found")
     if before is not None and before == _dividend_snapshot_state(updated):
         recalc_from = None
-        touched_symbols: set[str] = set()
     else:
         new_date = _dividend_effective_date(updated)
         recalc_from = min(old_date, new_date) if old_date is not None else new_date
-        touched_symbols = {s for s in (old_symbol, updated.symbol) if s}
     post_import_orchestrator.schedule_write_recalc(
         background_tasks,
         response,
         SessionLocal,
         recalc_from=recalc_from,
-        touched_symbols=touched_symbols,
+        touched_symbols=set(),
     )
     return updated
 
@@ -293,13 +284,6 @@ def delete_dividend(
 ):
     existing = db.get(models.Dividend, dividend_id)
     old_date = _dividend_effective_date(existing) if existing is not None else None
-    old_symbol = (
-        portfolio_service._normalize_symbol_for_market(
-            existing.symbol, getattr(existing, "market", "TW")
-        )
-        if existing is not None
-        else None
-    )
     try:
         success = portfolio_service.delete_dividend(db, dividend_id)
     except ReceiptConflict as exc:
@@ -312,7 +296,7 @@ def delete_dividend(
         response,
         SessionLocal,
         recalc_from=old_date,
-        touched_symbols={old_symbol} if old_symbol else set(),
+        touched_symbols=set(),
     )
     return {"message": "Dividend deleted"}
 
@@ -399,16 +383,14 @@ def confirm_dividend_receipt(
         raise HTTPException(status_code=409, detail="Concurrent receipt or database contention; reload before retry") from exc
     if was_confirmed:
         recalc_from = None
-        touched_symbols: set[str] = set()
     else:
         recalc_from = confirmed.receipt_date or _date_of(confirmed.ex_dividend_date)
-        touched_symbols = {confirmed.symbol}
     post_import_orchestrator.schedule_write_recalc(
         background_tasks,
         response,
         SessionLocal,
         recalc_from=recalc_from,
-        touched_symbols=touched_symbols,
+        touched_symbols=set(),
     )
     return confirmed
 
@@ -455,15 +437,13 @@ def update_dividend_deductions(
         before_deductions is not None and before_deductions == after_deductions
     ):
         recalc_from = None
-        touched_symbols: set[str] = set()
     else:
         recalc_from = updated.receipt_date or _date_of(updated.ex_dividend_date)
-        touched_symbols = {updated.symbol}
     post_import_orchestrator.schedule_write_recalc(
         background_tasks,
         response,
         SessionLocal,
         recalc_from=recalc_from,
-        touched_symbols=touched_symbols,
+        touched_symbols=set(),
     )
     return updated
