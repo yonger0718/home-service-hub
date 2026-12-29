@@ -1,0 +1,784 @@
+"""Manual write recalc scheduling and pending-slot coalescing tests (invented data only)."""
+
+from __future__ import annotations
+
+import threading
+from contextlib import contextmanager
+from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
+from typing import Any
+
+import pytest
+from fastapi import BackgroundTasks
+
+from app.models import portfolio as portfolio_models
+from app.models.broker_account import BrokerAccount, BrokerEnum
+from app.services import portfolio_snapshot_service
+from app.services import post_import_orchestrator as orch
+
+TW = timezone(timedelta(hours=8))
+TODAY = date(2025, 3, 25)
+
+
+@pytest.fixture(autouse=True)
+def _enable_recalc_and_freeze_today(monkeypatch):
+    orch.reset_state_for_tests()
+    monkeypatch.setenv("POST_IMPORT_RECALC_ENABLED", "true")
+    monkeypatch.setattr(orch, "today_tw", lambda: TODAY)
+    yield
+    orch.reset_state_for_tests()
+
+
+@contextmanager
+def _factory_cm(session):
+    yield session
+
+
+def _session_factory(session):
+    def factory():
+        return _factory_cm(session)
+
+    return factory
+
+
+def _capture_scheduled_chains(monkeypatch) -> list[dict[str, Any]]:
+    calls: list[dict[str, Any]] = []
+
+    def fake_schedule(session_factory, *, recalc_from, recalc_to, touched_symbols):
+        calls.append(
+            {
+                "recalc_from": recalc_from,
+                "recalc_to": recalc_to,
+                "touched_symbols": set(touched_symbols),
+            }
+        )
+        return orch.ChainResult(
+            state="completed",
+            started_at=datetime.now(timezone.utc).isoformat(),
+            finished_at=datetime.now(timezone.utc).isoformat(),
+            recalc_from=recalc_from.isoformat(),
+            recalc_to=recalc_to.isoformat(),
+            touched_symbols=sorted(touched_symbols),
+        )
+
+    monkeypatch.setattr(orch, "schedule_chain_sync", fake_schedule)
+    return calls
+
+
+def _tx_payload(
+    *,
+    symbol: str = "2330",
+    trade_date: str = "2025-03-10T09:30:00+08:00",
+    quantity: str = "100",
+    price: str = "500.00",
+    name: str = "Sample Corp",
+) -> dict[str, Any]:
+    return {
+        "symbol": symbol,
+        "market": "TW",
+        "name": name,
+        "type": "BUY",
+        "position_side": "LONG",
+        "quantity": quantity,
+        "price": price,
+        "currency": "TWD",
+        "trade_date": trade_date,
+        "fee": "0",
+        "tax": "0",
+    }
+
+
+def _seed_cathay_twd_account(db_session) -> BrokerAccount:
+    account = BrokerAccount(
+        broker=BrokerEnum.CATHAY,
+        nickname="0000-cathay-twd",
+        currency="TWD",
+        opening_balance=Decimal("100000"),
+        opening_date=date(2025, 1, 1),
+        is_active=True,
+    )
+    db_session.add(account)
+    db_session.commit()
+    db_session.refresh(account)
+    return account
+
+
+# ---------- Transaction write routes ----------
+
+
+def test_create_transaction_schedules_recalc_from_trade_date(client, monkeypatch):
+    calls = _capture_scheduled_chains(monkeypatch)
+
+    resp = client.post(
+        "/api/portfolio/transactions",
+        json=_tx_payload(symbol="0050", trade_date="2025-03-05T09:30:00+08:00"),
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["symbol"] == "0050"
+    assert resp.headers["X-Recalc-Scheduled"] == "true"
+    assert resp.headers["X-Recalc-From"] == "2025-03-05"
+    assert calls == [
+        {
+            "recalc_from": date(2025, 3, 5),
+            "recalc_to": TODAY,
+            "touched_symbols": {"0050"},
+        }
+    ]
+
+
+def test_update_transaction_date_moved_earlier_schedules_from_new_earlier_date(
+    client, monkeypatch
+):
+    calls = _capture_scheduled_chains(monkeypatch)
+    created = client.post(
+        "/api/portfolio/transactions",
+        json=_tx_payload(symbol="2330", trade_date="2025-03-10T09:30:00+08:00"),
+    ).json()
+    calls.clear()
+
+    resp = client.put(
+        f"/api/portfolio/transactions/{created['id']}",
+        json=_tx_payload(symbol="2330", trade_date="2025-03-04T09:30:00+08:00"),
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert resp.headers["X-Recalc-Scheduled"] == "true"
+    assert resp.headers["X-Recalc-From"] == "2025-03-04"
+    assert calls == [
+        {
+            "recalc_from": date(2025, 3, 4),
+            "recalc_to": TODAY,
+            "touched_symbols": {"2330"},
+        }
+    ]
+
+
+def test_update_transaction_date_moved_later_schedules_from_old_earlier_date(
+    client, monkeypatch
+):
+    calls = _capture_scheduled_chains(monkeypatch)
+    created = client.post(
+        "/api/portfolio/transactions",
+        json=_tx_payload(symbol="2330", trade_date="2025-03-04T09:30:00+08:00"),
+    ).json()
+    calls.clear()
+
+    resp = client.put(
+        f"/api/portfolio/transactions/{created['id']}",
+        json=_tx_payload(symbol="2330", trade_date="2025-03-12T09:30:00+08:00"),
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert resp.headers["X-Recalc-Scheduled"] == "true"
+    assert resp.headers["X-Recalc-From"] == "2025-03-04"
+    assert calls == [
+        {
+            "recalc_from": date(2025, 3, 4),
+            "recalc_to": TODAY,
+            "touched_symbols": {"2330"},
+        }
+    ]
+
+
+def test_update_transaction_symbol_changed_touches_old_and_new_symbols(
+    client, monkeypatch
+):
+    calls = _capture_scheduled_chains(monkeypatch)
+    created = client.post(
+        "/api/portfolio/transactions",
+        json=_tx_payload(symbol="2330", trade_date="2025-03-07T09:30:00+08:00"),
+    ).json()
+    calls.clear()
+
+    resp = client.put(
+        f"/api/portfolio/transactions/{created['id']}",
+        json=_tx_payload(symbol="0050", trade_date="2025-03-07T09:30:00+08:00"),
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert resp.headers["X-Recalc-Scheduled"] == "true"
+    assert resp.headers["X-Recalc-From"] == "2025-03-07"
+    assert calls == [
+        {
+            "recalc_from": date(2025, 3, 7),
+            "recalc_to": TODAY,
+            "touched_symbols": {"0050", "2330"},
+        }
+    ]
+
+
+def test_update_transaction_noop_name_only_schedules_nothing(client, monkeypatch):
+    calls = _capture_scheduled_chains(monkeypatch)
+    created = client.post(
+        "/api/portfolio/transactions",
+        json=_tx_payload(
+            symbol="2330",
+            trade_date="2025-03-07T09:30:00+08:00",
+            name="Before Name",
+        ),
+    ).json()
+    calls.clear()
+
+    resp = client.put(
+        f"/api/portfolio/transactions/{created['id']}",
+        json=_tx_payload(
+            symbol="2330",
+            trade_date="2025-03-07T09:30:00+08:00",
+            name="After Name",
+        ),
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["name"] == "After Name"
+    assert resp.headers["X-Recalc-Scheduled"] == "false"
+    assert "X-Recalc-From" not in resp.headers
+    assert calls == []
+
+
+def test_delete_transaction_schedules_recalc_from_deleted_date(client, monkeypatch):
+    calls = _capture_scheduled_chains(monkeypatch)
+    created = client.post(
+        "/api/portfolio/transactions",
+        json=_tx_payload(symbol="2317", trade_date="2025-03-06T09:30:00+08:00"),
+    ).json()
+    calls.clear()
+
+    resp = client.delete(f"/api/portfolio/transactions/{created['id']}")
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == {"message": "Transaction deleted"}
+    assert resp.headers["X-Recalc-Scheduled"] == "true"
+    assert resp.headers["X-Recalc-From"] == "2025-03-06"
+    assert calls == [
+        {
+            "recalc_from": date(2025, 3, 6),
+            "recalc_to": TODAY,
+            "touched_symbols": {"2317"},
+        }
+    ]
+
+
+# ---------- Dividend write routes ----------
+
+
+def test_create_update_delete_foreign_dividend_schedules_recalc_and_skips_noop(
+    client, monkeypatch
+):
+    calls = _capture_scheduled_chains(monkeypatch)
+    base_payload = {
+        "symbol": "VOO",
+        "market": "US",
+        "amount": "45.00",
+        "currency": "USD",
+        "fx_rate_to_twd": "31.50",
+        "ex_dividend_date": "2025-03-11T09:30:00+08:00",
+        "source": "manual",
+    }
+
+    create_resp = client.post("/api/portfolio/dividends", json=base_payload)
+    assert create_resp.status_code == 200, create_resp.text
+    div_id = create_resp.json()["id"]
+    assert create_resp.headers["X-Recalc-Scheduled"] == "true"
+    assert create_resp.headers["X-Recalc-From"] == "2025-03-11"
+    assert calls == [
+        {
+            "recalc_from": date(2025, 3, 11),
+            "recalc_to": TODAY,
+            "touched_symbols": {"VOO"},
+        }
+    ]
+
+    # Updating only source (non-snapshot field) schedules nothing.
+    calls.clear()
+    noop_resp = client.put(
+        f"/api/portfolio/dividends/{div_id}",
+        json={**base_payload, "source": "edited-note"},
+    )
+    assert noop_resp.status_code == 200, noop_resp.text
+    assert noop_resp.headers["X-Recalc-Scheduled"] == "false"
+    assert "X-Recalc-From" not in noop_resp.headers
+    assert calls == []
+
+    # Moving ex-date earlier and changing symbol covers earlier date and both symbols.
+    edit_resp = client.put(
+        f"/api/portfolio/dividends/{div_id}",
+        json={
+            **base_payload,
+            "symbol": "VT",
+            "ex_dividend_date": "2025-03-04T09:30:00+08:00",
+        },
+    )
+    assert edit_resp.status_code == 200, edit_resp.text
+    assert edit_resp.headers["X-Recalc-Scheduled"] == "true"
+    assert edit_resp.headers["X-Recalc-From"] == "2025-03-04"
+    assert calls == [
+        {
+            "recalc_from": date(2025, 3, 4),
+            "recalc_to": TODAY,
+            "touched_symbols": {"VOO", "VT"},
+        }
+    ]
+
+    calls.clear()
+    delete_resp = client.delete(f"/api/portfolio/dividends/{div_id}")
+    assert delete_resp.status_code == 200, delete_resp.text
+    assert delete_resp.json() == {"message": "Dividend deleted"}
+    assert delete_resp.headers["X-Recalc-Scheduled"] == "true"
+    assert delete_resp.headers["X-Recalc-From"] == "2025-03-04"
+    assert calls == [
+        {
+            "recalc_from": date(2025, 3, 4),
+            "recalc_to": TODAY,
+            "touched_symbols": {"VT"},
+        }
+    ]
+
+
+def test_confirm_receipt_and_deductions_schedule_recalc_and_skip_noops(
+    client, db_session, monkeypatch
+):
+    calls = _capture_scheduled_chains(monkeypatch)
+    monkeypatch.setattr(portfolio_snapshot_service, "_today_tw", lambda: TODAY)
+    account = _seed_cathay_twd_account(db_session)
+
+    created = client.post(
+        "/api/portfolio/dividends",
+        json={
+            "symbol": "2330",
+            "market": "TW",
+            "amount": "990",
+            "fee": "10",
+            "tax": "0",
+            "currency": "TWD",
+            "ex_dividend_date": "2025-03-04T09:30:00+08:00",
+        },
+    )
+    assert created.status_code == 200, created.text
+    div = created.json()
+    calls.clear()
+
+    # Pending TW dividend deduction edit is not read by snapshots -> schedules nothing.
+    pending_ded = client.patch(
+        f"/api/portfolio/dividends/{div['id']}/deductions",
+        json={"fee": "15", "tax": "0", "revision": div["revision"]},
+    )
+    assert pending_ded.status_code == 200, pending_ded.text
+    assert pending_ded.headers["X-Recalc-Scheduled"] == "false"
+    assert "X-Recalc-From" not in pending_ded.headers
+    assert calls == []
+    div = pending_ded.json()
+
+    # Confirming receipt schedules from receipt_date.
+    confirm_resp = client.post(
+        f"/api/portfolio/dividends/{div['id']}/confirm-receipt",
+        json={
+            "receipt_date": "2025-03-18",
+            "account_id": account.id,
+            "revision": div["revision"],
+        },
+    )
+    assert confirm_resp.status_code == 200, confirm_resp.text
+    assert confirm_resp.headers["X-Recalc-Scheduled"] == "true"
+    assert confirm_resp.headers["X-Recalc-From"] == "2025-03-18"
+    assert calls == [
+        {
+            "recalc_from": date(2025, 3, 18),
+            "recalc_to": TODAY,
+            "touched_symbols": {"2330"},
+        }
+    ]
+    div = confirm_resp.json()
+
+    # Idempotent re-confirm schedules nothing.
+    calls.clear()
+    reconfirm = client.post(
+        f"/api/portfolio/dividends/{div['id']}/confirm-receipt",
+        json={
+            "receipt_date": "2025-03-18",
+            "account_id": account.id,
+            "revision": div["revision"],
+        },
+    )
+    assert reconfirm.status_code == 200, reconfirm.text
+    assert reconfirm.headers["X-Recalc-Scheduled"] == "false"
+    assert "X-Recalc-From" not in reconfirm.headers
+    assert calls == []
+
+    # Confirmed deduction edit schedules from receipt_date.
+    confirmed_ded = client.patch(
+        f"/api/portfolio/dividends/{div['id']}/deductions",
+        json={"fee": "10", "tax": "0", "revision": div["revision"]},
+    )
+    assert confirmed_ded.status_code == 200, confirmed_ded.text
+    assert confirmed_ded.headers["X-Recalc-Scheduled"] == "true"
+    assert confirmed_ded.headers["X-Recalc-From"] == "2025-03-18"
+    assert calls == [
+        {
+            "recalc_from": date(2025, 3, 18),
+            "recalc_to": TODAY,
+            "touched_symbols": {"2330"},
+        }
+    ]
+    div = confirmed_ded.json()
+
+    # Same fee/tax on confirmed row -> no-op, schedules nothing.
+    calls.clear()
+    noop_ded = client.patch(
+        f"/api/portfolio/dividends/{div['id']}/deductions",
+        json={"fee": "10", "tax": "0", "revision": div["revision"]},
+    )
+    assert noop_ded.status_code == 200, noop_ded.text
+    assert noop_ded.headers["X-Recalc-Scheduled"] == "false"
+    assert "X-Recalc-From" not in noop_ded.headers
+    assert calls == []
+
+
+# ---------- Broker cash flow write route ----------
+
+
+def test_create_broker_cash_flow_without_symbol_schedules_recalc(client, monkeypatch):
+    calls = _capture_scheduled_chains(monkeypatch)
+
+    resp = client.post(
+        "/api/portfolio/broker-cash-flows",
+        json={
+            "broker": "FIRSTRADE",
+            "date": "2025-03-08",
+            "type": "deposit",
+            "amount": "500.00",
+            "currency": "USD",
+            "fx_rate_to_twd": "31.50",
+            "note": "0000-invented-wire",
+        },
+    )
+
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["broker"] == "FIRSTRADE"
+    assert resp.headers["X-Recalc-Scheduled"] == "true"
+    assert resp.headers["X-Recalc-From"] == "2025-03-08"
+    assert calls == [
+        {
+            "recalc_from": date(2025, 3, 8),
+            "recalc_to": TODAY,
+            "touched_symbols": set(),
+        }
+    ]
+
+
+def test_create_broker_cash_flow_with_symbol_and_duplicate_skip(client, monkeypatch):
+    calls = _capture_scheduled_chains(monkeypatch)
+    payload = {
+        "broker": "FIRSTRADE",
+        "date": "2025-03-09",
+        "type": "dividend_cash",
+        "amount": "25.00",
+        "currency": "USD",
+        "fx_rate_to_twd": "31.50",
+        "symbol": "voo",
+        "import_fingerprint": "0000manual-cash-dup-fp",
+    }
+
+    first = client.post("/api/portfolio/broker-cash-flows", json=payload)
+    assert first.status_code == 201, first.text
+    assert first.headers["X-Recalc-Scheduled"] == "true"
+    assert first.headers["X-Recalc-From"] == "2025-03-09"
+    assert calls == [
+        {
+            "recalc_from": date(2025, 3, 9),
+            "recalc_to": TODAY,
+            "touched_symbols": {"VOO"},
+        }
+    ]
+
+    calls.clear()
+    duplicate = client.post("/api/portfolio/broker-cash-flows", json=payload)
+    assert duplicate.status_code == 201, duplicate.text
+    assert duplicate.headers["X-Recalc-Scheduled"] == "false"
+    assert "X-Recalc-From" not in duplicate.headers
+    assert calls == []
+
+
+# ---------- Running chain pending slot and coalescing ----------
+
+
+def test_write_during_running_chain_reports_pending_and_runs_once_after(
+    client, db_session, monkeypatch
+):
+    first_started = threading.Event()
+    release_first = threading.Event()
+    runs: list[tuple[date, date, set[str]]] = []
+    concurrency_lock = threading.Lock()
+    active = 0
+    max_concurrent = 0
+
+    async def fake_run_chain(session_factory, *, recalc_from, recalc_to, touched_symbols):
+        nonlocal active, max_concurrent
+        with concurrency_lock:
+            active += 1
+            max_concurrent = max(max_concurrent, active)
+            run_index = len(runs)
+            runs.append((recalc_from, recalc_to, set(touched_symbols)))
+        try:
+            if run_index == 0:
+                first_started.set()
+                assert release_first.wait(timeout=5)
+            return orch.ChainResult(
+                state="completed",
+                started_at=datetime.now(timezone.utc).isoformat(),
+                finished_at=datetime.now(timezone.utc).isoformat(),
+                recalc_from=recalc_from.isoformat(),
+                recalc_to=recalc_to.isoformat(),
+                touched_symbols=sorted(touched_symbols),
+            )
+        finally:
+            with concurrency_lock:
+                active -= 1
+
+    monkeypatch.setattr(orch, "run_chain", fake_run_chain)
+
+    worker = threading.Thread(
+        target=orch.schedule_chain_sync,
+        args=(_session_factory(db_session),),
+        kwargs={
+            "recalc_from": date(2025, 3, 15),
+            "recalc_to": TODAY,
+            "touched_symbols": {"2330"},
+        },
+    )
+    worker.start()
+    assert first_started.wait(timeout=5)
+
+    try:
+        resp = client.post(
+            "/api/portfolio/transactions",
+            json=_tx_payload(symbol="0050", trade_date="2025-03-06T09:30:00+08:00"),
+        )
+        assert resp.status_code == 200, resp.text
+        assert resp.headers["X-Recalc-Scheduled"] == "pending"
+        assert resp.headers["X-Recalc-From"] == "2025-03-06"
+        assert len(runs) == 1
+    finally:
+        release_first.set()
+        worker.join(timeout=5)
+
+    assert not worker.is_alive()
+    assert max_concurrent == 1
+    assert runs == [
+        (date(2025, 3, 15), TODAY, {"2330"}),
+        (date(2025, 3, 6), TODAY, {"0050"}),
+    ]
+
+
+def test_several_writes_during_running_chain_coalesce_into_single_followup(
+    client, db_session, monkeypatch
+):
+    first_started = threading.Event()
+    release_first = threading.Event()
+    runs: list[tuple[date, date, set[str]]] = []
+    concurrency_lock = threading.Lock()
+    active = 0
+    max_concurrent = 0
+
+    async def fake_run_chain(session_factory, *, recalc_from, recalc_to, touched_symbols):
+        nonlocal active, max_concurrent
+        with concurrency_lock:
+            active += 1
+            max_concurrent = max(max_concurrent, active)
+            run_index = len(runs)
+            runs.append((recalc_from, recalc_to, set(touched_symbols)))
+        try:
+            if run_index == 0:
+                first_started.set()
+                assert release_first.wait(timeout=5)
+            return orch.ChainResult(
+                state="completed",
+                started_at=datetime.now(timezone.utc).isoformat(),
+                finished_at=datetime.now(timezone.utc).isoformat(),
+                recalc_from=recalc_from.isoformat(),
+                recalc_to=recalc_to.isoformat(),
+                touched_symbols=sorted(touched_symbols),
+            )
+        finally:
+            with concurrency_lock:
+                active -= 1
+
+    monkeypatch.setattr(orch, "run_chain", fake_run_chain)
+
+    worker = threading.Thread(
+        target=orch.schedule_chain_sync,
+        args=(_session_factory(db_session),),
+        kwargs={
+            "recalc_from": date(2025, 3, 18),
+            "recalc_to": TODAY,
+            "touched_symbols": {"2330"},
+        },
+    )
+    worker.start()
+    assert first_started.wait(timeout=5)
+
+    try:
+        r1 = client.post(
+            "/api/portfolio/transactions",
+            json=_tx_payload(symbol="0050", trade_date="2025-03-12T09:30:00+08:00"),
+        )
+        r2 = client.post(
+            "/api/portfolio/transactions",
+            json=_tx_payload(symbol="2317", trade_date="2025-03-03T09:30:00+08:00"),
+        )
+        r3 = client.post(
+            "/api/portfolio/broker-cash-flows",
+            json={
+                "broker": "FIRSTRADE",
+                "date": "2025-03-09",
+                "type": "deposit",
+                "amount": "200.00",
+                "currency": "USD",
+                "fx_rate_to_twd": "31.50",
+            },
+        )
+        assert r1.status_code == 200
+        assert r1.headers["X-Recalc-Scheduled"] == "pending"
+        assert r1.headers["X-Recalc-From"] == "2025-03-12"
+        assert r2.status_code == 200
+        assert r2.headers["X-Recalc-Scheduled"] == "pending"
+        assert r2.headers["X-Recalc-From"] == "2025-03-03"
+        assert r3.status_code == 201
+        assert r3.headers["X-Recalc-Scheduled"] == "pending"
+        assert r3.headers["X-Recalc-From"] == "2025-03-03"
+        assert len(runs) == 1
+    finally:
+        release_first.set()
+        worker.join(timeout=5)
+
+    assert not worker.is_alive()
+    assert max_concurrent == 1
+    assert runs == [
+        (date(2025, 3, 18), TODAY, {"2330"}),
+        (date(2025, 3, 3), TODAY, {"0050", "2317"}),
+    ]
+
+
+def test_direct_concurrent_schedule_chain_sync_coalesces_without_blocking(
+    db_session, monkeypatch
+):
+    first_started = threading.Event()
+    release_first = threading.Event()
+    runs: list[tuple[date, date, set[str]]] = []
+
+    async def fake_run_chain(session_factory, *, recalc_from, recalc_to, touched_symbols):
+        run_index = len(runs)
+        runs.append((recalc_from, recalc_to, set(touched_symbols)))
+        if run_index == 0:
+            first_started.set()
+            assert release_first.wait(timeout=5)
+        return orch.ChainResult(
+            state="completed",
+            started_at=datetime.now(timezone.utc).isoformat(),
+            finished_at=datetime.now(timezone.utc).isoformat(),
+        )
+
+    monkeypatch.setattr(orch, "run_chain", fake_run_chain)
+
+    worker = threading.Thread(
+        target=orch.schedule_chain_sync,
+        args=(_session_factory(db_session),),
+        kwargs={
+            "recalc_from": date(2025, 3, 15),
+            "recalc_to": date(2025, 3, 20),
+            "touched_symbols": {"2330"},
+        },
+    )
+    worker.start()
+    assert first_started.wait(timeout=5)
+
+    try:
+        # Both calls return immediately (coalesced into the single pending slot).
+        assert (
+            orch.schedule_chain_sync(
+                _session_factory(db_session),
+                recalc_from=date(2025, 3, 10),
+                recalc_to=date(2025, 3, 22),
+                touched_symbols={"0050"},
+            )
+            is None
+        )
+        assert (
+            orch.schedule_chain_sync(
+                _session_factory(db_session),
+                recalc_from=date(2025, 3, 2),
+                recalc_to=date(2025, 3, 25),
+                touched_symbols={"2317"},
+            )
+            is None
+        )
+        assert len(runs) == 1
+    finally:
+        release_first.set()
+        worker.join(timeout=5)
+
+    assert not worker.is_alive()
+    assert runs == [
+        (date(2025, 3, 15), date(2025, 3, 20), {"2330"}),
+        (date(2025, 3, 2), date(2025, 3, 25), {"0050", "2317"}),
+    ]
+
+
+# ---------- Scheduling failure and feature-flag behavior ----------
+
+
+def test_write_succeeds_and_reports_false_when_add_task_raises(
+    client, db_session, monkeypatch
+):
+    def boom(*args, **kwargs):
+        raise RuntimeError("background queue unavailable")
+
+    monkeypatch.setattr(BackgroundTasks, "add_task", boom)
+
+    resp = client.post(
+        "/api/portfolio/transactions",
+        json=_tx_payload(symbol="2330", trade_date="2025-03-08T09:30:00+08:00"),
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert resp.headers["X-Recalc-Scheduled"] == "false"
+    assert "X-Recalc-From" not in resp.headers
+    saved = db_session.get(portfolio_models.Transaction, resp.json()["id"])
+    assert saved is not None
+    assert saved.symbol == "2330"
+
+
+def test_write_succeeds_and_reports_false_when_request_chain_raises(
+    client, db_session, monkeypatch
+):
+    def boom(*args, **kwargs):
+        raise RuntimeError("orchestrator error")
+
+    monkeypatch.setattr(orch, "request_chain", boom)
+
+    resp = client.post(
+        "/api/portfolio/transactions",
+        json=_tx_payload(symbol="0050", trade_date="2025-03-08T09:30:00+08:00"),
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert resp.headers["X-Recalc-Scheduled"] == "false"
+    assert "X-Recalc-From" not in resp.headers
+    saved = db_session.get(portfolio_models.Transaction, resp.json()["id"])
+    assert saved is not None
+    assert saved.symbol == "0050"
+
+
+def test_write_reports_false_when_recalc_flag_disabled(client, monkeypatch):
+    monkeypatch.setenv("POST_IMPORT_RECALC_ENABLED", "false")
+    calls = _capture_scheduled_chains(monkeypatch)
+
+    resp = client.post(
+        "/api/portfolio/transactions",
+        json=_tx_payload(symbol="2330", trade_date="2025-03-08T09:30:00+08:00"),
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert resp.headers["X-Recalc-Scheduled"] == "false"
+    assert "X-Recalc-From" not in resp.headers
+    assert calls == []
