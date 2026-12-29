@@ -361,6 +361,40 @@ def first_dividend_flow_change(
     return min(changed_days) if changed_days else None
 
 
+def safe_read_dividend_flows(
+    db: Session,
+) -> Optional[list[tuple[dt_date, Decimal]]]:
+    """Read ``dividend_flows(db)`` inside a SAVEPOINT so a SQL failure never aborts the caller's transaction."""
+    try:
+        with db.begin_nested():
+            return dividend_flows(db)
+    except Exception:  # noqa: BLE001 — flow reading must never fail a write
+        logger.exception("portfolio_snapshot.dividend_flows_read_failed")
+        return None
+
+
+def widen_recalc_from_dividend_flows(
+    db: Session,
+    recalc_from: Optional[dt_date],
+    flows_before: Optional[list[tuple[dt_date, Decimal]]],
+) -> Optional[dt_date]:
+    """Widen ``recalc_from`` to the earliest day whose dividend flows changed since ``flows_before``.
+
+    Falls back to ``recalc_from`` if either reading failed.
+    """
+    if flows_before is None:
+        return recalc_from
+    flows_after = safe_read_dividend_flows(db)
+    if flows_after is None:
+        return recalc_from
+    flow_from = first_dividend_flow_change(flows_before, flows_after)
+    if flow_from is None:
+        return recalc_from
+    if recalc_from is None:
+        return flow_from
+    return min(recalc_from, flow_from)
+
+
 def shift_dividends_of_existing_rows(
     db: Session, before: list[tuple[dt_date, Decimal]], after: list[tuple[dt_date, Decimal]]
 ) -> Optional[dt_date]:

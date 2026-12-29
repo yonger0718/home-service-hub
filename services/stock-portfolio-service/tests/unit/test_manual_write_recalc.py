@@ -12,6 +12,8 @@ from unittest.mock import patch
 
 import pytest
 from fastapi import BackgroundTasks
+from sqlalchemy import event, text
+from sqlalchemy.exc import DBAPIError
 
 from app.models import portfolio as portfolio_models
 from app.models.broker_account import BrokerAccount, BrokerEnum
@@ -885,6 +887,122 @@ def test_dividend_flows_read_error_falls_back_to_route_date_without_failing_writ
             "touched_symbols": set(),
         }
     ]
+
+
+def test_dividend_flows_sql_error_before_write_keeps_transaction_and_falls_back(
+    client, db_session, monkeypatch
+):
+    calls = _capture_scheduled_chains(monkeypatch)
+    in_nested: list[bool] = []
+    caught_errors: list[DBAPIError] = []
+    statements: list[str] = []
+
+    def failing_flows(db):
+        in_nested.append(db.in_nested_transaction())
+        try:
+            db.execute(text("SELECT no_such_column FROM dividends"))
+        except DBAPIError as exc:
+            caught_errors.append(exc)
+            raise
+
+    monkeypatch.setattr(portfolio_snapshot_service, "dividend_flows", failing_flows)
+    engine = db_session.get_bind()
+
+    def record_sql(_conn, _cursor, statement, *_rest):
+        statements.append(statement)
+
+    event.listen(engine, "before_cursor_execute", record_sql)
+    try:
+        resp = client.post(
+            "/api/portfolio/transactions",
+            json=_tx_payload(symbol="2330", trade_date="2025-03-08T09:30:00+08:00"),
+        )
+    finally:
+        event.remove(engine, "before_cursor_execute", record_sql)
+
+    assert resp.status_code == 200, resp.text
+    assert resp.headers["X-Recalc-Scheduled"] == "true"
+    assert resp.headers["X-Recalc-From"] == "2025-03-08"
+    assert calls == [
+        {
+            "recalc_from": date(2025, 3, 8),
+            "recalc_to": TODAY,
+            "touched_symbols": {"2330"},
+        }
+    ]
+    assert len(caught_errors) == 1
+    assert in_nested == [True]
+    assert any(s.strip().upper().startswith("SAVEPOINT ") for s in statements)
+    assert any(s.strip().upper().startswith("ROLLBACK TO SAVEPOINT ") for s in statements)
+    saved = db_session.get(portfolio_models.Transaction, resp.json()["id"])
+    assert saved is not None
+    assert saved.symbol == "2330"
+
+
+def test_dividend_flows_sql_error_after_commit_preserves_session_for_list_balances(
+    client, db_session, monkeypatch
+):
+    calls = _capture_scheduled_chains(monkeypatch)
+    real_flows = portfolio_snapshot_service.dividend_flows
+    in_nested: list[bool] = []
+    caught_errors: list[DBAPIError] = []
+    statements: list[str] = []
+    call_count = 0
+
+    def fail_second_read(db):
+        nonlocal call_count
+        call_count += 1
+        in_nested.append(db.in_nested_transaction())
+        if call_count == 1:
+            return real_flows(db)
+        try:
+            db.execute(text("SELECT no_such_column FROM broker_cash_flows"))
+        except DBAPIError as exc:
+            caught_errors.append(exc)
+            raise
+
+    monkeypatch.setattr(portfolio_snapshot_service, "dividend_flows", fail_second_read)
+    engine = db_session.get_bind()
+
+    def record_sql(_conn, _cursor, statement, *_rest):
+        statements.append(statement)
+
+    event.listen(engine, "before_cursor_execute", record_sql)
+    try:
+        resp = client.post(
+            "/api/portfolio/broker-cash-flows",
+            json={
+                "broker": "FIRSTRADE",
+                "date": "2025-03-08",
+                "type": "deposit",
+                "amount": "250.00",
+                "currency": "USD",
+                "fx_rate_to_twd": "31.50",
+                "note": "0000-post-commit-flow-err",
+            },
+        )
+    finally:
+        event.remove(engine, "before_cursor_execute", record_sql)
+
+    assert resp.status_code == 201, resp.text
+    body = resp.json()
+    assert body["broker"] == "FIRSTRADE"
+    assert body["currency"] == "USD"
+    assert Decimal(str(body["balance"])) == Decimal("250.00")
+    assert resp.headers["X-Recalc-Scheduled"] == "true"
+    assert resp.headers["X-Recalc-From"] == "2025-03-08"
+    assert calls == [
+        {
+            "recalc_from": date(2025, 3, 8),
+            "recalc_to": TODAY,
+            "touched_symbols": set(),
+        }
+    ]
+    assert len(caught_errors) == 1
+    assert in_nested == [True, True]
+    assert any(s.strip().upper().startswith("SAVEPOINT ") for s in statements)
+    assert any(s.strip().upper().startswith("ROLLBACK TO SAVEPOINT ") for s in statements)
+    assert db_session.query(portfolio_models.BrokerCashFlow).count() == 1
 
 
 # ---------- Running chain pending slot and coalescing ----------
