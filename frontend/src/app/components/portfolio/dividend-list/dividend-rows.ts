@@ -219,11 +219,12 @@ export function brokerOnlyLineView(line: DividendMatchLine): BrokerOnlyLineView 
 
 /** One list row; `name` is the page's display name for the symbol, `accountName` resolves the receiving account. */
 export function dividendRow(d: Dividend, name: string | null, accountName: (id: number) => string | null): DividendRowView {
+  const withMatches = hasMatchLines(d);
   const status = dividendStatus(d);
-  const net = netAmountLines(d);
+  const net = withMatches ? { main: '', sub: null } : netAmountLines(d);
   const exDate = exDateLabel(d.ex_dividend_date);
   const pay = payLine(d, accountName);
-  const matchLines = hasMatchLines(d)
+  const matchLines = withMatches
     ? d.match_lines!.map(line => dividendMatchLineView(line, d.ex_dividend_date))
     : [];
   return {
