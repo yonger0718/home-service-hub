@@ -25,6 +25,17 @@ FEED_CONNECTION_STATUSES = (
 FEED_HISTORY_STATUSES = ("partial", "complete")
 FEED_RUN_RESULTS = ("ok", "not_ready", "error")
 FEED_TRANSACTION_STATES = ("pending", "staged", "matched", "created", "review", "ignored", "out_of_scope")
+FEED_TRANSACTION_KINDS = ("purchase", "refund", "payment")
+FEED_REVIEW_REASONS = (
+    "ambiguous",
+    "near",
+    "unrecorded",
+    "changed_after_link",
+    "removed_after_link",
+    "changed_after_decision",
+    "ambiguous_successor",
+    "unreadable",
+)
 # States in which a row is tied to a ledger entry; a provider change to such a row is the owner's to look at.
 FEED_LINKED_STATES = ("matched", "created")
 
@@ -211,9 +222,23 @@ class FeedTransaction(Base, TimestampMixin):
             "OR (amount IS NOT NULL AND currency IS NOT NULL AND provider_date IS NOT NULL)",
             name="ck_feed_transaction_complete",
         ),
+        CheckConstraint(f"kind IS NULL OR {_in_sql('kind', FEED_TRANSACTION_KINDS)}", name="ck_feed_transaction_kind"),
+        CheckConstraint(
+            f"review_reason IS NULL OR {_in_sql('review_reason', FEED_REVIEW_REASONS)}",
+            name="ck_feed_transaction_review_reason",
+        ),
         Index("ix_feed_transaction_account_date", "provider_account_id", "provider_date"),
         Index("ix_feed_transaction_pending_link", "connection_id", "pending_transaction_id"),
         Index("ix_feed_transaction_ledger_entry", "ledger_entry_id"),
+        Index("ix_feed_transaction_state_posted", "state", "posted_date"),
+        # One-to-one claim per connection: two active linked rows in the same connection cannot claim one entry.
+        Index(
+            "ux_feed_transaction_connection_ledger_entry",
+            "connection_id",
+            "ledger_entry_id",
+            unique=True,
+            postgresql_where=text("ledger_entry_id IS NOT NULL AND state IN ('matched', 'created')"),
+        ),
     )
 
     id = Column(Integer, primary_key=True)
@@ -243,7 +268,12 @@ class FeedTransaction(Base, TimestampMixin):
     # On a pending row: the posted row that took its place.
     superseded_by = Column(Integer, ForeignKey("feed_transaction.id"), nullable=True)
     state = Column(String(16), nullable=False)
+    kind = Column(String(16), nullable=True)
     reason = Column(Text, nullable=True)
+    review_reason = Column(String(32), nullable=True)
     # The ledger entry (or transfer leg) this row was matched to or created. No foreign key: deleting a ledger
     # entry must neither be blocked by a feed row nor silently rewrite one; the step that links rows checks it.
     ledger_entry_id = Column(Integer, nullable=True)
+    # Non-claiming pointer to a similar ledger entry (e.g. near match or previously linked entry). No FK.
+    hint_entry_id = Column(Integer, nullable=True)
+    matched_at = Column(DateTime(timezone=True), nullable=True)
