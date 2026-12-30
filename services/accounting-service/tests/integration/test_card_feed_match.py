@@ -21,6 +21,7 @@ from app.cli import card_feed as cli
 from app.models import (
     Account,
     CoverageDirty,
+    EntryGroup,
     FeedConnection,
     FeedConnectionAccount,
     FeedSyncRun,
@@ -293,6 +294,216 @@ def test_entry_from_every_existing_source_is_a_candidate(db_session, cipher, sou
 
     row = by_provider_id(db_session)["0000-tx-src"]
     assert (row.state, row.ledger_entry_id) == ("matched", entry.id)
+
+
+# --- Entry groups (split / shared / advanced-payment) ---
+
+
+def _make_split_group(db, card, amounts_and_kinds, *, entry_date=date(2026, 3, 5), merchant="Shared Bistro"):
+    group = EntryGroup(kind="split", name=merchant, merchant=merchant)
+    db.add(group)
+    db.flush()
+    members = [
+        make_entry(
+            db,
+            acc,
+            amount,
+            kind=kind,
+            entry_date=entry_date,
+            posted_date=entry_date,
+            merchant=merchant,
+            group_id=group.id,
+        )
+        for acc, amount, kind in amounts_and_kinds
+    ]
+    return group, members
+
+
+def test_whole_split_group_charge_matches_group(db_session, cipher):
+    conn, card, _ = make_live_card(db_session, cipher)
+    _, (e_exp, e_rec) = _make_split_group(
+        db_session,
+        card,
+        [(card, "-60.00", "expense"), (card, "-40.00", "receivable")],
+    )
+    db_session.commit()
+
+    res = sync_rows(
+        db_session,
+        cipher,
+        conn,
+        page([tx("0000-tx-whole", 100.0, "2026-03-05", account=CARD_SRC, merchant="Shared Bistro")], cursor="0000-cur-01"),
+        today=date(2026, 3, 7),
+    )
+
+    row = by_provider_id(db_session)["0000-tx-whole"]
+    assert res.match is not None and res.match.matched == 1 and res.match.review == 0
+    assert (row.state, row.ledger_entry_id, row.review_reason, row.hint_entry_id) == ("matched", e_exp.id, None, None)
+    assert row.matched_at is not None
+
+    # On a subsequent sync, every member of the matched group stays claimed (no duplicate group or member claim).
+    sync_rows(
+        db_session,
+        cipher,
+        conn,
+        page(
+            [
+                tx("0000-tx-dup-whole", 100.0, "2026-03-05", account=CARD_SRC, merchant="Shared Bistro"),
+                tx("0000-tx-dup-rec", 40.0, "2026-03-05", account=CARD_SRC, merchant="Shared Bistro"),
+            ],
+            cursor="0000-cur-02",
+        ),
+        today=date(2026, 3, 7),
+    )
+    stored = by_provider_id(db_session)
+    assert stored["0000-tx-dup-whole"].ledger_entry_id is None and stored["0000-tx-dup-whole"].state == "staged"
+    assert stored["0000-tx-dup-rec"].ledger_entry_id is None and stored["0000-tx-dup-rec"].state == "staged"
+    assert e_rec.id != e_exp.id
+
+
+def test_split_group_member_only_match_goes_to_review_with_hint(db_session, cipher):
+    conn, card, _ = make_live_card(db_session, cipher)
+    _, (e_exp, _e_rec) = _make_split_group(
+        db_session,
+        card,
+        [(card, "-60.00", "expense"), (card, "-40.00", "receivable")],
+    )
+    reward_group = EntryGroup(kind="reward_claim", name="Points Group")
+    db_session.add(reward_group)
+    db_session.flush()
+    e_reward_grp = make_entry(
+        db_session,
+        card,
+        "-22.00",
+        kind="expense",
+        entry_date=date(2026, 3, 5),
+        posted_date=date(2026, 3, 5),
+        group_id=reward_group.id,
+    )
+    db_session.commit()
+
+    res = sync_rows(
+        db_session,
+        cipher,
+        conn,
+        page(
+            [
+                tx("0000-tx-part-60", 60.0, "2026-03-05", account=CARD_SRC, merchant="Shared Bistro"),
+                tx("0000-tx-non-split", 22.0, "2026-03-05", account=CARD_SRC, merchant="Points Shop"),
+            ],
+            cursor="0000-cur-01",
+        ),
+        today=date(2026, 3, 7),
+    )
+
+    stored = by_provider_id(db_session)
+    assert res.match is not None and res.match.matched == 0 and res.match.review == 2
+    assert (
+        stored["0000-tx-part-60"].state,
+        stored["0000-tx-part-60"].review_reason,
+        stored["0000-tx-part-60"].ledger_entry_id,
+        stored["0000-tx-part-60"].hint_entry_id,
+    ) == ("review", REASON_AMBIGUOUS, None, e_exp.id)
+    assert (
+        stored["0000-tx-non-split"].state,
+        stored["0000-tx-non-split"].review_reason,
+        stored["0000-tx-non-split"].ledger_entry_id,
+        stored["0000-tx-non-split"].hint_entry_id,
+    ) == ("review", REASON_AMBIGUOUS, None, e_reward_grp.id)
+
+
+def test_split_group_with_both_whole_and_member_charges_claims_nothing_wrongly(db_session, cipher):
+    conn, card, _ = make_live_card(db_session, cipher)
+    _, (e_exp1, _e_rec1) = _make_split_group(
+        db_session,
+        card,
+        [(card, "-60.00", "expense"), (card, "-40.00", "receivable")],
+        entry_date=date(2026, 3, 5),
+    )
+    _, (e_exp2, _e_rec2) = _make_split_group(
+        db_session,
+        card,
+        [(card, "-60.00", "expense"), (card, "-40.00", "receivable")],
+        entry_date=date(2026, 3, 15),
+    )
+    db_session.commit()
+
+    # Same batch with $60 ordered before $100: $60 must not claim the $60 member; $100 claims the whole group.
+    sync_rows(
+        db_session,
+        cipher,
+        conn,
+        page(
+            [
+                tx("0000-tx-60-first", 60.0, "2026-03-05", account=CARD_SRC, merchant="Shared Bistro"),
+                tx("0000-tx-100-second", 100.0, "2026-03-05", account=CARD_SRC, merchant="Shared Bistro"),
+            ],
+            cursor="0000-cur-01",
+        ),
+        today=date(2026, 3, 7),
+    )
+    stored = by_provider_id(db_session)
+    assert (stored["0000-tx-100-second"].state, stored["0000-tx-100-second"].ledger_entry_id) == ("matched", e_exp1.id)
+    assert stored["0000-tx-60-first"].ledger_entry_id is None and stored["0000-tx-60-first"].state != "matched"
+
+    # Separate syncs: $60 arrives first (goes to review with hint, claims nothing), then $100 arrives and matches whole.
+    sync_rows(
+        db_session,
+        cipher,
+        conn,
+        page([tx("0000-tx-early-60", 60.0, "2026-03-15", account=CARD_SRC, merchant="Shared Bistro")], cursor="0000-cur-02"),
+        today=date(2026, 3, 16),
+    )
+    stored = by_provider_id(db_session)
+    assert (
+        stored["0000-tx-early-60"].state,
+        stored["0000-tx-early-60"].ledger_entry_id,
+        stored["0000-tx-early-60"].hint_entry_id,
+    ) == ("review", None, e_exp2.id)
+
+    sync_rows(
+        db_session,
+        cipher,
+        conn,
+        page([tx("0000-tx-late-100", 100.0, "2026-03-15", account=CARD_SRC, merchant="Shared Bistro")], cursor="0000-cur-03"),
+        today=date(2026, 3, 17),
+    )
+    stored = by_provider_id(db_session)
+    assert (stored["0000-tx-late-100"].state, stored["0000-tx-late-100"].ledger_entry_id) == ("matched", e_exp2.id)
+    assert stored["0000-tx-early-60"].state == "review" and stored["0000-tx-early-60"].ledger_entry_id is None
+
+
+def test_uncertain_cross_account_split_group_goes_to_review_with_hint(db_session, cipher):
+    conn, card, _ = make_live_card(db_session, cipher)
+    cash = make_account(db_session, name="Cash USD", currency="USD", is_credit=False)
+    _, (e_card, _e_cash) = _make_split_group(
+        db_session,
+        card,
+        [(card, "-60.00", "expense"), (cash, "-40.00", "expense")],
+    )
+    db_session.commit()
+
+    sync_rows(
+        db_session,
+        cipher,
+        conn,
+        page(
+            [
+                tx("0000-tx-cross-100", 100.0, "2026-03-05", account=CARD_SRC, merchant="Shared Bistro"),
+                tx("0000-tx-cross-60", 60.0, "2026-03-05", account=CARD_SRC, merchant="Shared Bistro"),
+            ],
+            cursor="0000-cur-01",
+        ),
+        today=date(2026, 3, 7),
+    )
+    stored = by_provider_id(db_session)
+    for tx_id in ("0000-tx-cross-100", "0000-tx-cross-60"):
+        assert (stored[tx_id].state, stored[tx_id].review_reason, stored[tx_id].ledger_entry_id, stored[tx_id].hint_entry_id) == (
+            "review",
+            REASON_AMBIGUOUS,
+            None,
+            e_card.id,
+        )
 
 
 # --- Statement coverage coexistence ---
