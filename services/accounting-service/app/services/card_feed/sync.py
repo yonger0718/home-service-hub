@@ -24,6 +24,7 @@ from sqlalchemy.orm import Session
 from app.models.card_feed import (
     FEED_LINKED_STATES, FeedConnection, FeedConnectionAccount, FeedSyncRaw, FeedSyncRun, FeedTransaction,
 )
+from app.models.ledger import Account
 
 from .connections import (
     CardFeedError,
@@ -33,7 +34,13 @@ from .connections import (
     check_consent_reminders,
 )
 from .locks import connection_sync_lock
-from .matcher import MatchSummary, _match_connection_locked, logger as matcher_logger
+from .matcher import (
+    AUTO_OUT_OF_SCOPE_REASON,
+    AUTO_REVIEW_REASONS,
+    MatchSummary,
+    _match_connection_locked,
+    logger as matcher_logger,
+)
 from .source import NOT_READY, Changes, FeedRow, PlaidCardSource, RawPage, read_changes
 
 logger = logging.getLogger(__name__)
@@ -144,10 +151,21 @@ def _existing_rows(db: Session, connection_id: int, ids: Iterable[str]) -> dict[
     return found
 
 
-def _fresh_state(row: FeedRow) -> tuple[str, str | None, str | None]:
-    """State, human reason and structured review_reason of a row nothing has been decided about yet."""
+def _known_date(row: FeedRow) -> date | None:
+    return row.provider_date if row.provider_date is not None else row.authorized_date
+
+
+def _fresh_state(row: FeedRow, live_from: date | None = None) -> tuple[str, str | None, str | None]:
+    """State, human reason and structured review_reason of a row nothing has been decided about yet.
+
+    ``statement_live_from`` is applied before anything reaches review for every posted row with a known date,
+    including unreadable or malformed rows.
+    """
     if row.pending:
         return "pending", None, None
+    known = _known_date(row)
+    if live_from is not None and known is not None and known < live_from:
+        return "out_of_scope", AUTO_OUT_OF_SCOPE_REASON, None
     if row.bad_fields:
         return "review", UNREADABLE + ", ".join(row.bad_fields), "unreadable"
     return "staged", None, None
@@ -178,6 +196,16 @@ def _is_linked(stored: FeedTransaction) -> bool:
     return stored.state in FEED_LINKED_STATES or stored.ledger_entry_id is not None
 
 
+def _is_auto_out_of_scope(stored: FeedTransaction) -> bool:
+    """Automatic ``statement_live_from`` cutoff decision (distinct from an owner's ``out_of_scope`` decision)."""
+    return stored.state == "out_of_scope" and stored.reason == AUTO_OUT_OF_SCOPE_REASON
+
+
+def _is_auto_review(stored: FeedTransaction) -> bool:
+    """Automatic sync/matcher review state (distinct from owner decisions and changed/removed linked rows)."""
+    return stored.state == "review" and stored.review_reason in AUTO_REVIEW_REASONS
+
+
 def _is_decided(stored: FeedTransaction) -> bool:
     """A person, or a later step on a person's word, said what this unlinked row is: ignored, out of scope, or to
     be looked at for a reason other than "could not be read"."""
@@ -186,7 +214,7 @@ def _is_decided(stored: FeedTransaction) -> bool:
     return stored.state == "review" and not (stored.reason or "").startswith(UNREADABLE)
 
 
-def _update_row(stored: FeedTransaction, row: FeedRow) -> None:
+def _update_row(stored: FeedTransaction, row: FeedRow, live_from: date | None = None) -> None:
     if _is_linked(stored):
         # The ledger entry is never changed or deleted because the provider changed its mind: the owner looks.
         # Either date may be the one the match rests on, so a change of either counts.
@@ -210,6 +238,29 @@ def _update_row(stored: FeedTransaction, row: FeedRow) -> None:
             stored.review_reason = "changed_after_link"
         return
 
+    if _is_auto_out_of_scope(stored):
+        # Re-evaluate automatic out_of_scope decisions when a provider correction moves the row across live_from.
+        _write_fields(stored, row)
+        stored.pending = row.pending
+        stored.state, stored.reason, stored.review_reason = _fresh_state(row, live_from)
+        stored.hint_entry_id = None
+        return
+
+    known = _known_date(row)
+    if (
+        not row.pending
+        and live_from is not None
+        and known is not None
+        and known < live_from
+        and _is_auto_review(stored)
+    ):
+        # Automatic review item whose corrected date moved before statement_live_from moves to out_of_scope.
+        _write_fields(stored, row)
+        stored.pending = False
+        stored.state, stored.reason, stored.review_reason = "out_of_scope", AUTO_OUT_OF_SCOPE_REASON, None
+        stored.hint_entry_id = None
+        return
+
     if _is_decided(stored):
         # A sync never restages a decided row. A change the decision still fits (a readable posted row) leaves it
         # alone; one it cannot survive (pending again, or unreadable) hands the row to the owner with the decision
@@ -229,7 +280,7 @@ def _update_row(stored: FeedTransaction, row: FeedRow) -> None:
     # provider says it is.
     _write_fields(stored, row)
     stored.pending = row.pending
-    stored.state, stored.reason, stored.review_reason = _fresh_state(row)
+    stored.state, stored.reason, stored.review_reason = _fresh_state(row, live_from)
     stored.hint_entry_id = None
 
 
@@ -251,6 +302,17 @@ def _apply(
         .all()
     )
     accounts_by_source_id = {row.source_account_id: row for row in account_rows}
+    ledger_ids = sorted({row.ledger_account_id for row in account_rows if row.ledger_account_id is not None})
+    live_from_by_ledger_id: dict[int, date | None] = {}
+    if ledger_ids:
+        live_from_by_ledger_id = dict(
+            db.execute(sa.select(Account.id, Account.statement_live_from).where(Account.id.in_(ledger_ids))).all()
+        )
+    live_from_by_source_id: dict[str, date | None] = {
+        row.source_account_id: live_from_by_ledger_id.get(row.ledger_account_id)
+        for row in account_rows
+        if row.ledger_account_id is not None
+    }
     live_enabled = {
         row.source_account_id
         for row in account_rows
@@ -271,13 +333,14 @@ def _apply(
     for row in upserts:
         key = row.provider_transaction_id
         current = stored.get(key)
+        live_from = live_from_by_source_id.get(row.provider_account_id)
         if current is None:
             if row.provider_account_id not in effective_enabled:
                 if row.provider_account_id in enabled:
                     recheck_skipped[row.provider_account_id] += 1
                 counts.skipped += 1
                 continue
-            state, reason, review_reason = _fresh_state(row)
+            state, reason, review_reason = _fresh_state(row, live_from)
             current = FeedTransaction(
                 connection_id=connection.id, provider_transaction_id=key, pending=row.pending, state=state,
                 provider_pending=row.pending,
@@ -293,7 +356,7 @@ def _apply(
                 counts.modified += 1
             if current.pending_transaction_id:
                 earlier_refs.add(current.pending_transaction_id)
-            _update_row(current, row)
+            _update_row(current, row, live_from)
             current.removed_at = None  # the provider lists it again
             current.last_seen_run_id = run.id
         touched[key] = current

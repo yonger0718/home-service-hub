@@ -216,9 +216,10 @@ class FeedTransaction(Base, TimestampMixin):
         CheckConstraint(
             "superseded_by IS NULL OR provider_pending = true", name="ck_feed_transaction_superseded_pending"
         ),
-        # Only a pending row, or a row waiting for the owner, may lack an amount, a currency or a date.
+        # Only a pending row, a review row, or a dated pre-live out_of_scope row may lack an amount, currency or date.
         CheckConstraint(
             "state IN ('pending', 'review') "
+            "OR (state = 'out_of_scope' AND COALESCE(provider_date, authorized_date) IS NOT NULL) "
             "OR (amount IS NOT NULL AND currency IS NOT NULL AND provider_date IS NOT NULL)",
             name="ck_feed_transaction_complete",
         ),

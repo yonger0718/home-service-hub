@@ -62,6 +62,11 @@ REASON_UNRECORDED = "unrecorded"
 REASON_CHANGED_AFTER_LINK = "changed_after_link"
 REASON_REMOVED_AFTER_LINK = "removed_after_link"
 
+AUTO_OUT_OF_SCOPE_REASON = "before statement_live_from"
+AUTO_REVIEW_REASONS = frozenset(
+    {REASON_AMBIGUOUS, REASON_NEAR, REASON_UNRECORDED, "ambiguous_successor", "unreadable"}
+)
+
 # Must stay aligned with app.services.card_feed.sync without introducing a circular import.
 _CHANGED_AFTER_LINK_PREFIX = "the provider changed this row after it was linked"
 _REMOVED_AFTER_LINK = "the provider removed this row after it was linked"
@@ -800,7 +805,67 @@ def _run_match_pass(
         live_from = ledger_account.statement_live_from
         assert live_from is not None
 
-        candidates_to_match = (
+        known_date_col = sa.func.coalesce(
+            FeedTransaction.posted_date,
+            FeedTransaction.provider_date,
+            FeedTransaction.authorized_date,
+        )
+
+        # Scope any dated automatic review rows (including unreadable ones) that fall before statement_live_from.
+        pre_live_auto_review = (
+            db.query(FeedTransaction)
+            .filter(
+                FeedTransaction.connection_id == connection.id,
+                FeedTransaction.provider_account_id == feed_account.source_account_id,
+                FeedTransaction.state == "review",
+                FeedTransaction.review_reason.in_(AUTO_REVIEW_REASONS),
+                FeedTransaction.ledger_entry_id.is_(None),
+                FeedTransaction.removed_at.is_(None),
+                known_date_col < live_from,
+            )
+            .order_by(FeedTransaction.id)
+            .all()
+        )
+        for row in pre_live_auto_review:
+            row.state = "out_of_scope"
+            row.reason = AUTO_OUT_OF_SCOPE_REASON
+            row.review_reason = None
+            row.hint_entry_id = None
+            out_of_scope_count += 1
+
+        # Re-evaluate automatic out_of_scope rows if their known date is now on/after statement_live_from
+        # (never overrides an owner's out_of_scope decision).
+        re_scoped = (
+            db.query(FeedTransaction)
+            .filter(
+                FeedTransaction.connection_id == connection.id,
+                FeedTransaction.provider_account_id == feed_account.source_account_id,
+                FeedTransaction.state == "out_of_scope",
+                FeedTransaction.reason == AUTO_OUT_OF_SCOPE_REASON,
+                FeedTransaction.pending.is_(False),
+                FeedTransaction.provider_pending.is_(False),
+                FeedTransaction.removed_at.is_(None),
+                known_date_col >= live_from,
+            )
+            .order_by(FeedTransaction.id)
+            .all()
+        )
+        restaged_in_scope: list[FeedTransaction] = []
+        for row in re_scoped:
+            if row.amount is not None and row.currency is not None and row.posted_date is not None:
+                row.state = "staged"
+                row.reason = None
+                row.review_reason = None
+                row.hint_entry_id = None
+                restaged_in_scope.append(row)
+            else:
+                row.state = "review"
+                row.review_reason = "unreadable"
+                row.reason = "unreadable"
+                row.hint_entry_id = None
+                review_by_reason["unreadable"] += 1
+
+        db_staged = (
             db.query(FeedTransaction)
             .filter(
                 FeedTransaction.connection_id == connection.id,
@@ -816,6 +881,13 @@ def _run_match_pass(
             .order_by(FeedTransaction.posted_date, FeedTransaction.id)
             .all()
         )
+        seen_ids = {row.id for row in db_staged}
+        candidates_to_match = list(db_staged)
+        for extra in restaged_in_scope:
+            if extra.id not in seen_ids:
+                candidates_to_match.append(extra)
+                seen_ids.add(extra.id)
+        candidates_to_match.sort(key=lambda r: (r.posted_date, r.id))
 
         in_scope: list[tuple[FeedTransaction, str]] = []
         for row in candidates_to_match:
@@ -830,7 +902,7 @@ def _run_match_pass(
 
             if row.posted_date < live_from:
                 row.state = "out_of_scope"
-                row.reason = None
+                row.reason = AUTO_OUT_OF_SCOPE_REASON
                 row.review_reason = None
                 row.hint_entry_id = None
                 out_of_scope_count += 1

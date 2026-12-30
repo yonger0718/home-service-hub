@@ -69,7 +69,24 @@ def list_review_items(
     """
     day = today or ledger_service._today()
 
-    filters = [FeedTransaction.state == "review"]
+    known_date = sa.func.coalesce(
+        FeedTransaction.posted_date,
+        FeedTransaction.provider_date,
+        FeedTransaction.authorized_date,
+    )
+
+    filters = [
+        FeedTransaction.state == "review",
+        # Apply statement_live_from defensively even for include_all=True (never hides changed/removed linked rows).
+        sa.or_(
+            Account.statement_live_from.is_(None),
+            known_date.is_(None),
+            known_date >= Account.statement_live_from,
+            FeedTransaction.review_reason.in_(
+                ("changed_after_link", "removed_after_link", "changed_after_decision")
+            ),
+        ),
+    ]
     if connection_id is not None:
         filters.append(FeedTransaction.connection_id == connection_id)
     if ledger_account_id is not None:
@@ -80,10 +97,9 @@ def list_review_items(
         cutoff = day - timedelta(days=DEFAULT_REVIEW_WINDOW_DAYS)
         filters.append(
             sa.or_(
-                sa.func.coalesce(FeedTransaction.posted_date, FeedTransaction.provider_date) >= cutoff,
+                known_date >= cutoff,
                 sa.and_(
-                    FeedTransaction.posted_date.is_(None),
-                    FeedTransaction.provider_date.is_(None),
+                    known_date.is_(None),
                     sa.cast(FeedTransaction.created_at, sa.Date) >= cutoff,
                 ),
             )
@@ -99,6 +115,7 @@ def list_review_items(
             sa.select(sa.func.count(FeedTransaction.id))
             .select_from(FeedTransaction)
             .outerjoin(FeedConnectionAccount, join_cond)
+            .outerjoin(Account, Account.id == FeedConnectionAccount.ledger_account_id)
             .where(*filters)
         ).scalar_one()
     )

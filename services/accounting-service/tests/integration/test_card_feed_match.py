@@ -1020,12 +1020,167 @@ def test_rows_before_statement_live_from_become_out_of_scope_and_are_never_liste
     stored = by_provider_id(db_session)
     assert (stored["0000-tx-old"].state, stored["0000-tx-old"].ledger_entry_id) == ("out_of_scope", None)
     assert (stored["0000-tx-on"].state, stored["0000-tx-on"].ledger_entry_id) == ("matched", on_live_entry.id)
-    assert res.match is not None and res.match.out_of_scope == 1 and res.match.matched == 1
+    assert res.match is not None and res.match.matched == 1
 
     resp = client.get("/card-feed/review", params={"include_all": "true"})
     assert resp.status_code == 200
     body = resp.json()
     assert body["items"] == [] and body["total"] == 0 and body["counts"]["out_of_scope"] == 1
+
+
+def test_pre_live_unreadable_rows_become_out_of_scope_before_review_including_include_all(
+    db_session, cipher, client, today
+):
+    today(date(2026, 3, 20))
+    conn, card, _ = make_live_card(db_session, cipher, live_from=date(2026, 3, 10))
+    db_session.commit()
+
+    sync_rows(
+        db_session,
+        cipher,
+        conn,
+        page(
+            [
+                # Dated unreadable rows before live_from -> out_of_scope immediately, never review.
+                tx("0000-tx-old-bad-amt", "not-a-number", "2026-03-05", account=CARD_SRC),
+                tx("0000-tx-old-no-ccy", 15.0, "2026-03-06", account=CARD_SRC, currency=None),
+                tx("0000-tx-old-auth-only", 15.0, "not-a-date", account=CARD_SRC, authorized="2026-03-07"),
+                # Undated unreadable row (no known date) -> review (unreadable).
+                tx("0000-tx-nodate-bad", "not-a-number", "not-a-date", account=CARD_SRC, authorized=None),
+                # In-scope unreadable row -> review (unreadable).
+                tx("0000-tx-live-bad", "not-a-number", "2026-03-12", account=CARD_SRC),
+            ],
+            cursor="0000-cur-01",
+        ),
+        today=date(2026, 3, 20),
+    )
+
+    stored = by_provider_id(db_session)
+    for old_id in ("0000-tx-old-bad-amt", "0000-tx-old-no-ccy", "0000-tx-old-auth-only"):
+        assert (stored[old_id].state, stored[old_id].review_reason) == ("out_of_scope", None)
+    assert (stored["0000-tx-nodate-bad"].state, stored["0000-tx-nodate-bad"].review_reason) == ("review", "unreadable")
+    assert (stored["0000-tx-live-bad"].state, stored["0000-tx-live-bad"].review_reason) == ("review", "unreadable")
+
+    # Even if a pre-live dated unreadable row was already in state='review' in DB, review listing excludes it even
+    # with include_all=true.
+    run = db_session.query(FeedSyncRun).first()
+    db_session.add(
+        FeedTransaction(
+            connection_id=conn.id,
+            provider_transaction_id="0000-tx-legacy-prelive-rev",
+            provider_account_id=CARD_SRC,
+            pending=False,
+            provider_pending=False,
+            provider_date=date(2026, 3, 1),
+            posted_date=date(2026, 3, 1),
+            amount=None,
+            currency=None,
+            first_seen_run_id=run.id,
+            last_seen_run_id=run.id,
+            state="review",
+            reason="unreadable: amount, currency",
+            review_reason="unreadable",
+        )
+    )
+    db_session.commit()
+
+    for params in ({}, {"include_all": "true"}):
+        resp = client.get("/card-feed/review", params=params)
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["total"] == 2
+        returned_ids = {item["id"] for item in body["items"]}
+        assert returned_ids == {stored["0000-tx-nodate-bad"].id, stored["0000-tx-live-bad"].id}
+
+    # Matcher also sweeps pre-live automatic review rows into out_of_scope.
+    summary = match_connection(db_session, conn, today=date(2026, 3, 20))
+    assert summary.out_of_scope == 1
+    assert by_provider_id(db_session)["0000-tx-legacy-prelive-rev"].state == "out_of_scope"
+
+
+def test_date_correction_across_statement_live_from_reevaluates_auto_scope_but_keeps_owner_decisions(
+    db_session, cipher, client, today
+):
+    today(date(2026, 3, 25))
+    conn, card, _ = make_live_card(db_session, cipher, live_from=date(2026, 3, 10))
+    entry_moved_in = make_entry(
+        db_session, card, "-55.00", kind="expense", entry_date=date(2026, 3, 12), posted_date=date(2026, 3, 12)
+    )
+    db_session.commit()
+
+    sync_rows(
+        db_session,
+        cipher,
+        conn,
+        page(
+            [
+                # Automatically out_of_scope (Mar 5 < Mar 10); will move to Mar 12 -> should stage & match.
+                tx("0000-tx-auto-oos", 55.0, "2026-03-05", account=CARD_SRC),
+                # Automatically in-scope unrecorded -> review on Mar 25; will move to Mar 5 -> should become out_of_scope.
+                tx("0000-tx-auto-rev", 77.0, "2026-03-12", account=CARD_SRC),
+                # Owner-decided out_of_scope & ignored rows: must NEVER be overridden when date crosses boundary.
+                tx("0000-tx-owner-oos", 55.0, "2026-03-05", account=CARD_SRC),
+                tx("0000-tx-owner-ign", 88.0, "2026-03-12", account=CARD_SRC),
+            ],
+            cursor="0000-cur-01",
+        ),
+        today=date(2026, 3, 25),
+    )
+
+    stored = by_provider_id(db_session)
+    assert stored["0000-tx-auto-oos"].state == "out_of_scope"
+    assert (stored["0000-tx-auto-rev"].state, stored["0000-tx-auto-rev"].review_reason) == ("review", REASON_UNRECORDED)
+
+    # Mark owner decisions directly (owner out_of_scope with owner reason, and owner ignored).
+    db_session.execute(
+        text(
+            "UPDATE feed_transaction SET state = 'out_of_scope', reason = 'owner' "
+            "WHERE provider_transaction_id = '0000-tx-owner-oos'"
+        )
+    )
+    db_session.execute(
+        text(
+            "UPDATE feed_transaction SET state = 'ignored', reason = 'owner', review_reason = NULL "
+            "WHERE provider_transaction_id = '0000-tx-owner-ign'"
+        )
+    )
+    db_session.commit()
+
+    # Provider corrects dates across statement_live_from in both directions.
+    sync_rows(
+        db_session,
+        cipher,
+        conn,
+        page(
+            modified=[
+                tx("0000-tx-auto-oos", 55.0, "2026-03-12", account=CARD_SRC),
+                tx("0000-tx-auto-rev", 77.0, "2026-03-05", account=CARD_SRC),
+                tx("0000-tx-owner-oos", 55.0, "2026-03-12", account=CARD_SRC),
+                tx("0000-tx-owner-ign", 88.0, "2026-03-05", account=CARD_SRC),
+            ],
+            cursor="0000-cur-02",
+        ),
+        today=date(2026, 3, 25),
+    )
+
+    stored = by_provider_id(db_session)
+    # Automatic out_of_scope -> moved into scope -> matched!
+    assert (stored["0000-tx-auto-oos"].state, stored["0000-tx-auto-oos"].ledger_entry_id) == (
+        "matched",
+        entry_moved_in.id,
+    )
+    # Automatic review -> moved before live_from -> out_of_scope!
+    assert (stored["0000-tx-auto-rev"].state, stored["0000-tx-auto-rev"].review_reason) == ("out_of_scope", None)
+    # Owner decisions untouched in both directions!
+    assert (stored["0000-tx-owner-oos"].state, stored["0000-tx-owner-oos"].reason, stored["0000-tx-owner-oos"].ledger_entry_id) == (
+        "out_of_scope",
+        "owner",
+        None,
+    )
+    assert (stored["0000-tx-owner-ign"].state, stored["0000-tx-owner-ign"].reason) == ("ignored", "owner")
+
+    resp = client.get("/card-feed/review", params={"include_all": "true"})
+    assert resp.status_code == 200 and resp.json()["items"] == [] and resp.json()["total"] == 0
 
 
 # --- Grace period: day 5 match vs day 8 unrecorded ---
@@ -1285,7 +1440,8 @@ def test_full_match_run_leaves_all_ledger_tables_unchanged(db_session, cipher, d
     )
 
     assert res.match is not None
-    assert (res.match.matched, res.match.out_of_scope, res.match.staged_payments, res.match.review) == (2, 1, 1, 3)
+    assert (res.match.matched, res.match.staged_payments, res.match.review) == (2, 1, 3)
+    assert by_provider_id(db_session)["0000-tx-old"].state == "out_of_scope"
     assert snapshot_ledger_tables(db_session) == before
     assert db_session.scalar(select(func.count()).select_from(CoverageDirty)) == dirty_count_before
     dirty_rows_after = {

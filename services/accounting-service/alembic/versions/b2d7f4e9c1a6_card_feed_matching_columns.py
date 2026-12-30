@@ -27,6 +27,15 @@ def upgrade() -> None:
     op.add_column("feed_transaction", sa.Column("review_reason", sa.String(32), nullable=True))
     op.add_column("feed_transaction", sa.Column("hint_entry_id", sa.Integer(), nullable=True))
     op.add_column("feed_transaction", sa.Column("matched_at", sa.DateTime(timezone=True), nullable=True))
+    # Allow dated pre-live unreadable/malformed rows to be stored directly as out_of_scope before reaching review.
+    op.drop_constraint("ck_feed_transaction_complete", "feed_transaction", type_="check")
+    op.create_check_constraint(
+        "ck_feed_transaction_complete",
+        "feed_transaction",
+        "state IN ('pending', 'review') "
+        "OR (state = 'out_of_scope' AND COALESCE(provider_date, authorized_date) IS NOT NULL) "
+        "OR (amount IS NOT NULL AND currency IS NOT NULL AND provider_date IS NOT NULL)",
+    )
     op.create_check_constraint(
         "ck_feed_transaction_kind",
         "feed_transaction",
@@ -54,6 +63,13 @@ def downgrade() -> None:
     op.drop_index("ix_feed_transaction_state_posted", table_name="feed_transaction")
     op.drop_constraint("ck_feed_transaction_review_reason", "feed_transaction", type_="check")
     op.drop_constraint("ck_feed_transaction_kind", "feed_transaction", type_="check")
+    op.drop_constraint("ck_feed_transaction_complete", "feed_transaction", type_="check")
+    op.create_check_constraint(
+        "ck_feed_transaction_complete",
+        "feed_transaction",
+        "state IN ('pending', 'review') "
+        "OR (amount IS NOT NULL AND currency IS NOT NULL AND provider_date IS NOT NULL)",
+    )
     op.drop_column("feed_transaction", "matched_at")
     op.drop_column("feed_transaction", "hint_entry_id")
     op.drop_column("feed_transaction", "review_reason")
