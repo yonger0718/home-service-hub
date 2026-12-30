@@ -212,21 +212,14 @@ def _maybe_schedule_chain(
     touched_symbols: set[str],
     recalc_from: Optional[dt_date],
 ) -> bool:
-    if recalc_from is None or not touched_symbols:
-        return False
-    if not post_import_orchestrator.is_enabled():
-        return False
-    recalc_to = post_import_orchestrator.today_tw()
-    if recalc_from > recalc_to:
-        recalc_from = recalc_to
-    background_tasks.add_task(
-        post_import_orchestrator.schedule_chain_sync,
+    outcome = post_import_orchestrator.request_chain(
+        background_tasks,
         SessionLocal,
-        recalc_from=recalc_from,
-        recalc_to=recalc_to,
         touched_symbols=touched_symbols,
+        recalc_from=recalc_from,
+        require_symbols=True,
     )
-    return True
+    return outcome.status in ("true", "pending")
 
 
 @router.post("/transactions", response_model=dict)
@@ -439,6 +432,7 @@ def trigger_recalc(
     if not touched:
         raise HTTPException(status_code=409, detail="no transactions to recalc")
 
+    pending = post_import_orchestrator.is_chain_running()
     background_tasks.add_task(
         post_import_orchestrator.schedule_chain_sync,
         SessionLocal,
@@ -448,6 +442,7 @@ def trigger_recalc(
     )
     return {
         "recalc_scheduled": True,
+        "pending": pending,
         "start_date": start_date.isoformat(),
         "end_date": end_date.isoformat(),
         "touched_symbols": sorted(touched),

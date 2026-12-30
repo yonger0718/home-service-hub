@@ -345,6 +345,56 @@ def _cumulative(flows: list[tuple[dt_date, Decimal]], days: list[dt_date]) -> li
 _CENT = Decimal("0.01")
 
 
+def first_dividend_flow_change(
+    before: list[tuple[dt_date, Decimal]], after: list[tuple[dt_date, Decimal]]
+) -> Optional[dt_date]:
+    """Return the earliest day whose dividend flows differ between ``before`` and ``after``, or ``None``.
+
+    Compares as multisets so two dividends on the same day with the same amount are distinct from one.
+    """
+    counts_before, counts_after = Counter(before), Counter(after)
+    changed_days = [
+        day
+        for (day, amount) in counts_before.keys() | counts_after.keys()
+        if counts_before[(day, amount)] != counts_after[(day, amount)]
+    ]
+    return min(changed_days) if changed_days else None
+
+
+def safe_read_dividend_flows(
+    db: Session,
+) -> Optional[list[tuple[dt_date, Decimal]]]:
+    """Read ``dividend_flows(db)`` inside a SAVEPOINT so a SQL failure never aborts the caller's transaction."""
+    try:
+        with db.begin_nested():
+            return dividend_flows(db)
+    except Exception:  # noqa: BLE001 — flow reading must never fail a write
+        logger.exception("portfolio_snapshot.dividend_flows_read_failed")
+        return None
+
+
+def widen_recalc_from_dividend_flows(
+    db: Session,
+    recalc_from: Optional[dt_date],
+    flows_before: Optional[list[tuple[dt_date, Decimal]]],
+) -> Optional[dt_date]:
+    """Widen ``recalc_from`` to the earliest day whose dividend flows changed since ``flows_before``.
+
+    Falls back to ``recalc_from`` if either reading failed.
+    """
+    if flows_before is None:
+        return recalc_from
+    flows_after = safe_read_dividend_flows(db)
+    if flows_after is None:
+        return recalc_from
+    flow_from = first_dividend_flow_change(flows_before, flows_after)
+    if flow_from is None:
+        return recalc_from
+    if recalc_from is None:
+        return flow_from
+    return min(recalc_from, flow_from)
+
+
 def shift_dividends_of_existing_rows(
     db: Session, before: list[tuple[dt_date, Decimal]], after: list[tuple[dt_date, Decimal]]
 ) -> Optional[dt_date]:
@@ -371,16 +421,12 @@ def shift_dividends_of_existing_rows(
     from .networth_backfill_service import _snapshot_amount
 
     # Counted, not as sets: two dividends of one day and amount are two flows.
-    counts_before, counts_after = Counter(before), Counter(after)
-    changed_days = [
-        day for (day, amount) in counts_before.keys() | counts_after.keys()
-        if counts_before[(day, amount)] != counts_after[(day, amount)]
-    ]
-    if not changed_days:
+    first_changed = first_dividend_flow_change(before, after)
+    if first_changed is None:
         return None
     rows = (
         db.query(PortfolioSnapshot)
-        .filter(PortfolioSnapshot.date >= min(changed_days))
+        .filter(PortfolioSnapshot.date >= first_changed)
         .order_by(PortfolioSnapshot.date)
         .all()
     )

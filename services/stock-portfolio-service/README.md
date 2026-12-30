@@ -333,6 +333,11 @@ Post-import networth recalculation derives the weekdays where the portfolio actu
 
 Snapshot replay keeps Phase 1 price fetches weekday-only, but forward-fills weekends and full-market holidays inside held intervals with the previous trading day's market value and cost so historical charts stay dense through long closures. When replay skips a date instead of writing a row, it also self-heals legacy stale snapshots matching `total_market_value = 0` and `total_cost > 0`; recalc status exposes the cleanup count as `stale_rows_deleted`.
 
+Manual write routes (`POST`/`PUT`/`DELETE /transactions`, `POST`/`PUT`/`DELETE /dividends`, `POST /dividends/{id}/confirm-receipt`, `PATCH /dividends/{id}/deductions`, and `POST /broker-cash-flows`) schedule the same post-import chain from the earliest affected day (the earlier of old and new date on updates; no-op edits that change nothing snapshots read schedule nothing), sharing the same lock and `GET /imports/recalc/status` endpoint. Requests arriving while a chain is running are merged only when they end on the same day (earliest start date for snapshot replay, and each symbol reconciled from the earliest day of the requests that named it); requests with different end days run one after another, earliest end first. `POST /imports/recalc` returns `"pending": true` when a chain is already running (so the request waits) and `"pending": false` when idle. Every write commits first and still succeeds if scheduling fails; its body schema is unchanged and it reports scheduling via two response headers:
+
+- `X-Recalc-Scheduled`: `true` (chain scheduled), `pending` (merged into the pending follow-up slot while a chain runs), or `false` (disabled, no-op write, or scheduling error).
+- `X-Recalc-From`: `YYYY-MM-DD`, the earliest day the scheduled or pending chain replays from (omitted when `X-Recalc-Scheduled` is `false`).
+
 ## Broker cash accounts rollout
 
 `broker_account` + `cash_transaction` ledger is gated behind `CASH_LEG_ENABLED` (default `false`). Cathay CSV imports and `create_transaction` / `update_transaction` / `delete_transaction` only emit cash legs when the flag is on. Rollout sequence:
