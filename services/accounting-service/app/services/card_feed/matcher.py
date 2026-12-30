@@ -241,15 +241,15 @@ def _eligible_accounts(db: Session, connection_id: int) -> list[tuple[FeedConnec
 def _drop_invalidated_matches(
     db: Session,
     connection_id: int,
-    eligible_source_ids: set[str],
     *,
     dry_run: bool,
-) -> tuple[int, set[int], list[FeedTransaction], Counter[str]]:
+) -> tuple[int, set[int], Counter[str]]:
     """Drop links on previously ``matched`` rows that the provider modified or removed.
 
     Only rows with ``matched_at IS NOT NULL`` are touched here so feed-``created`` rows (PR 3) keep their owner
-    review link intact. Modified readable posted rows on an eligible account go back to ``staged`` to be re-matched
-    in this pass; removed rows keep their ``removed_at`` flag and stay in ``review`` (``removed_after_link``).
+    review link intact. Both modified and removed linked rows stay in ``review`` (``changed_after_link`` or
+    ``removed_after_link``) with the previous ``ledger_entry_id`` preserved as ``hint_entry_id``; they are never
+    automatically rematched (design §Pending and posted).
     """
     invalidated = (
         db.query(FeedTransaction)
@@ -275,7 +275,6 @@ def _drop_invalidated_matches(
 
     dropped_count = 0
     dropped_row_ids: set[int] = set()
-    restaged: list[FeedTransaction] = []
     review_counts: Counter[str] = Counter()
 
     for row in invalidated:
@@ -294,36 +293,20 @@ def _drop_invalidated_matches(
 
         row.ledger_entry_id = None
         row.matched_at = None
+        row.state = "review"
+        row.hint_entry_id = old_entry_id
 
         if row.removed_at is not None:
-            row.state = "review"
             row.review_reason = REASON_REMOVED_AFTER_LINK
             row.reason = _REMOVED_AFTER_LINK
-            row.hint_entry_id = old_entry_id
             review_counts[REASON_REMOVED_AFTER_LINK] += 1
-            continue
-
-        readable_posted = (
-            not row.pending
-            and not row.provider_pending
-            and row.amount is not None
-            and row.currency is not None
-            and row.posted_date is not None
-            and row.provider_account_id in eligible_source_ids
-        )
-        if readable_posted:
-            row.state = "staged"
-            row.reason = None
-            row.review_reason = None
-            row.hint_entry_id = None
-            restaged.append(row)
         else:
-            row.state = "review"
             row.review_reason = REASON_CHANGED_AFTER_LINK
-            row.hint_entry_id = old_entry_id
+            if not row.reason:
+                row.reason = _CHANGED_AFTER_LINK_PREFIX
             review_counts[REASON_CHANGED_AFTER_LINK] += 1
 
-    return dropped_count, dropped_row_ids, restaged, review_counts
+    return dropped_count, dropped_row_ids, review_counts
 
 
 def _match_connection_locked(
@@ -350,17 +333,13 @@ def _run_match_pass(
     day = today or ledger_today()
     now = _utcnow()
     accounts = _eligible_accounts(db, connection.id)
-    eligible_source_ids = {feed_account.source_account_id for feed_account, _ in accounts}
 
-    links_dropped, dropped_row_ids, restaged, review_by_reason = _drop_invalidated_matches(
-        db, connection.id, eligible_source_ids, dry_run=dry_run
+    links_dropped, dropped_row_ids, review_by_reason = _drop_invalidated_matches(
+        db, connection.id, dry_run=dry_run
     )
     if not dry_run and dropped_row_ids:
         # Clear dropped claims before any new claims flush into the partial unique index.
         db.flush()
-    restaged_by_account: dict[str, list[FeedTransaction]] = {}
-    for row in restaged:
-        restaged_by_account.setdefault(row.provider_account_id, []).append(row)
 
     # Ledger entries already claimed by another active linked row on this connection.
     claimed_query = sa.select(FeedTransaction.ledger_entry_id).where(
@@ -381,7 +360,7 @@ def _run_match_pass(
         live_from = ledger_account.statement_live_from
         assert live_from is not None
 
-        db_staged = (
+        candidates_to_match = (
             db.query(FeedTransaction)
             .filter(
                 FeedTransaction.connection_id == connection.id,
@@ -397,13 +376,6 @@ def _run_match_pass(
             .order_by(FeedTransaction.posted_date, FeedTransaction.id)
             .all()
         )
-        seen_ids = {row.id for row in db_staged}
-        candidates_to_match = list(db_staged)
-        for extra in restaged_by_account.get(feed_account.source_account_id, ()):
-            if extra.id not in seen_ids:
-                candidates_to_match.append(extra)
-                seen_ids.add(extra.id)
-        candidates_to_match.sort(key=lambda r: (r.posted_date, r.id))
 
         in_scope: list[tuple[FeedTransaction, str]] = []
         for row in candidates_to_match:

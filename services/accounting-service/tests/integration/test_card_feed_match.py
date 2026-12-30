@@ -29,6 +29,7 @@ from app.models import (
 from app.services import statement_ingest_service as ing
 from app.services.card_feed.matcher import (
     REASON_AMBIGUOUS,
+    REASON_CHANGED_AFTER_LINK,
     REASON_NEAR,
     REASON_REMOVED_AFTER_LINK,
     REASON_UNRECORDED,
@@ -505,7 +506,7 @@ def test_pending_row_never_matches_then_posted_successor_matches(db_session, cip
 # --- Provider modifies / removes a matched row ---
 
 
-def test_provider_modifies_matched_row_drops_link_logs_and_rematches(db_session, cipher, caplog):
+def test_provider_modifies_matched_row_goes_to_review_with_old_hint_and_no_rematch(db_session, cipher, caplog):
     conn, card, _ = make_live_card(db_session, cipher)
     first_entry = make_entry(
         db_session, card, "-25.00", kind="expense", entry_date=date(2026, 3, 5), posted_date=date(2026, 3, 5),
@@ -515,52 +516,88 @@ def test_provider_modifies_matched_row_drops_link_logs_and_rematches(db_session,
         db_session, card, "-40.00", kind="expense", entry_date=date(2026, 3, 5), posted_date=date(2026, 3, 5),
         merchant="Second Shop",
     )
+    date_entry = make_entry(
+        db_session, card, "-31.00", kind="expense", entry_date=date(2026, 3, 5), posted_date=date(2026, 3, 5),
+        merchant="Date Shop",
+    )
+    acct_entry = make_entry(
+        db_session, card, "-32.00", kind="expense", entry_date=date(2026, 3, 5), posted_date=date(2026, 3, 5),
+        merchant="Account Shop",
+    )
     db_session.commit()
 
     sync_rows(
         db_session,
         cipher,
         conn,
-        page([tx("0000-tx-mod", 25.0, "2026-03-05", account=CARD_SRC, merchant="First Shop")], cursor="0000-cur-01"),
+        page(
+            [
+                tx("0000-tx-mod-amt", 25.0, "2026-03-05", account=CARD_SRC, merchant="First Shop"),
+                tx("0000-tx-mod-date", 31.0, "2026-03-05", account=CARD_SRC, merchant="Date Shop"),
+                tx("0000-tx-mod-acct", 32.0, "2026-03-05", account=CARD_SRC, merchant="Account Shop"),
+            ],
+            cursor="0000-cur-01",
+        ),
         today=date(2026, 3, 6),
     )
-    assert by_provider_id(db_session)["0000-tx-mod"].ledger_entry_id == first_entry.id
+    stored = by_provider_id(db_session)
+    assert stored["0000-tx-mod-amt"].ledger_entry_id == first_entry.id
+    assert stored["0000-tx-mod-date"].ledger_entry_id == date_entry.id
+    assert stored["0000-tx-mod-acct"].ledger_entry_id == acct_entry.id
 
     before_ledger = snapshot_ledger_tables(db_session)
 
-    # Provider modifies amount to 40.00 -> link to first_entry dropped, logged, restaged, and re-matched to second_entry.
+    # Provider modifies amount $25 -> $40 (even though $40 second_entry exists), date, and account:
+    # every modified link is dropped into review (changed_after_link) with its old entry id as hint, never rematched.
     with caplog.at_level(logging.WARNING):
         res = sync_rows(
             db_session,
             cipher,
             conn,
             page(
-                modified=[tx("0000-tx-mod", 40.0, "2026-03-05", account=CARD_SRC, merchant="Secret Merchant")],
+                modified=[
+                    tx("0000-tx-mod-amt", 40.0, "2026-03-05", account=CARD_SRC, merchant="Secret Merchant"),
+                    tx("0000-tx-mod-date", 31.0, "2026-03-20", account=CARD_SRC, merchant="Date Shop"),
+                    tx("0000-tx-mod-acct", 32.0, "2026-03-05", account=CARD_SRC_2, merchant="Account Shop"),
+                ],
                 cursor="0000-cur-02",
             ),
             today=date(2026, 3, 7),
         )
 
-    row = by_provider_id(db_session)["0000-tx-mod"]
-    assert (row.state, row.ledger_entry_id) == ("matched", second_entry.id)
-    assert res.match is not None and res.match.links_dropped == 1 and res.match.matched == 1
+    stored = by_provider_id(db_session)
+    for tx_id, old_entry in (
+        ("0000-tx-mod-amt", first_entry),
+        ("0000-tx-mod-date", date_entry),
+        ("0000-tx-mod-acct", acct_entry),
+    ):
+        row = stored[tx_id]
+        assert (row.state, row.review_reason, row.ledger_entry_id, row.matched_at, row.hint_entry_id) == (
+            "review",
+            REASON_CHANGED_AFTER_LINK,
+            None,
+            None,
+            old_entry.id,
+        )
+    assert res.match is not None
+    assert res.match.links_dropped == 3 and res.match.matched == 0
+    assert res.match.review_count(REASON_CHANGED_AFTER_LINK) == 3
+    # Neither second_entry nor any other entry is claimed.
+    assert all(r.ledger_entry_id != second_entry.id for r in stored.values())
     assert snapshot_ledger_tables(db_session) == before_ledger
     assert "card_feed.match_link_dropped" in caplog.text
-    assert "Secret Merchant" not in caplog.text and "40.0" not in caplog.text and "0000-tx-mod" not in caplog.text
+    assert "Secret Merchant" not in caplog.text and "40.0" not in caplog.text and "0000-tx-mod-amt" not in caplog.text
 
-    # Provider changes date far away with no matching entry -> link dropped, back to staged.
-    sync_rows(
-        db_session,
-        cipher,
-        conn,
-        page(
-            modified=[tx("0000-tx-mod", 40.0, "2026-03-20", account=CARD_SRC, merchant="Secret Merchant")],
-            cursor="0000-cur-03",
-        ),
-        today=date(2026, 3, 21),
+    # Re-running the matcher never rematches a changed_after_link row.
+    again = match_connection(db_session, conn, today=date(2026, 3, 8))
+    assert (again.matched, again.links_dropped) == (0, 0)
+    row_amt = by_provider_id(db_session)["0000-tx-mod-amt"]
+    assert (row_amt.state, row_amt.review_reason, row_amt.ledger_entry_id, row_amt.hint_entry_id) == (
+        "review",
+        REASON_CHANGED_AFTER_LINK,
+        None,
+        first_entry.id,
     )
-    row = by_provider_id(db_session)["0000-tx-mod"]
-    assert (row.state, row.ledger_entry_id, row.matched_at) == ("staged", None, None)
     assert snapshot_ledger_tables(db_session) == before_ledger
 
 
