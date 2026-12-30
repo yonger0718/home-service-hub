@@ -68,7 +68,24 @@ _REMOVED_AFTER_LINK = "the provider removed this row after it was linked"
 
 _PAYMENT_CATEGORIES = frozenset({"LOAN_PAYMENTS", "TRANSFER_IN"})
 _PAYMENT_CATEGORY_DETAILS = frozenset({"LOAN_PAYMENTS_CREDIT_CARD_PAYMENT"})
-_REFUND_TEXT_RE = re.compile(r"\b(REFUND|RETURN|REVERSAL|CREDIT\s+ADJUSTMENT)\b")
+# Plaid personal_finance_category primary values that positively identify a merchant spend category (so a positive
+# credit carrying one of these categories and merchant/description text is a merchant refund, not an unknown payment).
+_REFUND_CATEGORIES = frozenset(
+    {
+        "ENTERTAINMENT",
+        "FOOD_AND_DRINK",
+        "GENERAL_MERCHANDISE",
+        "GENERAL_SERVICES",
+        "GOVERNMENT_AND_NON_PROFIT",
+        "HOME_IMPROVEMENT",
+        "MEDICAL",
+        "PERSONAL_CARE",
+        "RENT_AND_UTILITIES",
+        "TRANSPORTATION",
+        "TRAVEL",
+    }
+)
+_REFUND_TEXT_RE = re.compile(r"\b(REFUND|RETURN|REVERSAL|CREDIT\s+ADJUSTMENT|CHARGEBACK)\b")
 _PAYMENT_TEXT_RE = re.compile(
     r"\b("
     r"PAYMENT\s+RECEIVED|"
@@ -123,7 +140,9 @@ def classify_row_kind(
 ) -> str | None:
     """Classify a posted feed row in ledger sign: ``purchase`` (< 0), ``payment`` (> 0 card payment), or ``refund`` (> 0).
 
-    Payments are left staged in step 2 and paired in step 3. A zero-amount row returns None.
+    Positive credits require positive identification: recognised payments return ``"payment"`` (left staged in step 2),
+    positively identified refunds return ``"refund"``, and unrecognised positive credits return ``None`` so the matcher
+    routes them to ``review`` instead of claiming a refund entry (design §Payments). Zero-amount rows return None.
     """
     if amount is None or amount == 0:
         return None
@@ -136,7 +155,11 @@ def classify_row_kind(
     if combined and not _REFUND_TEXT_RE.search(combined):
         if _PAYMENT_TEXT_RE.search(combined) or any(part == "PAYMENT" for part in parts):
             return "payment"
-    return "refund"
+    if combined and _REFUND_TEXT_RE.search(combined):
+        return "refund"
+    if provider_category in _REFUND_CATEGORIES and combined:
+        return "refund"
+    return None
 
 
 def entry_class(entry: LedgerEntry) -> str:
@@ -822,8 +845,17 @@ def _run_match_pass(
                 continue
 
             if row_kind is None:
-                row.state = "staged"
-                staged_count += 1
+                if row.amount > 0:
+                    row.state = "review"
+                    row.review_reason = REASON_AMBIGUOUS
+                    row.reason = "unrecognised credit: could be payment or refund"
+                    row.ledger_entry_id = None
+                    row.matched_at = None
+                    row.hint_entry_id = None
+                    review_by_reason[REASON_AMBIGUOUS] += 1
+                else:
+                    row.state = "staged"
+                    staged_count += 1
                 continue
 
             in_scope.append((row, row_kind))

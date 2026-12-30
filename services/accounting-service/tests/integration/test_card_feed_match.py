@@ -903,6 +903,93 @@ def test_payment_rows_are_classified_and_left_staged(db_session, cipher):
     assert res.match is not None and res.match.staged_payments == 2 and res.match.review == 0
 
 
+def test_unknown_credits_go_to_review_and_never_claim_refund_while_identified_refund_matches(db_session, cipher):
+    conn, card, _ = make_live_card(db_session, cipher)
+    unclaimed_refund = make_entry(
+        db_session, card, "45.00", kind="refund", entry_date=date(2026, 3, 5), posted_date=date(2026, 3, 5),
+        merchant="Quillfern Books",
+    )
+    matched_refund = make_entry(
+        db_session, card, "19.50", kind="refund", entry_date=date(2026, 3, 5), posted_date=date(2026, 3, 5),
+        merchant="Quillfern Books",
+    )
+    db_session.commit()
+
+    res = sync_rows(
+        db_session,
+        cipher,
+        conn,
+        page(
+            [
+                # Positive credit with no category and no merchant/description -> unknown, must go to review, not claim.
+                tx(
+                    "0000-tx-unk-blank",
+                    -45.0,
+                    "2026-03-05",
+                    account=CARD_SRC,
+                    merchant=None,
+                    name="",
+                    personal_finance_category=None,
+                ),
+                # Positive credit with generic category and unrecognised text -> unknown, goes to review.
+                tx(
+                    "0000-tx-unk-other",
+                    -45.0,
+                    "2026-03-05",
+                    account=CARD_SRC,
+                    merchant=None,
+                    name="ONLINE CREDIT 0000",
+                    personal_finance_category={"primary": "OTHER", "detailed": "OTHER"},
+                ),
+                # Positively identified refund by explicit text even without category -> claims matched_refund.
+                tx(
+                    "0000-tx-id-refund",
+                    -19.5,
+                    "2026-03-05",
+                    account=CARD_SRC,
+                    merchant=None,
+                    name="QUILLFERN BOOKS REFUND",
+                    personal_finance_category=None,
+                ),
+                # Recognised payment still stays staged.
+                tx(
+                    "0000-tx-rec-pay",
+                    -120.0,
+                    "2026-03-05",
+                    account=CARD_SRC,
+                    merchant=None,
+                    name="PAYMENT RECEIVED",
+                    personal_finance_category=None,
+                ),
+            ],
+            cursor="0000-cur-01",
+        ),
+        today=date(2026, 3, 7),
+    )
+
+    stored = by_provider_id(db_session)
+    for tx_id in ("0000-tx-unk-blank", "0000-tx-unk-other"):
+        assert (
+            stored[tx_id].state,
+            stored[tx_id].kind,
+            stored[tx_id].review_reason,
+            stored[tx_id].ledger_entry_id,
+            stored[tx_id].hint_entry_id,
+        ) == ("review", None, REASON_AMBIGUOUS, None, None)
+    assert all(r.ledger_entry_id != unclaimed_refund.id for r in stored.values())
+    assert (stored["0000-tx-id-refund"].state, stored["0000-tx-id-refund"].kind, stored["0000-tx-id-refund"].ledger_entry_id) == (
+        "matched",
+        "refund",
+        matched_refund.id,
+    )
+    assert (stored["0000-tx-rec-pay"].state, stored["0000-tx-rec-pay"].kind, stored["0000-tx-rec-pay"].ledger_entry_id) == (
+        "staged",
+        "payment",
+        None,
+    )
+    assert res.match is not None and (res.match.matched, res.match.staged_payments, res.match.review) == (1, 1, 2)
+
+
 # --- Scope in time (statement_live_from) ---
 
 
