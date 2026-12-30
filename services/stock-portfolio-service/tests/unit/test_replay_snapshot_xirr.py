@@ -6,11 +6,17 @@ Every ticker, amount, date and identifier here is invented.
 from __future__ import annotations
 
 from contextlib import contextmanager
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from app.database import Base
 from app.models import portfolio as portfolio_models
 from app.models.broker_account import BrokerAccount, BrokerEnum
 from app.models.cash_transaction import CashTransaction, CashTxnSource, CashTxnType
@@ -1315,3 +1321,237 @@ def test_step_networth_backfill_today_only_keeps_xirr_on_today_row(
     assert step.status == "ok"
     assert row is not None and expected is not None
     assert row.portfolio_xirr == expected
+
+
+@contextmanager
+def _fresh_db():
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    session_local = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+    Base.metadata.create_all(bind=engine)
+    db = session_local()
+    try:
+        yield db
+    finally:
+        db.close()
+        Base.metadata.drop_all(bind=engine)
+        engine.dispose()
+
+
+@pytest.mark.parametrize(
+    ("d0", "start_day", "prices_by_day", "buy_day_before", "expect_start_xirr_null"),
+    [
+        # 1. Start day S is a Saturday (2025-06-14); D0 = Thu 2025-06-12, S-1 = Fri, S+2 = Mon.
+        pytest.param(
+            date(2025, 6, 12),
+            date(2025, 6, 14),
+            {
+                date(2025, 6, 12): ("118", "58", "31"),
+                date(2025, 6, 13): ("120", "60", "31"),
+                date(2025, 6, 16): ("122", "61", "31.2"),
+            },
+            False,
+            False,
+            id="saturday",
+        ),
+        pytest.param(
+            date(2025, 6, 12),
+            date(2025, 6, 14),
+            {
+                date(2025, 6, 12): ("118", "58", "31"),
+                date(2025, 6, 13): ("120", "60", "31"),
+                date(2025, 6, 16): ("122", "61", "31.2"),
+            },
+            True,
+            False,
+            id="saturday_with_prior_day_buy",
+        ),
+        # 2. Start day S is a Sunday (2025-06-15); D0 = Fri 2025-06-13, S-1 = Sat, S+2 = Tue.
+        pytest.param(
+            date(2025, 6, 13),
+            date(2025, 6, 15),
+            {
+                date(2025, 6, 13): ("120", "60", "31"),
+                date(2025, 6, 16): ("122", "61", "31.2"),
+                date(2025, 6, 17): ("124", "62", "31.4"),
+            },
+            False,
+            False,
+            id="sunday",
+        ),
+        pytest.param(
+            date(2025, 6, 13),
+            date(2025, 6, 15),
+            {
+                date(2025, 6, 13): ("120", "60", "31"),
+                date(2025, 6, 16): ("122", "61", "31.2"),
+                date(2025, 6, 17): ("124", "62", "31.4"),
+            },
+            True,
+            True,
+            id="sunday_with_prior_day_buy",
+        ),
+        # 3. Start day S is a weekday when TW is closed but US trades (Wed 2025-06-18);
+        #    D0 = Mon 2025-06-16, S-1 = Tue, S+2 = Fri.
+        pytest.param(
+            date(2025, 6, 16),
+            date(2025, 6, 18),
+            {
+                date(2025, 6, 16): ("118", "58", "31"),
+                date(2025, 6, 17): ("120", "60", "31"),
+                date(2025, 6, 18): (None, "62", "31.1"),
+                date(2025, 6, 19): ("123", "63", "31.2"),
+                date(2025, 6, 20): ("125", "64", "31.3"),
+            },
+            False,
+            False,
+            id="weekday_tw_closed_us_open",
+        ),
+        pytest.param(
+            date(2025, 6, 16),
+            date(2025, 6, 18),
+            {
+                date(2025, 6, 16): ("118", "58", "31"),
+                date(2025, 6, 17): ("120", "60", "31"),
+                date(2025, 6, 18): (None, "62", "31.1"),
+                date(2025, 6, 19): ("123", "63", "31.2"),
+                date(2025, 6, 20): ("125", "64", "31.3"),
+            },
+            True,
+            False,
+            id="weekday_tw_closed_us_open_with_prior_day_buy",
+        ),
+        # 4. Start day S is a weekday when all markets are closed (Mon 2025-06-16);
+        #    D0 = Fri 2025-06-13, S-1 = Sun, S+2 = Wed.
+        pytest.param(
+            date(2025, 6, 13),
+            date(2025, 6, 16),
+            {
+                date(2025, 6, 13): ("120", "60", "31"),
+                date(2025, 6, 17): ("122", "61", "31.2"),
+                date(2025, 6, 18): ("124", "62", "31.4"),
+            },
+            False,
+            False,
+            id="weekday_all_markets_closed",
+        ),
+        pytest.param(
+            date(2025, 6, 13),
+            date(2025, 6, 16),
+            {
+                date(2025, 6, 13): ("120", "60", "31"),
+                date(2025, 6, 17): ("122", "61", "31.2"),
+                date(2025, 6, 18): ("124", "62", "31.4"),
+            },
+            True,
+            True,
+            id="weekday_all_markets_closed_with_prior_day_buy",
+        ),
+    ],
+)
+def test_replay_split_matches_continuous_for_four_start_days(
+    d0,
+    start_day,
+    prices_by_day,
+    buy_day_before,
+    expect_start_xirr_null,
+):
+    end_day = start_day + timedelta(days=2)
+    prior_day = start_day - timedelta(days=1)
+
+    def _seed(db):
+        _seed_tx(
+            db,
+            symbol="ZZA",
+            market="TW",
+            side=portfolio_models.TransactionType.BUY,
+            qty=10,
+            price="100",
+            currency="TWD",
+            fx_rate_to_twd="1",
+            trade_date=date(2025, 1, 6),
+        )
+        _seed_tx(
+            db,
+            symbol="ZZB",
+            market="US",
+            side=portfolio_models.TransactionType.BUY,
+            qty=4,
+            price="50",
+            currency="USD",
+            fx_rate_to_twd="30",
+            trade_date=date(2025, 1, 13),
+        )
+        if buy_day_before:
+            _seed_tx(
+                db,
+                symbol="ZZA",
+                market="TW",
+                side=portfolio_models.TransactionType.BUY,
+                qty=5,
+                price="120",
+                currency="TWD",
+                fx_rate_to_twd="1",
+                trade_date=prior_day,
+            )
+        for day, (tw_close, us_close, usd_fx) in prices_by_day.items():
+            if tw_close is not None:
+                _seed_price(
+                    db,
+                    symbol="ZZA",
+                    market="TW",
+                    d=day,
+                    close=tw_close,
+                    currency="TWD",
+                    source="TWSE",
+                )
+            if us_close is not None:
+                _seed_price(
+                    db,
+                    symbol="ZZB",
+                    market="US",
+                    d=day,
+                    close=us_close,
+                    currency="USD",
+                    source="YFINANCE",
+                )
+            if usd_fx is not None:
+                _seed_fx(db, currency="USD", d=day, rate=usd_fx)
+        db.commit()
+
+    def _read_window(db):
+        db.expire_all()
+        rows = {}
+        for offset in range(3):
+            day = start_day + timedelta(days=offset)
+            snap = db.get(PortfolioSnapshot, day)
+            assert snap is not None, f"missing snapshot for {day}"
+            rows[day] = (
+                snap.portfolio_xirr,
+                snap.total_market_value,
+                snap.total_cost,
+            )
+        return rows
+
+    # Run A: continuous replay D0..S+2.
+    with _fresh_db() as db_a:
+        _seed(db_a)
+        nbs.replay_snapshots_range(db_a, d0, end_day)
+        continuous = _read_window(db_a)
+
+    # Run B: fresh DB, split replay D0..S-1 then S..S+2.
+    with _fresh_db() as db_b:
+        _seed(db_b)
+        nbs.replay_snapshots_range(db_b, d0, prior_day)
+        nbs.replay_snapshots_range(db_b, start_day, end_day)
+        split = _read_window(db_b)
+
+    assert (continuous[start_day][0] is None) is expect_start_xirr_null
+    for offset in range(3):
+        day = start_day + timedelta(days=offset)
+        assert split[day] == continuous[day], (
+            f"{day}: split={split[day]} != continuous={continuous[day]}"
+        )
