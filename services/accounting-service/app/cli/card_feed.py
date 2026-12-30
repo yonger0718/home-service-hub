@@ -1,10 +1,14 @@
-"""Ops command line of the card feed: keygen, connection lifecycle, status, manual sync, and the scheduled job.
+"""Ops command line of the card feed: keygen, connection lifecycle, accounts, status, sync, and maintenance.
 
     python -m app.cli.card_feed keygen
     python -m app.cli.card_feed link --label NAME [--production-ok]
     python -m app.cli.card_feed complete --connection N
     python -m app.cli.card_feed verify --connection N
     python -m app.cli.card_feed relink --connection N [--select-accounts]
+    python -m app.cli.card_feed accounts --connection N [--map SRC=LEDGER] [--enable SRC | --disable SRC]
+    python -m app.cli.card_feed confirm-history --connection N
+    python -m app.cli.card_feed set-automatic --connection N --on|--off
+    python -m app.cli.card_feed prune-raw [--days 90]
     python -m app.cli.card_feed status
     python -m app.cli.card_feed sync --connection N [--wait]
     python -m app.cli.card_feed run-scheduled
@@ -30,13 +34,21 @@ from sqlalchemy.orm import Session
 from app.models.card_feed import FeedConnection, FeedConnectionAccount, FeedTransaction
 from app.services.card_feed import settings
 from app.services.card_feed.connections import (
+    DEFAULT_PRUNE_DAYS,
+    AccountConfigError,
     CardFeedError,
     CompleteResult,
     VerifyResult,
     complete_link,
+    confirm_history,
     create_key_file,
+    list_connection_accounts,
     list_connections,
+    map_account,
     preflight,
+    prune_raw,
+    set_account_enabled,
+    set_automatic,
     start_link,
     start_relink,
     verify,
@@ -92,6 +104,30 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="show account selection again on the existing Item",
     )
+
+    p_accounts = commands.add_parser("accounts", help="list, map, enable or disable accounts on a connection")
+    p_accounts.add_argument("--connection", type=int, required=True)
+    p_accounts.add_argument(
+        "--map",
+        dest="map_spec",
+        metavar="SOURCE_ID=LEDGER_ACCOUNT_ID",
+        help="map a provider account id to a ledger credit card account id",
+    )
+    toggle = p_accounts.add_mutually_exclusive_group()
+    toggle.add_argument("--enable", dest="enable_source_id", metavar="SOURCE_ID", help="enable a credit account")
+    toggle.add_argument("--disable", dest="disable_source_id", metavar="SOURCE_ID", help="disable an account")
+
+    p_confirm = commands.add_parser("confirm-history", help="confirm initial transaction history complete")
+    p_confirm.add_argument("--connection", type=int, required=True)
+
+    p_auto = commands.add_parser("set-automatic", help="enable or disable scheduled syncing for a connection")
+    p_auto.add_argument("--connection", type=int, required=True)
+    auto_group = p_auto.add_mutually_exclusive_group(required=True)
+    auto_group.add_argument("--on", action="store_true", help="enable scheduled sync for this connection")
+    auto_group.add_argument("--off", action="store_true", help="disable scheduled sync for this connection")
+
+    p_prune = commands.add_parser("prune-raw", help="delete feed_sync_raw rows older than N days")
+    p_prune.add_argument("--days", type=int, default=DEFAULT_PRUNE_DAYS, help="retention age in days (default: 90)")
 
     commands.add_parser("status", help="connections, their accounts and what is staged")
     sync = commands.add_parser("sync", help="one run for one connection, now")
@@ -226,6 +262,62 @@ def _require_connection(db: Session, connection_id: int, out: TextIO) -> FeedCon
     return connection
 
 
+def _parse_map_spec(spec: str) -> tuple[str, int]:
+    if "=" not in spec:
+        raise AccountConfigError("--map must be in SOURCE_ID=LEDGER_ACCOUNT_ID form")
+    source_id, raw_ledger_id = spec.rsplit("=", 1)
+    source_id = source_id.strip()
+    if not source_id:
+        raise AccountConfigError("--map requires a non-empty SOURCE_ID")
+    try:
+        ledger_id = int(raw_ledger_id.strip())
+    except ValueError:
+        raise AccountConfigError("--map requires an integer LEDGER_ACCOUNT_ID") from None
+    if ledger_id < 1:
+        raise AccountConfigError("--map requires a positive LEDGER_ACCOUNT_ID")
+    return source_id, ledger_id
+
+
+def _format_account_line(account: FeedConnectionAccount) -> str:
+    return (
+        f"{account.source_account_id}  {account.name or '-'} (..{account.mask or '?'}) "
+        f"{account.type or '-'}/{account.subtype or '-'} enabled={_yes_no(account.enabled)} "
+        f"ledger_account={account.ledger_account_id or '-'}"
+        f"{' no longer shared' if account.unshared_at else ''}"
+    )
+
+
+def _cmd_accounts(db: Session, args: argparse.Namespace, out: TextIO) -> int:
+    connection = _require_connection(db, args.connection, out)
+    if connection is None:
+        return EXIT_USAGE
+
+    changed: list[FeedConnectionAccount] = []
+    if args.map_spec is not None:
+        source_id, ledger_id = _parse_map_spec(args.map_spec)
+        changed.append(map_account(db, connection, source_id, ledger_id))
+    if args.enable_source_id is not None:
+        changed.append(set_account_enabled(db, connection, args.enable_source_id, True))
+    elif args.disable_source_id is not None:
+        changed.append(set_account_enabled(db, connection, args.disable_source_id, False))
+
+    if changed:
+        seen: set[int] = set()
+        for account in changed:
+            if account.id not in seen:
+                seen.add(account.id)
+                print(f"connection {connection.id}: {_format_account_line(account)}", file=out)
+        return EXIT_OK
+
+    accounts = list_connection_accounts(db, connection.id)
+    if not accounts:
+        print(f"connection {connection.id}: no accounts", file=out)
+        return EXIT_OK
+    for account in accounts:
+        print(f"  {_format_account_line(account)}", file=out)
+    return EXIT_OK
+
+
 def main(
     argv: Sequence[str] | None = None,
     *,
@@ -262,6 +354,39 @@ def main(
         print(_database_line(db), file=out)
         if args.command == "status":
             return _cmd_status(db, environ, out)
+
+        if args.command == "accounts":
+            return _cmd_accounts(db, args, out)
+
+        if args.command == "confirm-history":
+            connection = _require_connection(db, args.connection, out)
+            if connection is None:
+                return EXIT_USAGE
+            confirmed = confirm_history(db, connection)
+            total, earliest = db.execute(
+                sa.select(sa.func.count(FeedTransaction.id), sa.func.min(FeedTransaction.provider_date))
+                .where(FeedTransaction.connection_id == confirmed.id)
+            ).one()
+            print(
+                f"connection {confirmed.id}: history={confirmed.history_status} "
+                f"confirmed_at={confirmed.history_confirmed_at.isoformat()} "
+                f"rows={total} earliest={earliest or '-'}",
+                file=out,
+            )
+            return EXIT_OK
+
+        if args.command == "set-automatic":
+            connection = _require_connection(db, args.connection, out)
+            if connection is None:
+                return EXIT_USAGE
+            updated = set_automatic(db, connection, bool(args.on))
+            print(f"connection {updated.id}: automatic={_yes_no(updated.automatic)}", file=out)
+            return EXIT_OK
+
+        if args.command == "prune-raw":
+            deleted = prune_raw(db, days=args.days, now=now)
+            print(f"pruned {deleted} raw row(s) older than {args.days} day(s)", file=out)
+            return EXIT_OK
 
         if args.command == "run-scheduled" and not settings.is_sync_enabled(environ):
             # Before any key file or credential is read: an installed timer does nothing until the setting is on.

@@ -15,15 +15,22 @@ from shared_lib.plaid_link.cipher import TokenCipher, generate_key_file
 from sqlalchemy.orm import sessionmaker
 
 from app.cli import card_feed as cli
-from app.models import FeedConnection, FeedConnectionAccount, FeedSyncRaw
+from app.models import FeedConnection, FeedConnectionAccount, FeedSyncRaw, FeedSyncRun, FeedTransaction, LedgerEntry
 from app.services.card_feed.connections import (
+    AccountConfigError,
     AlreadyLinked,
     ConnectionDisabled,
+    HistoryNotReady,
     LinkSessionExpired,
     MissingToken,
     ProductionItemNotConfirmed,
     complete_link,
+    confirm_history,
+    map_account,
     preflight,
+    prune_raw,
+    set_account_enabled,
+    set_automatic,
     start_link,
     start_relink,
     verify,
@@ -44,8 +51,11 @@ from tests.card_feed_fakes import (
     link_created,
     link_get,
     make_source,
+    page,
     plaid_account,
+    tx,
 )
+from tests.helpers import make_account
 
 
 @pytest.fixture()
@@ -443,3 +453,247 @@ def test_failure_modes_print_error_codes_only_and_never_leak_secrets(run_cli, db
     for secret in (ACCESS_TOKEN, PUBLIC_TOKEN, LINK_TOKEN, ITEM_ID, SECRET, CLIENT_ID):
         assert secret not in text
         assert secret not in logs
+
+
+# --- accounts ---
+
+def _verified_connection(db_session, cipher, *, accounts=None, environment="sandbox", label="Vellmoor Card"):
+    conn = preflight(db_session, cipher, label=label, environment=environment)
+    conn.access_token_enc = cipher.encrypt(ACCESS_TOKEN)
+    conn.item_id_enc = cipher.encrypt(ITEM_ID)
+    conn.status = "unverified"
+    db_session.commit()
+    res = verify(
+        db_session,
+        make_source(FakeFeed(item_get(), accounts_get(accounts)), environment),
+        cipher,
+        conn,
+    )
+    assert res.status == "active"
+    return conn
+
+
+def test_accounts_list_map_enable_disable_and_cursor_reset(run_cli, db_session, cipher):
+    conn = _verified_connection(
+        db_session,
+        cipher,
+        accounts=[
+            plaid_account(account_id="acct-0000-c1", mask="0001", name="Vellmoor One", acc_type="credit"),
+            plaid_account(account_id="acct-0000-c2", mask="0002", name="Vellmoor Two", acc_type="credit"),
+            plaid_account(account_id="acct-0000-d1", mask="0003", name="Vellmoor Checking", acc_type="depository"),
+        ],
+    )
+    card_one = make_account(db_session, name="Card One", currency="USD", is_credit=True)
+    card_two = make_account(db_session, name="Card Two", currency="USD", is_credit=True)
+    db_session.commit()
+
+    code, text, _ = run_cli("accounts", "--connection", str(conn.id))
+    assert code == 0
+    assert "acct-0000-c1" in text and "Vellmoor One (..0001)" in text and "enabled=no" in text
+
+    # Map and enable in one command
+    code, text, _ = run_cli(
+        "accounts", "--connection", str(conn.id),
+        "--map", f"acct-0000-c1={card_one.id}",
+        "--enable", "acct-0000-c1",
+    )
+    assert code == 0 and "enabled=yes" in text and f"ledger_account={card_one.id}" in text
+    acc1 = db_session.query(FeedConnectionAccount).filter_by(source_account_id="acct-0000-c1").one()
+    assert acc1.ledger_account_id == card_one.id and acc1.enabled is True
+
+    # Disable keeps mapping
+    code, text, _ = run_cli("accounts", "--connection", str(conn.id), "--disable", "acct-0000-c1")
+    assert code == 0 and "enabled=no" in text
+    db_session.refresh(acc1)
+    assert acc1.enabled is False and acc1.ledger_account_id == card_one.id
+
+    # Enabling a second account later resets sync_cursor and confirmed history
+    conn.sync_cursor = "cursor-0000-old"
+    conn.history_status = "complete"
+    conn.history_ready_at = datetime(2026, 3, 1, tzinfo=timezone.utc)
+    conn.history_confirmed_at = datetime(2026, 3, 2, tzinfo=timezone.utc)
+    db_session.commit()
+
+    code, _, _ = run_cli(
+        "accounts", "--connection", str(conn.id),
+        "--map", f"acct-0000-c2={card_two.id}",
+        "--enable", "acct-0000-c2",
+    )
+    assert code == 0
+    db_session.refresh(conn)
+    assert conn.sync_cursor is None and conn.history_status == "partial" and conn.history_confirmed_at is None
+    assert db_session.query(LedgerEntry).count() == 0
+
+
+def test_accounts_refusals_non_credit_unmapped_bad_ledger_and_duplicate_mapping(run_cli, db_session, cipher):
+    conn = _verified_connection(
+        db_session,
+        cipher,
+        accounts=[
+            plaid_account(account_id="acct-0000-c1", mask="0001", name="Vellmoor One", acc_type="credit"),
+            plaid_account(account_id="acct-0000-c2", mask="0002", name="Vellmoor Two", acc_type="credit"),
+            plaid_account(account_id="acct-0000-d1", mask="0003", name="Vellmoor Checking", acc_type="depository"),
+        ],
+    )
+    card_one = make_account(db_session, name="Card One", currency="USD", is_credit=True)
+    card_two = make_account(db_session, name="Card Two", currency="USD", is_credit=True)
+    checking = make_account(db_session, name="Checking One", currency="USD", is_credit=False)
+    db_session.commit()
+
+    # Enabling an unmapped credit account is refused
+    code, text, _ = run_cli("accounts", "--connection", str(conn.id), "--enable", "acct-0000-c1")
+    assert code == 2 and "mapped" in text
+
+    # Mapping to a non-existent ledger account is refused
+    code, text, _ = run_cli("accounts", "--connection", str(conn.id), "--map", "acct-0000-c1=999999")
+    assert code == 2 and "not found" in text
+
+    # Mapping to a non-credit ledger account is refused
+    code, text, _ = run_cli("accounts", "--connection", str(conn.id), "--map", f"acct-0000-c1={checking.id}")
+    assert code == 2 and "credit" in text
+
+    # Enabling a non-credit provider account is refused even when mapped to a credit ledger account
+    map_account(db_session, conn, "acct-0000-d1", card_two.id)
+    code, text, _ = run_cli("accounts", "--connection", str(conn.id), "--enable", "acct-0000-d1")
+    assert code == 2 and "only credit accounts" in text
+    with pytest.raises(AccountConfigError):
+        set_account_enabled(db_session, conn, "acct-0000-d1", True)
+
+    # Mapping a second provider account to the same ledger account is refused (same or other connection)
+    map_account(db_session, conn, "acct-0000-c1", card_one.id)
+    code, text, _ = run_cli("accounts", "--connection", str(conn.id), "--map", f"acct-0000-c2={card_one.id}")
+    assert code == 2 and "already mapped" in text
+
+    other_conn = _verified_connection(
+        db_session,
+        cipher,
+        label="Orrin Card",
+        accounts=[plaid_account(account_id="acct-0000-other", mask="0009", name="Orrin One", acc_type="credit")],
+    )
+    with pytest.raises(AccountConfigError, match="already mapped"):
+        map_account(db_session, other_conn, "acct-0000-other", card_one.id)
+
+    # Malformed --map spec is refused
+    code, text, _ = run_cli("accounts", "--connection", str(conn.id), "--map", "not-a-mapping")
+    assert code == 2 and "SOURCE_ID=LEDGER_ACCOUNT_ID" in text
+
+
+# --- confirm-history ---
+
+def test_confirm_history_requires_ready_and_sets_complete(run_cli, db_session, cipher):
+    conn = _verified_connection(
+        db_session,
+        cipher,
+        accounts=[plaid_account(account_id="acct-0000-c1", mask="0001", name="Vellmoor One", acc_type="credit")],
+    )
+    card = make_account(db_session, name="Card One", currency="USD", is_credit=True)
+    db_session.commit()
+    map_account(db_session, conn, "acct-0000-c1", card.id)
+    set_account_enabled(db_session, conn, "acct-0000-c1", True)
+
+    # Before any sync: refused
+    code, text, _ = run_cli("confirm-history", "--connection", str(conn.id))
+    assert code == 2 and "not ready" in text
+    db_session.refresh(conn)
+    assert conn.history_status == "partial" and conn.history_confirmed_at is None
+
+    # After INITIAL_UPDATE_COMPLETE only: still refused
+    run_cli(
+        "sync", "--connection", str(conn.id),
+        feed=FakeFeed(page([tx("tx-0000-1", 10, "2026-03-01", account="acct-0000-c1")],
+                           cursor="cursor-01", status="INITIAL_UPDATE_COMPLETE")),
+    )
+    with pytest.raises(HistoryNotReady):
+        confirm_history(db_session, conn)
+
+    # After HISTORICAL_UPDATE_COMPLETE: confirm succeeds
+    run_cli(
+        "sync", "--connection", str(conn.id),
+        feed=FakeFeed(page([tx("tx-0000-2", 5, "2026-01-15", account="acct-0000-c1")],
+                           cursor="cursor-02", status="HISTORICAL_UPDATE_COMPLETE")),
+    )
+    code, text, _ = run_cli("confirm-history", "--connection", str(conn.id))
+    assert code == 0 and "history=complete" in text and "rows=2" in text and "earliest=2026-01-15" in text
+    db_session.refresh(conn)
+    assert conn.history_status == "complete" and conn.history_confirmed_at is not None
+
+
+# --- set-automatic ---
+
+def test_set_automatic_on_off_and_sandbox_refusal(run_cli, db_session, cipher):
+    sb = _verified_connection(db_session, cipher, environment="sandbox", label="Sandbox Card")
+    code, text, _ = run_cli("set-automatic", "--connection", str(sb.id), "--on")
+    assert code == 2 and "sandbox" in text
+    db_session.refresh(sb)
+    assert sb.automatic is False
+
+    unverified_prod = preflight(db_session, cipher, label="Unverified Prod", environment="production")
+    code, text, _ = run_cli("set-automatic", "--connection", str(unverified_prod.id), "--on")
+    assert code == 2 and "active" in text
+
+    prod = _verified_connection(db_session, cipher, environment="production", label="Prod Card")
+    code, text, _ = run_cli("set-automatic", "--connection", str(prod.id), "--on")
+    assert code == 0 and "automatic=yes" in text
+    db_session.refresh(prod)
+    assert prod.automatic is True
+
+    code, text, _ = run_cli("set-automatic", "--connection", str(prod.id), "--off")
+    assert code == 0 and "automatic=no" in text
+    db_session.refresh(prod)
+    assert prod.automatic is False
+
+
+# --- prune-raw ---
+
+def test_prune_raw_deletes_only_rows_older_than_n_days_and_touches_no_other_table(run_cli, db_session, cipher):
+    conn = _verified_connection(db_session, cipher)
+    run = FeedSyncRun(connection_id=conn.id, result="ok")
+    db_session.add(run)
+    db_session.flush()
+    db_session.add(FeedTransaction(
+        connection_id=conn.id,
+        provider_transaction_id="tx-0000-keep",
+        provider_account_id="acct-0000-card-01",
+        pending=False,
+        provider_pending=False,
+        provider_date=datetime(2026, 1, 10, tzinfo=timezone.utc).date(),
+        posted_date=datetime(2026, 1, 10, tzinfo=timezone.utc).date(),
+        amount=-10,
+        currency="USD",
+        first_seen_run_id=run.id,
+        last_seen_run_id=run.id,
+        state="staged",
+    ))
+    now = datetime(2026, 6, 1, 12, 0, tzinfo=timezone.utc)
+    ages = (120, 91, 89, 10)
+    for seq, age in enumerate(ages):
+        db_session.add(FeedSyncRaw(
+            run_id=run.id,
+            seq=seq,
+            endpoint="/transactions/sync",
+            body="{}",
+            sha256="0" * 64,
+            created_at=now - timedelta(days=age),
+        ))
+    db_session.commit()
+
+    # Default 90 days deletes 120d and 91d rows only
+    code, text, _ = run_cli("prune-raw", now=now)
+    assert code == 0 and "pruned 2 raw row(s) older than 90 day(s)" in text
+    remaining = [r.seq for r in db_session.query(FeedSyncRaw).order_by(FeedSyncRaw.seq).all()]
+    assert remaining == [2, 3]
+    assert db_session.query(FeedSyncRun).count() == 1
+    assert db_session.query(FeedTransaction).count() == 1
+    assert db_session.query(FeedConnection).count() == 1
+    assert db_session.query(FeedConnectionAccount).count() == 2
+
+    # Custom --days 30 deletes the 89d row and keeps the 10d row
+    code2, text2, _ = run_cli("prune-raw", "--days", "30", now=now)
+    assert code2 == 0 and "pruned 1 raw row(s) older than 30 day(s)" in text2
+    assert [r.seq for r in db_session.query(FeedSyncRaw).all()] == [3]
+
+    # Invalid days refused
+    code_bad, _, _ = run_cli("prune-raw", "--days", "0", now=now)
+    assert code_bad == 2
+    assert prune_raw(db_session, days=1, now=now) == 1
+
