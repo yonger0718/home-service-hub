@@ -1006,7 +1006,8 @@ describe('accounting objective visual rules (contrast, shadows, colours, text op
 
   it('calendar-month .cell.outside.sel keeps full-strength ink (not --app-text-muted) with ≥ 4.5:1 on --app-primary-soft', () => {
     const calScss = stripScssComments(src('src/app/components/accounting/calendar-month/calendar-month.scss'));
-    const outsideSel = ruleBlocks(calScss).find((r) =>
+    const blocks = ruleBlocks(calScss);
+    const outsideSel = blocks.find((r) =>
       /(?:^|,)\s*(?:&|\.cell)(?:\.outside\.sel|\.sel\.outside)\s*(?:,|$)/.test(normalize(r.selector)),
     );
     expect(outsideSel, '.cell.outside.sel rule exists in calendar-month.scss').toBeDefined();
@@ -1015,6 +1016,14 @@ describe('accounting objective visual rules (contrast, shadows, colours, text op
     const inkToken = colorMatch![1];
     expect(inkToken).not.toBe('--app-text-muted');
     expect(inkToken).toBe('--app-primary-soft-ink');
+
+    const outsideSelDay = blocks.find((r) =>
+      /(?:^|,)\s*\.cell(?:\.outside\.sel|\.sel\.outside)(?::not\(\.today\))?\s+\.d\s*(?:,|$)/.test(normalize(r.selector)),
+    );
+    expect(outsideSelDay, '.cell.outside.sel .d rule exists in calendar-month.scss').toBeDefined();
+    expect(outsideSelDay!.body, '.cell.outside.sel .d keeps full-strength ink').toMatch(
+      /(?<![\w-])color\s*:\s*(?:inherit\b|var\(--app-primary-soft-ink(?:\s*,|\)))/,
+    );
 
     for (const [name, theme] of [
       ['light', light],
