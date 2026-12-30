@@ -166,8 +166,8 @@
 }
 
 .today .d {
-  background: var(--app-primary);
-  color: #fff;
+  background: var(--app-primary-ink-bg, var(--app-primary));
+  color: var(--app-on-primary);
 }
 
 .tags {

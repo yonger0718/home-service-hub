@@ -96,7 +96,7 @@
   &[aria-pressed='true'] {
     background: var(--app-primary-soft);
     border-color: var(--app-primary);
-    color: var(--app-primary);
+    color: var(--app-primary-soft-ink);
   }
 }
 
@@ -210,7 +210,7 @@
 .rr-rate {
   background: var(--app-primary-soft);
   border-radius: var(--radius-sm);
-  color: var(--app-primary);
+  color: var(--app-primary-soft-ink);
   font-size: var(--fs-label);
   font-variant-numeric: tabular-nums;
   font-weight: 800;
@@ -233,7 +233,7 @@
   }
   &[data-state='upcoming'] {
     background: var(--app-primary-soft);
-    color: var(--app-primary);
+    color: var(--app-primary-soft-ink);
   }
 }
 

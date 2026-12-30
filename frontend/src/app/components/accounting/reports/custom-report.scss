@@ -234,7 +234,7 @@
   button[aria-checked='true'] {
     background: var(--app-primary-soft);
     border-color: var(--app-primary);
-    color: var(--app-primary);
+    color: var(--app-primary-soft-ink);
   }
 }
 
@@ -709,7 +709,7 @@
   background: var(--app-primary-soft);
   border: 0;
   border-radius: var(--radius-md);
-  color: var(--app-primary);
+  color: var(--app-primary-soft-ink);
   flex: 0 0 auto;
   min-height: 40px;
   padding: 0 14px;
