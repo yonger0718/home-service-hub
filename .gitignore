@@ -25,6 +25,7 @@ tmp/
 # Project specific
 
 .env
+.env.bak*
 **/.venv/
 tools/moze-realm-export/node_modules/
 **/__pycache__/
