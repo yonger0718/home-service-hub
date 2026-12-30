@@ -642,8 +642,11 @@ def test_near_amount_and_tip_rules(
 
 def test_exact_amount_outside_3_inside_7_days_is_near_and_day_8_is_not(db_session, cipher):
     conn, card, _ = make_live_card(db_session, cipher)
-    e_near = make_entry(
+    e_near4 = make_entry(
         db_session, card, "-33.00", kind="expense", entry_date=date(2026, 3, 1), posted_date=date(2026, 3, 1)
+    )
+    e_near7 = make_entry(
+        db_session, card, "-37.00", kind="expense", entry_date=date(2026, 3, 1), posted_date=date(2026, 3, 1)
     )
     make_entry(
         db_session, card, "-44.00", kind="expense", entry_date=date(2026, 3, 1), posted_date=date(2026, 3, 1)
@@ -656,7 +659,8 @@ def test_exact_amount_outside_3_inside_7_days_is_near_and_day_8_is_not(db_sessio
         conn,
         page(
             [
-                tx("0000-tx-d5", 33.0, "2026-03-06", account=CARD_SRC),  # 5 days apart -> near
+                tx("0000-tx-d4", 33.0, "2026-03-05", account=CARD_SRC),  # 4 days apart, exact amount -> near
+                tx("0000-tx-d7", 37.0, "2026-03-08", account=CARD_SRC),  # 7 days apart, exact amount -> near
                 tx("0000-tx-d8", 44.0, "2026-03-09", account=CARD_SRC),  # 8 days apart -> outside ±7
             ],
             cursor="0000-cur-01",
@@ -665,17 +669,83 @@ def test_exact_amount_outside_3_inside_7_days_is_near_and_day_8_is_not(db_sessio
     )
 
     stored = by_provider_id(db_session)
-    assert (stored["0000-tx-d5"].state, stored["0000-tx-d5"].review_reason, stored["0000-tx-d5"].hint_entry_id) == (
+    assert (stored["0000-tx-d4"].state, stored["0000-tx-d4"].review_reason, stored["0000-tx-d4"].hint_entry_id) == (
         "review",
         REASON_NEAR,
-        e_near.id,
+        e_near4.id,
     )
-    assert stored["0000-tx-d5"].ledger_entry_id is None
+    assert (stored["0000-tx-d7"].state, stored["0000-tx-d7"].review_reason, stored["0000-tx-d7"].hint_entry_id) == (
+        "review",
+        REASON_NEAR,
+        e_near7.id,
+    )
+    assert stored["0000-tx-d4"].ledger_entry_id is None and stored["0000-tx-d7"].ledger_entry_id is None
     assert (stored["0000-tx-d8"].state, stored["0000-tx-d8"].review_reason, stored["0000-tx-d8"].hint_entry_id) == (
         "staged",
         None,
         None,
     )
+
+
+@pytest.mark.parametrize(
+    ("feed_day", "feed_amount", "entry_amount", "entry_merchant", "expected_state", "expected_reason"),
+    [
+        # Amount tolerance (max(1.00, 2%)) applies at day 3, NOT at day 4.
+        ("2026-03-04", 20.50, "-20.00", "Unrelated Store", "review", REASON_NEAR),
+        ("2026-03-05", 20.50, "-20.00", "Unrelated Store", "staged", None),
+        ("2026-03-04", 400.00, "-392.00", "Unrelated Store", "review", REASON_NEAR),
+        ("2026-03-05", 400.00, "-392.00", "Unrelated Store", "staged", None),
+        # Same-merchant 25% tip tolerance applies at day 3, NOT at day 4.
+        ("2026-03-04", 60.00, "-50.00", "Quillfern Bistro", "review", REASON_NEAR),
+        ("2026-03-05", 60.00, "-50.00", "Quillfern Bistro", "staged", None),
+    ],
+    ids=[
+        "abs_tol_day3_near",
+        "abs_tol_day4_not_near",
+        "pct_tol_day3_near",
+        "pct_tol_day4_not_near",
+        "tip_day3_near",
+        "tip_day4_not_near",
+    ],
+)
+def test_near_amount_and_tip_tolerances_apply_only_within_3_days(
+    db_session, cipher, feed_day, feed_amount, entry_amount, entry_merchant, expected_state, expected_reason
+):
+    conn, card, _ = make_live_card(db_session, cipher)
+    entry = make_entry(
+        db_session,
+        card,
+        entry_amount,
+        kind="expense",
+        entry_date=date(2026, 3, 1),
+        posted_date=date(2026, 3, 1),
+        merchant=entry_merchant,
+    )
+    db_session.commit()
+
+    sync_rows(
+        db_session,
+        cipher,
+        conn,
+        page(
+            [
+                tx(
+                    "0000-tx-near-win",
+                    feed_amount,
+                    feed_day,
+                    account=CARD_SRC,
+                    merchant="Quillfern Bistro",
+                    name="QUILLFERN BISTRO 0000",
+                )
+            ],
+            cursor="0000-cur-01",
+        ),
+        today=date(2026, 3, 7),
+    )
+
+    row = by_provider_id(db_session)["0000-tx-near-win"]
+    assert (row.state, row.review_reason, row.ledger_entry_id) == (expected_state, expected_reason, None)
+    assert row.hint_entry_id == (entry.id if expected_reason == REASON_NEAR else None)
 
 
 # --- Pending -> posted -> matched ---

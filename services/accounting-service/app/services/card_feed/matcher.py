@@ -251,6 +251,9 @@ def _is_near_amount_and_date(
     if dist > NEAR_WINDOW_DAYS:
         return False
     delta = abs(row.amount - target_amount).quantize(Q)
+    # Beyond ±3 days (days 4–7), only an equal amount qualifies; amount and tip tolerances apply only within ±3 days.
+    if dist > EXACT_WINDOW_DAYS:
+        return delta == ZERO
     tol = max(NEAR_TOLERANCE_ABS, (NEAR_TOLERANCE_PCT * abs(row.amount)).quantize(Q))
     if delta <= tol:
         return True
@@ -261,8 +264,8 @@ def _is_near_amount_and_date(
 
 
 def is_near_candidate(row: FeedTransaction, row_kind: str, entry: LedgerEntry) -> bool:
-    """Near match within ±7 days: amount within max(1.00, 2%) (includes exact amount at 4–7 days), or same merchant
-    text with amounts within 25% of each other (tip added after authorisation). Never claims."""
+    """Near match (never claims): within ±3 days, amount within max(1.00, 2%) or same merchant text with amounts
+    within 25% of each other (tip added after authorisation); at days 4–7, equal amount only."""
     if entry.parent_entry_id is not None:
         return False
     gate = eligible_kinds("card", row_kind)
