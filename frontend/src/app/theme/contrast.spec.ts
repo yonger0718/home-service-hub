@@ -974,6 +974,11 @@ describe('accounting objective visual rules (contrast, shadows, colours, text op
   it('no accounting rule dims non-disabled text with opacity (non-text and disabled-class exceptions stay on the shrinking allowlist)', () => {
     const OPACITY_ALLOWLIST: readonly { file: string; selector: string; reason: string }[] = [
       {
+        file: 'src/app/components/accounting/accounting-settings/accounting-settings.scss',
+        selector: '.hidden-cat .cat-icon, .hidden-cat .cat-color',
+        reason: 'de-emphasises category icon and colour swatch of a hidden row; row name and action text stay opaque with --app-text-muted',
+      },
+      {
         file: 'src/app/components/accounting/merge-sheet/merge-sheet.scss',
         selector: '.merge-row--off',
         reason: 'disabled row when selection cap is reached (row checkbox is disabled)',
@@ -1035,5 +1040,155 @@ describe('accounting objective visual rules (contrast, shadows, colours, text op
         expect(ratio(ink, bg), `${name} ${inkToken} on --app-primary-soft over ${surface}`).toBeGreaterThanOrEqual(4.5);
       }
     }
+  });
+
+  it('calendar-month .cell.outside shows non-colour state cues (no fill, dashed border, regular day weight) without text opacity', () => {
+    const calScss = stripScssComments(src('src/app/components/accounting/calendar-month/calendar-month.scss'));
+    const blocks = ruleBlocks(calScss);
+    const outside = blocks.find((r) => normalize(r.selector) === '&.outside');
+    expect(outside, '&.outside rule exists in calendar-month.scss').toBeDefined();
+    expect(outside!.body).toMatch(/(?<![\w-])background\s*:\s*transparent\b/);
+    expect(outside!.body).toMatch(/(?<![\w-])border-color\s*:\s*var\(--app-border\)/);
+    expect(outside!.body).toMatch(/(?<![\w-])border-style\s*:\s*dashed\b/);
+    expect(outside!.body).toMatch(/(?<![\w-])color\s*:\s*var\(--app-text-muted\)/);
+    expect(outside!.body).not.toMatch(/(?<![\w-])opacity\s*:/);
+
+    const compactFuture = blocks.find((r) => normalize(r.selector) === '&.future:not(.sel):not(.outside)');
+    expect(compactFuture, '.compact .cell preserves dashed border on future outside cells').toBeDefined();
+
+    const outsideDay = blocks.find((r) => normalize(r.selector) === '.cell.outside:not(.sel):not(.today) .d');
+    expect(outsideDay, '.cell.outside day weight rule exists').toBeDefined();
+    expect(outsideDay!.body).toMatch(/(?<![\w-])font-weight\s*:\s*var\(--fw-regular\)/);
+    expect(outsideDay!.body).not.toMatch(/(?<![\w-])opacity\s*:/);
+  });
+
+  it('accounting-settings .hidden-cat de-emphasises row surface, dashed border, icon/swatch and pin without text opacity', () => {
+    const settingsScss = stripScssComments(src('src/app/components/accounting/accounting-settings/accounting-settings.scss'));
+    const blocks = ruleBlocks(settingsScss);
+    const findRule = (sel: string) => blocks.find((r) => normalize(r.selector) === sel);
+
+    const hiddenRow = findRule('.data-row.hidden-cat');
+    expect(hiddenRow, '.data-row.hidden-cat rule exists').toBeDefined();
+    expect(hiddenRow!.body).toMatch(/(?<![\w-])background\s*:\s*var\(--app-surface-soft\)/);
+    expect(hiddenRow!.body).toMatch(/(?<![\w-])border-bottom-style\s*:\s*dashed\b/);
+    expect(hiddenRow!.body).not.toMatch(/(?<![\w-])opacity\s*:/);
+
+    const hiddenName = findRule('.hidden-cat .row-name');
+    expect(hiddenName, '.hidden-cat .row-name rule exists').toBeDefined();
+    expect(hiddenName!.body).toMatch(/(?<![\w-])color\s*:\s*var\(--app-text-muted\)/);
+    expect(hiddenName!.body).not.toMatch(/(?<![\w-])opacity\s*:/);
+
+    const hiddenMedia = findRule('.hidden-cat .cat-icon, .hidden-cat .cat-color');
+    expect(hiddenMedia, '.hidden-cat icon/swatch de-emphasis rule exists').toBeDefined();
+    expect(hiddenMedia!.body).toMatch(/(?<![\w-])opacity\s*:\s*0\.\d+/);
+
+    const hiddenPin = findRule('.data-row.hidden-cat button.cat-pin');
+    expect(hiddenPin, '.data-row.hidden-cat button.cat-pin rule exists').toBeDefined();
+    expect(hiddenPin!.body).toMatch(/(?<![\w-])border-style\s*:\s*dashed\b/);
+
+    const hiddenPinOn = findRule('.data-row.hidden-cat button.cat-pin.on');
+    expect(hiddenPinOn, '.data-row.hidden-cat button.cat-pin.on rule exists').toBeDefined();
+    expect(hiddenPinOn!.body).toMatch(/(?<![\w-])background\s*:\s*var\(--app-accent-soft\)/);
+    expect(hiddenPinOn!.body).toMatch(/(?<![\w-])color\s*:\s*var\(--app-text-muted\)/);
+    expect(hiddenPinOn!.body).not.toContain('--app-primary');
+    expect(hiddenPinOn!.body).not.toMatch(/(?<![\w-])opacity\s*:/);
+
+    for (const [name, theme] of [
+      ['light', light],
+      ['dark', dark],
+    ] as const) {
+      const bg = composite(rgba(theme, '--app-accent-soft'), hex(theme, '--app-surface-soft'));
+      expect(ratio(hex(theme, '--app-text-muted'), bg), `${name} hidden pinned icon contrast ≥ 3:1`).toBeGreaterThanOrEqual(3);
+    }
+  });
+
+  it('reward-rules and rules-section inactive rows de-emphasise row surface, border, rate chip and tags without text opacity', () => {
+    const rrScss = stripScssComments(src('src/app/components/accounting/reward-rules/reward-rules.scss'));
+    const rrBlocks = ruleBlocks(rrScss);
+    const findRr = (sel: string) => rrBlocks.find((r) => normalize(r.selector) === sel);
+
+    const rrInactive = findRr('&.inactive');
+    expect(rrInactive, 'reward-rules &.inactive rule exists').toBeDefined();
+    expect(rrInactive!.body).toMatch(/(?<![\w-])background\s*:\s*var\(--app-surface-soft\)/);
+    expect(rrInactive!.body).toMatch(/(?<![\w-])border-top-style\s*:\s*dashed\b/);
+    expect(rrInactive!.body).not.toMatch(/(?<![\w-])opacity\s*:/);
+
+    const rrTitle = findRr('&.inactive .rr-title');
+    expect(rrTitle, 'reward-rules &.inactive .rr-title rule exists').toBeDefined();
+    expect(rrTitle!.body).toMatch(/(?<![\w-])color\s*:\s*var\(--app-text-muted\)/);
+    expect(rrTitle!.body).not.toMatch(/(?<![\w-])opacity\s*:/);
+
+    const rrRate = findRr('&.inactive .rr-rate');
+    expect(rrRate, 'reward-rules &.inactive .rr-rate rule exists').toBeDefined();
+    expect(rrRate!.body).toMatch(/(?<![\w-])background\s*:\s*transparent\b/);
+    expect(rrRate!.body).toMatch(/(?<![\w-])border\s*:\s*1px dashed var\(--app-border\)/);
+    expect(rrRate!.body).toMatch(/(?<![\w-])color\s*:\s*var\(--app-text-muted\)/);
+    expect(rrRate!.body).not.toMatch(/(?<![\w-])opacity\s*:/);
+
+    const rrState = findRr('&.inactive .rr-state');
+    expect(rrState, 'reward-rules &.inactive .rr-state rule exists').toBeDefined();
+    expect(rrState!.body).toMatch(/(?<![\w-])background\s*:\s*transparent\b/);
+    expect(rrState!.body).toMatch(/(?<![\w-])border\s*:\s*1px solid var\(--app-border\)/);
+    expect(rrState!.body).not.toMatch(/(?<![\w-])opacity\s*:/);
+
+    const rsScss = stripScssComments(src('src/app/components/accounting/account-settings/rules-section/rules-section.scss'));
+    const rsBlocks = ruleBlocks(rsScss);
+    const findRs = (sel: string) => rsBlocks.find((r) => normalize(r.selector) === sel);
+
+    const rsInactive = findRs('.rule-row.inactive:not(.dragging)');
+    expect(rsInactive, 'rules-section .rule-row.inactive:not(.dragging) rule exists').toBeDefined();
+    expect(rsInactive!.body).toMatch(/(?<![\w-])background\s*:\s*var\(--app-surface-soft\)/);
+    expect(rsInactive!.body).toMatch(/(?<![\w-])border-bottom-style\s*:\s*dashed\b/);
+    expect(rsInactive!.body).not.toMatch(/(?<![\w-])opacity\s*:/);
+
+    const rsLabel = findRs('.rule-row.inactive .rule-label');
+    expect(rsLabel, 'rules-section .rule-row.inactive .rule-label rule exists').toBeDefined();
+    expect(rsLabel!.body).toMatch(/(?<![\w-])color\s*:\s*var\(--app-text-muted\)/);
+    expect(rsLabel!.body).not.toMatch(/(?<![\w-])opacity\s*:/);
+
+    const rsRate = findRs('.rule-row.inactive .rule-rate');
+    expect(rsRate, 'rules-section .rule-row.inactive .rule-rate rule exists').toBeDefined();
+    expect(rsRate!.body).toMatch(/(?<![\w-])background\s*:\s*transparent\b/);
+    expect(rsRate!.body).toMatch(/(?<![\w-])border\s*:\s*1px dashed var\(--app-border\)/);
+    expect(rsRate!.body).toMatch(/(?<![\w-])color\s*:\s*var\(--app-text-muted\)/);
+    expect(rsRate!.body).not.toMatch(/(?<![\w-])opacity\s*:/);
+
+    const rsBadge = findRs('.rule-row.inactive .badge');
+    expect(rsBadge, 'rules-section .rule-row.inactive .badge rule exists').toBeDefined();
+    expect(rsBadge!.body).toMatch(/(?<![\w-])background\s*:\s*transparent\b/);
+    expect(rsBadge!.body).toMatch(/(?<![\w-])border\s*:\s*1px solid var\(--app-border\)/);
+    expect(rsBadge!.body).not.toMatch(/(?<![\w-])opacity\s*:/);
+
+    for (const [name, theme] of [
+      ['light', light],
+      ['dark', dark],
+    ] as const) {
+      const surface = hex(theme, '--app-surface-soft');
+      expect(ratio(hex(theme, '--app-danger'), surface), `${name} expired tag ink on --app-surface-soft`).toBeGreaterThanOrEqual(4.5);
+      expect(ratio(resolve(theme, theme['--app-primary-soft-ink']), surface), `${name} upcoming tag ink on --app-surface-soft`).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
+  it('small segmented controls (phone report tabs, custom report chart-type) use --app-inset-line + border instead of --app-card-shadow', () => {
+    const reportsScss = stripScssComments(src('src/app/components/accounting/reports/reports.scss'));
+    const phoneTabSelected = ruleBlocks(block(reportsScss, '.rp-tabs')).find(
+      (r) => normalize(r.selector) === '&.on' && /(?<![\w-])background\s*:\s*var\(--app-surface\)/.test(r.body),
+    );
+    expect(phoneTabSelected, 'reports.scss phone .rp-tab.on rule exists').toBeDefined();
+    expect(phoneTabSelected!.body).toMatch(/(?<![\w-])border-color\s*:\s*var\(--app-border\)/);
+    expect(phoneTabSelected!.body).toMatch(/(?<![\w-])box-shadow\s*:\s*inset 0 1px 0 var\(--app-inset-line\)/);
+    expect(phoneTabSelected!.body).not.toContain('--app-card-shadow');
+    expect(phoneTabSelected!.body).not.toContain('--app-raised-shadow');
+
+    const customReportScss = stripScssComments(src('src/app/components/accounting/reports/custom-report.scss'));
+    const chartSegSelected = ruleBlocks(block(customReportScss, '.cr-chart-seg')).find(
+      (r) => normalize(r.selector) === "&[aria-checked='true']",
+    );
+    expect(chartSegSelected, 'custom-report.scss .cr-chart-seg selected button rule exists').toBeDefined();
+    expect(chartSegSelected!.body).toMatch(/(?<![\w-])background\s*:\s*var\(--app-surface\)/);
+    expect(chartSegSelected!.body).toMatch(/(?<![\w-])border-color\s*:\s*var\(--app-border\)/);
+    expect(chartSegSelected!.body).toMatch(/(?<![\w-])box-shadow\s*:\s*inset 0 1px 0 var\(--app-inset-line\)/);
+    expect(chartSegSelected!.body).not.toContain('--app-card-shadow');
+    expect(chartSegSelected!.body).not.toContain('--app-raised-shadow');
   });
 });

@@ -192,7 +192,31 @@
   text-decoration: none;
 
   &:hover .rr-title { text-decoration: underline; }
-  &.inactive .rr-title { color: var(--app-text-muted); }
+
+  &.inactive {
+    background: var(--app-surface-soft);
+    border-radius: var(--radius-sm);
+    border-top-style: dashed;
+    margin: 0 -8px;
+    padding: 10px 10px 12px;
+  }
+
+  &.inactive .rr-title {
+    color: var(--app-text-muted);
+    font-weight: var(--fw-semibold);
+  }
+
+  &.inactive .rr-rate {
+    background: transparent;
+    border: 1px dashed var(--app-border);
+    color: var(--app-text-muted);
+    font-weight: var(--fw-bold);
+  }
+
+  &.inactive .rr-state {
+    background: transparent;
+    border: 1px solid var(--app-border);
+  }
 }
 
 .rr-rule-head {
