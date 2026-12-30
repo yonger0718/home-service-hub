@@ -14,7 +14,7 @@ import time
 from collections import defaultdict
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
 import sqlalchemy as sa
 from shared_lib.plaid_link.cipher import TokenCipher
@@ -25,7 +25,13 @@ from app.models.card_feed import (
     FEED_LINKED_STATES, FeedConnection, FeedConnectionAccount, FeedSyncRaw, FeedSyncRun, FeedTransaction,
 )
 
-from .connections import CardFeedError, EnvironmentMismatch, LOGIN_REQUIRED_CODES, MissingToken
+from .connections import (
+    CardFeedError,
+    EnvironmentMismatch,
+    LOGIN_REQUIRED_CODES,
+    MissingToken,
+    check_consent_reminders,
+)
 from .locks import connection_sync_lock
 from .source import NOT_READY, Changes, FeedRow, PlaidCardSource, RawPage, read_changes
 
@@ -63,6 +69,7 @@ class SyncResult:
 @dataclass(frozen=True)
 class SyncAllResult:
     results: tuple[SyncResult, ...] = ()
+    reminders_sent: int = 0
 
     @property
     def total(self) -> int:
@@ -489,9 +496,17 @@ def sync_connection(
             raise
 
 
-def sync_all(db: Session, source: PlaidCardSource, cipher: TokenCipher) -> SyncAllResult:
-    """The scheduled job: every active automatic connection of the client's own environment, one after another.
-    One connection failing never stops the next. Writes one count-only line per failure and one for the run."""
+def sync_all(
+    db: Session,
+    source: PlaidCardSource,
+    cipher: TokenCipher,
+    *,
+    today: date | None = None,
+) -> SyncAllResult:
+    """The scheduled job: check consent reminders for active connections, then sync every active automatic
+    connection of the client's own environment, one after another. One connection failing never stops the next.
+    Writes one count-only line per failure and one for the run."""
+    reminders = check_consent_reminders(db, environment=source.env, today=today)
     connections = (
         db.query(FeedConnection)
         .filter(
@@ -517,7 +532,7 @@ def sync_all(db: Session, source: PlaidCardSource, cipher: TokenCipher) -> SyncA
                 connection_id, result.result, result.error_code or result.reason or "-",
                 extra={"connection_id": connection_id, "state": result.result},
             )
-    summary = SyncAllResult(results=tuple(results))
+    summary = SyncAllResult(results=tuple(results), reminders_sent=reminders)
     logger.info(
         "card_feed.finished total=%s ok=%s failed=%s", summary.total, summary.ok_count, summary.failed_count,
         extra={"total": summary.total, "ok": summary.ok_count, "failed": summary.failed_count},

@@ -8,7 +8,7 @@ import io
 import json
 import logging
 import stat
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
 from shared_lib.plaid_link.cipher import TokenCipher, generate_key_file
@@ -17,6 +17,7 @@ from sqlalchemy.orm import sessionmaker
 from app.cli import card_feed as cli
 from app.models import FeedConnection, FeedConnectionAccount, FeedSyncRaw, FeedSyncRun, FeedTransaction, LedgerEntry
 from app.services.card_feed.connections import (
+    CONSENT_REMINDER_DAYS,
     AccountConfigError,
     AlreadyLinked,
     ConnectionDisabled,
@@ -26,9 +27,11 @@ from app.services.card_feed.connections import (
     ProductionItemNotConfirmed,
     complete_link,
     confirm_history,
+    consent_reminder_due,
     map_account,
     preflight,
     prune_raw,
+    send_consent_reminder,
     set_account_enabled,
     set_automatic,
     start_link,
@@ -696,4 +699,121 @@ def test_prune_raw_deletes_only_rows_older_than_n_days_and_touches_no_other_tabl
     code_bad, _, _ = run_cli("prune-raw", "--days", "0", now=now)
     assert code_bad == 2
     assert prune_raw(db_session, days=1, now=now) == 1
+
+
+# --- consent reminders and status ---
+
+def _consent_warnings(caplog):
+    return [r for r in caplog.records if r.getMessage().startswith("card_feed.consent_expiring")]
+
+
+def test_consent_reminders_fire_once_at_30_7_and_1_days_via_run_scheduled(run_cli, db_session, cipher, caplog):
+    assert CONSENT_REMINDER_DAYS == (30, 7, 1)
+    conn = _verified_connection(db_session, cipher, environment="production", label="Prod Card")
+    expiry = date(2027, 3, 1)
+    conn.consent_expires_at = datetime(2027, 3, 1, 0, 0, tzinfo=timezone.utc)
+    db_session.commit()
+
+    # Disabled switch sends nothing even on a due day
+    with caplog.at_level(logging.INFO):
+        code_off, _, _ = run_cli("run-scheduled", env="production", environ={}, today=date(2027, 1, 30))
+    assert code_off == 0 and _consent_warnings(caplog) == []
+    caplog.clear()
+
+    sent_on: list[tuple[int, int]] = []
+    for days_left in range(33, -2, -1):
+        caplog.clear()
+        with caplog.at_level(logging.INFO):
+            code, _, feed = run_cli(
+                "run-scheduled",
+                env="production",
+                environ={"CARD_FEED_SYNC_ENABLED": "1"},
+                today=expiry - timedelta(days=days_left),
+            )
+        assert code == 0 and feed.requests == []  # non-automatic: reminder checked, no sync fetched
+        for rec in _consent_warnings(caplog):
+            sent_on.append((days_left, rec.threshold))
+            assert (rec.connection_id, rec.label, rec.expires_on) == (conn.id, "Prod Card", "2027-03-01")
+
+    assert sent_on == [(30, 30), (7, 7), (1, 1)]
+
+
+def test_consent_reminder_missed_day_reset_on_changed_date_and_none_when_unknown(db_session, cipher, caplog):
+    conn = _verified_connection(db_session, cipher, environment="production", label="Prod Card")
+    conn.consent_expires_at = datetime(2027, 3, 1, 0, 0, tzinfo=timezone.utc)
+    db_session.commit()
+
+    def check(day: date) -> list[int]:
+        caplog.clear()
+        with caplog.at_level(logging.INFO):
+            send_consent_reminder(db_session, conn, day)
+        return [r.threshold for r in _consent_warnings(caplog)]
+
+    assert check(date(2027, 1, 10)) == []     # 50 days left
+    assert check(date(2027, 2, 24)) == [7]    # missed 30 and 7 -> 5 days left catches up 7
+    assert check(date(2027, 2, 25)) == []     # not repeated; 30 is not sent late
+    assert check(date(2027, 2, 28)) == [1]    # 1 day left
+    assert check(date(2027, 2, 28)) == []     # second run same day
+
+    # Changed expiry date resets reminders
+    conn.consent_expires_at = datetime(2028, 3, 1, 0, 0, tzinfo=timezone.utc)
+    db_session.commit()
+    assert check(date(2027, 3, 2)) == []
+    assert check(date(2028, 1, 31)) == [30]   # 30 days before 2028-03-01 (leap year)
+
+    # Unknown (NULL) expiry never sends a reminder
+    conn.consent_expires_at = None
+    db_session.commit()
+    assert consent_reminder_due(conn, date(2028, 2, 20)) is None
+    assert check(date(2028, 2, 20)) == []
+
+
+def test_status_shows_consent_expiry_or_unknown_automatic_history_and_enabled_accounts(
+    run_cli, db_session, cipher
+):
+    conn = preflight(db_session, cipher, label="Prod Card", environment="production")
+    conn.access_token_enc = cipher.encrypt(ACCESS_TOKEN)
+    conn.item_id_enc = cipher.encrypt(ITEM_ID)
+    conn.status = "unverified"
+    db_session.commit()
+    verify(
+        db_session,
+        make_source(
+            FakeFeed(
+                item_get(consent_expiration_time=None),
+                accounts_get([
+                    plaid_account(account_id="acct-0000-c1", mask="0001", name="Vellmoor One", acc_type="credit"),
+                    plaid_account(account_id="acct-0000-d1", mask="0002", name="Vellmoor Checking", acc_type="depository"),
+                ]),
+            ),
+            "production",
+        ),
+        cipher,
+        conn,
+    )
+
+    code, text, _ = run_cli("status")
+    assert code == 0
+    assert "consent_expires=未知" in text
+    assert "automatic=no history=partial" in text
+    assert "enabled_accounts: -" in text
+
+    # Set consent expiry, map & enable credit account, confirm history, turn automatic on
+    card = make_account(db_session, name="Card One", currency="USD", is_credit=True)
+    db_session.commit()
+    map_account(db_session, conn, "acct-0000-c1", card.id)
+    set_account_enabled(db_session, conn, "acct-0000-c1", True)
+    conn.consent_expires_at = datetime(2027, 6, 1, 0, 0, tzinfo=timezone.utc)
+    conn.history_ready_at = datetime(2026, 3, 1, 0, 0, tzinfo=timezone.utc)
+    db_session.commit()
+    confirm_history(db_session, conn)
+    set_automatic(db_session, conn, True)
+
+    code2, text2, _ = run_cli("status")
+    assert code2 == 0
+    assert "consent_expires=2027-06-01" in text2
+    assert "automatic=yes history=complete" in text2
+    assert "enabled_accounts: Vellmoor One (..0001)" in text2
+    assert "acct-0000-c1" not in text2 and ACCESS_TOKEN not in text2 and ITEM_ID not in text2
+
 

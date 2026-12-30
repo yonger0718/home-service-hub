@@ -9,13 +9,15 @@ from __future__ import annotations
 import logging
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import sqlalchemy as sa
 from shared_lib.plaid_link.cipher import TokenCipher, TokenDecryptError, generate_key_file
 from shared_lib.plaid_link.client import PlaidApiError, PlaidTransportError
 from shared_lib.plaid_link.link import ExchangedItem, ItemStatus
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.models.card_feed import FEED_ENVIRONMENTS, FeedConnection, FeedConnectionAccount, FeedSyncRaw
@@ -33,6 +35,8 @@ _MAX_LABEL = 32
 EXPECTED_PRODUCTS = frozenset({"transactions"})
 HISTORY_COMPLETE = "HISTORICAL_UPDATE_COMPLETE"
 DEFAULT_PRUNE_DAYS = 90
+CONSENT_REMINDER_DAYS = (30, 7, 1)
+LEDGER_TZ = ZoneInfo("Asia/Taipei")
 
 # Plaid codes that mean the person has to log in again (repair is update-mode `relink`).
 LOGIN_REQUIRED_CODES = frozenset(
@@ -450,6 +454,106 @@ def record_consent(connection: FeedConnection, status: ItemStatus) -> None:
     """Store consent expiry (or NULL when the API gives none) and the check time. Does not commit."""
     connection.consent_expires_at = _parse_iso_datetime(status.consent_expiration_time)
     connection.consent_checked_at = _utcnow()
+
+
+def ledger_today() -> date:
+    return datetime.now(LEDGER_TZ).date()
+
+
+def consent_reminder_due(connection: FeedConnection, today: date) -> tuple[int, int] | None:
+    """(threshold, days left) when a reminder is due today, else None.
+
+    One reminder per threshold in CONSENT_REMINDER_DAYS for one expiry date. A skipped threshold is
+    caught up by the next smaller-or-equal check; a threshold already sent (or a larger one) is not
+    repeated. A changed expiry date resets the thresholds. NULL expiry never sends a reminder.
+    """
+    expires = _as_utc(connection.consent_expires_at)
+    if expires is None:
+        return None
+    days_left = (expires.date() - today).days
+    if days_left < 0:
+        return None
+    reached = [t for t in CONSENT_REMINDER_DAYS if days_left <= t]
+    if not reached:
+        return None
+    threshold = min(reached)
+    same_date = _as_utc(connection.consent_reminder_for) == expires
+    sent = connection.consent_reminder_days if same_date else None
+    if sent is not None and sent <= threshold:
+        return None
+    return threshold, days_left
+
+
+def send_consent_reminder(db: Session, connection: FeedConnection, today: date) -> int | None:
+    """Log the consent expiry warning once per threshold per expiry date. Returns the threshold sent."""
+    due = consent_reminder_due(connection, today)
+    if due is None:
+        return None
+    threshold, days_left = due
+    expires = connection.consent_expires_at
+    expires_on = _as_utc(expires).date().isoformat()  # type: ignore[union-attr]
+    claimed = db.execute(
+        sa.update(FeedConnection)
+        .where(
+            FeedConnection.id == connection.id,
+            FeedConnection.consent_expires_at == expires,
+            sa.or_(
+                FeedConnection.consent_reminder_for.is_(None),
+                FeedConnection.consent_reminder_for != expires,
+                FeedConnection.consent_reminder_days.is_(None),
+                FeedConnection.consent_reminder_days > threshold,
+            ),
+        )
+        .values(consent_reminder_days=threshold, consent_reminder_for=expires)
+        .execution_options(synchronize_session=False)
+    )
+    db.commit()
+    db.refresh(connection)
+    if claimed.rowcount != 1:
+        return None
+    logger.warning(
+        "card_feed.consent_expiring connection_id=%s label=%s days_left=%s threshold=%s expires_on=%s",
+        connection.id,
+        connection.label,
+        days_left,
+        threshold,
+        expires_on,
+        extra={
+            "connection_id": connection.id,
+            "label": connection.label,
+            "days_left": days_left,
+            "threshold": threshold,
+            "expires_on": expires_on,
+        },
+    )
+    return threshold
+
+
+def check_consent_reminders(
+    db: Session,
+    *,
+    environment: str,
+    today: date | None = None,
+) -> int:
+    """Check every active connection in `environment` and log any due consent reminder."""
+    day = today or ledger_today()
+    connections = (
+        db.query(FeedConnection)
+        .filter(
+            FeedConnection.status == "active",
+            FeedConnection.environment == environment,
+        )
+        .order_by(FeedConnection.id)
+        .all()
+    )
+    sent = 0
+    for connection in connections:
+        try:
+            if send_consent_reminder(db, connection, day) is not None:
+                sent += 1
+        except SQLAlchemyError:
+            db.rollback()
+    return sent
 
 
 def _not_usable(db: Session, connection: FeedConnection, error_code: str) -> VerifyResult:

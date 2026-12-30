@@ -22,7 +22,7 @@ import argparse
 import sys
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
-from datetime import datetime
+from datetime import date, datetime, timezone
 from typing import TextIO
 
 import sqlalchemy as sa
@@ -146,6 +146,16 @@ def _yes_no(value: object) -> str:
     return "yes" if value else "no"
 
 
+def _consent_text(connection: FeedConnection) -> str:
+    """Consent expiry date (ISO) or 未知 when NULL."""
+    if connection.consent_expires_at is None:
+        return "未知"
+    expires = connection.consent_expires_at
+    if expires.tzinfo is None:
+        expires = expires.replace(tzinfo=timezone.utc)
+    return expires.astimezone(timezone.utc).date().isoformat()
+
+
 def _cmd_status(db: Session, environ: Mapping[str, str] | None, out: TextIO) -> int:
     print(f"scheduled sync: {'enabled' if settings.is_sync_enabled(environ) else 'disabled'}", file=out)
     connections = db.query(FeedConnection).order_by(FeedConnection.id).all()
@@ -157,6 +167,7 @@ def _cmd_status(db: Session, environ: Mapping[str, str] | None, out: TextIO) -> 
             f"connection {connection.id}: {connection.label} [{connection.environment}] status={connection.status} "
             f"automatic={_yes_no(connection.automatic)} history={connection.history_status} "
             f"provider_history={connection.update_status or '-'} cursor={_yes_no(connection.sync_cursor)} "
+            f"consent_expires={_consent_text(connection)} "
             f"last_sync={connection.last_sync_at.isoformat() if connection.last_sync_at else '-'} "
             f"last_error={connection.last_error_code or '-'}",
             file=out,
@@ -165,7 +176,12 @@ def _cmd_status(db: Session, environ: Mapping[str, str] | None, out: TextIO) -> 
             db.query(FeedConnectionAccount)
             .filter(FeedConnectionAccount.connection_id == connection.id)
             .order_by(FeedConnectionAccount.id)
+            .all()
         )
+        enabled_summary = ", ".join(
+            f"{account.name or '-'} (..{account.mask or '?'})" for account in accounts if account.enabled
+        ) or "-"
+        print(f"  enabled_accounts: {enabled_summary}", file=out)
         for account in accounts:
             print(
                 f"  account {account.id}: {account.name or '-'} (..{account.mask or '?'}) "
@@ -222,7 +238,8 @@ def _print_verify_result(connection: FeedConnection, res: VerifyResult, out: Tex
             print(f"  repair: relink --connection {connection.id}, log in again, then verify", file=out)
         return
     print(
-        f"connection {connection.id}: status={res.status} accounts={res.accounts_enabled}/{res.accounts_total}",
+        f"connection {connection.id}: status={res.status} consent_expires={_consent_text(connection)} "
+        f"accounts={res.accounts_enabled}/{res.accounts_total}",
         file=out,
     )
     for name, mask in res.accounts:
@@ -327,6 +344,7 @@ def main(
     environ: Mapping[str, str] | None = None,
     sleep: Callable[[float], None] | None = None,
     now: datetime | None = None,
+    today: date | None = None,
     out: TextIO | None = None,
 ) -> int:
     args = _build_parser().parse_args(argv)
@@ -460,7 +478,7 @@ def main(
             return EXIT_OK
 
         if args.command == "run-scheduled":
-            summary = sync_all(db, source, cipher)
+            summary = sync_all(db, source, cipher, today=today)
             for result in summary.results:
                 print(_result_line(result), file=out)
             print(f"total={summary.total} ok={summary.ok_count} failed={summary.failed_count}", file=out)
