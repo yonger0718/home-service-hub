@@ -2,12 +2,18 @@
 
 ### Requirement: Concurrent chains are serialized
 
-The orchestrator SHALL hold a process-wide thread lock (`_RECALC_LOCK`) so that at most one chain runs at a time, and SHALL keep a thread-safe pending map keyed by `recalc_to` for full-chain requests that arrive while a chain is running. A request arriving during an active chain SHALL NOT start a second concurrent chain and SHALL merge only with pending requests that end on the same `recalc_to` day (earliest `recalc_from` for snapshot replay, and per-symbol earliest `recalc_from` among the requests that named each symbol). Requests with different `recalc_to` end days SHALL run sequentially after the active chain finishes, earliest end day first, so a follow-up chain never covers a day outside the requests it was merged from. Each symbol SHALL be reconciled for Taiwan dividends starting from the earliest day of the requests that named it. `POST /api/portfolio/imports/recalc` SHALL include `"pending": true` when a chain is already running as the request is accepted and `"pending": false` when idle.
+The orchestrator SHALL hold a process-wide thread lock (`_RECALC_LOCK`) so that at most one chain runs at a time. Full-chain requests arriving during an active chain SHALL NOT start a second concurrent chain and SHALL be queued in a thread-safe pending map to run after the active chain finishes. `POST /api/portfolio/imports/recalc` SHALL include `"pending": true` when a chain is already running as the request is accepted and `"pending": false` when idle.
 
 #### Scenario: Second chain waits for first
 - **WHEN** chain A is running for `recalc_from = 2031-05-10`, `recalc_to = 2031-05-20` with `touched_symbols = {"2330"}` and a second full-chain request arrives for `recalc_from = 2031-05-05`, `recalc_to = 2031-05-20` with `touched_symbols = {"0050"}`
 - **THEN** no second chain SHALL run concurrently with chain A
 - **AND** once chain A completes, the orchestrator SHALL run one follow-up chain with `recalc_from = 2031-05-05`, `recalc_to = 2031-05-20`, and the union of the pending requests' symbols (`touched_symbols = {"0050"}`)
+
+## ADDED Requirements
+
+### Requirement: Pending recalc requests coalesce by end day and symbol
+
+The pending map SHALL be keyed by `recalc_to`, merging queued requests only on the same `recalc_to` day with the earliest `recalc_from` for snapshot replay. Each symbol SHALL be reconciled for Taiwan dividends from the earliest `recalc_from` among requests that named it. Distinct `recalc_to` entries SHALL run sequentially after the active chain finishes, earliest end day first, never covering a day outside their merged requests.
 
 #### Scenario: Several requests arriving during a running chain coalesce into one follow-up run
 - **WHEN** chain A is running and three requests ending on the same `recalc_to` day arrive in succession with `recalc_from` dates `2031-05-09`, `2031-05-03`, and `2031-05-07` and symbols `{"2330"}`, `{"0050"}`, and `{"2317"}`
@@ -24,8 +30,6 @@ The orchestrator SHALL hold a process-wide thread lock (`_RECALC_LOCK`) so that 
 - **WHEN** chain A is running and `DELETE /api/portfolio/dividends/{id}` deletes a pending Taiwan dividend for `9802` with `ex_dividend_date = 2031-09-10` (scheduling `recalc_from = 2031-09-10` with `touched_symbols = set()`) followed by `POST /api/portfolio/transactions` for `9802` dated `2031-09-11`
 - **THEN** the follow-up chain SHALL reconcile Taiwan dividends for `9802` starting on `2031-09-11` so the deleted `2031-09-10` dividend is not re-inserted
 - **AND** the follow-up chain SHALL still replay snapshots starting on `2031-09-10`
-
-## ADDED Requirements
 
 ### Requirement: Manual ledger writes schedule the post-import recalc chain
 
