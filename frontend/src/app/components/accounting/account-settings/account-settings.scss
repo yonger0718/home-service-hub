@@ -39,7 +39,7 @@
     font-size: var(--fs-sm);
     padding: 4px 12px;
   }
-  button[aria-current='true'] { background: var(--app-primary-soft); color: var(--app-primary); font-weight: 700; }
+  button[aria-current='true'] { background: var(--app-primary-soft); color: var(--app-primary-soft-ink); font-weight: 700; }
   button.invalid { border-color: var(--app-danger); color: var(--app-danger); }
 }
 
@@ -81,7 +81,7 @@
     padding: 4px 12px;
   }
 
-  .discard-stay { background: var(--app-primary); border-color: var(--app-primary); color: var(--app-on-primary, #fff); }
+  .discard-stay { background: var(--app-primary-ink-bg, var(--app-primary)); border-color: var(--app-primary-ink-bg, var(--app-primary)); color: var(--app-on-primary); }
   .discard-leave { background: var(--app-surface); color: var(--app-text); }
 }
 
@@ -112,7 +112,7 @@
   justify-content: space-between;
   padding: 8px 12px;
 
-  button { background: none; border: 0; color: var(--app-primary); cursor: pointer; font: inherit; font-weight: 700; }
+  button { background: none; border: 0; color: var(--app-primary-soft-ink); cursor: pointer; font: inherit; font-weight: 700; }
 }
 
 .rw {
@@ -214,10 +214,10 @@ button.set-row:disabled :is(.row-label, .row-v, .chev) { opacity: 0.5; }
   .sheet-hint { color: var(--app-text-muted); font-size: var(--fs-xs); }
   .field-error { display: block; text-align: center; }
   .sheet-done {
-    background: var(--app-primary);
+    background: var(--app-primary-ink-bg, var(--app-primary));
     border: 0;
     border-radius: var(--radius-md);
-    color: var(--app-on-primary, #fff);
+    color: var(--app-on-primary);
     cursor: pointer;
     font: inherit;
     font-weight: 700;
@@ -263,6 +263,6 @@ $tab-bar-height: 64px;
     padding: 6px 16px;
   }
   .discard { background: var(--app-surface); color: var(--app-text); }
-  .save-bar-save { background: var(--app-primary); border-color: var(--app-primary); color: var(--app-on-primary, #fff); }
+  .save-bar-save { background: var(--app-primary-ink-bg, var(--app-primary)); border-color: var(--app-primary-ink-bg, var(--app-primary)); color: var(--app-on-primary); }
   .save-bar-save:disabled { cursor: default; opacity: 0.5; }
 }

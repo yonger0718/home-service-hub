@@ -152,7 +152,7 @@ h3 {
   width: 42px;
 
   &::after {
-    background: #fff;
+    background: var(--app-on-primary);
     border-radius: 50%;
     content: '';
     height: 20px;
@@ -189,8 +189,8 @@ h3 {
     padding: 11px;
 
     &.pri {
-      background: var(--app-primary);
-      color: #fff;
+      background: var(--app-primary-ink-bg, var(--app-primary));
+      color: var(--app-on-primary);
     }
   }
 }

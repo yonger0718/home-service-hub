@@ -24,7 +24,7 @@
     width: 56px;
   }
 
-  .cat { font-size: var(--fs-xs); opacity: 0.85; }
+  .cat { font-size: var(--fs-xs); }
 }
 
 /* ✕: in the coloured head, and alone above the load error (a dead page stays closable). */
@@ -101,7 +101,7 @@
 
 .posted { color: var(--app-text-muted); font-size: var(--fs-xs); margin: 0; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; padding: 4px 0; }
-.chip { background: var(--app-primary-soft); border-radius: var(--radius-pill); color: var(--app-primary); font-size: var(--fs-label); font-weight: 700; padding: 3px 9px; }
+.chip { background: var(--app-primary-soft); border-radius: var(--radius-pill); color: var(--app-primary-soft-ink); font-size: var(--fs-label); font-weight: 700; padding: 3px 9px; }
 .chip.tag { background: var(--app-surface-soft); color: var(--app-text-muted); }
 
 .open-state { font-weight: 800; margin: 8px 0 0; }
@@ -178,7 +178,7 @@
   gap: 8px;
 
   button { background: var(--app-surface); border: 0; border-radius: var(--radius-md); cursor: pointer; flex: 1; font: inherit; font-weight: 700; padding: 10px; }
-  .pri { background: var(--app-primary); color: #fff; }
+  .pri { background: var(--app-primary-ink-bg, var(--app-primary)); color: var(--app-on-primary); }
   .danger { background: var(--app-danger); color: var(--app-on-state); }
 }
 
@@ -450,7 +450,7 @@
     .ico { font-size: var(--fs-body); }
   }
 
-  .actions .action-edit { background: var(--app-primary-soft); color: var(--app-primary); }
+  .actions .action-edit { background: var(--app-primary-soft); color: var(--app-primary-soft-ink); }
   .actions .danger { color: var(--app-danger); }
 }
 

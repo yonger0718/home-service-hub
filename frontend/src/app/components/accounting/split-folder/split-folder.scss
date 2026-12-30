@@ -44,12 +44,11 @@
   overflow: visible;
 }
 
-/* Darkened locally so white digits reach 4.5:1 on both themes (light 9.1:1, dark 5.3:1). */
+/* Primary ink fill so white digits keep >= 4.5:1 on both themes (light 6.2:1, dark 4.86:1). */
 .badge {
-  background: var(--app-primary);
-  background: color-mix(in srgb, var(--app-primary) 75%, #000);
+  background: var(--app-primary-ink-bg, var(--app-primary));
   border-radius: 9px;
-  color: #fff;
+  color: var(--app-on-primary);
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: var(--fs-micro);
   font-weight: 800;

@@ -61,7 +61,7 @@ summary.srow::-webkit-details-marker { display: none; }
 .row-name { background: none; border: 0; color: var(--app-text); flex: 1 1 8rem; font: inherit; min-width: 0; }
 .cat-icon { text-align: center; width: 2.5rem; }
 .cat-color { height: 28px; padding: 0; width: 32px; }
-.hidden-cat { opacity: 0.5; }
+.hidden-cat .row-name { color: var(--app-text-muted); }
 /* 釘選 toggle of a category row: an outlined pin when off, a filled primary chip when on (`aria-pressed`). */
 .data-row button.cat-pin {
   align-items: center;
@@ -73,7 +73,7 @@ summary.srow::-webkit-details-marker { display: none; }
   padding: 0;
   width: 28px;
 
-  &.on { background: var(--app-primary); border-color: var(--app-primary); color: #fff; }
+  &.on { background: var(--app-primary-ink-bg, var(--app-primary)); border-color: var(--app-primary-ink-bg, var(--app-primary)); color: var(--app-on-primary); }
   &:focus-visible { outline: 2px solid var(--app-primary); outline-offset: 2px; }
   /* Its write is in flight: presses are ignored. `aria-disabled`, not `disabled`, so the keyboard focus stays put. */
   &[aria-disabled='true'] { cursor: progress; opacity: 0.55; }
@@ -100,7 +100,7 @@ summary.srow::-webkit-details-marker { display: none; }
   position: relative;
   width: 42px;
 
-  &::after { background: #fff; border-radius: 50%; content: ''; height: 20px; left: 2px; position: absolute; top: 2px; width: 20px; }
+  &::after { background: var(--app-on-primary); border-radius: 50%; content: ''; height: 20px; left: 2px; position: absolute; top: 2px; width: 20px; }
   &.on { background: var(--app-success); }
   &.on::after { left: 20px; }
 }
@@ -109,7 +109,7 @@ summary.srow::-webkit-details-marker { display: none; }
 .backup-file { max-width: 100%; }
 .btnrow { display: flex; gap: 8px; }
 .btnrow button { background: var(--app-surface-soft); border: 0; border-radius: var(--radius-md); cursor: pointer; flex: 1; font: inherit; font-weight: 700; padding: 11px; }
-.btnrow .pri { background: var(--app-primary); color: #fff; }
+.btnrow .pri { background: var(--app-primary-ink-bg, var(--app-primary)); color: var(--app-on-primary); }
 .btnrow button:disabled { cursor: default; opacity: 0.5; }
 
 .import-report {

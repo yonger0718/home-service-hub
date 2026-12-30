@@ -808,3 +808,232 @@ describe('mobile nav plus button and settings preview contrast', () => {
     expect(block(settings, '.neg')).toMatch(/color:\s*var\(--app-trend-negative-pill-ink\)/);
   });
 });
+
+describe('accounting objective visual rules (contrast, shadows, colours, text opacity)', () => {
+  const ACCOUNTING = join(process.cwd(), 'src/app/components/accounting');
+  const walkScss = (dir: string): string[] =>
+    readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+      const path = join(dir, entry.name);
+      if (entry.isDirectory()) return walkScss(path);
+      return entry.name.endsWith('.scss') ? [path] : [];
+    });
+  const stripScssComments = (css: string): string =>
+    css
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/(^|[\s;{}])\/\/[^\n]*/gm, '$1');
+  const accountingFiles = walkScss(ACCOUNTING)
+    .map((path) => ({
+      path: relative(process.cwd(), path).replace(/\\/g, '/'),
+      text: stripScssComments(readFileSync(path, 'utf8')),
+    }))
+    .sort((a, b) => a.path.localeCompare(b.path));
+
+  interface RuleBlock {
+    selector: string;
+    body: string;
+    inheritedPrimarySoft: boolean;
+    hasDarkInkBg: boolean;
+  }
+
+  /** Direct declarations of every `{ ... }` rule block (nested rule bodies excluded from their parent). */
+  function ruleBlocks(css: string): RuleBlock[] {
+    const out: RuleBlock[] = [];
+    const stack: RuleBlock[] = [];
+    let header = '';
+    for (let i = 0; i < css.length; i++) {
+      const ch = css[i];
+      if (ch === '#' && css[i + 1] === '{') {
+        const end = css.indexOf('}', i + 2);
+        if (end !== -1) {
+          header += css.slice(i, end + 1);
+          i = end;
+          continue;
+        }
+      }
+      if (ch === '{') {
+        const inheritedPrimarySoft = stack.some((s) => /(?<![\w-])background(?:-color)?\s*:\s*var\(--app-primary-soft\b/.test(s.body));
+        stack.push({ selector: header.trim(), body: '', inheritedPrimarySoft, hasDarkInkBg: false });
+        header = '';
+      } else if (ch === '}') {
+        const top = stack.pop();
+        if (top) {
+          top.body += header;
+          if (
+            stack.length > 0 &&
+            top.selector.includes('.app-dark-mode') &&
+            /(?<![\w-])background(?:-color)?\s*:\s*var\(--app-primary-ink-bg\b/.test(top.body)
+          ) {
+            stack[stack.length - 1].hasDarkInkBg = true;
+          }
+          out.push(top);
+        }
+        header = '';
+      } else if (ch === ';') {
+        if (stack.length > 0) stack[stack.length - 1].body += header + ';';
+        header = '';
+      } else {
+        header += ch;
+      }
+    }
+    return out;
+  }
+
+  const normalize = (s: string): string => s.replace(/\s+/g, ' ').trim();
+
+  it('no accounting rule sets --app-primary text on --app-primary-soft (use --app-primary-soft-ink)', () => {
+    const offenders: string[] = [];
+    for (const { path, text } of accountingFiles) {
+      for (const rule of ruleBlocks(text)) {
+        const ownPrimarySoft = /(?<![\w-])background(?:-color)?\s*:\s*var\(--app-primary-soft\b/.test(rule.body);
+        const overridesBg = /(?<![\w-])background(?:-color)?\s*:\s*(?!none\b|transparent\b)/.test(rule.body);
+        const onPrimarySoft = ownPrimarySoft || (rule.inheritedPrimarySoft && !overridesBg);
+        const usesPrimaryInk = /(?<![\w-])color\s*:\s*var\(--app-primary(?:\s*,|\))/.test(rule.body);
+        if (onPrimarySoft && usesPrimaryInk) {
+          offenders.push(`${path}: ${normalize(rule.selector)}`);
+        }
+      }
+    }
+    expect(offenders).toEqual([]);
+  });
+
+  it('no accounting rule puts white / --app-on-primary text on bare --app-primary without --app-primary-ink-bg', () => {
+    const offenders: string[] = [];
+    for (const { path, text } of accountingFiles) {
+      for (const rule of ruleBlocks(text)) {
+        const barePrimaryBg = /(?<![\w-])background(?:-color)?\s*:\s*var\(--app-primary\)/.test(rule.body);
+        const whiteText = /(?<![\w-])color\s*:\s*(?:#fff(?:fff)?\b|white\b|var\(--app-on-primary\b)/i.test(rule.body);
+        if (barePrimaryBg && whiteText && !rule.hasDarkInkBg) {
+          offenders.push(`${path}: ${normalize(rule.selector)}`);
+        }
+      }
+    }
+    expect(offenders).toEqual([]);
+  });
+
+  it('every accounting box-shadow uses an elevation token or a 0-blur ring (no hard-coded shadows)', () => {
+    const ALLOWED_SHADOW_LAYER =
+      /^(?:var\(--app-(?:card|raised)-shadow\)|inset 0 1px 0 var\(--app-inset-line\)|(?:inset )?0 0 0 \d+(?:px)? var\(--app-(?:focus-ring|primary)\))$/;
+    const offenders: string[] = [];
+    for (const { path, text } of accountingFiles) {
+      for (const m of text.matchAll(/(?<![\w-])box-shadow\s*:\s*([^;{}]+)/g)) {
+        const value = normalize(m[1]).replace(/\s*!important\s*$/, '');
+        const layers = value.split(',').map((s) => s.trim());
+        if (layers.some((layer) => !ALLOWED_SHADOW_LAYER.test(layer))) {
+          offenders.push(`${path}: box-shadow: ${value}`);
+        }
+      }
+    }
+    expect(offenders).toEqual([]);
+  });
+
+  it('accounting colour literals match the shrinking allowlist exactly', () => {
+    const COLOR_ALLOWLIST: readonly { file: string; value: string; reason: string }[] = [
+      {
+        file: 'src/app/components/accounting/account-settings/look-section/look-section.scss',
+        value: 'conic-gradient(#f56565, #ecc94b, #48bb78, #4299e1, #9f7aea, #f56565)',
+        reason: 'rainbow custom-colour picker swatch; no design token represents a hue wheel',
+      },
+      {
+        file: 'src/app/components/accounting/accounting-layout/accounting-layout.scss',
+        value: 'rgba(18, 26, 40, 0.45)',
+        reason: 'sheet backdrop scrim; styles.scss has no scrim token yet',
+      },
+      {
+        file: 'src/app/components/accounting/entry-detail/entry-detail.scss',
+        value: 'rgba(255, 255, 255, 0.55)',
+        reason: 'translucent icon tile over user-chosen category colour header; no matching token',
+      },
+      {
+        file: 'src/app/components/accounting/entry-detail/entry-detail.scss',
+        value: 'rgba(255, 255, 255, 0.45)',
+        reason: 'translucent close button over user-chosen category colour header; no matching token',
+      },
+      {
+        file: 'src/app/components/accounting/sheet.scss',
+        value: 'rgba(18, 26, 40, 0.45)',
+        reason: 'bottom sheet backdrop scrim; styles.scss has no scrim token yet',
+      },
+    ];
+    const COLOR_LITERAL = /#[0-9a-f]{3,8}\b|(?<![\w-])(?:rgba?|hsla?)\s*\(/i;
+    const found: string[] = [];
+    for (const { path, text } of accountingFiles) {
+      for (const rule of ruleBlocks(text)) {
+        for (const m of rule.body.matchAll(/(?<![\w-])[\w-]+\s*:\s*([^;]+)/g)) {
+          const value = normalize(m[1]).replace(/\s*!important\s*$/, '');
+          if (COLOR_LITERAL.test(value)) {
+            found.push(`${path}: ${value}`);
+          }
+        }
+      }
+    }
+    const expected = COLOR_ALLOWLIST.map((e) => `${e.file}: ${e.value}`).sort();
+    expect(found.sort()).toEqual(expected);
+    for (const entry of COLOR_ALLOWLIST) expect(entry.reason.length, entry.file).toBeGreaterThan(12);
+  });
+
+  it('no accounting rule dims non-disabled text with opacity (non-text and disabled-class exceptions stay on the shrinking allowlist)', () => {
+    const OPACITY_ALLOWLIST: readonly { file: string; selector: string; reason: string }[] = [
+      {
+        file: 'src/app/components/accounting/merge-sheet/merge-sheet.scss',
+        selector: '.merge-row--off',
+        reason: 'disabled row when selection cap is reached (row checkbox is disabled)',
+      },
+      {
+        file: 'src/app/components/accounting/reports/custom-report.scss',
+        selector: '.cr-hatch-line',
+        reason: 'SVG hatch stripe over chart bar, not text',
+      },
+      {
+        file: 'src/app/components/accounting/timeline/timeline.scss',
+        selector: '.expand-handle',
+        reason: 'decorative 36x4 px grab handle, not text',
+      },
+    ];
+    const STATE_SELECTOR = /:disabled\b|\[aria-disabled=['"]true['"]\]|\[aria-busy=['"]true['"]\]|\.disabled\b/;
+    const found: string[] = [];
+    for (const { path, text } of accountingFiles) {
+      for (const rule of ruleBlocks(text)) {
+        if (!/(?<![\w-])opacity\s*:\s*([^;]+)/.test(rule.body)) continue;
+        const selector = normalize(rule.selector);
+        if (STATE_SELECTOR.test(selector)) continue;
+        found.push(`${path}: ${selector}`);
+      }
+    }
+    const expected = OPACITY_ALLOWLIST.map((e) => `${e.file}: ${e.selector}`).sort();
+    expect(found.sort()).toEqual(expected);
+    for (const entry of OPACITY_ALLOWLIST) expect(entry.reason.length, entry.file).toBeGreaterThan(12);
+  });
+
+  it('calendar-month .cell.outside.sel keeps full-strength ink (not --app-text-muted) with ≥ 4.5:1 on --app-primary-soft', () => {
+    const calScss = stripScssComments(src('src/app/components/accounting/calendar-month/calendar-month.scss'));
+    const blocks = ruleBlocks(calScss);
+    const outsideSel = blocks.find((r) =>
+      /(?:^|,)\s*(?:&|\.cell)(?:\.outside\.sel|\.sel\.outside)\s*(?:,|$)/.test(normalize(r.selector)),
+    );
+    expect(outsideSel, '.cell.outside.sel rule exists in calendar-month.scss').toBeDefined();
+    const colorMatch = /(?<![\w-])color\s*:\s*var\((--[\w-]+)(?:\s*,|\))/.exec(outsideSel!.body);
+    expect(colorMatch, '.cell.outside.sel sets a token colour').not.toBeNull();
+    const inkToken = colorMatch![1];
+    expect(inkToken).not.toBe('--app-text-muted');
+    expect(inkToken).toBe('--app-primary-soft-ink');
+
+    const outsideSelDay = blocks.find((r) =>
+      /(?:^|,)\s*\.cell(?:\.outside\.sel|\.sel\.outside)(?::not\(\.today\))?\s+\.d\s*(?:,|$)/.test(normalize(r.selector)),
+    );
+    expect(outsideSelDay, '.cell.outside.sel .d rule exists in calendar-month.scss').toBeDefined();
+    expect(outsideSelDay!.body, '.cell.outside.sel .d keeps full-strength ink').toMatch(
+      /(?<![\w-])color\s*:\s*(?:inherit\b|var\(--app-primary-soft-ink(?:\s*,|\)))/,
+    );
+
+    for (const [name, theme] of [
+      ['light', light],
+      ['dark', dark],
+    ] as const) {
+      const ink = resolve(theme, theme[inkToken]);
+      for (const surface of ['--app-bg', '--app-surface']) {
+        const bg = composite(rgba(theme, '--app-primary-soft'), hex(theme, surface));
+        expect(ratio(ink, bg), `${name} ${inkToken} on --app-primary-soft over ${surface}`).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+  });
+});

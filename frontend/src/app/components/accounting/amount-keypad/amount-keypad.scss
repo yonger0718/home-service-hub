@@ -62,7 +62,7 @@
     }
 
     &.ok {
-      background: var(--app-primary);
+      background: var(--app-primary-ink-bg, var(--app-primary));
       color: var(--app-on-primary);
     }
 

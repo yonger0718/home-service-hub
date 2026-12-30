@@ -63,9 +63,9 @@
     cursor: pointer;
 
     &.primary {
-      border-color: var(--app-primary);
-      background: var(--app-primary);
-      color: #fff;
+      border-color: var(--app-primary-ink-bg, var(--app-primary));
+      background: var(--app-primary-ink-bg, var(--app-primary));
+      color: var(--app-on-primary);
     }
 
     &:disabled {
@@ -131,10 +131,10 @@
 
   .apply-all {
     padding: 5px 12px;
-    border: 1px solid var(--app-primary);
+    border: 1px solid var(--app-primary-ink-bg, var(--app-primary));
     border-radius: var(--radius-pill);
-    background: var(--app-primary);
-    color: #fff;
+    background: var(--app-primary-ink-bg, var(--app-primary));
+    color: var(--app-on-primary);
     font-size: var(--fs-xs);
     cursor: pointer;
 

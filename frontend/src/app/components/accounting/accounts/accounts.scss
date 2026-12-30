@@ -89,7 +89,7 @@
 .badge {
   background: var(--app-primary-soft);
   border-radius: 4px;
-  color: var(--app-primary);
+  color: var(--app-primary-soft-ink);
   font-size: var(--fs-micro);
   font-variant-numeric: tabular-nums;
   font-weight: 800;
@@ -99,7 +99,7 @@
 }
 
 .pill { border: 1px solid var(--app-border); border-radius: var(--radius-pill); color: var(--app-text-muted); font-size: var(--fs-micro); font-weight: 700; padding: 0 6px; white-space: nowrap; }
-.pill.rv { background: var(--app-primary-soft); border-color: transparent; color: var(--app-primary); }
+.pill.rv { background: var(--app-primary-soft); border-color: transparent; color: var(--app-primary-soft-ink); }
 .pill.warn { background: var(--app-state-warning-bg); border-color: transparent; color: var(--app-text); }
 .pill.warn.overdue { background: var(--app-state-danger-bg); color: var(--app-danger); }
 .neg { color: var(--tone-neg, var(--c-red)); }
@@ -139,9 +139,9 @@
 }
 
 .empty-state .empty-primary {
-  background: var(--app-primary);
+  background: var(--app-primary-ink-bg, var(--app-primary));
   border-radius: var(--radius-pill);
-  color: var(--app-on-primary, #fff);
+  color: var(--app-on-primary);
   font-weight: 700;
   padding: 6px 14px;
   text-decoration: none;

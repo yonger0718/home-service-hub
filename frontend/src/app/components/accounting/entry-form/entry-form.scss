@@ -274,7 +274,7 @@
   background: var(--app-primary-soft);
   border: 0;
   border-radius: var(--radius-pill);
-  color: var(--app-primary);
+  color: var(--app-primary-soft-ink);
   cursor: pointer;
   font: inherit;
   font-size: var(--fs-label);
@@ -540,9 +540,9 @@
   }
 
   .discard-stay {
-    background: var(--app-primary);
-    border-color: var(--app-primary);
-    color: var(--app-on-primary, #fff);
+    background: var(--app-primary-ink-bg, var(--app-primary));
+    border-color: var(--app-primary-ink-bg, var(--app-primary));
+    color: var(--app-on-primary);
   }
 
   .discard-leave {
@@ -661,7 +661,7 @@
   background: var(--app-surface);
   border: 1px solid var(--app-border);
   border-radius: var(--radius-md);
-  box-shadow: 0 8px 24px rgb(0 0 0 / 18%);
+  box-shadow: var(--app-raised-shadow);
   left: 50%;
   max-width: min(22rem, calc(100% - 2rem));
   padding: 1rem;

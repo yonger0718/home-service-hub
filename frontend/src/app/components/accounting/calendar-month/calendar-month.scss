@@ -93,8 +93,12 @@
   }
 
   &.outside {
+    color: var(--app-text-muted);
     cursor: default;
-    opacity: 0.4;
+  }
+
+  &.outside.sel {
+    color: var(--app-primary-soft-ink);
   }
 }
 
@@ -166,8 +170,12 @@
 }
 
 .today .d {
-  background: var(--app-primary);
-  color: #fff;
+  background: var(--app-primary-ink-bg, var(--app-primary));
+  color: var(--app-on-primary);
+}
+
+.cell.outside.sel:not(.today) .d {
+  color: inherit;
 }
 
 .tags {
