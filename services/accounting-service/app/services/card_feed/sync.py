@@ -33,6 +33,7 @@ from .connections import (
     check_consent_reminders,
 )
 from .locks import connection_sync_lock
+from .matcher import MatchSummary, _match_connection_locked, logger as matcher_logger
 from .source import NOT_READY, Changes, FeedRow, PlaidCardSource, RawPage, read_changes
 
 logger = logging.getLogger(__name__)
@@ -64,6 +65,7 @@ class SyncResult:
     rows_skipped: int = 0
     rows_unreadable: int = 0
     update_status: str | None = None
+    match: MatchSummary | None = None
 
 
 @dataclass(frozen=True)
@@ -142,13 +144,13 @@ def _existing_rows(db: Session, connection_id: int, ids: Iterable[str]) -> dict[
     return found
 
 
-def _fresh_state(row: FeedRow) -> tuple[str, str | None]:
-    """State and reason of a row nothing has been decided about yet."""
+def _fresh_state(row: FeedRow) -> tuple[str, str | None, str | None]:
+    """State, human reason and structured review_reason of a row nothing has been decided about yet."""
     if row.pending:
-        return "pending", None
+        return "pending", None, None
     if row.bad_fields:
-        return "review", UNREADABLE + ", ".join(row.bad_fields)
-    return "staged", None
+        return "review", UNREADABLE + ", ".join(row.bad_fields), "unreadable"
+    return "staged", None, None
 
 
 def _write_fields(stored: FeedTransaction, row: FeedRow) -> None:
@@ -205,6 +207,7 @@ def _update_row(stored: FeedTransaction, row: FeedRow) -> None:
         stored.posted_date = stored.provider_date  # a linked row stays a posted row, whatever the provider now says
         if changed and stored.state != "review":
             stored.state, stored.reason = "review", f"{CHANGED_AFTER_LINK} (was {was})"
+            stored.review_reason = "changed_after_link"
         return
 
     if _is_decided(stored):
@@ -219,13 +222,15 @@ def _update_row(stored: FeedTransaction, row: FeedRow) -> None:
             now = [*(["pending again"] if row.pending else []),
                    *([UNREADABLE + ", ".join(row.bad_fields)] if row.bad_fields else [])]
             stored.state, stored.reason = "review", f"{CHANGED_AFTER_DECISION} (was {earlier}); now {', '.join(now)}"
+            stored.review_reason = "changed_after_decision"
         return
 
     # Nothing was decided yet (pending, staged, or waiting only because it could not be read): the row is what the
     # provider says it is.
     _write_fields(stored, row)
     stored.pending = row.pending
-    stored.state, stored.reason = _fresh_state(row)
+    stored.state, stored.reason, stored.review_reason = _fresh_state(row)
+    stored.hint_entry_id = None
 
 
 def _apply(
@@ -272,11 +277,11 @@ def _apply(
                     recheck_skipped[row.provider_account_id] += 1
                 counts.skipped += 1
                 continue
-            state, reason = _fresh_state(row)
+            state, reason, review_reason = _fresh_state(row)
             current = FeedTransaction(
                 connection_id=connection.id, provider_transaction_id=key, pending=row.pending, state=state,
                 provider_pending=row.pending,
-                reason=reason, first_seen_run_id=run.id, last_seen_run_id=run.id,
+                reason=reason, review_reason=review_reason, first_seen_run_id=run.id, last_seen_run_id=run.id,
             )
             _write_fields(current, row)
             db.add(current)
@@ -303,6 +308,7 @@ def _apply(
         current.last_seen_run_id = run.id
         if _is_linked(current):
             current.state, current.reason = "review", REMOVED_AFTER_LINK
+            current.review_reason = "removed_after_link"
         touched[current.provider_transaction_id] = current
         counts.removed += 1
 
@@ -381,6 +387,7 @@ def _link_successors(
             for successor in successors:
                 if successor.state == "staged":
                     successor.state, successor.reason = "review", AMBIGUOUS_SUCCESSOR
+                    successor.review_reason = "ambiguous_successor"
 
 
 def _finish_after_rollback(db: Session, run_id: int, connection_id: int, error_code: str) -> None:
@@ -406,6 +413,7 @@ def sync_connection(
     require_automatic: bool = False,
     sleep: Callable[[float], None] = time.sleep,
     on_wait: Callable[[int, int], None] | None = None,
+    today: date | None = None,
 ) -> SyncResult:
     """One run for one connection. ``wait``: while the provider says it is not ready, look again (``WAIT_STEPS``)."""
     if connection.environment != source.env:
@@ -525,7 +533,20 @@ def sync_connection(
             run.rows_skipped, run.rows_unreadable = counts.skipped, counts.unreadable
             run.result, run.error_code, run.finished_at = "ok", None, now
             db.commit()  # the rows of every page and the new cursor together, or none of it
-            return finished("ok", changes, counts)
+
+            # Matching runs in a separate transaction under the same connection lock.
+            match_summary: MatchSummary | None = None
+            try:
+                match_summary = _match_connection_locked(db, connection, dry_run=False, today=today)
+            except Exception as exc:  # noqa: BLE001 - sync already committed; match failure must not mask it
+                db.rollback()
+                matcher_logger.error(
+                    "card_feed.match_error connection_id=%s error=%s",
+                    connection_id,
+                    type(exc).__name__,
+                    extra={"connection_id": connection_id, "error": type(exc).__name__},
+                )
+            return finished("ok", changes, counts, match=match_summary)
         except SQLAlchemyError as exc:
             db.rollback()
             code = _db_error_code(exc)
@@ -566,7 +587,7 @@ def sync_all(
     for connection in connections:
         connection_id = connection.id
         try:
-            result = sync_connection(db, source, cipher, connection, require_automatic=True)
+            result = sync_connection(db, source, cipher, connection, require_automatic=True, today=today)
         except Exception as exc:  # noqa: BLE001 - one connection must not stop the others
             db.rollback()
             result = SyncResult(connection_id=connection_id, result="error", error_code=type(exc).__name__)

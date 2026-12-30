@@ -11,6 +11,7 @@
     python -m app.cli.card_feed prune-raw [--days 90]
     python -m app.cli.card_feed status
     python -m app.cli.card_feed sync --connection N [--wait]
+    python -m app.cli.card_feed match --connection N [--dry-run]
     python -m app.cli.card_feed run-scheduled
 
 Every database command prints the database it is talking to first. Nothing printed here holds a token, an item id,
@@ -53,6 +54,7 @@ from app.services.card_feed.connections import (
     start_relink,
     verify,
 )
+from app.services.card_feed.matcher import MatchSummary, match_connection
 from app.services.card_feed.source import PlaidCardSource
 from app.services.card_feed.sync import SyncResult, sync_all, sync_connection
 
@@ -133,6 +135,13 @@ def _build_parser() -> argparse.ArgumentParser:
     sync = commands.add_parser("sync", help="one run for one connection, now")
     sync.add_argument("--connection", type=int, required=True)
     sync.add_argument("--wait", action="store_true", help="keep looking while the provider is not ready")
+    p_match = commands.add_parser("match", help="match staged feed rows against the ledger")
+    p_match.add_argument("--connection", type=int, required=True)
+    p_match.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="compute resulting state/reason counts and roll back without writing",
+    )
     commands.add_parser("run-scheduled", help="what the timer runs: every automatic connection, if enabled")
     return parser
 
@@ -207,6 +216,21 @@ def _cmd_status(db: Session, environ: Mapping[str, str] | None, out: TextIO) -> 
         by_state = " ".join(f"{state}={count}" for state, count in states) or "-"
         print(f"  rows: {total} earliest={earliest or '-'} removed={removed} states: {by_state}", file=out)
     return EXIT_OK
+
+
+def _match_result_line(summary: MatchSummary) -> str:
+    if summary.status == "already_running":
+        return f"connection {summary.connection_id}: already_running"
+    line = (
+        f"connection {summary.connection_id}: {summary.status} "
+        f"matched={summary.matched} staged={summary.staged} "
+        f"staged_payments={summary.staged_payments} out_of_scope={summary.out_of_scope} "
+        f"review={summary.review} links_dropped={summary.links_dropped}"
+    )
+    if summary.review_by_reason:
+        reasons = " ".join(f"{reason}={count}" for reason, count in summary.review_by_reason)
+        line += f" review_reasons: {reasons}"
+    return line
 
 
 def _result_line(result: SyncResult) -> str:
@@ -410,6 +434,14 @@ def main(
             print(f"pruned {deleted} raw row(s) older than {args.days} day(s)", file=out)
             return EXIT_OK
 
+        if args.command == "match":
+            connection = _require_connection(db, args.connection, out)
+            if connection is None:
+                return EXIT_USAGE
+            summary = match_connection(db, connection, dry_run=args.dry_run, today=today)
+            print(_match_result_line(summary), file=out)
+            return EXIT_OK if summary.status in ("ok", "dry_run") else EXIT_FAILED
+
         if args.command == "run-scheduled" and not settings.is_sync_enabled(environ):
             # Before any key file or credential is read: an installed timer does nothing until the setting is on.
             print("scheduled sync is disabled (CARD_FEED_SYNC_ENABLED); nothing fetched", file=out)
@@ -493,7 +525,7 @@ def main(
             return EXIT_USAGE
         waiting = {"sleep": sleep} if sleep is not None else {}
         result = sync_connection(
-            db, source, cipher, connection, wait=args.wait,
+            db, source, cipher, connection, wait=args.wait, today=today,
             on_wait=lambda step, seconds: print(f"provider not ready; next look in {seconds}s", file=out),
             **waiting,
         )
