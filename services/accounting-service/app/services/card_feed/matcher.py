@@ -977,9 +977,21 @@ def _run_match_pass(
 
         # Phase 1: exact claims (standalone entries and certain whole-group representations) before routing
         # member-only / uncertain / near rows so a whole-group charge claims the group regardless of row order.
+        # Check uncertain structural group totals before committing any claim, and record members consumed by
+        # phase-1 whole-group claims so member-only review evidence survives into phase 2.
         remaining: list[tuple[FeedTransaction, str, Line]] = []
+        phase1_group_claimed: set[int] = set()
         for row, row_kind, line in in_scope_lines:
             claimable_for_row = [e for e in claimable_entries if e.currency == row.currency]
+            claimable_ids_for_row = {e.id for e in claimable_for_row}
+            if (
+                _uncertain_structural_group_hint(
+                    row, row_kind, claimable_ids_for_row, groups, structural_by_id, claimed
+                )
+                is not None
+            ):
+                remaining.append((row, row_kind, line))
+                continue
             valid_reps, uncertain_hints, truncated = _evaluate_representations(
                 row,
                 row_kind,
@@ -1000,15 +1012,32 @@ def _run_match_pass(
                 row.reason = None
                 row.review_reason = None
                 row.hint_entry_id = None
-                claimed.update(r.entry_id for r in chosen.rows)
+                chosen_ids = {r.entry_id for r in chosen.rows}
+                claimed.update(chosen_ids)
+                if chosen.kind in ("group", "group_children"):
+                    phase1_group_claimed.update(chosen_ids)
                 matched_count += 1
                 continue
             remaining.append((row, row_kind, line))
 
         # Phase 2: ambiguous, uncertain group / member-only, near, and grace-period handling.
+        claimed_before_whole = claimed - phase1_group_claimed
         for row, row_kind, line in remaining:
             claimable_for_row = [e for e in claimable_entries if e.currency == row.currency]
             claimable_ids_for_row = {e.id for e in claimable_for_row}
+            structural_hint = _uncertain_structural_group_hint(
+                row, row_kind, claimable_ids_for_row, groups, structural_by_id, claimed
+            )
+            if structural_hint is not None:
+                row.state = "review"
+                row.review_reason = REASON_AMBIGUOUS
+                row.reason = "uncertain group representation"
+                row.ledger_entry_id = None
+                row.matched_at = None
+                row.hint_entry_id = structural_hint
+                review_by_reason[REASON_AMBIGUOUS] += 1
+                continue
+
             valid_reps, uncertain_hints, truncated = _evaluate_representations(
                 row,
                 row_kind,
@@ -1035,6 +1064,21 @@ def _run_match_pass(
                 review_by_reason[REASON_AMBIGUOUS] += 1
                 continue
 
+            if not valid_reps and not uncertain_hints and phase1_group_claimed:
+                _, pre_whole_uncertain_hints, _ = _evaluate_representations(
+                    row,
+                    row_kind,
+                    line,
+                    claimable_for_row,
+                    orm_by_id,
+                    groups,
+                    claimed_before_whole,
+                    rules,
+                    ctx,
+                    group_readings_complete,
+                )
+                uncertain_hints = pre_whole_uncertain_hints
+
             if uncertain_hints:
                 row.state = "review"
                 row.review_reason = REASON_AMBIGUOUS
@@ -1045,20 +1089,9 @@ def _run_match_pass(
                 review_by_reason[REASON_AMBIGUOUS] += 1
                 continue
 
-            structural_hint = _uncertain_structural_group_hint(
-                row, row_kind, claimable_ids_for_row, groups, structural_by_id, claimed
-            )
-            if structural_hint is not None:
-                row.state = "review"
-                row.review_reason = REASON_AMBIGUOUS
-                row.reason = "uncertain group representation"
-                row.ledger_entry_id = None
-                row.matched_at = None
-                row.hint_entry_id = structural_hint
-                review_by_reason[REASON_AMBIGUOUS] += 1
-                continue
-
             member_hint = _group_member_exact_hint(row, row_kind, raw_entries, claimed)
+            if member_hint is None and phase1_group_claimed:
+                member_hint = _group_member_exact_hint(row, row_kind, raw_entries, claimed_before_whole)
             if member_hint is not None:
                 row.state = "review"
                 row.review_reason = REASON_AMBIGUOUS
