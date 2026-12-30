@@ -5,10 +5,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from decimal import Decimal
+import threading
 from types import SimpleNamespace
 from typing import Any, Callable, List
+from unittest.mock import patch
 
 import pytest
+import requests
 from sqlalchemy import event
 
 import app.database
@@ -393,6 +396,38 @@ def test_backfill_prices_range_isolates_failures(db_session):
     assert result.dates_processed == 1
     assert len(result.errors) == 1
     assert result.errors[0].date == date(2026, 5, 14)
+
+
+def test_backfill_prices_range_default_fetchers_do_not_retry_inside_helper(db_session):
+    lock = threading.Lock()
+    timeouts: List[Any] = []
+    outer_sleeps: List[float] = []
+
+    def _fake_get(url, **kwargs):
+        with lock:
+            timeouts.append(kwargs.get("timeout"))
+        raise requests.exceptions.ReadTimeout("timed out")
+
+    def _record_outer_sleep(seconds: float) -> None:
+        with lock:
+            outer_sleeps.append(seconds)
+
+    with (
+        patch.object(nbs.market_data_service.requests, "get", side_effect=_fake_get),
+        patch.object(nbs.market_data_service, "_sleep") as mock_helper_sleep,
+    ):
+        result = nbs.backfill_prices_range(
+            db_session,
+            date(2026, 5, 14),
+            date(2026, 5, 14),
+            throttle_sec=0,
+            sleep=_record_outer_sleep,
+        )
+
+    mock_helper_sleep.assert_not_called()
+    assert timeouts == [20.0] * 6
+    assert sorted(outer_sleeps) == [2.0, 2.0, 5.0, 5.0]
+    assert result.dates_skipped == 1
 
 
 # ---------- replay_snapshots_range ----------
