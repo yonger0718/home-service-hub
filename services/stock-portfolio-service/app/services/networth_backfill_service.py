@@ -756,8 +756,12 @@ def replay_snapshots_range(
     that day. It is left ``NULL`` when the market value is not positive,
     when a held symbol was left out of the valuation (no close or no FX
     rate), or on a forward-fill day after an incomplete day or with a
-    trade flow between the source day and the row's day. Stockless and
-    carried gap rows always leave ``portfolio_xirr`` ``NULL``.
+    trade flow between the source day and the row's day. When a range
+    starts with a forward-fill seeded from a prior positive snapshot,
+    the source day is that prior row's valuation day (the latest date
+    on or before it with any ``price_history`` row; incomplete if none
+    exists). Stockless and carried gap rows always leave
+    ``portfolio_xirr`` ``NULL``.
     """
     result = SnapshotReplayResult()
     # Shared futures lock (spec §6.2) in the outer transaction, before any
@@ -862,14 +866,21 @@ def replay_snapshots_range(
     last_trading_cost: Decimal | None = (
         Decimal(prior_snapshot.total_cost) if prior_snapshot is not None else None
     )
+    # The prior snapshot may itself be a forward-fill row (weekend or
+    # holiday), so its valuation day is the latest date on or before it
+    # that has any price_history row — not necessarily prior_snapshot.date.
     last_trading_date: dt_date | None = (
-        prior_snapshot.date if prior_snapshot is not None else None
+        db.query(func.max(PriceHistory.date))
+        .filter(PriceHistory.date <= prior_snapshot.date)
+        .scalar()
+        if prior_snapshot is not None
+        else None
     )
     last_trading_complete: bool = (
-        not unpriced_holdings.unpriced_on(db, [prior_snapshot.date], transactions)[
-            prior_snapshot.date
+        not unpriced_holdings.unpriced_on(db, [last_trading_date], transactions)[
+            last_trading_date
         ]
-        if prior_snapshot is not None
+        if last_trading_date is not None
         else False
     )
 

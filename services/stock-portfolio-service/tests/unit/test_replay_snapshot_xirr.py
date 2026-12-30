@@ -1078,6 +1078,156 @@ def test_replay_range_starting_on_saturday_null_when_prior_day_unpriced_or_trade
     assert sat_snap.portfolio_xirr is None
 
 
+def test_replay_split_sunday_after_saturday_trade_is_null(db_session):
+    buy_day = date(2025, 1, 6)
+    fri = date(2025, 6, 13)
+    sat = date(2025, 6, 14)
+    sun = date(2025, 6, 15)
+    _seed_tx(
+        db_session,
+        symbol="ZZA",
+        side=portfolio_models.TransactionType.BUY,
+        qty=10,
+        price="100",
+        trade_date=buy_day,
+    )
+    _seed_tx(
+        db_session,
+        symbol="ZZA",
+        side=portfolio_models.TransactionType.BUY,
+        qty=5,
+        price="120",
+        trade_date=sat,
+    )
+    _seed_price(db_session, symbol="ZZA", d=fri, close="120")
+    db_session.commit()
+
+    # Replay Fri-Sat first: Friday valued at 1200, Saturday carries 1200 with NULL XIRR.
+    nbs.replay_snapshots_range(db_session, fri, sat)
+    db_session.expire_all()
+    fri_snap = db_session.get(PortfolioSnapshot, fri)
+    sat_snap = db_session.get(PortfolioSnapshot, sat)
+    assert fri_snap is not None and sat_snap is not None
+    assert fri_snap.total_market_value == Decimal("1200")
+    assert fri_snap.portfolio_xirr == _calculate_xirr(
+        [(buy_day, Decimal("-1000")), (fri, Decimal("1200"))]
+    )
+    assert sat_snap.total_market_value == Decimal("1200")
+    assert sat_snap.portfolio_xirr is None
+
+    # Separate Sunday-only replay must use Friday (the valuation day), not Saturday,
+    # so Saturday's BUY still invalidates Sunday's XIRR.
+    nbs.replay_snapshots_range(db_session, sun, sun)
+    db_session.expire_all()
+    sun_snap = db_session.get(PortfolioSnapshot, sun)
+    assert sun_snap is not None
+    assert sun_snap.total_market_value == Decimal("1200")
+    assert sun_snap.portfolio_xirr is None
+
+
+def test_replay_continuous_friday_to_sunday_with_saturday_trade_matches_split(
+    db_session,
+):
+    buy_day = date(2025, 1, 6)
+    fri = date(2025, 6, 13)
+    sat = date(2025, 6, 14)
+    sun = date(2025, 6, 15)
+    _seed_tx(
+        db_session,
+        symbol="ZZA",
+        side=portfolio_models.TransactionType.BUY,
+        qty=10,
+        price="100",
+        trade_date=buy_day,
+    )
+    _seed_tx(
+        db_session,
+        symbol="ZZA",
+        side=portfolio_models.TransactionType.BUY,
+        qty=5,
+        price="120",
+        trade_date=sat,
+    )
+    _seed_price(db_session, symbol="ZZA", d=fri, close="120")
+    db_session.commit()
+
+    nbs.replay_snapshots_range(db_session, fri, sun)
+    db_session.expire_all()
+
+    fri_snap = db_session.get(PortfolioSnapshot, fri)
+    sat_snap = db_session.get(PortfolioSnapshot, sat)
+    sun_snap = db_session.get(PortfolioSnapshot, sun)
+    assert fri_snap is not None and sat_snap is not None and sun_snap is not None
+    assert fri_snap.portfolio_xirr == _calculate_xirr(
+        [(buy_day, Decimal("-1000")), (fri, Decimal("1200"))]
+    )
+    assert sat_snap.portfolio_xirr is None
+    assert sun_snap.total_market_value == Decimal("1200")
+    assert sun_snap.portfolio_xirr is None
+
+
+def test_replay_split_sunday_without_saturday_trade_matches_continuous(db_session):
+    buy_day = date(2025, 1, 6)
+    fri = date(2025, 6, 13)
+    sat = date(2025, 6, 14)
+    sun = date(2025, 6, 15)
+    _seed_tx(
+        db_session,
+        symbol="ZZA",
+        side=portfolio_models.TransactionType.BUY,
+        qty=10,
+        price="100",
+        trade_date=buy_day,
+    )
+    _seed_price(db_session, symbol="ZZA", d=fri, close="120")
+    db_session.commit()
+
+    nbs.replay_snapshots_range(db_session, fri, sat)
+    nbs.replay_snapshots_range(db_session, sun, sun)
+    db_session.expire_all()
+    split_sun_snap = db_session.get(PortfolioSnapshot, sun)
+    assert split_sun_snap is not None
+    split_sun_xirr = split_sun_snap.portfolio_xirr
+
+    expected = _calculate_xirr(
+        [(buy_day, Decimal("-1000")), (sun, Decimal("1200"))]
+    )
+    assert expected is not None
+    assert split_sun_xirr == expected
+
+    db_session.query(PortfolioSnapshot).delete()
+    db_session.commit()
+    nbs.replay_snapshots_range(db_session, fri, sun)
+    db_session.expire_all()
+    continuous_sun_snap = db_session.get(PortfolioSnapshot, sun)
+    assert continuous_sun_snap is not None
+    assert continuous_sun_snap.portfolio_xirr == split_sun_xirr
+
+
+def test_replay_range_seeded_by_prior_snapshot_without_price_history_is_null(
+    db_session,
+):
+    fri = date(2025, 6, 13)
+    sat = date(2025, 6, 14)
+    _seed_tx(
+        db_session,
+        symbol="ZZA",
+        side=portfolio_models.TransactionType.BUY,
+        qty=10,
+        price="100",
+        trade_date=date(2025, 1, 6),
+    )
+    _seed_snapshot(db_session, fri, mv="1200", cost="1000")
+    db_session.commit()
+
+    nbs.replay_snapshots_range(db_session, sat, sat)
+
+    sat_snap = db_session.get(PortfolioSnapshot, sat)
+    assert sat_snap is not None
+    assert sat_snap.total_market_value == Decimal("1200")
+    assert sat_snap.portfolio_xirr is None
+
+
 # ---------- idempotency, dry run, and today-only orchestrator step ----------
 
 
