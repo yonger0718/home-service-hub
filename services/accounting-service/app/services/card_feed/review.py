@@ -77,14 +77,11 @@ def list_review_items(
 
     filters = [
         FeedTransaction.state == "review",
-        # Apply statement_live_from defensively even for include_all=True (never hides changed/removed linked rows).
+        # Apply statement_live_from to every dated review row, including include_all=True.
         sa.or_(
             Account.statement_live_from.is_(None),
             known_date.is_(None),
             known_date >= Account.statement_live_from,
-            FeedTransaction.review_reason.in_(
-                ("changed_after_link", "removed_after_link", "changed_after_decision")
-            ),
         ),
     ]
     if connection_id is not None:
