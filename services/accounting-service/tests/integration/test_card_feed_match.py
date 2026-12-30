@@ -923,6 +923,11 @@ def test_full_match_run_leaves_all_ledger_tables_unchanged(db_session, cipher, d
     db_session.commit()
 
     before = snapshot_ledger_tables(db_session)
+    dirty_count_before = db_session.scalar(select(func.count()).select_from(CoverageDirty))
+    dirty_rows_before = {
+        (kind, row_id)
+        for kind, row_id in db_session.execute(select(CoverageDirty.kind, CoverageDirty.row_id)).all()
+    }
 
     res = sync_rows(
         db_session,
@@ -947,7 +952,12 @@ def test_full_match_run_leaves_all_ledger_tables_unchanged(db_session, cipher, d
     assert res.match is not None
     assert (res.match.matched, res.match.out_of_scope, res.match.staged_payments, res.match.review) == (2, 1, 1, 3)
     assert snapshot_ledger_tables(db_session) == before
-    assert db_session.scalar(select(func.count()).select_from(CoverageDirty)) == 0
+    assert db_session.scalar(select(func.count()).select_from(CoverageDirty)) == dirty_count_before
+    dirty_rows_after = {
+        (kind, row_id)
+        for kind, row_id in db_session.execute(select(CoverageDirty.kind, CoverageDirty.row_id)).all()
+    }
+    assert dirty_rows_after == dirty_rows_before
 
 
 # --- Read-only GET /card-feed/review route ---
