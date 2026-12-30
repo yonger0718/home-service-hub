@@ -25,15 +25,13 @@ from app.models.card_feed import (
     FEED_LINKED_STATES, FeedConnection, FeedConnectionAccount, FeedSyncRaw, FeedSyncRun, FeedTransaction,
 )
 
+from .connections import CardFeedError, EnvironmentMismatch, LOGIN_REQUIRED_CODES, MissingToken
 from .locks import connection_sync_lock
 from .source import NOT_READY, Changes, FeedRow, PlaidCardSource, RawPage, read_changes
 
 logger = logging.getLogger(__name__)
 
 WAIT_STEPS = (5, 10, 20, 30, 60, 60, 120, 120, 180)  # seconds between looks while the provider is not ready
-LOGIN_REQUIRED_CODES = frozenset(
-    {"ITEM_LOGIN_REQUIRED", "ITEM_LOCKED", "USER_SETUP_REQUIRED", "INVALID_CREDENTIALS", "USER_PERMISSION_REVOKED"}
-)
 HISTORY_COMPLETE = "HISTORICAL_UPDATE_COMPLETE"
 UNREADABLE = "unreadable: "
 CHANGED_AFTER_LINK = "the provider changed this row after it was linked"
@@ -43,18 +41,6 @@ AMBIGUOUS_SUCCESSOR = "two posted rows name the same pending row"
 ABANDONED = "abandoned"  # error code of a run whose process stopped before it could say how it ended
 DECIDED_STATES = ("ignored", "out_of_scope")
 _ID_CHUNK = 500
-
-
-class CardFeedError(Exception):
-    """Base class of the card feed's own refusals. Its text never holds a token, an item id or a row's content."""
-
-
-class EnvironmentMismatch(CardFeedError):
-    """The connection belongs to another provider environment than the client in use."""
-
-
-class MissingToken(CardFeedError):
-    """The connection has no stored access token."""
 
 
 @dataclass(frozen=True)

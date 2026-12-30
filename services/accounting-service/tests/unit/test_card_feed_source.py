@@ -9,9 +9,11 @@ from shared_lib.plaid_link.client import EndpointNotAllowed, PlaidClient, PlaidT
 
 from app.services.card_feed import settings
 from app.services.card_feed.source import (
-    BAD_RESPONSE, MAX_PAGES, PAGE_SIZE, TOO_MANY_PAGES, UNKEYED_ROW, parse_row, read_changes,
+    BAD_RESPONSE, HISTORY_DAYS_REQUESTED, MAX_PAGES, PAGE_SIZE, TOO_MANY_PAGES, UNKEYED_ROW, parse_row, read_changes,
 )
-from tests.card_feed_fakes import ACCESS_TOKEN, CARD, FakeFeed, api_error, make_source, page, tx
+from tests.card_feed_fakes import (
+    ACCESS_TOKEN, CARD, HOSTED_URL, LINK_TOKEN, FakeFeed, api_error, link_created, make_source, page, tx,
+)
 
 MUTATION = "TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION"
 APP = Path(__file__).resolve().parents[2] / "app"
@@ -272,3 +274,46 @@ def test_reprs_hold_no_token_and_no_response_body():
     fetched = source.fetch_page(ACCESS_TOKEN, None)
     assert ACCESS_TOKEN not in repr(source) and "secret-test" not in repr(source)
     assert "QUILLFERN" not in repr(fetched.raw)
+
+
+# --- Hosted Link ---
+
+def test_create_link_new_mode_requests_transactions_730_days_and_no_optional_products():
+    feed = FakeFeed(link_created())
+    session = make_source(feed).create_link(client_user_id="homehub-card-conn-1")
+
+    assert session.link_token == LINK_TOKEN and session.hosted_link_url == HOSTED_URL
+    assert LINK_TOKEN not in repr(session) and HOSTED_URL not in repr(session)
+    assert len(feed.requests) == 1
+    url, body = feed.requests[0]
+    assert url == "https://sandbox.plaid.com/link/token/create"
+    assert body["products"] == ["transactions"]
+    assert body["transactions"] == {"days_requested": HISTORY_DAYS_REQUESTED}
+    assert body["hosted_link"] == {"url_lifetime_seconds": 3600}
+    assert "optional_products" not in body
+    assert "additional_consented_products" not in body
+    assert "access_token" not in body
+
+
+def test_create_link_update_mode_sends_access_token_without_products():
+    feed = FakeFeed(link_created(), link_created())
+    source = make_source(feed)
+    source.create_link(client_user_id="homehub-card-conn-1", access_token=ACCESS_TOKEN)
+    source.create_link(client_user_id="homehub-card-conn-1", access_token=ACCESS_TOKEN, select_accounts=True)
+
+    first_body, second_body = feed.requests[0][1], feed.requests[1][1]
+    assert first_body["access_token"] == ACCESS_TOKEN
+    assert "products" not in first_body and "transactions" not in first_body and "update" not in first_body
+    assert second_body["access_token"] == ACCESS_TOKEN
+    assert second_body["update"] == {"account_selection_enabled": True}
+    assert "products" not in second_body and "transactions" not in second_body
+
+    with pytest.raises(ValueError):
+        source.create_link(client_user_id="homehub-card-conn-1", select_accounts=True)
+
+
+@pytest.mark.parametrize("payload", [{"hosted_link_url": HOSTED_URL}, {"link_token": LINK_TOKEN}, {}])
+def test_create_link_rejects_missing_required_fields(payload):
+    with pytest.raises(PlaidTransportError) as caught:
+        make_source(FakeFeed((200, payload))).create_link(client_user_id="homehub-card-conn-1")
+    assert caught.value.kind == BAD_RESPONSE
