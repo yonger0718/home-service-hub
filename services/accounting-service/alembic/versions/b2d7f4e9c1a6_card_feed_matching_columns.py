@@ -4,6 +4,16 @@ Additive only, all new columns nullable so the previous code continues to run un
 `kind` (purchase/refund/payment), `review_reason`, `hint_entry_id`, `matched_at`, plus indexes for review
 listing and one-to-one ledger-entry claims per connection.
 
+`ck_feed_transaction_complete` is relaxed only for `state = 'out_of_scope'` rows that carry a `provider_date` or
+`authorized_date` (the `statement_live_from` cutoff itself is enforced by application code).
+
+Downgrade precondition: `downgrade()` restores the stricter `ck_feed_transaction_complete` check and fails by design
+while any dated incomplete `out_of_scope` rows exist (`state = 'out_of_scope'` with `amount IS NULL OR currency IS
+NULL OR provider_date IS NULL`). Before downgrading to `a1c5e9d3b7f4`, clear those rows by either moving them to
+`review` (`UPDATE feed_transaction SET state = 'review', review_reason = NULL WHERE state = 'out_of_scope' AND
+(amount IS NULL OR currency IS NULL OR provider_date IS NULL)`) or deleting them when no pending row references them
+via `superseded_by`.
+
 Revision ID: b2d7f4e9c1a6
 Revises: a1c5e9d3b7f4
 Create Date: 2026-12-30 15:10:00.000000
