@@ -7,13 +7,14 @@ from __future__ import annotations
 import hashlib
 import io
 import logging
+from contextlib import contextmanager
 from datetime import date
 from decimal import Decimal
 
 import pytest
 from shared_lib.plaid_link.cipher import TokenCipher, generate_key_file
 from sqlalchemy import func, select, text
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import sessionmaker
 
 from app import auth
@@ -45,27 +46,62 @@ CARD_SRC = "0000-acct-card-01"
 CARD_SRC_2 = "0000-acct-card-02"
 LIVE_FROM = date(2026, 3, 1)
 
+FEED_TABLES = frozenset(
+    {
+        "feed_connection",
+        "feed_connection_account",
+        "feed_sync_run",
+        "feed_sync_raw",
+        "feed_transaction",
+    }
+)
+
+# Every non-feed table in the database: ledger, statement, revision, event, reconciliation, schedule, and einvoice.
 LEDGER_SNAPSHOT_TABLES = (
     "account",
     "account_group",
+    "account_logo_image",
+    "account_statement",
     "budget",
     "category",
     "counterparty",
     "coverage_dirty",
     "debt_state_event",
+    "einvoice",
+    "einvoice_item",
+    "einvoice_link",
+    "einvoice_seller_mute",
     "entry_group",
     "entry_reward_rule",
     "fx_rate",
     "import_run",
+    "ingest_run",
+    "installment_plan_map",
     "ledger_entry",
+    "line_lineage",
+    "policy_budget",
     "preference",
     "project",
+    "reconciliation_action",
+    "reconciliation_audit",
+    "reconciliation_case",
+    "reconciliation_owner_rule",
+    "reconciliation_proposal",
+    "reconciliation_settings",
     "reward_accrual",
     "reward_rule",
     "saved_report",
     "schedule_definition",
     "schedule_instance",
+    "settlement_booking",
+    "settlement_booking_item",
+    "statement_auto_pay",
     "statement_coverage",
+    "statement_event",
+    "statement_file",
+    "statement_line",
+    "statement_revision",
+    "statement_source",
 )
 
 
@@ -164,14 +200,53 @@ def by_provider_id(db, connection_id: int | None = None) -> dict[str, FeedTransa
 
 
 def snapshot_ledger_tables(db) -> dict[str, tuple[int, str]]:
-    """Return ``{table: (row_count, sha256_of_sorted_rows)}`` for every ledger and statement-coverage table."""
+    """Return ``{table: (row_count, sha256_of_sorted_rows)}`` for every non-feed table in the database."""
     db.expire_all()
     out: dict[str, tuple[int, str]] = {}
     for table in LEDGER_SNAPSHOT_TABLES:
-        raw_rows = sorted(db.execute(text(f"SELECT row_to_json(t)::text FROM {table} AS t")).scalars().all())
+        raw_rows = sorted(db.execute(text(f'SELECT row_to_json(t)::text FROM "{table}" AS t')).scalars().all())
         digest = hashlib.sha256("\n".join(raw_rows).encode("utf-8")).hexdigest()
         out[table] = (len(raw_rows), digest)
     return out
+
+
+@contextmanager
+def _forbid_writes_on(db, tables: tuple[str, ...] = LEDGER_SNAPSHOT_TABLES):
+    """Install temporary BEFORE INSERT/UPDATE/DELETE FOR EACH STATEMENT triggers on every listed table so any write
+    (including identical rewrites and 0-row updates) immediately fails with a DB error. Always removed on exit."""
+    db.execute(
+        text(
+            """
+            CREATE OR REPLACE FUNCTION test_card_feed_forbid_write() RETURNS trigger AS $$
+            BEGIN
+                RAISE EXCEPTION 'card feed write guard: % on % is forbidden', TG_OP, TG_TABLE_NAME;
+            END;
+            $$ LANGUAGE plpgsql
+            """
+        )
+    )
+    for table in tables:
+        db.execute(text(f'DROP TRIGGER IF EXISTS trg_test_card_feed_no_write ON "{table}"'))
+        db.execute(
+            text(
+                f'CREATE TRIGGER trg_test_card_feed_no_write '
+                f'BEFORE INSERT OR UPDATE OR DELETE ON "{table}" '
+                f'FOR EACH STATEMENT EXECUTE FUNCTION test_card_feed_forbid_write()'
+            )
+        )
+    db.commit()
+    try:
+        yield
+    finally:
+        try:
+            db.rollback()
+            for table in tables:
+                db.execute(text(f'DROP TRIGGER IF EXISTS trg_test_card_feed_no_write ON "{table}"'))
+            db.execute(text("DROP FUNCTION IF EXISTS test_card_feed_forbid_write()"))
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
 
 
 # --- Exact matching per kind & source ---
@@ -1474,13 +1549,55 @@ def test_cli_match_dry_run_writes_nothing_and_prints_only_counts(db_session, pg_
 
 
 def test_full_match_run_leaves_all_ledger_tables_unchanged(db_session, cipher, dirty_on):
+    """Full sync + match pass with both a hash snapshot and temporary BEFORE INSERT/UPDATE/DELETE statement triggers
+    that abort any write (identical rewrites included) across every non-feed table in the database.
+
+    Tables covered by both the snapshot and the write guard (44 tables):
+    account, account_group, account_logo_image, account_statement, budget, category, counterparty, coverage_dirty,
+    debt_state_event, einvoice, einvoice_item, einvoice_link, einvoice_seller_mute, entry_group, entry_reward_rule,
+    fx_rate, import_run, ingest_run, installment_plan_map, ledger_entry, line_lineage, policy_budget, preference,
+    project, reconciliation_action, reconciliation_audit, reconciliation_case, reconciliation_owner_rule,
+    reconciliation_proposal, reconciliation_settings, reward_accrual, reward_rule, saved_report, schedule_definition,
+    schedule_instance, settlement_booking, settlement_booking_item, statement_auto_pay, statement_coverage,
+    statement_event, statement_file, statement_line, statement_revision, statement_source.
+    """
+    actual_public_tables = set(
+        db_session.execute(
+            text(
+                "SELECT table_name FROM information_schema.tables "
+                "WHERE table_schema = 'public' AND table_type = 'BASE TABLE'"
+            )
+        ).scalars().all()
+    )
+    assert set(LEDGER_SNAPSHOT_TABLES) == actual_public_tables - FEED_TABLES - {"alembic_version"}
+
     conn, card, _ = make_live_card(db_session, cipher, live_from=date(2026, 3, 1))
-    make_entry(db_session, card, "-20.00", kind="expense", entry_date=date(2026, 3, 5), posted_date=date(2026, 3, 5))
+    e_exact = make_entry(
+        db_session, card, "-20.00", kind="expense", entry_date=date(2026, 3, 5), posted_date=date(2026, 3, 5),
+        merchant="Quillfern Books",
+    )
     make_entry(db_session, card, "-40.00", kind="expense", entry_date=date(2026, 3, 5), posted_date=date(2026, 3, 5))
     make_entry(db_session, card, "-40.00", kind="expense", entry_date=date(2026, 3, 5), posted_date=date(2026, 3, 5))
     make_entry(db_session, card, "-80.00", kind="expense", entry_date=date(2026, 3, 5), posted_date=date(2026, 3, 5))
     make_entry(db_session, card, "12.00", kind="refund", entry_date=date(2026, 3, 6), posted_date=date(2026, 3, 6))
+    _make_split_group(
+        db_session,
+        card,
+        [(card, "-60.00", "expense"), (card, "-40.00", "receivable")],
+        entry_date=date(2026, 3, 5),
+    )
     db_session.commit()
+
+    # Seed statement, revision, event, line, coverage, and reconciliation rows so every statement table is populated.
+    r = ing.create_worker_run(db_session, trigger="timer", initiator_hint=None, mode="live")
+    run_pair = ing.claim_run(db_session, r.id, label="worker")
+    _stmt, stmt_lines, rev_res = _submit(
+        db_session,
+        run_pair,
+        card,
+        [_line(1, date(2026, 3, 5), "QUILLFERN BOOKS", "20.00")],
+        period=(date(2026, 3, 1), date(2026, 3, 31)),
+    )
 
     before = snapshot_ledger_tables(db_session)
     dirty_count_before = db_session.scalar(select(func.count()).select_from(CoverageDirty))
@@ -1489,28 +1606,54 @@ def test_full_match_run_leaves_all_ledger_tables_unchanged(db_session, cipher, d
         for kind, row_id in db_session.execute(select(CoverageDirty.kind, CoverageDirty.row_id)).all()
     }
 
-    res = sync_rows(
-        db_session,
-        cipher,
-        conn,
-        page(
-            [
-                tx("0000-tx-old", 10.0, "2026-02-20", account=CARD_SRC),
-                tx("0000-tx-exact", 20.0, "2026-03-05", account=CARD_SRC),
-                tx("0000-tx-amb", 40.0, "2026-03-05", account=CARD_SRC),
-                tx("0000-tx-near", 80.5, "2026-03-05", account=CARD_SRC),
-                tx("0000-tx-ref", -12.0, "2026-03-06", account=CARD_SRC),
-                tx("0000-tx-unrec", 99.0, "2026-03-01", account=CARD_SRC),
-                tx("0000-tx-pay", -300.0, "2026-03-06", account=CARD_SRC, merchant=None, name="PAYMENT RECEIVED"),
-                tx("0000-tx-pend", 15.0, "2026-03-10", account=CARD_SRC, pending=True),
-            ],
-            cursor="0000-cur-01",
-        ),
-        today=date(2026, 3, 12),
-    )
+    with _forbid_writes_on(db_session):
+        # Verify the guard itself rejects identical rewrites and DML across ledger, statement, and reconciliation tables.
+        for sql, params in (
+            ("UPDATE ledger_entry SET amount = amount WHERE id = :id", {"id": e_exact.id}),
+            ("UPDATE statement_line SET flow_amount = flow_amount WHERE id = :id", {"id": stmt_lines[0].id}),
+            ("UPDATE statement_revision SET revision = revision WHERE id = :id", {"id": rev_res.revision.id}),
+            ("UPDATE statement_event SET status = status WHERE id = :id", {"id": stmt_lines[0].event_id}),
+            ("DELETE FROM reconciliation_case WHERE false", {}),
+            ("DELETE FROM coverage_dirty WHERE false", {}),
+        ):
+            with pytest.raises(DBAPIError, match="card feed write guard"):
+                with db_session.begin_nested():
+                    db_session.execute(text(sql), params)
+
+        res = sync_rows(
+            db_session,
+            cipher,
+            conn,
+            page(
+                [
+                    tx("0000-tx-old", 10.0, "2026-02-20", account=CARD_SRC),
+                    tx("0000-tx-exact", 20.0, "2026-03-05", account=CARD_SRC),
+                    tx("0000-tx-whole", 100.0, "2026-03-05", account=CARD_SRC, merchant="Shared Bistro"),
+                    tx("0000-tx-amb", 40.0, "2026-03-05", account=CARD_SRC),
+                    tx("0000-tx-near", 80.5, "2026-03-05", account=CARD_SRC),
+                    tx("0000-tx-ref", -12.0, "2026-03-06", account=CARD_SRC),
+                    tx(
+                        "0000-tx-unk-cred",
+                        -18.0,
+                        "2026-03-06",
+                        account=CARD_SRC,
+                        merchant=None,
+                        name="",
+                        personal_finance_category=None,
+                    ),
+                    tx("0000-tx-unrec", 99.0, "2026-03-01", account=CARD_SRC),
+                    tx("0000-tx-pay", -300.0, "2026-03-06", account=CARD_SRC, merchant=None, name="PAYMENT RECEIVED"),
+                    tx("0000-tx-pend", 15.0, "2026-03-10", account=CARD_SRC, pending=True),
+                ],
+                cursor="0000-cur-01",
+            ),
+            today=date(2026, 3, 12),
+        )
+        match_connection(db_session, conn, today=date(2026, 3, 12))
+        match_connection(db_session, conn, dry_run=True, today=date(2026, 3, 12))
 
     assert res.match is not None
-    assert (res.match.matched, res.match.staged_payments, res.match.review) == (2, 1, 3)
+    assert (res.match.matched, res.match.staged_payments, res.match.review) == (3, 1, 4)
     assert by_provider_id(db_session)["0000-tx-old"].state == "out_of_scope"
     assert snapshot_ledger_tables(db_session) == before
     assert db_session.scalar(select(func.count()).select_from(CoverageDirty)) == dirty_count_before
