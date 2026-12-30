@@ -2,18 +2,12 @@
 
 ### Requirement: 總資產 hero
 
-The dashboard SHALL open with a hero card: label 總資產 · TWD, the total in `--fs-value` or larger, a 今日 change pill in trend colour, and a composition bar 股票市值 / 交割戶現金 with a legend that also lists 待收股利 (dashed swatch, not part of the bar). The page header SHALL show the title, the quote time line, the market `SegToggle`, 匯入券商 and 刷新行情; below 760 px the header SHALL keep one row — 匯入券商 and 刷新行情 move into a ⋯ menu button and the market `SegToggle` renders under the header at full width. When a market filter is active the hero SHALL be hidden as today. The quote time line SHALL read `行情更新於 HH:mm · 盤中|台股收盤` (or `行情更新於 MM/DD HH:mm · 盤中|台股收盤` when that read happened on an earlier day in Asia/Taipei) ONLY when the latest successful summary read followed a successful quote refresh (`refreshQuotes` returned without error and without `refresh_scheduled`, or its `recalc/status` poll ended in state `completed`); otherwise it SHALL read `資料讀取於 HH:mm · 盤中|台股收盤` (or `資料讀取於 MM/DD HH:mm · 盤中|台股收盤` on an earlier day in Asia/Taipei) — including on initial page open, after a `partial`, `failed`, timed-out, `409`, or errored quote refresh, and after any later non-refresh summary read such as a summary-error 重試. A failed summary read SHALL leave the line unchanged, and no line SHALL be shown when no summary read has succeeded. The session tag is computed client-side as 盤中 for Mon–Fri 09:00 ≤ t < 13:30 Asia/Taipei (13:30 itself is 台股收盤) and 台股收盤 otherwise. The market `SegToggle` SHALL be hidden when only one market is present.
+The dashboard SHALL open with a hero card: 總資產 · TWD, total in `--fs-value` or larger, 今日 trend-colour change pill, and 股票市值 / 交割戶現金 composition bar whose legend also lists 待收股利 (dashed swatch, not in bar). The hero SHALL hide under a market filter. The header SHALL show title, quote time line, market `SegToggle` (hidden for one market), 匯入券商 and 刷新行情; below 760 px it SHALL keep one row, moving 匯入券商 and 刷新行情 into a ⋯ menu with `SegToggle` full width below.
 
 #### Scenario: Header contents
 - **GIVEN** the owner holds Taiwan and US stocks and the viewport is at least 760 px
 - **WHEN** the page opens during market hours (or after a non-refresh summary read or an unsuccessful quote refresh such as `partial`, `failed`, timeout, `409`, or HTTP error)
 - **THEN** the header SHALL show 投資概覽, 資料讀取於 HH:mm · 盤中 (or 資料讀取於 MM/DD HH:mm · 盤中 when the read was on an earlier Taipei day), a `SegToggle` 全部 / 台股 / 美股, 匯入券商 and 刷新行情
-
-#### Scenario: Header time line shows 行情更新於 after a successful quote refresh
-- **GIVEN** the dashboard is open
-- **WHEN** the user triggers 刷新行情 and either `refreshQuotes` returns without error and without `refresh_scheduled` or the scheduled `recalc/status` poll finishes with state `completed`, and the following summary reload succeeds
-- **THEN** the header time line SHALL show 行情更新於 HH:mm · 盤中|台股收盤 (or 行情更新於 MM/DD HH:mm · 盤中|台股收盤 when on an earlier Taipei day)
-- **AND** a subsequent successful non-refresh summary read (such as clicking 重試 on a summary-error banner) SHALL turn the line back to 資料讀取於 with the newer time
 
 #### Scenario: Phone header
 - **GIVEN** the owner holds Taiwan and US stocks
@@ -49,3 +43,21 @@ Opening `/portfolio` SHALL be read-only and SHALL NOT post `POST /api/portfolio/
 - **WHEN** `POST /api/portfolio/imports/refresh-quotes` runs after an explicit user click
 - **THEN** it writes today's Taiwan closes into `price_history` when they are not stored yet
 - **AND** it replays today's `portfolio_snapshot` row from stored closes, `portfolio_xirr` included
+
+### Requirement: Header quote time line
+
+The quote time line SHALL read `<prefix> HH:mm · 盤中|台股收盤` (`MM/DD HH:mm` on an earlier Asia/Taipei day). `<prefix>` SHALL be `行情更新於` ONLY when the latest successful summary read followed a successful quote refresh (`refreshQuotes` ok without `refresh_scheduled`, or `recalc/status` `completed`); otherwise `資料讀取於` (initial open, `partial`/`failed`/timeout/`409`/error refresh, or non-refresh read like 重試). Failed summary reads leave it unchanged; omit it until a read succeeds.
+
+#### Scenario: Header time line shows 行情更新於 after a successful quote refresh
+- **GIVEN** the dashboard is open
+- **WHEN** the user triggers 刷新行情 and either `refreshQuotes` returns without error and without `refresh_scheduled` or the scheduled `recalc/status` poll finishes with state `completed`, and the following summary reload succeeds
+- **THEN** the header time line SHALL show 行情更新於 HH:mm · 盤中|台股收盤 (or 行情更新於 MM/DD HH:mm · 盤中|台股收盤 when on an earlier Taipei day)
+- **AND** a subsequent successful non-refresh summary read (such as clicking 重試 on a summary-error banner) SHALL turn the line back to 資料讀取於 with the newer time
+
+### Requirement: Header session tag
+
+The quote time line's session tag SHALL be computed client-side as 盤中 for Mon–Fri 09:00 ≤ t < 13:30 Asia/Taipei (13:30 itself is 台股收盤) and 台股收盤 otherwise.
+
+#### Scenario: Session tag reflects Taiwan trading hours
+- **WHEN** the header renders at 10:00 on a weekday, 13:30 on a weekday, or 10:00 on a Saturday in Asia/Taipei
+- **THEN** the session tag SHALL read 盤中 at 10:00 on the weekday, 台股收盤 at 13:30 on the weekday, and 台股收盤 at 10:00 on the Saturday

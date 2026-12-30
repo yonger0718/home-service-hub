@@ -1,7 +1,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: Snapshot replay from historical prices
-The system SHALL provide a snapshot-replay function that, given an inclusive date range `[from, to]`, recomputes `portfolio_snapshot` rows from `transactions`, `dividends`, and `price_history` already present in the database. The replay SHALL delegate realized-PnL computation to `realized_pnl_service.iter_realized_events` (the canonical engine) and SHALL honor `Transaction.position_side` in the long-side qty/cost roll-up. A held symbol with no `price_history` close on the date SHALL be valued at its latest close on or before the date, and the replay's result SHALL say which symbols on which dates were valued that way. Each trading-day or forward-filled row SHALL store `portfolio_xirr` computed over the counted trade and dividend flows dated on or before the row's day closed with the row's own market value at the stored precision of `PortfolioSnapshot.total_market_value` (`Numeric(20, 4)`, `ROUND_HALF_UP`) on that day, and SHALL store `NULL` when that market value is 0, when a held symbol is left out of the valuation, or on a forward-fill day after an incomplete day or with a trade flow between the source day and the row's day; when a forward-fill is seeded from a prior positive snapshot before the range, the source day SHALL be the latest day on or before that prior row that the replay would value (a weekday, not inactive, with `price_history` and a stored positive snapshot; treated as incomplete if none exists); stockless and carried gap rows SHALL store `NULL`.
+The system SHALL provide a snapshot-replay function for inclusive `[from, to]` that recomputes `portfolio_snapshot` rows from stored `transactions`, `dividends`, and `price_history`. It SHALL delegate realized PnL to `realized_pnl_service.iter_realized_events` and honor `Transaction.position_side` in long-side qty/cost roll-up. A held symbol without a same-date close SHALL use its latest earlier close, and the result SHALL report those symbols and dates.
 
 #### Scenario: Holdings-as-of-date calculated from LONG transactions only
 - **WHEN** replay processes date `D`
@@ -79,6 +79,15 @@ The system SHALL provide a snapshot-replay function that, given an inclusive dat
 - **THEN** realized PnL for the closed portion comes from `iter_realized_events` (which flags the no-inventory excess per `stock-portfolio-realized-pnl` rules)
 - **AND** the replay loop does NOT silently drop the excess fee/tax
 
+#### Scenario: Idempotent upsert on date PK
+- **WHEN** replay is invoked twice over the same range
+- **THEN** the second run overwrites the same `portfolio_snapshot.date` rows via `Session.merge`, with no duplicate or orphan rows and identical values including `portfolio_xirr`
+
+## ADDED Requirements
+
+### Requirement: Replayed rows store portfolio_xirr
+Each trading-day or forward-filled row SHALL store `portfolio_xirr` computed over the counted trade and dividend flows dated on or before the row's day, closed with the row's own market value at the stored precision of `PortfolioSnapshot.total_market_value` (`Numeric(20, 4)`, `ROUND_HALF_UP`) on that day.
+
 #### Scenario: Fully valued trading-day row stores portfolio_xirr
 - **WHEN** replay writes a trading-day snapshot row for date `D` whose market value is positive and where every held symbol on `D` has a close on or before `D` (including a carried last-known close) and an FX rate on or before `D`
 - **THEN** `portfolio_xirr` equals `_calculate_xirr` over all counted long trade flows and dividend flows dated on or before `D`, closed with `(D, total_market_value)` at the stored precision (`Numeric(20, 4)`, `ROUND_HALF_UP`)
@@ -88,19 +97,21 @@ The system SHALL provide a snapshot-replay function that, given an inclusive dat
 - **THEN** `portfolio_xirr` equals `_calculate_xirr` over all counted long trade flows and dividend flows dated on or before `D` (including any dividend dated on `D`), closed with `(D, total_market_value)` at the stored precision (`Numeric(20, 4)`, `ROUND_HALF_UP`)
 - **AND** if the source day does not exist or had an unpriced holding, or a long trade flow occurred after the source day and on or before `D`, `portfolio_xirr` is `NULL`
 
-#### Scenario: Split replay starting after a forward-filled row uses the prior row's valuation day
-- **WHEN** a prior positive snapshot before `[from, to]` is itself a forward-filled row (for example Saturday after a Friday close, even if a stray weekend `price_history` row exists on Saturday), a long trade flow is dated after the Friday valuation day and on or before Saturday, and a separate replay starts on a later forward-fill day `D` (for example Sunday)
-- **THEN** the source day is the Friday valuation day rather than Saturday, so the intervening trade flow leaves `D`'s `portfolio_xirr` as `NULL`, matching a continuous replay across the weekend
-- **AND** when no trade occurred after the Friday valuation day and Friday was complete, the split replay computes the same `portfolio_xirr` for `D` as a continuous replay (including when the Friday valuation had fractional precision beyond `Numeric(20, 4)`)
+#### Scenario: Replaying a day that already had an XIRR keeps a computed XIRR
+- **WHEN** a `portfolio_snapshot` row for date `D` already stores a non-null `portfolio_xirr` and replay runs over a range including `D` with every held symbol valued and positive market value
+- **THEN** the rewritten row for `D` stores the computed `portfolio_xirr` rather than clearing it to `NULL`
+
+### Requirement: Replayed rows leave portfolio_xirr NULL when the value is not complete
+A replayed row SHALL store `NULL` for `portfolio_xirr` when its market value is 0, when a held symbol is left out of the valuation, or on a forward-fill day after an incomplete day or with a trade flow between the source day and the row's day. Stockless and carried gap rows SHALL also store `NULL`.
 
 #### Scenario: XIRR left null on backfilled rows
 - **WHEN** replay writes a row whose market value is 0 (including stockless and cash-only rows), a carried gap row (written when no held symbol can be valued on a data-gap day or on a skip-day futures row without a held forward fill), a trading-day row where any held symbol has no close on or before `D` or no FX rate on or before `D`, a forward-fill row after an incomplete source day or with an intervening trade flow, or a single-date history
 - **THEN** `portfolio_xirr` is `NULL`
 
-#### Scenario: Replaying a day that already had an XIRR keeps a computed XIRR
-- **WHEN** a `portfolio_snapshot` row for date `D` already stores a non-null `portfolio_xirr` and replay runs over a range including `D` with every held symbol valued and positive market value
-- **THEN** the rewritten row for `D` stores the computed `portfolio_xirr` rather than clearing it to `NULL`
+### Requirement: Split replay seeds from the prior row's source day
+When a forward-fill is seeded from a prior positive snapshot before the range, the source day SHALL be the latest day on or before that prior row that the replay would value (a weekday, not inactive, with `price_history` and a stored positive snapshot; treated as incomplete if none exists).
 
-#### Scenario: Idempotent upsert on date PK
-- **WHEN** replay is invoked twice over the same range
-- **THEN** the second run overwrites the same `portfolio_snapshot.date` rows via `Session.merge`, with no duplicate or orphan rows and identical values including `portfolio_xirr`
+#### Scenario: Split replay starting after a forward-filled row uses the prior row's valuation day
+- **WHEN** a prior positive snapshot before `[from, to]` is itself a forward-filled row (for example Saturday after a Friday close, even if a stray weekend `price_history` row exists on Saturday), a long trade flow is dated after the Friday valuation day and on or before Saturday, and a separate replay starts on a later forward-fill day `D` (for example Sunday)
+- **THEN** the source day is the Friday valuation day rather than Saturday, so the intervening trade flow leaves `D`'s `portfolio_xirr` as `NULL`, matching a continuous replay across the weekend
+- **AND** when no trade occurred after the Friday valuation day and Friday was complete, the split replay computes the same `portfolio_xirr` for `D` as a continuous replay (including when the Friday valuation had fractional precision beyond `Numeric(20, 4)`)
