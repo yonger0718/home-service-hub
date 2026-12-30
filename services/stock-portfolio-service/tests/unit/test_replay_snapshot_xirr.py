@@ -1695,3 +1695,71 @@ def test_replay_split_matches_continuous_for_fractional_market_value():
     assert continuous_sun[1] == Decimal("300.0000")
     assert continuous_sun[0] == expected_xirr
     assert split_sun == continuous_sun
+
+
+def test_replay_split_matches_continuous_for_half_tie_market_value():
+    fri = date(2025, 6, 13)
+    sat = date(2025, 6, 14)
+    sun = date(2025, 6, 15)
+
+    def _seed(db):
+        _seed_tx(
+            db,
+            symbol="ZZB",
+            market="US",
+            side=portfolio_models.TransactionType.BUY,
+            qty=1,
+            price="10",
+            currency="USD",
+            fx_rate_to_twd="30",
+            trade_date=fri,
+        )
+        _seed_price(
+            db,
+            symbol="ZZB",
+            market="US",
+            d=fri,
+            close="10",
+            currency="USD",
+            source="YFINANCE",
+        )
+        _seed_fx(db, currency="USD", d=fri, rate="30.000005")
+        db.commit()
+
+    def _read_day(db, day):
+        db.expire_all()
+        snap = db.get(PortfolioSnapshot, day)
+        assert snap is not None
+        return (
+            snap.portfolio_xirr,
+            snap.total_market_value,
+            snap.total_cost,
+        )
+
+    with _fresh_db() as db_a:
+        _seed(db_a)
+        nbs.replay_snapshots_range(db_a, fri, sun)
+        continuous_sat = _read_day(db_a, sat)
+        continuous_sun = _read_day(db_a, sun)
+
+    with _fresh_db() as db_b:
+        _seed(db_b)
+        nbs.replay_snapshots_range(db_b, fri, sat)
+        split_sat = _read_day(db_b, sat)
+        nbs.replay_snapshots_range(db_b, sun, sun)
+        split_sun = _read_day(db_b, sun)
+
+    expected_xirr = _calculate_xirr(
+        [(fri, Decimal("-300")), (sun, Decimal("300.0001"))]
+    )
+    assert expected_xirr is not None
+    assert continuous_sat[1] == Decimal("300.0001")
+    assert split_sat[1] == Decimal("300.0001")
+    assert continuous_sun[1] == Decimal("300.0001")
+    assert continuous_sun[0] == expected_xirr
+    assert split_sun[0] == continuous_sun[0]
+    assert split_sun == continuous_sun
+
+
+def test_snapshot_amount_rounds_half_up():
+    assert nbs._snapshot_amount(Decimal("300.00005")) == Decimal("300.0001")

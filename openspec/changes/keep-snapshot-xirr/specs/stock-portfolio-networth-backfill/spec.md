@@ -117,7 +117,7 @@ A replayed row SHALL store `NULL` for `portfolio_xirr` when its market value is 
 - **THEN** `portfolio_xirr` is `NULL`
 
 ### Requirement: Split replay seeds from the prior row's source day
-When a forward-fill is seeded from a prior positive snapshot before the range, the source day SHALL be the latest day on or before that prior row that the replay would value (a weekday, not inactive, with `price_history` and a stored positive snapshot; treated as incomplete if none exists).
+When a forward-fill is seeded from a prior positive snapshot before the range, the source day SHALL be the latest day on or before that prior row that the replay would value (a weekday, not inactive, with `price_history` and a stored positive snapshot). The seed looks back at most 60 distinct `price_history` dates and treats the source as incomplete when none of them qualifies.
 
 #### Scenario: Split replay starting after a forward-filled row uses the prior row's valuation day
 - **WHEN** a prior positive snapshot before `[from, to]` is itself a forward-filled row (for example Saturday after a Friday close, even if a stray weekend `price_history` row exists on Saturday), a long trade flow is dated after the Friday valuation day and on or before Saturday, and a separate replay starts on a later forward-fill day `D` (for example Sunday)

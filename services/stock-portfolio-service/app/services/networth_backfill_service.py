@@ -264,7 +264,7 @@ class _RunLog:
 
 
 def _snapshot_amount(value: Decimal) -> Decimal:
-    return Decimal(value).quantize(SNAPSHOT_QUANT)
+    return Decimal(value).quantize(SNAPSHOT_QUANT, rounding=ROUND_HALF_UP)
 
 
 def _display_snapshot_amount(value: Decimal) -> str:
@@ -853,9 +853,7 @@ def replay_snapshots_range(
     def row_xirr(
         day: dt_date, market_value: Decimal, complete: bool
     ) -> Optional[Decimal]:
-        terminal_mv = Decimal(market_value).quantize(
-            SNAPSHOT_QUANT, rounding=ROUND_HALF_UP
-        )
+        terminal_mv = _snapshot_amount(market_value)
         if not complete or terminal_mv <= 0:
             return None
         upto = bisect_right(all_xirr_flow_days, day)
