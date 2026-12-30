@@ -212,7 +212,7 @@
   /* 留倉中: primary tint. */
   &--open {
     background: var(--app-primary-soft);
-    color: var(--app-primary);
+    color: var(--app-primary-soft-ink);
   }
 }
 
@@ -265,7 +265,7 @@
   align-items: center;
   align-self: flex-start;
   border-radius: var(--radius-sm);
-  color: var(--app-primary);
+  color: var(--app-primary-soft-ink);
   display: inline-flex;
   font-size: var(--fs-sm);
   font-weight: var(--fw-bold);

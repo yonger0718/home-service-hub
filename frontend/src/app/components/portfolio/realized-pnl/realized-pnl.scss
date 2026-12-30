@@ -75,10 +75,18 @@
 
   &.up {
     color: var(--app-trend-positive);
+
+    .bar-amount {
+      color: var(--app-trend-positive-ink);
+    }
   }
 
   &.down {
     color: var(--app-trend-negative);
+
+    .bar-amount {
+      color: var(--app-trend-negative-ink);
+    }
   }
 
   &::before {

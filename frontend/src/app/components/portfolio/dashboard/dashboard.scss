@@ -640,7 +640,7 @@ $holdings-cols: minmax(0, 2.2fr) minmax(0, 1fr) minmax(0, 1.2fr) minmax(0, 1.2fr
 .stock-abbr {
   align-items: center;
   border-radius: var(--radius-md);
-  color: #fff;
+  color: var(--app-on-primary);
   display: flex;
   flex: none;
   font-size: var(--fs-xs);
