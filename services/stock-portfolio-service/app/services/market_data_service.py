@@ -35,14 +35,15 @@ logger = logging.getLogger(__name__)
 
 TWSE_MI_INDEX_URL = "https://www.twse.com.tw/rwd/zh/afterTrading/MI_INDEX"
 TPEX_DAILY_URL = "https://www.tpex.org.tw/www/zh-tw/afterTrading/dailyQuotes"
-DEFAULT_CONNECT_TIMEOUT_SEC = 10
-DEFAULT_READ_TIMEOUT_SEC = 60
-DEFAULT_TIMEOUT_SEC: tuple[float, float] = (
-    DEFAULT_CONNECT_TIMEOUT_SEC,
-    DEFAULT_READ_TIMEOUT_SEC,
+DEFAULT_TIMEOUT_SEC = 20.0
+DAILY_FETCH_CONNECT_TIMEOUT_SEC = 10
+DAILY_FETCH_READ_TIMEOUT_SEC = 60
+DAILY_FETCH_TIMEOUT_SEC: tuple[float, float] = (
+    DAILY_FETCH_CONNECT_TIMEOUT_SEC,
+    DAILY_FETCH_READ_TIMEOUT_SEC,
 )
-HTTP_RETRY_BACKOFF_SECS: tuple[float, ...] = (5.0, 15.0)
-HTTP_RETRY_MAX_ATTEMPTS = len(HTTP_RETRY_BACKOFF_SECS) + 1
+DAILY_FETCH_RETRY_PAUSES_SEC: tuple[float, ...] = (5.0, 15.0)
+DAILY_FETCH_ATTEMPTS = len(DAILY_FETCH_RETRY_PAUSES_SEC) + 1
 
 
 def _sleep(seconds: float) -> None:
@@ -308,14 +309,17 @@ def _http_request(
     url: str,
     *,
     timeout: float | tuple[float, float] = DEFAULT_TIMEOUT_SEC,
+    attempts: int = 1,
+    pauses: tuple[float, ...] = (),
     sleep: Callable[[float], None] | None = None,
     **kwargs: Any,
 ) -> bytes | None:
-    """Send an HTTP request with fail-closed TLS verification and bounded retries.
+    """Send an HTTP request with fail-closed TLS verification and optional retries.
 
-    Retries timeouts, connection errors (excluding ``SSLError``), and HTTP 5xx
-    responses up to ``HTTP_RETRY_MAX_ATTEMPTS`` attempts with pauses from
-    ``HTTP_RETRY_BACKOFF_SECS``. TLS verification errors and HTTP 4xx fail at
+    Defaults to a single attempt with ``DEFAULT_TIMEOUT_SEC`` (20 s). When
+    ``attempts > 1``, retries timeouts, connection errors (excluding
+    ``SSLError``), ``ChunkedEncodingError``, and HTTP 5xx responses using
+    ``pauses`` between attempts. TLS verification errors and HTTP 4xx fail at
     once without retrying.
     """
 
@@ -324,7 +328,7 @@ def _http_request(
     sleep_fn = _sleep if sleep is None else sleep
     host, path = _url_host_and_path(url)
     request_fn = requests.get if method == "GET" else requests.post
-    total_attempts = len(HTTP_RETRY_BACKOFF_SECS) + 1
+    total_attempts = max(1, attempts)
 
     for attempt in range(1, total_attempts + 1):
         response: requests.Response | None = None
@@ -375,7 +379,11 @@ def _http_request(
                     status_code,
                 )
                 return None
-        except (requests.exceptions.Timeout, requests.exceptions.ConnectionError) as exc:
+        except (
+            requests.exceptions.Timeout,
+            requests.exceptions.ConnectionError,
+            requests.exceptions.ChunkedEncodingError,
+        ) as exc:
             error_class = type(exc).__name__
             logger.warning(
                 "Market-data %s attempt %d/%d failed host=%s path=%s error=%s",
@@ -417,7 +425,10 @@ def _http_request(
             )
             return None
 
-        sleep_fn(HTTP_RETRY_BACKOFF_SECS[attempt - 1])
+        if attempt - 1 < len(pauses):
+            sleep_fn(pauses[attempt - 1])
+        elif pauses:
+            sleep_fn(pauses[-1])
 
     return None
 
@@ -427,17 +438,28 @@ def _http_get(
     params: dict[str, str],
     *,
     timeout: float | tuple[float, float] = DEFAULT_TIMEOUT_SEC,
+    attempts: int = 1,
+    pauses: tuple[float, ...] = (),
     sleep: Callable[[float], None] | None = None,
 ) -> bytes | None:
-    """GET ``url`` with TLS verification and bounded retries.
+    """GET ``url`` with TLS verification and optional retries.
 
-    Fails closed on certificate errors. Operator-only ``TWSE_TLS_MODE=insecure``
+    Defaults to a single attempt with ``DEFAULT_TIMEOUT_SEC`` (20 s). Fails
+    closed on certificate errors. Operator-only ``TWSE_TLS_MODE=insecure``
     skips verification entirely; any other mode (including ``fallback``) requires
     a valid TLS chain and returns ``None`` on ``SSLError`` to avoid persisting
     MITM-tampered OHLC into ``price_history``.
     """
 
-    return _http_request("GET", url, params=params, timeout=timeout, sleep=sleep)
+    return _http_request(
+        "GET",
+        url,
+        params=params,
+        timeout=timeout,
+        attempts=attempts,
+        pauses=pauses,
+        sleep=sleep,
+    )
 
 
 def _http_post_form(
@@ -445,17 +467,36 @@ def _http_post_form(
     data: dict[str, str],
     *,
     timeout: float | tuple[float, float] = DEFAULT_TIMEOUT_SEC,
+    attempts: int = 1,
+    pauses: tuple[float, ...] = (),
     sleep: Callable[[float], None] | None = None,
 ) -> bytes | None:
-    """POST form-encoded body with the same retry and fail-closed TLS policy as ``_http_get``."""
+    """POST form-encoded body with the same single-attempt default and fail-closed TLS policy as ``_http_get``."""
 
-    return _http_request("POST", url, data=data, timeout=timeout, sleep=sleep)
+    return _http_request(
+        "POST",
+        url,
+        data=data,
+        timeout=timeout,
+        attempts=attempts,
+        pauses=pauses,
+        sleep=sleep,
+    )
 
 
-def fetch_twse_date(date: dt_date) -> list[DailyPriceRow]:
+def fetch_twse_date(
+    date: dt_date,
+    *,
+    attempts: int = DAILY_FETCH_ATTEMPTS,
+    timeout: float | tuple[float, float] = DAILY_FETCH_TIMEOUT_SEC,
+    pauses: tuple[float, ...] = DAILY_FETCH_RETRY_PAUSES_SEC,
+) -> list[DailyPriceRow]:
     payload = _http_get(
         TWSE_MI_INDEX_URL,
         {"response": "json", "date": date.strftime("%Y%m%d"), "type": "ALLBUT0999"},
+        attempts=attempts,
+        timeout=timeout,
+        pauses=pauses,
     )
     if payload is None:
         return []
@@ -466,10 +507,19 @@ def fetch_twse_date(date: dt_date) -> list[DailyPriceRow]:
         return []
 
 
-def fetch_tpex_date(date: dt_date) -> list[DailyPriceRow]:
+def fetch_tpex_date(
+    date: dt_date,
+    *,
+    attempts: int = DAILY_FETCH_ATTEMPTS,
+    timeout: float | tuple[float, float] = DAILY_FETCH_TIMEOUT_SEC,
+    pauses: tuple[float, ...] = DAILY_FETCH_RETRY_PAUSES_SEC,
+) -> list[DailyPriceRow]:
     payload = _http_get(
         TPEX_DAILY_URL,
         {"type": "AL", "date": date.strftime("%Y/%m/%d"), "response": "json"},
+        attempts=attempts,
+        timeout=timeout,
+        pauses=pauses,
     )
     if payload is None:
         return []

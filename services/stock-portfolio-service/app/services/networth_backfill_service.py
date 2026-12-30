@@ -492,6 +492,26 @@ def compute_active_dates(
 # ---------- Phase 1: prices ----------
 
 
+def _fetch_twse_once(date: dt_date) -> list:
+    """Single-attempt TWSE fetch for the walker (which runs its own retry loop)."""
+    return market_data_service.fetch_twse_date(
+        date,
+        attempts=1,
+        timeout=market_data_service.DEFAULT_TIMEOUT_SEC,
+        pauses=(),
+    )
+
+
+def _fetch_tpex_once(date: dt_date) -> list:
+    """Single-attempt TPEx fetch for the walker (which runs its own retry loop)."""
+    return market_data_service.fetch_tpex_date(
+        date,
+        attempts=1,
+        timeout=market_data_service.DEFAULT_TIMEOUT_SEC,
+        pauses=(),
+    )
+
+
 def backfill_prices_range(
     db: Session,
     from_d: dt_date,
@@ -499,8 +519,8 @@ def backfill_prices_range(
     *,
     throttle_sec: float = DEFAULT_THROTTLE_SEC,
     sleep: Callable[[float], None] = time.sleep,
-    twse_fetcher: Callable[[dt_date], list] = market_data_service.fetch_twse_date,
-    tpex_fetcher: Callable[[dt_date], list] = market_data_service.fetch_tpex_date,
+    twse_fetcher: Callable[[dt_date], list] = _fetch_twse_once,
+    tpex_fetcher: Callable[[dt_date], list] = _fetch_tpex_once,
     active_dates: Optional[set[dt_date]] = None,
 ) -> PriceBackfillResult:
     """Walk ``[from_d, to_d]`` weekdays, persist TWSE+TPEx rows per date.

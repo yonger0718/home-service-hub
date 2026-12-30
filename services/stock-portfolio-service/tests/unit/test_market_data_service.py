@@ -473,7 +473,7 @@ def test_http_get_does_not_retry_tls_error_or_404(rendered_log_lines):
     assert all("0000secret" not in line["event"] for line in rendered_log_lines())
 
 
-def test_http_retry_backoff_pauses_and_connect_read_timeout(rendered_log_lines):
+def test_http_get_default_makes_one_attempt_with_20s_timeout(rendered_log_lines):
     with (
         patch.object(
             svc.requests,
@@ -488,23 +488,20 @@ def test_http_retry_backoff_pauses_and_connect_read_timeout(rendered_log_lines):
         )
 
     assert out is None
-    assert mock_get.call_count == 3
-    assert mock_sleep.call_args_list == [call(5.0), call(15.0)]
-    assert [c.kwargs["timeout"] for c in mock_get.call_args_list] == [(10, 60)] * 3
+    assert mock_get.call_count == 1
+    mock_sleep.assert_not_called()
+    assert [c.kwargs["timeout"] for c in mock_get.call_args_list] == [20.0]
     logged_events = [line["event"] for line in rendered_log_lines()]
     assert any("www.tpex.org.tw" in ev and "/www/zh-tw/afterTrading/dailyQuotes" in ev for ev in logged_events)
     assert all("0000secret" not in ev for ev in logged_events)
 
 
-def test_http_post_form_retries_on_5xx_and_uses_connect_read_timeout():
+def test_http_post_form_default_makes_one_attempt_with_20s_timeout():
     with (
         patch.object(
             svc.requests,
             "post",
-            side_effect=[
-                _http_response(500),
-                _http_response(200, {"tables": []}),
-            ],
+            return_value=_http_response(500),
         ) as mock_post,
         patch.object(svc, "_sleep") as mock_sleep,
     ):
@@ -513,10 +510,59 @@ def test_http_post_form_retries_on_5xx_and_uses_connect_read_timeout():
             {"response": "json"},
         )
 
-    assert body == b'{"tables": []}'
-    assert mock_post.call_count == 2
-    assert [c.kwargs["timeout"] for c in mock_post.call_args_list] == [(10, 60)] * 2
+    assert body is None
+    assert mock_post.call_count == 1
+    assert [c.kwargs["timeout"] for c in mock_post.call_args_list] == [20.0]
+    mock_sleep.assert_not_called()
+
+
+def test_tpex_chunked_encoding_error_is_retried_and_succeeds(db_session):
+    tpex_body = _tpex_payload(
+        ["6488", "環球晶", "400.00", "398.00", "405.00", "395.00", "1,000,000", "400,000,000"],
+    )
+    with (
+        patch.object(
+            svc.requests,
+            "get",
+            side_effect=[
+                requests.exceptions.ChunkedEncodingError("truncated body"),
+                _http_response(200, tpex_body),
+            ],
+        ) as mock_get,
+        patch.object(svc, "_sleep") as mock_sleep,
+    ):
+        result = svc.backfill_date(db_session, TRADING_DAY, market="TPEX")
+
+    assert mock_get.call_count == 2
+    assert [c.kwargs["timeout"] for c in mock_get.call_args_list] == [(10, 60), (10, 60)]
     assert mock_sleep.call_args_list == [call(5.0)]
+    assert result["tpex_rows"] == 1
+    assert result["written"] == 1
+    stored = db_session.query(PriceHistory).one()
+    assert stored.symbol == "6488"
+    assert stored.close == Decimal("400.00")
+    assert stored.source == "TPEx"
+
+
+def test_twse_all_attempts_fail_uses_three_attempts_and_pauses():
+    with (
+        patch.object(
+            svc.requests,
+            "get",
+            side_effect=[
+                requests.exceptions.ReadTimeout("twse timed out"),
+                requests.exceptions.ChunkedEncodingError("truncated body"),
+                requests.exceptions.ConnectionError("connection reset"),
+            ],
+        ) as mock_get,
+        patch.object(svc, "_sleep") as mock_sleep,
+    ):
+        rows = svc.fetch_twse_date(TRADING_DAY)
+
+    assert rows == []
+    assert mock_get.call_count == 3
+    assert [c.kwargs["timeout"] for c in mock_get.call_args_list] == [(10, 60)] * 3
+    assert mock_sleep.call_args_list == [call(5.0), call(15.0)]
 
 
 def test_twse_fetch_retries_on_timeout_and_stores_rows(db_session):
