@@ -1555,3 +1555,143 @@ def test_replay_split_matches_continuous_for_four_start_days(
         assert split[day] == continuous[day], (
             f"{day}: split={split[day]} != continuous={continuous[day]}"
         )
+
+
+def test_replay_split_ignores_weekend_price_row_for_formerly_held_symbol():
+    buy_day = date(2025, 1, 6)
+    exit_day = date(2025, 2, 10)
+    fri = date(2025, 6, 13)
+    sat = date(2025, 6, 14)
+    sun = date(2025, 6, 15)
+
+    def _seed(db):
+        _seed_tx(
+            db,
+            symbol="ZZA",
+            market="TW",
+            side=portfolio_models.TransactionType.BUY,
+            qty=10,
+            price="100",
+            trade_date=buy_day,
+        )
+        _seed_tx(
+            db,
+            symbol="ZZC",
+            market="TW",
+            side=portfolio_models.TransactionType.BUY,
+            qty=5,
+            price="50",
+            trade_date=buy_day,
+        )
+        _seed_tx(
+            db,
+            symbol="ZZC",
+            market="TW",
+            side=portfolio_models.TransactionType.SELL,
+            qty=5,
+            price="60",
+            trade_date=exit_day,
+        )
+        _seed_tx(
+            db,
+            symbol="ZZA",
+            market="TW",
+            side=portfolio_models.TransactionType.BUY,
+            qty=5,
+            price="120",
+            trade_date=sat,
+        )
+        _seed_price(db, symbol="ZZA", market="TW", d=fri, close="120")
+        # Stray Saturday price row for a formerly held symbol: the continuous
+        # loop skips Saturday, so the split seed must skip it too.
+        _seed_price(db, symbol="ZZC", market="TW", d=sat, close="65")
+        db.commit()
+
+    def _read_weekend(db):
+        db.expire_all()
+        rows = {}
+        for day in (fri, sat, sun):
+            snap = db.get(PortfolioSnapshot, day)
+            assert snap is not None, f"missing snapshot for {day}"
+            rows[day] = (
+                snap.portfolio_xirr,
+                snap.total_market_value,
+                snap.total_cost,
+            )
+        return rows
+
+    with _fresh_db() as db_a:
+        _seed(db_a)
+        nbs.replay_snapshots_range(db_a, fri, sun)
+        continuous = _read_weekend(db_a)
+
+    with _fresh_db() as db_b:
+        _seed(db_b)
+        nbs.replay_snapshots_range(db_b, fri, sat)
+        nbs.replay_snapshots_range(db_b, sun, sun)
+        split = _read_weekend(db_b)
+
+    assert continuous[fri][0] is not None
+    assert continuous[sat][0] is None
+    assert continuous[sun][0] is None
+    assert split[sun][0] is None
+    assert split == continuous
+
+
+def test_replay_split_matches_continuous_for_fractional_market_value():
+    fri = date(2025, 6, 13)
+    sat = date(2025, 6, 14)
+    sun = date(2025, 6, 15)
+
+    def _seed(db):
+        _seed_tx(
+            db,
+            symbol="ZZB",
+            market="US",
+            side=portfolio_models.TransactionType.BUY,
+            qty=1,
+            price="10",
+            currency="USD",
+            fx_rate_to_twd="30",
+            trade_date=fri,
+        )
+        _seed_price(
+            db,
+            symbol="ZZB",
+            market="US",
+            d=fri,
+            close="10",
+            currency="USD",
+            source="YFINANCE",
+        )
+        _seed_fx(db, currency="USD", d=fri, rate="30.000004")
+        db.commit()
+
+    def _read_sunday(db):
+        db.expire_all()
+        snap = db.get(PortfolioSnapshot, sun)
+        assert snap is not None
+        return (
+            snap.portfolio_xirr,
+            snap.total_market_value,
+            snap.total_cost,
+        )
+
+    with _fresh_db() as db_a:
+        _seed(db_a)
+        nbs.replay_snapshots_range(db_a, fri, sun)
+        continuous_sun = _read_sunday(db_a)
+
+    with _fresh_db() as db_b:
+        _seed(db_b)
+        nbs.replay_snapshots_range(db_b, fri, sat)
+        nbs.replay_snapshots_range(db_b, sun, sun)
+        split_sun = _read_sunday(db_b)
+
+    expected_xirr = _calculate_xirr(
+        [(fri, Decimal("-300")), (sun, Decimal("300.0000"))]
+    )
+    assert expected_xirr is not None
+    assert continuous_sun[1] == Decimal("300.0000")
+    assert continuous_sun[0] == expected_xirr
+    assert split_sun == continuous_sun
