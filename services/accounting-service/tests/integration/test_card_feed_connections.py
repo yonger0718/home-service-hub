@@ -22,6 +22,7 @@ from app.services.card_feed.connections import (
     CONSENT_REMINDER_DAYS,
     AccountConfigError,
     AlreadyLinked,
+    ConnectionBusy,
     ConnectionDisabled,
     HistoryNotReady,
     LinkSessionExpired,
@@ -772,6 +773,281 @@ def test_map_account_serialises_concurrent_mappings_across_connections(pg_engine
     acc2 = db_session.query(FeedConnectionAccount).filter_by(source_account_id="acct-0000-c2").one()
     assert acc1.ledger_account_id == card.id
     assert acc2.ledger_account_id is None
+
+
+class _PausingFeed(FakeFeed):
+    """Pause once on the first provider request until `release` is set."""
+
+    def __init__(self, entered: threading.Event, release: threading.Event, *answers) -> None:
+        super().__init__(*answers)
+        self._entered = entered
+        self._release = release
+
+    def __call__(self, url: str, headers: dict, body_bytes: bytes, timeout: float) -> tuple[int, str]:
+        if not self._entered.is_set():
+            self._entered.set()
+            assert self._release.wait(timeout=5.0), "timed out waiting to release paused provider fetch"
+        return super().__call__(url, headers, body_bytes, timeout)
+
+
+def test_verify_and_sync_share_connection_lock_and_block_concurrent_non_credit_import(
+    pg_engine, db_session, cipher
+):
+    conn = _verified_connection(
+        db_session,
+        cipher,
+        accounts=[
+            plaid_account(account_id="acct-0000-c1", mask="0001", name="Vellmoor One", acc_type="credit"),
+            plaid_account(account_id="acct-0000-c2", mask="0002", name="Vellmoor Two", acc_type="credit"),
+        ],
+    )
+    card_one = make_account(db_session, name="Card One", currency="USD", is_credit=True)
+    card_two = make_account(db_session, name="Card Two", currency="USD", is_credit=True)
+    db_session.commit()
+    map_account(db_session, conn, "acct-0000-c1", card_one.id)
+    set_account_enabled(db_session, conn, "acct-0000-c1", True)
+    map_account(db_session, conn, "acct-0000-c2", card_two.id)
+    set_account_enabled(db_session, conn, "acct-0000-c2", True)
+
+    factory = sessionmaker(bind=pg_engine, autoflush=False)
+    s1, s2 = factory(), factory()
+    sync_entered, sync_release = threading.Event(), threading.Event()
+    verify_entered, verify_release = threading.Event(), threading.Event()
+    outcomes: dict[str, object] = {}
+    t_sync = None
+    t_verify = None
+    try:
+        # 1) Sync holds the connection lock and pauses during provider fetch: concurrent verify is refused
+        #    with ConnectionBusy and does not call the provider or commit before sync finishes.
+        c1 = s1.get(FeedConnection, conn.id)
+        c2 = s2.get(FeedConnection, conn.id)
+        sync_feed = _PausingFeed(
+            sync_entered,
+            sync_release,
+            page([tx("tx-0000-initial", 12, "2026-03-01", account="acct-0000-c2")], cursor="cursor-0000-1"),
+        )
+
+        def run_sync():
+            try:
+                outcomes["sync"] = sync_connection(s1, make_source(sync_feed), cipher, c1)
+            except Exception as exc:  # noqa: BLE001
+                outcomes["sync"] = exc
+
+        t_sync = threading.Thread(target=run_sync, daemon=True)
+        t_sync.start()
+        assert sync_entered.wait(timeout=5.0), f"sync never reached provider fetch (outcome={outcomes.get('sync')!r})"
+
+        concurrent_verify_feed = FakeFeed(
+            item_get(),
+            accounts_get([
+                plaid_account(
+                    account_id="acct-0000-c1", mask="0001", name="Vellmoor One", acc_type="depository", subtype="checking"
+                ),
+                plaid_account(account_id="acct-0000-c2", mask="0002", name="Vellmoor Two", acc_type="credit"),
+            ]),
+        )
+        with pytest.raises(ConnectionBusy):
+            verify(s2, make_source(concurrent_verify_feed), cipher, c2)
+        assert concurrent_verify_feed.requests == []
+
+        s2.expire_all()
+        acc1_during = (
+            s2.query(FeedConnectionAccount)
+            .filter_by(connection_id=conn.id, source_account_id="acct-0000-c1")
+            .one()
+        )
+        assert acc1_during.enabled is True and acc1_during.type == "credit"
+
+        sync_release.set()
+        t_sync.join(timeout=5.0)
+        assert not t_sync.is_alive()
+        assert outcomes["sync"].result == "ok"
+
+        # 2) Verify holds the connection lock and pauses during provider fetch: concurrent sync sees
+        #    already_running (zero provider calls); once verify disables acct-0000-c1 as depository and
+        #    commits, the next sync imports nothing for the non-credit account.
+        s1.expire_all()
+        s2.expire_all()
+        c1 = s1.get(FeedConnection, conn.id)
+        c2 = s2.get(FeedConnection, conn.id)
+        verify_feed = _PausingFeed(
+            verify_entered,
+            verify_release,
+            item_get(),
+            accounts_get([
+                plaid_account(
+                    account_id="acct-0000-c1", mask="0001", name="Vellmoor One", acc_type="depository", subtype="checking"
+                ),
+                plaid_account(account_id="acct-0000-c2", mask="0002", name="Vellmoor Two", acc_type="credit"),
+            ]),
+        )
+
+        def run_verify():
+            try:
+                outcomes["verify"] = verify(s1, make_source(verify_feed), cipher, c1)
+            except Exception as exc:  # noqa: BLE001
+                outcomes["verify"] = exc
+
+        t_verify = threading.Thread(target=run_verify, daemon=True)
+        t_verify.start()
+        assert verify_entered.wait(timeout=5.0), (
+            f"verify never reached provider fetch (outcome={outcomes.get('verify')!r})"
+        )
+
+        blocked_sync_feed = FakeFeed()
+        busy = sync_connection(s2, make_source(blocked_sync_feed), cipher, c2)
+        assert busy.result == "already_running" and blocked_sync_feed.requests == []
+
+        verify_release.set()
+        t_verify.join(timeout=5.0)
+        assert not t_verify.is_alive()
+        assert outcomes["verify"].status == "active"
+        assert outcomes["verify"].disabled_non_credit_accounts == (("Vellmoor One", "0001"),)
+
+        after_feed = FakeFeed(
+            page(
+                [
+                    tx("tx-0000-noncredit", 25, "2026-03-02", account="acct-0000-c1"),
+                    tx("tx-0000-credit", 18, "2026-03-03", account="acct-0000-c2"),
+                ],
+                cursor="cursor-0000-2",
+            )
+        )
+        after_res = sync_connection(s2, make_source(after_feed), cipher, c2)
+        assert (after_res.result, after_res.rows_added, after_res.rows_skipped) == ("ok", 1, 1)
+    finally:
+        sync_release.set()
+        verify_release.set()
+        if t_sync is not None and t_sync.is_alive():
+            t_sync.join(timeout=5.0)
+        if t_verify is not None and t_verify.is_alive():
+            t_verify.join(timeout=5.0)
+        s1.close()
+        s2.close()
+
+    db_session.expire_all()
+    non_credit_rows = (
+        db_session.query(FeedTransaction)
+        .filter_by(connection_id=conn.id, provider_account_id="acct-0000-c1")
+        .all()
+    )
+    assert non_credit_rows == []
+    stored_ids = [
+        r.provider_transaction_id
+        for r in db_session.query(FeedTransaction).order_by(FeedTransaction.id).all()
+    ]
+    assert stored_ids == ["tx-0000-initial", "tx-0000-credit"]
+
+
+def test_sync_rechecks_account_enabled_and_credit_before_writing(pg_engine, db_session, cipher, caplog):
+    conn = _verified_connection(
+        db_session,
+        cipher,
+        accounts=[
+            plaid_account(account_id="acct-0000-c1", mask="0001", name="Vellmoor One", acc_type="credit"),
+            plaid_account(account_id="acct-0000-c2", mask="0002", name="Vellmoor Two", acc_type="credit"),
+            plaid_account(account_id="acct-0000-c3", mask="0003", name="Vellmoor Three", acc_type="credit"),
+        ],
+    )
+    card_one = make_account(db_session, name="Card One", currency="USD", is_credit=True)
+    card_two = make_account(db_session, name="Card Two", currency="USD", is_credit=True)
+    card_three = make_account(db_session, name="Card Three", currency="USD", is_credit=True)
+    db_session.commit()
+    map_account(db_session, conn, "acct-0000-c1", card_one.id)
+    set_account_enabled(db_session, conn, "acct-0000-c1", True)
+    map_account(db_session, conn, "acct-0000-c2", card_two.id)
+    set_account_enabled(db_session, conn, "acct-0000-c2", True)
+    map_account(db_session, conn, "acct-0000-c3", card_three.id)
+    set_account_enabled(db_session, conn, "acct-0000-c3", True)
+
+    factory = sessionmaker(bind=pg_engine, autoflush=False)
+    s1, s2 = factory(), factory()
+    sync_entered, sync_release = threading.Event(), threading.Event()
+    outcomes: dict[str, object] = {}
+    t_sync = None
+    caplog.clear()
+    try:
+        c1 = s1.get(FeedConnection, conn.id)
+        sync_feed = _PausingFeed(
+            sync_entered,
+            sync_release,
+            page(
+                [
+                    tx("tx-0000-disabled", 30, "2026-03-04", account="acct-0000-c1"),
+                    tx("tx-0000-noncredit", 20, "2026-03-05", account="acct-0000-c2"),
+                    tx("tx-0000-keep", 14, "2026-03-06", account="acct-0000-c3"),
+                ],
+                cursor="cursor-0000-1",
+            ),
+        )
+
+        def run_sync():
+            try:
+                outcomes["sync"] = sync_connection(s1, make_source(sync_feed), cipher, c1)
+            except Exception as exc:  # noqa: BLE001
+                outcomes["sync"] = exc
+
+        with caplog.at_level(logging.WARNING):
+            t_sync = threading.Thread(target=run_sync, daemon=True)
+            t_sync.start()
+            assert sync_entered.wait(timeout=5.0), (
+                f"sync never reached provider fetch (outcome={outcomes.get('sync')!r})"
+            )
+
+            # Out-of-band change while sync is waiting on the provider: c1 disabled & non-credit,
+            # c2 non-credit while still enabled.
+            acc1 = (
+                s2.query(FeedConnectionAccount)
+                .filter_by(connection_id=conn.id, source_account_id="acct-0000-c1")
+                .one()
+            )
+            acc2 = (
+                s2.query(FeedConnectionAccount)
+                .filter_by(connection_id=conn.id, source_account_id="acct-0000-c2")
+                .one()
+            )
+            acc1.type = "depository"
+            acc1.enabled = False
+            acc2.type = "depository"
+            s2.commit()
+
+            sync_release.set()
+            t_sync.join(timeout=5.0)
+            assert not t_sync.is_alive()
+    finally:
+        sync_release.set()
+        if t_sync is not None and t_sync.is_alive():
+            t_sync.join(timeout=5.0)
+        s1.close()
+        s2.close()
+
+    res = outcomes["sync"]
+    assert (res.result, res.rows_added, res.rows_skipped) == ("ok", 1, 2)
+
+    db_session.expire_all()
+    non_credit_rows = (
+        db_session.query(FeedTransaction)
+        .filter(
+            FeedTransaction.connection_id == conn.id,
+            FeedTransaction.provider_account_id.in_(("acct-0000-c1", "acct-0000-c2")),
+        )
+        .all()
+    )
+    assert non_credit_rows == []
+    stored_ids = [
+        r.provider_transaction_id
+        for r in db_session.query(FeedTransaction).order_by(FeedTransaction.id).all()
+    ]
+    assert stored_ids == ["tx-0000-keep"]
+
+    warnings = [r for r in caplog.records if r.getMessage().startswith("card_feed.sync_account_skipped")]
+    assert len(warnings) == 2
+    assert {(w.enabled, w.type, w.rows_skipped) for w in warnings} == {
+        (False, "depository", 1),
+        (True, "depository", 1),
+    }
+    logs = _log_text(caplog.records)
+    assert "acct-0000-c1" not in logs and "acct-0000-c2" not in logs
 
 
 # --- confirm-history ---

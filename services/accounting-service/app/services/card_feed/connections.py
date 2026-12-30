@@ -261,8 +261,12 @@ def complete_link(
             raise LinkBusy(
                 f"another command is working on connection {connection.id}; run this again when it has finished"
             )
-        db.refresh(connection)
-        return _complete_link_locked(db, source, cipher, connection, now=now)
+        try:
+            db.refresh(connection)
+            return _complete_link_locked(db, source, cipher, connection, now=now)
+        except Exception:
+            db.rollback()
+            raise
 
 
 def _complete_link_locked(
@@ -299,7 +303,7 @@ def _complete_link_locked(
 
     exchanged = _exchange(source, public_tokens[0])
     reloaded = _store_item(db, cipher, connection, exchanged, status="unverified")
-    verify_res = verify(db, source, cipher, reloaded)
+    verify_res = _verify_locked(db, source, cipher, reloaded)
     return CompleteResult(status=verify_res.status, verify=verify_res)
 
 
@@ -584,6 +588,26 @@ def verify(
 
     Never clears a stored token on any error.
     """
+    _ensure_env_matches(connection, source)
+    with connection_sync_lock(db, connection.id) as acquired:
+        if not acquired:
+            raise ConnectionBusy(
+                f"a sync of connection {connection.id} is running; verify when it has finished"
+            )
+        try:
+            db.refresh(connection)
+            return _verify_locked(db, source, cipher, connection)
+        except Exception:
+            db.rollback()
+            raise
+
+
+def _verify_locked(
+    db: Session,
+    source: PlaidCardSource,
+    cipher: TokenCipher,
+    connection: FeedConnection,
+) -> VerifyResult:
     _ensure_env_matches(connection, source)
     if connection.status == "disabled":
         raise ConnectionDisabled(f"connection {connection.id} is disabled")

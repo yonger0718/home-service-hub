@@ -233,6 +233,27 @@ def _apply(
 ) -> _Counts:
     """Every row of the update into ``feed_transaction``. The caller commits or rolls back the whole of it."""
     counts = _Counts()
+    # Second line of defence: re-read account state in this write transaction before inserting any rows.
+    account_rows = (
+        db.execute(
+            sa.select(FeedConnectionAccount)
+            .where(FeedConnectionAccount.connection_id == connection.id)
+            .order_by(FeedConnectionAccount.id)
+            .with_for_update(read=True)
+            .execution_options(populate_existing=True)
+        )
+        .scalars()
+        .all()
+    )
+    accounts_by_source_id = {row.source_account_id: row for row in account_rows}
+    live_enabled = {
+        row.source_account_id
+        for row in account_rows
+        if row.enabled and row.type == "credit"
+    }
+    effective_enabled = enabled & live_enabled
+    recheck_skipped: dict[str, int] = defaultdict(int)
+
     upserts: list[FeedRow] = [*changes.added, *changes.modified]  # in the provider's order: the last word wins
     stored = _existing_rows(
         db, connection.id,
@@ -246,7 +267,9 @@ def _apply(
         key = row.provider_transaction_id
         current = stored.get(key)
         if current is None:
-            if row.provider_account_id not in enabled:
+            if row.provider_account_id not in effective_enabled:
+                if row.provider_account_id in enabled:
+                    recheck_skipped[row.provider_account_id] += 1
                 counts.skipped += 1
                 continue
             state, reason = _fresh_state(row)
@@ -285,6 +308,26 @@ def _apply(
 
     db.flush()
     _link_successors(db, connection.id, touched.values(), earlier_refs)
+    for source_id, skipped_count in sorted(recheck_skipped.items()):
+        account = accounts_by_source_id.get(source_id)
+        account_id = account.id if account is not None else None
+        acc_enabled = account.enabled if account is not None else False
+        acc_type = (account.type or "-") if account is not None else "missing"
+        logger.warning(
+            "card_feed.sync_account_skipped connection_id=%s account_id=%s enabled=%s type=%s rows_skipped=%s",
+            connection.id,
+            account_id,
+            acc_enabled,
+            acc_type,
+            skipped_count,
+            extra={
+                "connection_id": connection.id,
+                "account_id": account_id,
+                "enabled": acc_enabled,
+                "type": acc_type,
+                "rows_skipped": skipped_count,
+            },
+        )
     return counts
 
 
