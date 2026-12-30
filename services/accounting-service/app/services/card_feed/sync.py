@@ -394,7 +394,9 @@ def sync_connection(
         enabled = {
             account.source_account_id
             for account in db.query(FeedConnectionAccount).filter(
-                FeedConnectionAccount.connection_id == connection_id, FeedConnectionAccount.enabled.is_(True)
+                FeedConnectionAccount.connection_id == connection_id,
+                FeedConnectionAccount.enabled.is_(True),
+                FeedConnectionAccount.type == "credit",
             )
         }
         if not enabled:

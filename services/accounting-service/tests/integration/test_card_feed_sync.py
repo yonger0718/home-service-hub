@@ -713,6 +713,49 @@ def test_a_connection_with_no_enabled_account_asks_the_provider_nothing(db_sessi
     assert db_session.query(FeedSyncRun).count() == 0
 
 
+def test_sync_selection_skips_enabled_non_credit_account(db_session, cipher):
+    connection = make_connection(db_session, cipher, accounts=(CARD, OTHER_CARD))
+    # Simulate a stale enabled non-credit row directly in the database.
+    db_session.execute(
+        text(
+            "UPDATE feed_connection_account SET type = 'depository', subtype = 'checking' "
+            "WHERE source_account_id = :acc"
+        ),
+        {"acc": OTHER_CARD},
+    )
+    db_session.commit()
+
+    result, _ = run_sync(
+        db_session,
+        cipher,
+        connection,
+        page(
+            [
+                tx("tx-0000-credit", 5, "2026-03-01", account=CARD),
+                tx("tx-0000-noncredit", 70, "2026-03-01", account=OTHER_CARD),
+            ],
+            cursor="cursor-0000-1",
+        ),
+    )
+
+    assert (result.result, result.rows_added, result.rows_skipped) == ("ok", 1, 1)
+    assert sorted(rows(db_session)) == ["tx-0000-credit"]
+    assert db_session.query(FeedSyncRun).one().requested_accounts == f'["{CARD}"]'
+
+    # When the only enabled rows are non-credit, sync makes no provider call at all.
+    db_session.execute(
+        text(
+            "UPDATE feed_connection_account SET type = 'depository', subtype = 'checking' "
+            "WHERE source_account_id = :acc"
+        ),
+        {"acc": CARD},
+    )
+    db_session.commit()
+
+    result2, feed2 = run_sync(db_session, cipher, connection)
+    assert result2.result == "no_enabled_accounts" and feed2.requests == []
+
+
 @pytest.mark.parametrize("status", ["pending", "choice_pending", "unverified", "login_required", "disabled"])
 def test_only_an_active_connection_is_synced(db_session, cipher, status):
     connection = make_connection(db_session, cipher, status=status)

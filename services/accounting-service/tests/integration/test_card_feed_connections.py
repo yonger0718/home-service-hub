@@ -8,9 +8,11 @@ import io
 import json
 import logging
 import stat
+import threading
 from datetime import date, datetime, timedelta, timezone
 
 import pytest
+import sqlalchemy as sa
 from shared_lib.plaid_link.cipher import TokenCipher, generate_key_file
 from sqlalchemy.orm import sessionmaker
 
@@ -38,6 +40,7 @@ from app.services.card_feed.connections import (
     start_relink,
     verify,
 )
+from app.services.card_feed.sync import sync_connection
 from tests.card_feed_fakes import (
     ACCESS_TOKEN,
     CLIENT_ID,
@@ -58,7 +61,7 @@ from tests.card_feed_fakes import (
     plaid_account,
     tx,
 )
-from tests.helpers import make_account
+from tests.helpers import make_account, wait_until_blocked
 
 
 @pytest.fixture()
@@ -394,6 +397,112 @@ def test_verify_stores_null_consent_when_api_gives_none_and_prints_names_and_mas
     assert ACCESS_TOKEN not in text and ITEM_ID not in text
 
 
+def test_reverify_disables_enabled_non_credit_account_and_next_sync_imports_nothing(
+    run_cli, db_session, cipher, caplog
+):
+    conn = _verified_connection(
+        db_session,
+        cipher,
+        accounts=[
+            plaid_account(account_id="acct-0000-c1", mask="0001", name="Vellmoor One", acc_type="credit"),
+            plaid_account(account_id="acct-0000-c2", mask="0002", name="Vellmoor Two", acc_type="credit"),
+        ],
+    )
+    card_one = make_account(db_session, name="Card One", currency="USD", is_credit=True)
+    card_two = make_account(db_session, name="Card Two", currency="USD", is_credit=True)
+    db_session.commit()
+    map_account(db_session, conn, "acct-0000-c1", card_one.id)
+    set_account_enabled(db_session, conn, "acct-0000-c1", True)
+    map_account(db_session, conn, "acct-0000-c2", card_two.id)
+    set_account_enabled(db_session, conn, "acct-0000-c2", True)
+
+    # Re-verify reports acct-0000-c1 as depository instead of credit: it must be disabled and recorded.
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        res = verify(
+            db_session,
+            make_source(
+                FakeFeed(
+                    item_get(),
+                    accounts_get([
+                        plaid_account(
+                            account_id="acct-0000-c1",
+                            mask="0001",
+                            name="Vellmoor One",
+                            acc_type="depository",
+                            subtype="checking",
+                        ),
+                        plaid_account(account_id="acct-0000-c2", mask="0002", name="Vellmoor Two", acc_type="credit"),
+                    ]),
+                )
+            ),
+            cipher,
+            conn,
+        )
+
+    assert res.status == "active"
+    assert res.accounts_enabled == 1
+    assert res.disabled_non_credit_accounts == (("Vellmoor One", "0001"),)
+
+    acc1 = db_session.query(FeedConnectionAccount).filter_by(source_account_id="acct-0000-c1").one()
+    acc2 = db_session.query(FeedConnectionAccount).filter_by(source_account_id="acct-0000-c2").one()
+    assert acc1.enabled is False and acc1.type == "depository" and acc1.unshared_at is None
+    assert acc2.enabled is True and acc2.type == "credit"
+
+    warnings = [r for r in caplog.records if r.getMessage().startswith("card_feed.account_disabled_non_credit")]
+    assert len(warnings) == 1
+    assert warnings[0].reason == "non_credit_type"
+    assert warnings[0].type == "depository"
+    assert "acct-0000-c1" not in _log_text(caplog.records)
+
+    # Next sync imports only the remaining enabled credit card and skips the disabled non-credit account.
+    sync_res = sync_connection(
+        db_session,
+        make_source(
+            FakeFeed(
+                page(
+                    [
+                        tx("tx-0000-skip", 15, "2026-03-01", account="acct-0000-c1"),
+                        tx("tx-0000-keep", 9, "2026-03-02", account="acct-0000-c2"),
+                    ],
+                    cursor="cursor-0000-1",
+                )
+            )
+        ),
+        cipher,
+        conn,
+    )
+    assert (sync_res.result, sync_res.rows_added, sync_res.rows_skipped) == ("ok", 1, 1)
+    stored_ids = [r.provider_transaction_id for r in db_session.query(FeedTransaction).all()]
+    assert stored_ids == ["tx-0000-keep"]
+
+    # CLI verify also warns when the second enabled card flips to non-credit, leaving no enabled accounts to sync.
+    code, text, _ = run_cli(
+        "verify",
+        "--connection",
+        str(conn.id),
+        feed=FakeFeed(
+            item_get(),
+            accounts_get([
+                plaid_account(
+                    account_id="acct-0000-c1", mask="0001", name="Vellmoor One", acc_type="depository", subtype="checking"
+                ),
+                plaid_account(
+                    account_id="acct-0000-c2", mask="0002", name="Vellmoor Two", acc_type="depository", subtype="checking"
+                ),
+            ]),
+        ),
+    )
+    assert code == 0
+    assert "disabled (no longer a credit account): Vellmoor Two (..0002)" in text
+    assert "WARNING: enabled account(s) are no longer credit accounts and were disabled" in text
+    assert "acct-0000-c2" not in text
+
+    empty_feed = FakeFeed()
+    sync_res2 = sync_connection(db_session, make_source(empty_feed), cipher, conn)
+    assert sync_res2.result == "no_enabled_accounts" and empty_feed.requests == []
+
+
 # --- relink ---
 
 def test_relink_creates_update_mode_url_without_new_item(run_cli, db_session, cipher, monkeypatch):
@@ -581,6 +690,90 @@ def test_accounts_refusals_non_credit_unmapped_bad_ledger_and_duplicate_mapping(
     assert code == 2 and "SOURCE_ID=LEDGER_ACCOUNT_ID" in text
 
 
+def test_map_account_serialises_concurrent_mappings_across_connections(pg_engine, db_session, cipher):
+    conn1 = _verified_connection(
+        db_session,
+        cipher,
+        label="Vellmoor Card",
+        accounts=[plaid_account(account_id="acct-0000-c1", mask="0001", name="Vellmoor One", acc_type="credit")],
+    )
+    conn2 = _verified_connection(
+        db_session,
+        cipher,
+        label="Orrin Card",
+        accounts=[plaid_account(account_id="acct-0000-c2", mask="0002", name="Orrin One", acc_type="credit")],
+    )
+    card = make_account(db_session, name="Shared Card", currency="USD", is_credit=True)
+    db_session.commit()
+
+    factory = sessionmaker(bind=pg_engine, autoflush=False)
+    s1, s2 = factory(), factory()
+    before_commit = threading.Event()
+    allow_commit = threading.Event()
+    outcomes: dict[str, object] = {}
+
+    def pause_before_commit(_session):
+        if not before_commit.is_set():
+            before_commit.set()
+            assert allow_commit.wait(timeout=5.0), "timed out waiting to release first map_account"
+
+    sa.event.listen(s1, "before_commit", pause_before_commit)
+    t1 = None
+    t2 = None
+    try:
+        # Pin each session to its Postgres backend so we can assert s2 blocks on s1's ledger row lock.
+        s1_pid = s1.execute(sa.text("SELECT pg_backend_pid()")).scalar_one()
+        s2_pid = s2.execute(sa.text("SELECT pg_backend_pid()")).scalar_one()
+        c1 = s1.get(FeedConnection, conn1.id)
+        c2 = s2.get(FeedConnection, conn2.id)
+
+        def run_first():
+            try:
+                map_account(s1, c1, "acct-0000-c1", card.id)
+                outcomes["first"] = "ok"
+            except Exception as exc:  # noqa: BLE001
+                outcomes["first"] = exc
+
+        def run_second():
+            try:
+                map_account(s2, c2, "acct-0000-c2", card.id)
+                outcomes["second"] = "ok"
+            except Exception as exc:  # noqa: BLE001
+                outcomes["second"] = exc
+
+        t1 = threading.Thread(target=run_first, daemon=True)
+        t2 = threading.Thread(target=run_second, daemon=True)
+        t1.start()
+        assert before_commit.wait(timeout=5.0), f"first session never reached commit (outcome={outcomes.get('first')!r})"
+
+        t2.start()
+        wait_until_blocked(pg_engine, s2_pid, blocker_pid=s1_pid)
+        allow_commit.set()
+
+        t1.join(timeout=5.0)
+        t2.join(timeout=5.0)
+        assert not t1.is_alive() and not t2.is_alive()
+    finally:
+        allow_commit.set()
+        if t1 is not None and t1.is_alive():
+            t1.join(timeout=5.0)
+        if t2 is not None and t2.is_alive():
+            t2.join(timeout=5.0)
+        sa.event.remove(s1, "before_commit", pause_before_commit)
+        s1.close()
+        s2.close()
+
+    assert outcomes["first"] == "ok"
+    assert isinstance(outcomes["second"], AccountConfigError)
+    assert "already mapped" in str(outcomes["second"])
+
+    db_session.expire_all()
+    acc1 = db_session.query(FeedConnectionAccount).filter_by(source_account_id="acct-0000-c1").one()
+    acc2 = db_session.query(FeedConnectionAccount).filter_by(source_account_id="acct-0000-c2").one()
+    assert acc1.ledger_account_id == card.id
+    assert acc2.ledger_account_id is None
+
+
 # --- confirm-history ---
 
 def test_confirm_history_requires_ready_and_sets_complete(run_cli, db_session, cipher):
@@ -617,6 +810,93 @@ def test_confirm_history_requires_ready_and_sets_complete(run_cli, db_session, c
     )
     code, text, _ = run_cli("confirm-history", "--connection", str(conn.id))
     assert code == 0 and "history=complete" in text and "rows=2" in text and "earliest=2026-01-15" in text
+    db_session.refresh(conn)
+    assert conn.history_status == "complete" and conn.history_confirmed_at is not None
+
+
+def test_enabling_second_card_clears_history_ready_while_partial_until_fresh_sync(run_cli, db_session, cipher):
+    conn = _verified_connection(
+        db_session,
+        cipher,
+        accounts=[
+            plaid_account(account_id="acct-0000-c1", mask="0001", name="Vellmoor One", acc_type="credit"),
+            plaid_account(account_id="acct-0000-c2", mask="0002", name="Vellmoor Two", acc_type="credit"),
+        ],
+    )
+    card_one = make_account(db_session, name="Card One", currency="USD", is_credit=True)
+    card_two = make_account(db_session, name="Card Two", currency="USD", is_credit=True)
+    db_session.commit()
+    map_account(db_session, conn, "acct-0000-c1", card_one.id)
+    set_account_enabled(db_session, conn, "acct-0000-c1", True)
+
+    # First sync reports HISTORICAL_UPDATE_COMPLETE while history_status is still partial.
+    code, _, _ = run_cli(
+        "sync",
+        "--connection",
+        str(conn.id),
+        feed=FakeFeed(
+            page(
+                [tx("tx-0000-1", 10, "2026-03-01", account="acct-0000-c1")],
+                cursor="cursor-0000-1",
+                status="HISTORICAL_UPDATE_COMPLETE",
+            )
+        ),
+    )
+    assert code == 0
+    db_session.refresh(conn)
+    assert conn.history_status == "partial"
+    assert conn.sync_cursor == "cursor-0000-1"
+    assert conn.history_ready_at is not None
+    assert conn.update_status == "HISTORICAL_UPDATE_COMPLETE"
+
+    # Enabling a second card resets the cursor and invalidates stale history-ready markers.
+    map_account(db_session, conn, "acct-0000-c2", card_two.id)
+    set_account_enabled(db_session, conn, "acct-0000-c2", True)
+    db_session.refresh(conn)
+    assert conn.sync_cursor is None
+    assert conn.history_status == "partial"
+    assert conn.history_ready_at is None
+    assert conn.update_status is None
+
+    # confirm-history must refuse until a fresh sync reports HISTORICAL_UPDATE_COMPLETE again.
+    with pytest.raises(HistoryNotReady):
+        confirm_history(db_session, conn)
+    code_refuse, text_refuse, _ = run_cli("confirm-history", "--connection", str(conn.id))
+    assert code_refuse == 2 and "not ready" in text_refuse
+
+    # A fresh sync that is only INITIAL_UPDATE_COMPLETE is still not enough.
+    code_init, _, feed_init = run_cli(
+        "sync",
+        "--connection",
+        str(conn.id),
+        feed=FakeFeed(
+            page(
+                [tx("tx-0000-2", 8, "2026-02-20", account="acct-0000-c2")],
+                cursor="cursor-0000-2",
+                status="INITIAL_UPDATE_COMPLETE",
+            )
+        ),
+    )
+    assert code_init == 0 and feed_init.cursors == [None]
+    with pytest.raises(HistoryNotReady):
+        confirm_history(db_session, conn)
+
+    # Once a fresh sync reports HISTORICAL_UPDATE_COMPLETE again, confirm-history succeeds.
+    code_ready, _, _ = run_cli(
+        "sync",
+        "--connection",
+        str(conn.id),
+        feed=FakeFeed(
+            page(
+                [tx("tx-0000-3", 6, "2026-01-10", account="acct-0000-c2")],
+                cursor="cursor-0000-3",
+                status="HISTORICAL_UPDATE_COMPLETE",
+            )
+        ),
+    )
+    assert code_ready == 0
+    code_ok, text_ok, _ = run_cli("confirm-history", "--connection", str(conn.id))
+    assert code_ok == 0 and "history=complete" in text_ok
     db_session.refresh(conn)
     assert conn.history_status == "complete" and conn.history_confirmed_at is not None
 

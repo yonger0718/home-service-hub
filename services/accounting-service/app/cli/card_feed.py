@@ -248,6 +248,10 @@ def _print_verify_result(connection: FeedConnection, res: VerifyResult, out: Tex
         print(f"  no longer shared: {name} (..{mask})", file=out)
     if res.unshared_enabled_accounts:
         print("  WARNING: enabled account(s) are no longer shared and will stop syncing", file=out)
+    for name, mask in res.disabled_non_credit_accounts:
+        print(f"  disabled (no longer a credit account): {name} (..{mask})", file=out)
+    if res.disabled_non_credit_accounts:
+        print("  WARNING: enabled account(s) are no longer credit accounts and were disabled", file=out)
     if res.restored_from_login_required:
         print(f"  login repaired; next: sync --connection {connection.id}", file=out)
 

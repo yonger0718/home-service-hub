@@ -112,6 +112,7 @@ class VerifyResult:
     restored_from_login_required: bool = False
     unshared_accounts: tuple[tuple[str, str], ...] = ()
     unshared_enabled_accounts: tuple[tuple[str, str], ...] = ()
+    disabled_non_credit_accounts: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -653,6 +654,7 @@ def verify(
     listed: set[str] = set()
     unshared_rows: list[FeedConnectionAccount] = []
     unshared_enabled_rows: list[FeedConnectionAccount] = []
+    disabled_non_credit_rows: list[FeedConnectionAccount] = []
 
     for acc in accounts:
         listed.add(acc.account_id)
@@ -663,6 +665,9 @@ def verify(
             row.type = acc.type
             row.subtype = acc.subtype
             row.unshared_at = None
+            if row.enabled and acc.type != "credit":
+                row.enabled = False
+                disabled_non_credit_rows.append(row)
         else:
             # Newly listed accounts start disabled until mapped to a ledger credit account and enabled.
             row = FeedConnectionAccount(
@@ -694,6 +699,19 @@ def verify(
         .order_by(FeedConnectionAccount.id)
         .all()
     )
+    for row in disabled_non_credit_rows:
+        logger.warning(
+            "card_feed.account_disabled_non_credit connection_id=%s account_id=%s type=%s",
+            connection.id,
+            row.id,
+            row.type or "-",
+            extra={
+                "connection_id": connection.id,
+                "account_id": row.id,
+                "type": row.type or "-",
+                "reason": "non_credit_type",
+            },
+        )
     return VerifyResult(
         status="active",
         institution_id=connection.institution_id,
@@ -703,6 +721,7 @@ def verify(
         restored_from_login_required=restored,
         unshared_accounts=tuple(_account_label(row) for row in unshared_rows),
         unshared_enabled_accounts=tuple(_account_label(row) for row in unshared_enabled_rows),
+        disabled_non_credit_accounts=tuple(_account_label(row) for row in disabled_non_credit_rows),
     )
 
 
@@ -759,47 +778,60 @@ def map_account(
     """Map one provider account on `connection` to one ledger credit card account.
 
     Refuses if the ledger account does not exist, is not a credit card account, or is already mapped to another
-    provider account. Never writes to ledger tables.
+    provider account. Serialises the check-and-write per ledger account with a row lock on the ledger row.
+    Never writes to ledger tables.
     """
     with connection_sync_lock(db, connection.id) as acquired:
         if not acquired:
             raise ConnectionBusy(
                 f"a sync of connection {connection.id} is running; map accounts when it has finished"
             )
-        db.refresh(connection)
-        account = (
-            db.query(FeedConnectionAccount)
-            .filter(
-                FeedConnectionAccount.connection_id == connection.id,
-                FeedConnectionAccount.source_account_id == source_account_id,
+        try:
+            db.refresh(connection)
+            account = (
+                db.query(FeedConnectionAccount)
+                .filter(
+                    FeedConnectionAccount.connection_id == connection.id,
+                    FeedConnectionAccount.source_account_id == source_account_id,
+                )
+                .first()
             )
-            .first()
-        )
-        if account is None:
-            raise AccountConfigError(f"account {source_account_id!r} not found on connection {connection.id}")
+            if account is None:
+                raise AccountConfigError(f"account {source_account_id!r} not found on connection {connection.id}")
 
-        ledger_account = db.get(Account, ledger_account_id)
-        if ledger_account is None:
-            raise AccountConfigError(f"ledger account {ledger_account_id} not found")
-        if not ledger_account.is_credit:
-            raise AccountConfigError(f"ledger account {ledger_account_id} is not a credit card account")
-
-        conflict = (
-            db.query(FeedConnectionAccount)
-            .filter(
-                FeedConnectionAccount.ledger_account_id == ledger_account_id,
-                FeedConnectionAccount.id != account.id,
+            ledger_account = (
+                db.execute(
+                    sa.select(Account)
+                    .where(Account.id == ledger_account_id)
+                    .with_for_update()
+                    .execution_options(populate_existing=True)
+                )
+                .scalar_one_or_none()
             )
-            .first()
-        )
-        if conflict is not None:
-            raise AccountConfigError(
-                f"ledger account {ledger_account_id} is already mapped to another provider account"
-            )
+            if ledger_account is None:
+                raise AccountConfigError(f"ledger account {ledger_account_id} not found")
+            if not ledger_account.is_credit:
+                raise AccountConfigError(f"ledger account {ledger_account_id} is not a credit card account")
 
-        account.ledger_account_id = ledger_account_id
-        db.commit()
-        return account
+            conflict = (
+                db.query(FeedConnectionAccount)
+                .filter(
+                    FeedConnectionAccount.ledger_account_id == ledger_account_id,
+                    FeedConnectionAccount.id != account.id,
+                )
+                .first()
+            )
+            if conflict is not None:
+                raise AccountConfigError(
+                    f"ledger account {ledger_account_id} is already mapped to another provider account"
+                )
+
+            account.ledger_account_id = ledger_account_id
+            db.commit()
+            return account
+        except Exception:
+            db.rollback()
+            raise
 
 
 def set_account_enabled(
@@ -863,11 +895,11 @@ def set_account_enabled(
                 )
             if not account.enabled and connection.sync_cursor is not None:
                 connection.sync_cursor = None
+                connection.history_ready_at = None
+                connection.update_status = None
                 if connection.history_status == "complete":
                     connection.history_status = "partial"
                     connection.history_confirmed_at = None
-                    connection.history_ready_at = None
-                    connection.update_status = None
 
         account.enabled = bool(enabled)
         db.commit()
