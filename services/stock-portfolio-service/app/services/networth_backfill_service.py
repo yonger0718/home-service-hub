@@ -54,6 +54,7 @@ from .portfolio_service import (
     _calculate_xirr,
     _load_adjusted_transactions,
     _pence_divisor,
+    holding_market_value,
     long_trade_flows,
 )
 from .quotes import fx_rate_service
@@ -775,7 +776,10 @@ def replay_snapshots_range(
 
     Walks transactions + dividends in chronological order, maintains
     per-symbol holdings and cost basis, and at each target date emits
-    a snapshot computed against the same-date ``price_history.close``.
+    a snapshot computed against the same-date ``price_history.close``
+    using :func:`portfolio_service.holding_market_value` (Taiwan holdings
+    net of per-holding estimated selling costs, foreign holdings gross —
+    matching the dashboard summary and daily snapshot).
     A held symbol with no close that day is valued at its latest close
     on or before the day, whether its market was closed or its own row is
     missing; ``result.carried_prices`` says which symbols on which days
@@ -1343,9 +1347,16 @@ def replay_snapshots_range(
             else:
                 close, currency = price_row
             if currency in (None, "TWD"):
+                close_in_base = close
                 price_fx = Decimal("1")
             else:
-                rate = fx_rate_service.get_rate(db, currency, as_of=cur)
+                if currency == "GBp":
+                    close_in_base = close / Decimal("100")
+                    base_currency = "GBP"
+                else:
+                    close_in_base = close
+                    base_currency = currency.strip().upper()
+                rate = fx_rate_service.get_rate(db, base_currency, as_of=cur)
                 if rate is None:
                     # ``get_rate`` answers with the latest rate on or
                     # before the day, so this is a currency with no rate
@@ -1366,7 +1377,10 @@ def replay_snapshots_range(
                         )
                     continue
                 price_fx = Decimal(rate)
-            mv += Decimal(q) * close * price_fx
+            _gross, _sell_costs, net_mv = holding_market_value(
+                market, Decimal(q), close_in_base, price_fx
+            )
+            mv += net_mv
 
         total_cost = sum(
             (

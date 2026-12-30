@@ -256,7 +256,8 @@ def test_chain_forward_fills_lny_cluster_and_replaces_stale_row(
         .count()
     )
     assert stale_remaining == 0
-    assert snaps[date(2022, 2, 7)].total_market_value == Decimal("1000")
+    # 100*10 = 1000 less TW sell costs (min_fee 1 + tax 1 = 2) = 998
+    assert snaps[date(2022, 2, 7)].total_market_value == Decimal("998")
 
 
 def test_quotes_refresh_chain_writes_today_price_snapshot_and_single_step_status(
@@ -312,7 +313,8 @@ def test_quotes_refresh_chain_writes_today_price_snapshot_and_single_step_status
     status = orch.latest_status()
 
     assert price.close == Decimal("10")
-    assert snapshot.total_market_value == Decimal("1000")
+    # 100*10 = 1000 less TW sell costs (min_fee 1 + tax 1 = 2) = 998
+    assert snapshot.total_market_value == Decimal("998")
     assert status["state"] == "completed"
     assert status["steps"] == [
         {

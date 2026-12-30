@@ -143,26 +143,32 @@ def test_the_carried_row_is_the_row_a_quote_at_that_close_gives_xirr_included(db
     assert carried_row.portfolio_xirr is not None and carried_row.portfolio_xirr > 0
 
 
-def test_the_carried_value_is_the_replays_less_the_estimated_selling_costs(db_session):
-    """The replay values the day at quantity times close; the daily row takes the summary's estimated selling
-    costs off every TW holding. For a carried holding the two differ by exactly that estimate, as for a quoted
-    one: the close is the same."""
+def test_the_carried_daily_row_equals_the_replayed_row(db_session):
+    """Both the daily snapshot and the replay value every TW holding through ``holding_market_value`` (net of
+    estimated selling costs), so for a carried holding and a quoted holding at the same closes the two rows
+    match across market value, unrealized P&L and XIRR (#628)."""
     _two_tw_holdings(db_session)
     _seed(db_session, _close(QUOTED, TODAY, "60"))  # the day's own close of the quoted holding, for the replay
 
     daily, _gaps = _write(db_session, {QUOTED: _quote("60")})
-    daily_value = daily.total_market_value
+    daily_totals = (
+        daily.total_market_value,
+        daily.total_cost,
+        daily.total_unrealized_pnl,
+        daily.portfolio_xirr,
+    )
     networth_backfill_service.replay_snapshots_range(db_session, TODAY, TODAY)
     db_session.expire_all()
     replayed = db_session.get(PortfolioSnapshot, TODAY)
 
-    gross = Decimal("1000") * 60 + Decimal("2000") * 25
-    assert replayed.total_market_value == gross
-    selling_costs = sum(
-        (portfolio_service._estimate_sell_costs(part) for part in (Decimal("60000"), Decimal("50000"))),
-        Decimal("0"),
-    )
-    assert replayed.total_market_value - daily_value == selling_costs
+    expected_net = _net("1000", "60") + _net("2000", "25")
+    assert replayed.total_market_value == expected_net
+    assert (
+        replayed.total_market_value,
+        replayed.total_cost,
+        replayed.total_unrealized_pnl,
+        replayed.portfolio_xirr,
+    ) == daily_totals
 
 
 @pytest.mark.parametrize("age_days, stale", [(7, False), (8, True)])
