@@ -1,6 +1,6 @@
 from sqlalchemy.orm import Session
 from sqlalchemy import Column, func
-from typing import Dict, List, Literal, Optional, Tuple
+from typing import Dict, Iterable, List, Literal, Optional, Tuple
 from datetime import date as date_type, datetime, timedelta, timezone
 from dataclasses import dataclass, field
 
@@ -776,6 +776,51 @@ def _row_money_twd(row: object, raw_value: object) -> Decimal:
     return value * Decimal(fx_rate)
 
 
+def long_trade_flows(
+    adjusted_transactions: Iterable[object],
+) -> List[Tuple[Tuple[str, str], date_type, Decimal]]:
+    """Return long-side XIRR trade flows in ledger order as ``((symbol, market), day, amount_twd)``.
+
+    Matches the summary's long-position trade-flow rule:
+    - SHORT rows emit nothing and leave long running quantity unchanged.
+    - BUY emits ``-(quantity * _row_price_twd(t) + fee_twd + tax_twd)`` and
+      adds ``quantity`` to the key's running quantity.
+    - SELL emits ``quantity * _row_price_twd(t) - fee_twd - tax_twd`` and
+      subtracts the full ``quantity`` only when the key's running quantity is
+      above 0 beforehand; otherwise it emits nothing and changes nothing.
+    """
+    running_qty: Dict[Tuple[str, str], Decimal] = {}
+    flows: List[Tuple[Tuple[str, str], date_type, Decimal]] = []
+
+    for t in adjusted_transactions:
+        t_side = getattr(t, "position_side", None) or models.PositionSide.LONG
+        if not isinstance(t_side, models.PositionSide):
+            t_side = models.PositionSide(t_side)
+        if t_side is not models.PositionSide.LONG:
+            continue
+
+        key = _symbol_market_key(t)
+        price_twd = _row_price_twd(t)
+        fee_twd = _row_money_twd(t, t.fee)
+        tax_twd = _row_money_twd(t, t.tax)
+        tx_qty = Decimal(t.quantity)
+        cf_date = (
+            t.trade_date.date() if hasattr(t.trade_date, "date") else t.trade_date
+        )
+
+        if t.type == models.TransactionType.BUY:
+            running_qty[key] = running_qty.get(key, Decimal("0")) + tx_qty
+            outflow = -((tx_qty * price_twd) + fee_twd + tax_twd)
+            flows.append((key, cf_date, outflow))
+        elif t.type == models.TransactionType.SELL:
+            if running_qty.get(key, Decimal("0")) > 0:
+                running_qty[key] -= tx_qty
+                inflow = (tx_qty * price_twd) - fee_twd - tax_twd
+                flows.append((key, cf_date, inflow))
+
+    return flows
+
+
 @dataclass(frozen=True)
 class _ForeignRevalue:
     market_value_twd: Optional[Decimal]
@@ -1083,6 +1128,9 @@ def get_portfolio_summary(
             # XIRR: dividend inflow
             cashflows_map.setdefault(key, []).append((line.day, amount_twd))
 
+        for key, cf_date, amount_twd in long_trade_flows(adjusted_transactions):
+            cashflows_map.setdefault(key, []).append((cf_date, amount_twd))
+
         # 交易統計 (計算平均成本與持股數，採用 corporate-action 調整後的視圖)
         # SHORT rows are intentionally skipped here — long-side holdings_map only
         # tracks long inventory. Realized P&L for short closes is aggregated via
@@ -1123,10 +1171,6 @@ def get_portfolio_summary(
                 # 原幣成本: 原幣單價 + 原幣手續費 (與 total_cost 同樣 frozen-FX 口徑)
                 native_fee = Decimal(t.fee or "0")
                 h["total_cost_native"] += (Decimal(t.quantity) * native_price) + native_fee
-                # XIRR: buy outflow
-                cf_date = t.trade_date.date() if hasattr(t.trade_date, 'date') else t.trade_date
-                outflow = -((Decimal(t.quantity) * price_twd) + fee_twd + tax_twd)
-                cashflows_map.setdefault(key, []).append((cf_date, outflow))
             elif t.type == models.TransactionType.SELL:
                 if h["total_quantity"] > 0:
                     avg_unit_cost = h["total_cost"] / Decimal(h["total_quantity"])
@@ -1137,10 +1181,6 @@ def get_portfolio_summary(
                     h["total_cost"] -= (Decimal(t.quantity) * avg_unit_cost)
                     h["total_cost_ex_fee"] -= (Decimal(t.quantity) * avg_unit_cost_ex_fee)
                     h["total_cost_native"] -= (Decimal(t.quantity) * avg_unit_cost_native)
-                    # XIRR: sell inflow
-                    cf_date = t.trade_date.date() if hasattr(t.trade_date, 'date') else t.trade_date
-                    inflow = (Decimal(t.quantity) * price_twd) - fee_twd - tax_twd
-                    cashflows_map.setdefault(key, []).append((cf_date, inflow))
                 else:
                     pass
 

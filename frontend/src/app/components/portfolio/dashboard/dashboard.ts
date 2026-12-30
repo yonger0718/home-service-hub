@@ -133,16 +133,17 @@ export class PortfolioDashboardComponent implements OnInit {
   private readonly rawPoints = signal<NetworthPoint[]>([]);
   readonly expandedHoldingKey = signal<string | null>(null);
   readonly marketFilter = signal<'ALL' | MarketCode>('ALL');
-  /** `quote_refresh.finished_at` from the latest status read. */
-  private readonly quoteFinishedAt = signal<string | null>(null);
+  /** ISO timestamp of the latest successful summary read, from `DASHBOARD_CLOCK`. */
+  private readonly summaryReadAt = signal<string | null>(null);
+  /** Whether `summaryReadAt` came from the reload following a successful quote refresh. */
+  private readonly summaryFromQuoteRefresh = signal(false);
   /** Re-evaluates the quote line each minute so the 盤中 / 台股收盤 tag follows the clock (-1: interval starts at 0). */
   private readonly minuteTick = toSignal(interval(60_000), { initialValue: -1 });
-  /** `行情更新於 HH:mm · …` under the page title; null hides it. */
+  /** `行情更新於 …` after a successful quote refresh, otherwise `資料讀取於 …`; null hides it. */
   readonly quoteLine = computed(() => {
     this.minuteTick();
-    return quoteTimeLabel(this.quoteFinishedAt(), this.clock());
+    return quoteTimeLabel(this.summaryReadAt(), this.clock(), this.summaryFromQuoteRefresh());
   });
-  private quoteStatusLoad?: Subscription;
   /** 待收股利 rows; null when the dividends or names are unavailable, which omits the block. */
   readonly pendingDividends = signal<PendingRow[] | null>(null);
   private pendingDividendsLoad?: Subscription;
@@ -456,7 +457,6 @@ export class PortfolioDashboardComponent implements OnInit {
   ngOnInit(): void {
     this.loading.set(true);
     this.reloadSummary();
-    this.startQuoteRefresh(false);
     this.loadExDividends();
     this.loadPendingDividends();
     this.loadNetworthHistory();
@@ -578,29 +578,26 @@ export class PortfolioDashboardComponent implements OnInit {
   loadSummary(): void {
     this.loading.set(true);
     this.futuresRefresh.update(n => n + 1);
-    this.startQuoteRefresh(true);
+    this.startQuoteRefresh();
   }
 
-  private startQuoteRefresh(interactive: boolean): void {
+  private startQuoteRefresh(): void {
     const generation = ++this.quoteRefreshGeneration;
     this.quoteRefreshFailed.set(false);
     this.portfolioService.refreshQuotes().subscribe({
       next: (response) => {
-        if (this.quoteRefreshGeneration === generation) {
-          this.quoteRefreshFailed.set(false);
-        }
+        if (this.quoteRefreshGeneration !== generation) return;
+        this.quoteRefreshFailed.set(false);
         if (response?.refresh_scheduled) {
           this.pollRecalcStatus(generation);
           return;
         }
-        this.reloadSummary();
+        this.reloadSummary(true);
       },
       error: (err) => {
         if (err?.status === 409) {
-          if (interactive) {
+          if (this.quoteRefreshGeneration === generation) {
             this.toasts.error('另一筆重算進行中，稍候再試');
-          } else {
-            console.warn('另一筆重算進行中，稍候再試');
           }
         } else if (err?.status !== 204) {
           console.error('refreshQuotes failed', err);
@@ -608,8 +605,8 @@ export class PortfolioDashboardComponent implements OnInit {
             this.quoteRefreshFailed.set(true);
           }
         }
-        if (interactive) {
-          this.reloadSummary();
+        if (this.quoteRefreshGeneration === generation) {
+          this.reloadSummary(false);
         }
       },
     });
@@ -730,18 +727,25 @@ export class PortfolioDashboardComponent implements OnInit {
   }
 
   private pollRecalcStatus(generation: number): void {
+    let completed = false;
     interval(1000)
       .pipe(
         switchMap(() => this.portfolioService.getRecalcStatus()),
         takeWhile(status => !['completed', 'partial', 'failed'].includes(status.quote_refresh?.state ?? status.state), true),
         takeUntil(timer(30000)),
         takeUntilDestroyed(this.destroyRef),
-        finalize(() => this.reloadSummary()),
+        finalize(() => {
+          if (this.quoteRefreshGeneration === generation) {
+            this.reloadSummary(completed);
+          }
+        }),
       )
       .subscribe({
         next: (status) => {
           const state = status.quote_refresh?.state ?? status.state;
-          if (state === 'failed' && this.quoteRefreshGeneration === generation) {
+          if (state === 'completed') {
+            completed = true;
+          } else if (state === 'failed' && this.quoteRefreshGeneration === generation) {
             this.quoteRefreshFailed.set(true);
           }
         },
@@ -754,7 +758,7 @@ export class PortfolioDashboardComponent implements OnInit {
       });
   }
 
-  reloadSummary(): void {
+  reloadSummary(fromQuoteRefresh = false): void {
     const generation = ++this.summaryGeneration;
     this.summaryRetrying.set(true);
     this.portfolioService.getSummary().subscribe({
@@ -765,9 +769,10 @@ export class PortfolioDashboardComponent implements OnInit {
         // A filter on a market the new summary no longer holds would leave the toggle without a selection.
         const filter = this.marketFilter();
         if (filter !== 'ALL' && !this.availableMarkets().includes(filter)) this.selectMarketFilter('ALL');
+        this.summaryReadAt.set(this.clock().toISOString());
+        this.summaryFromQuoteRefresh.set(fromQuoteRefresh);
         this.summaryRetrying.set(false);
         this.loading.set(false);
-        this.loadQuoteLine();
       },
       error: (err) => {
         console.error('Failed to load portfolio summary', err);
@@ -777,16 +782,6 @@ export class PortfolioDashboardComponent implements OnInit {
         this.loading.set(false);
       },
     });
-  }
-
-  // pollRecalcStatus() keeps no status body, so the quote time gets its own read after each summary.
-  // Only the latest read may set the line: an earlier one finishing late would show an older time.
-  private loadQuoteLine(): void {
-    this.quoteStatusLoad?.unsubscribe();
-    this.quoteStatusLoad = this.portfolioService
-      .getRecalcStatus()
-      .pipe(catchError(() => of(null)), takeUntilDestroyed(this.destroyRef))
-      .subscribe(status => this.quoteFinishedAt.set(status?.quote_refresh?.finished_at ?? null));
   }
 
   private loadPendingDividends(): void {

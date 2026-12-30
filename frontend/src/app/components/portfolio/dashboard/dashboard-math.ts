@@ -103,16 +103,22 @@ function inTwSession(now: Date): boolean {
 }
 
 /**
- * `行情更新於 [MM/DD ]HH:mm · 盤中|台股收盤`: the time from the quote run (dated when it is not today in Taipei), the
- * session tag from `now`; null when unknown.
+ * `行情更新於 [MM/DD ]HH:mm · 盤中|台股收盤` when `refreshed` is true, or `資料讀取於 [MM/DD ]HH:mm · 盤中|台股收盤`
+ * otherwise: the time from the summary read (dated when it is not today in Taipei), the session tag from `now`;
+ * null when unknown.
  */
-export function quoteTimeLabel(finishedAtIso: string | null | undefined, now: Date): string | null {
+export function quoteTimeLabel(
+  finishedAtIso: string | null | undefined,
+  now: Date,
+  refreshed = false,
+): string | null {
   if (!finishedAtIso) return null;
   const finished = new Date(finishedAtIso);
   if (Number.isNaN(finished.getTime())) return null;
   const at = taipeiParts(finished);
   const when = at.day === taipeiParts(now).day ? at.time : `${at.monthDay} ${at.time}`;
-  return `行情更新於 ${when} · ${inTwSession(now) ? '盤中' : '台股收盤'}`;
+  const prefix = refreshed ? '行情更新於' : '資料讀取於';
+  return `${prefix} ${when} · ${inTwSession(now) ? '盤中' : '台股收盤'}`;
 }
 
 /**

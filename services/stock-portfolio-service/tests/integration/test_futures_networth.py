@@ -19,6 +19,7 @@ from app.services import cash_account_service
 from app.services import networth_backfill_service as nb
 from app.services import portfolio_snapshot_service as snap_svc
 from app.services import sinopac_futures_series as series
+from app.services.portfolio_service import _calculate_xirr
 
 NOW = datetime(2026, 4, 1, tzinfo=timezone.utc)
 ZERO = Decimal("0")
@@ -312,8 +313,9 @@ def _cash_by_date(values: dict):
 
 @pytest.mark.parametrize("source_on_gap", [False, True])
 def test_replay_gap_day_existing_futures_row_carries_last_good_day(db_session, source_on_gap):
-    """R16: an existing gap row (mv 0 / cost > 0, futures != 0) is kept and rewritten like the skip-day forward
-    fill: market and cost of the previous good day, that day's cash, the series futures, XIRR NULL — no dip."""
+    """R16 + #604 + #615: an existing stale row (mv 0 / cost > 0, futures != 0) on a day where 9999 has an earlier
+    close is rewritten as a trading-day row valued at that carried close: previous good market and cost, that day's
+    cash, the series futures, and the computed replay XIRR — no dip."""
     good = date(2026, 3, 9)
     _buy(db_session, date(2026, 3, 2))
     _price(db_session, good)  # 9999 priced on 03-09 only: 100 market, 100 cost
@@ -331,14 +333,17 @@ def test_replay_gap_day_existing_futures_row_carries_last_good_day(db_session, s
     assert row.total_cash_twd == Decimal("70")
     assert row.futures_equity_twd == Decimal("300")
     assert (row.total_dividends, row.total_realized_pnl) == (ZERO, ZERO)  # the replay's running totals
-    assert row.portfolio_xirr is None
+    # 9999 has a close on 03-09, so GAP is valued at that carried close as a trading-day row:
+    # bought 100 on 03-02, valued at 100 on GAP -> 0.
+    assert row.portfolio_xirr == _calculate_xirr([(date(2026, 3, 2), Decimal("-100")), (GAP, Decimal("100"))]) == ZERO
 
 
 @pytest.mark.parametrize("prior", ["seeded", "replayed", "surviving", "none"])
 def test_replay_gap_source_date_without_row_carries_market(db_session, prior):
     """R16: a gap source date with no row gets one carrying the last good market value and cost (the replay's
     last trading day, else the latest surviving row before it), that day's cash and the series futures; never a
-    fetched or invented price."""
+    fetched or invented price. When 9999 has an earlier close (``replayed``), GAP is a trading-day row valued at
+    that carried close and stores the replay XIRR; true data-gap carried rows keep XIRR NULL."""
     _buy(db_session, date(2026, 3, 2))
     _price(db_session, GAP, symbol="8888")
     _day(db_session, GAP, "800")
@@ -361,7 +366,12 @@ def test_replay_gap_source_date_without_row_carries_market(db_session, prior):
     assert row.total_unrealized_pnl == expected[0] - expected[1]
     assert row.total_cash_twd == Decimal("50")
     assert row.futures_equity_twd == Decimal("800")
-    assert row.portfolio_xirr is None
+    if prior == "replayed":
+        # 9999 has a close on 03-09, so GAP is a trading-day row valued at that carried close:
+        # bought 100 on 03-02, valued at 100 on GAP -> 0.
+        assert row.portfolio_xirr == _calculate_xirr([(date(2026, 3, 2), Decimal("-100")), (GAP, Decimal("100"))]) == ZERO
+    else:
+        assert row.portfolio_xirr is None
 
 
 def test_history_total_on_gap_source_date(client, db_session):
