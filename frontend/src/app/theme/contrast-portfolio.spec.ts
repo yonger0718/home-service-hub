@@ -306,6 +306,11 @@ describe('portfolio objective visual rules (contrast, shadows, colours, text opa
         reason: 'loading / non-interactive list state (pointer-events: none), not secondary text',
       },
       {
+        file: 'src/app/components/portfolio/realized-pnl/realized-pnl.scss',
+        selector: '.future &',
+        reason: 'future-month state on the realized P&L chart: a future month has no bar, the dimmed label is the only marker (state, like disabled)',
+      },
+      {
         file: 'src/app/components/portfolio/transaction-list/transaction-list.scss',
         selector: 'i',
         reason: 'decorative 4rem empty-state icon, not text',
