@@ -83,6 +83,10 @@ The system SHALL provide a snapshot-replay function for inclusive `[from, to]` t
 - **WHEN** replay is invoked twice over the same range
 - **THEN** the second run overwrites the same `portfolio_snapshot.date` rows via `Session.merge`, with no duplicate or orphan rows and identical values including `portfolio_xirr`
 
+#### Scenario: XIRR left null on backfilled rows
+- **WHEN** replay writes a row whose market value is 0 (including stockless and cash-only rows), a carried gap row (written when no held symbol can be valued on a data-gap day or on a skip-day futures row without a held forward fill), a trading-day row where any held symbol has no close on or before `D` or no FX rate on or before `D`, a forward-fill row after an incomplete source day or with an intervening trade flow, or a single-date history
+- **THEN** `portfolio_xirr` is `NULL`
+
 ## ADDED Requirements
 
 ### Requirement: Replayed rows store portfolio_xirr
@@ -104,8 +108,12 @@ Each trading-day or forward-filled row SHALL store `portfolio_xirr` computed ove
 ### Requirement: Replayed rows leave portfolio_xirr NULL when the value is not complete
 A replayed row SHALL store `NULL` for `portfolio_xirr` when its market value is 0, when a held symbol is left out of the valuation, or on a forward-fill day after an incomplete day or with a trade flow between the source day and the row's day. Stockless and carried gap rows SHALL also store `NULL`.
 
-#### Scenario: XIRR left null on backfilled rows
-- **WHEN** replay writes a row whose market value is 0 (including stockless and cash-only rows), a carried gap row (written when no held symbol can be valued on a data-gap day or on a skip-day futures row without a held forward fill), a trading-day row where any held symbol has no close on or before `D` or no FX rate on or before `D`, a forward-fill row after an incomplete source day or with an intervening trade flow, or a single-date history
+#### Scenario: A forward-fill after a trade flow leaves portfolio_xirr NULL
+- **WHEN** replay writes a forward-filled row for date `D` whose source day is complete but a long trade flow is dated after the source day and on or before `D`
+- **THEN** `portfolio_xirr` is `NULL`
+
+#### Scenario: Stockless and carried gap rows leave portfolio_xirr NULL
+- **WHEN** replay writes a stockless row or a carried gap row
 - **THEN** `portfolio_xirr` is `NULL`
 
 ### Requirement: Split replay seeds from the prior row's source day
