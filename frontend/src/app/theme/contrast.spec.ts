@@ -1003,4 +1003,28 @@ describe('accounting objective visual rules (contrast, shadows, colours, text op
     expect(found.sort()).toEqual(expected);
     for (const entry of OPACITY_ALLOWLIST) expect(entry.reason.length, entry.file).toBeGreaterThan(12);
   });
+
+  it('calendar-month .cell.outside.sel keeps full-strength ink (not --app-text-muted) with ≥ 4.5:1 on --app-primary-soft', () => {
+    const calScss = stripScssComments(src('src/app/components/accounting/calendar-month/calendar-month.scss'));
+    const outsideSel = ruleBlocks(calScss).find((r) =>
+      /(?:^|,)\s*(?:&|\.cell)(?:\.outside\.sel|\.sel\.outside)\s*(?:,|$)/.test(normalize(r.selector)),
+    );
+    expect(outsideSel, '.cell.outside.sel rule exists in calendar-month.scss').toBeDefined();
+    const colorMatch = /(?<![\w-])color\s*:\s*var\((--[\w-]+)(?:\s*,|\))/.exec(outsideSel!.body);
+    expect(colorMatch, '.cell.outside.sel sets a token colour').not.toBeNull();
+    const inkToken = colorMatch![1];
+    expect(inkToken).not.toBe('--app-text-muted');
+    expect(inkToken).toBe('--app-primary-soft-ink');
+
+    for (const [name, theme] of [
+      ['light', light],
+      ['dark', dark],
+    ] as const) {
+      const ink = resolve(theme, theme[inkToken]);
+      for (const surface of ['--app-bg', '--app-surface']) {
+        const bg = composite(rgba(theme, '--app-primary-soft'), hex(theme, surface));
+        expect(ratio(ink, bg), `${name} ${inkToken} on --app-primary-soft over ${surface}`).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+  });
 });

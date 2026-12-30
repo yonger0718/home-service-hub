@@ -96,6 +96,10 @@
     color: var(--app-text-muted);
     cursor: default;
   }
+
+  &.outside.sel {
+    color: var(--app-primary-soft-ink);
+  }
 }
 
 .compact .cell {
