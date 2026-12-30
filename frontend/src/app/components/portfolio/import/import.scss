@@ -49,7 +49,7 @@
   }
 
   .current .step-num, .done .step-num {
-    background: var(--app-primary);
+    background: var(--app-primary-ink-bg, var(--app-primary));
     color: var(--app-on-primary);
   }
 
@@ -225,7 +225,7 @@
   }
 
   tr.dimmed td {
-    opacity: 0.6;
+    color: var(--app-text-muted);
   }
 
   td:first-child,

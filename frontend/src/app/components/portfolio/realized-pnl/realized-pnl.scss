@@ -75,10 +75,18 @@
 
   &.up {
     color: var(--app-trend-positive);
+
+    .bar-amount {
+      color: var(--app-trend-positive-ink);
+    }
   }
 
   &.down {
     color: var(--app-trend-negative);
+
+    .bar-amount {
+      color: var(--app-trend-negative-ink);
+    }
   }
 
   &::before {
@@ -120,10 +128,6 @@
   font-size: var(--fs-label);
   font-weight: 600;
   margin-top: 0.35rem;
-
-  .future & {
-    opacity: 0.45;
-  }
 }
 
 .search-wrap {
