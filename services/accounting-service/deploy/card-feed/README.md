@@ -85,6 +85,36 @@ Run from `services/accounting-service` in an interactive terminal:
 
       python -m app.cli.card_feed run-scheduled
 
+## Stopping a connection and its billing
+
+A connection is stopped by revoking access at https://my.plaid.com. The service never calls `/item/remove`
+(there is no CLI command for it, and none is to be added).
+
+1. Identify the connection first so the right Item is revoked:
+
+       python -m app.cli.card_feed status
+       python -m app.cli.card_feed accounts --connection 1
+
+   `status` lists every connection (id, owner label, environment, `status`, `automatic`, `last_sync`, and account
+   names/last digits such as `..0000`); `accounts --connection 1` lists that connection's accounts with their names
+   and last digits (`..0000`). Neither command prints a provider institution field or created/linked date, so match
+   the institution/label, your connected date, and the card's last digits (`..0000`) with the connection listed at
+   https://my.plaid.com.
+
+2. The owner revokes access at https://my.plaid.com. This ends the Item and its subscription billing. Never call
+   `/item/remove`.
+
+3. Stop the local side — turn automatic sync off, stop and disable the sync timer (if no other automatic connection
+   needs it, and optionally turn `CARD_FEED_SYNC_ENABLED` off in the accounting service's `.env`), then verify with
+   `status` that `automatic=no` and `last_sync` shows no new sync:
+
+       python -m app.cli.card_feed set-automatic --connection 1 --off
+       systemctl --user disable --now homehub-card-feed-sync.timer
+       python -m app.cli.card_feed status
+
+4. Stored credentials stay encrypted and unused. There is no CLI command to delete the connection row; leave it in
+   place unless the owner decides otherwise.
+
 ## Safety rules
 
 - Endpoint allow-list (`settings.ALLOWED_PATHS`): `/link/token/create`, `/link/token/get`,
