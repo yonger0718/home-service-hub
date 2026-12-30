@@ -14,7 +14,7 @@ import time
 from collections import defaultdict
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
 import sqlalchemy as sa
 from shared_lib.plaid_link.cipher import TokenCipher
@@ -25,15 +25,19 @@ from app.models.card_feed import (
     FEED_LINKED_STATES, FeedConnection, FeedConnectionAccount, FeedSyncRaw, FeedSyncRun, FeedTransaction,
 )
 
+from .connections import (
+    CardFeedError,
+    EnvironmentMismatch,
+    LOGIN_REQUIRED_CODES,
+    MissingToken,
+    check_consent_reminders,
+)
 from .locks import connection_sync_lock
 from .source import NOT_READY, Changes, FeedRow, PlaidCardSource, RawPage, read_changes
 
 logger = logging.getLogger(__name__)
 
 WAIT_STEPS = (5, 10, 20, 30, 60, 60, 120, 120, 180)  # seconds between looks while the provider is not ready
-LOGIN_REQUIRED_CODES = frozenset(
-    {"ITEM_LOGIN_REQUIRED", "ITEM_LOCKED", "USER_SETUP_REQUIRED", "INVALID_CREDENTIALS", "USER_PERMISSION_REVOKED"}
-)
 HISTORY_COMPLETE = "HISTORICAL_UPDATE_COMPLETE"
 UNREADABLE = "unreadable: "
 CHANGED_AFTER_LINK = "the provider changed this row after it was linked"
@@ -43,18 +47,6 @@ AMBIGUOUS_SUCCESSOR = "two posted rows name the same pending row"
 ABANDONED = "abandoned"  # error code of a run whose process stopped before it could say how it ended
 DECIDED_STATES = ("ignored", "out_of_scope")
 _ID_CHUNK = 500
-
-
-class CardFeedError(Exception):
-    """Base class of the card feed's own refusals. Its text never holds a token, an item id or a row's content."""
-
-
-class EnvironmentMismatch(CardFeedError):
-    """The connection belongs to another provider environment than the client in use."""
-
-
-class MissingToken(CardFeedError):
-    """The connection has no stored access token."""
 
 
 @dataclass(frozen=True)
@@ -77,6 +69,7 @@ class SyncResult:
 @dataclass(frozen=True)
 class SyncAllResult:
     results: tuple[SyncResult, ...] = ()
+    reminders_sent: int = 0
 
     @property
     def total(self) -> int:
@@ -240,6 +233,27 @@ def _apply(
 ) -> _Counts:
     """Every row of the update into ``feed_transaction``. The caller commits or rolls back the whole of it."""
     counts = _Counts()
+    # Second line of defence: re-read account state in this write transaction before inserting any rows.
+    account_rows = (
+        db.execute(
+            sa.select(FeedConnectionAccount)
+            .where(FeedConnectionAccount.connection_id == connection.id)
+            .order_by(FeedConnectionAccount.id)
+            .with_for_update(read=True)
+            .execution_options(populate_existing=True)
+        )
+        .scalars()
+        .all()
+    )
+    accounts_by_source_id = {row.source_account_id: row for row in account_rows}
+    live_enabled = {
+        row.source_account_id
+        for row in account_rows
+        if row.enabled and row.type == "credit"
+    }
+    effective_enabled = enabled & live_enabled
+    recheck_skipped: dict[str, int] = defaultdict(int)
+
     upserts: list[FeedRow] = [*changes.added, *changes.modified]  # in the provider's order: the last word wins
     stored = _existing_rows(
         db, connection.id,
@@ -253,7 +267,9 @@ def _apply(
         key = row.provider_transaction_id
         current = stored.get(key)
         if current is None:
-            if row.provider_account_id not in enabled:
+            if row.provider_account_id not in effective_enabled:
+                if row.provider_account_id in enabled:
+                    recheck_skipped[row.provider_account_id] += 1
                 counts.skipped += 1
                 continue
             state, reason = _fresh_state(row)
@@ -292,6 +308,26 @@ def _apply(
 
     db.flush()
     _link_successors(db, connection.id, touched.values(), earlier_refs)
+    for source_id, skipped_count in sorted(recheck_skipped.items()):
+        account = accounts_by_source_id.get(source_id)
+        account_id = account.id if account is not None else None
+        acc_enabled = account.enabled if account is not None else False
+        acc_type = (account.type or "-") if account is not None else "missing"
+        logger.warning(
+            "card_feed.sync_account_skipped connection_id=%s account_id=%s enabled=%s type=%s rows_skipped=%s",
+            connection.id,
+            account_id,
+            acc_enabled,
+            acc_type,
+            skipped_count,
+            extra={
+                "connection_id": connection.id,
+                "account_id": account_id,
+                "enabled": acc_enabled,
+                "type": acc_type,
+                "rows_skipped": skipped_count,
+            },
+        )
     return counts
 
 
@@ -401,7 +437,9 @@ def sync_connection(
         enabled = {
             account.source_account_id
             for account in db.query(FeedConnectionAccount).filter(
-                FeedConnectionAccount.connection_id == connection_id, FeedConnectionAccount.enabled.is_(True)
+                FeedConnectionAccount.connection_id == connection_id,
+                FeedConnectionAccount.enabled.is_(True),
+                FeedConnectionAccount.type == "credit",
             )
         }
         if not enabled:
@@ -503,9 +541,17 @@ def sync_connection(
             raise
 
 
-def sync_all(db: Session, source: PlaidCardSource, cipher: TokenCipher) -> SyncAllResult:
-    """The scheduled job: every active automatic connection of the client's own environment, one after another.
-    One connection failing never stops the next. Writes one count-only line per failure and one for the run."""
+def sync_all(
+    db: Session,
+    source: PlaidCardSource,
+    cipher: TokenCipher,
+    *,
+    today: date | None = None,
+) -> SyncAllResult:
+    """The scheduled job: check consent reminders for active connections, then sync every active automatic
+    connection of the client's own environment, one after another. One connection failing never stops the next.
+    Writes one count-only line per failure and one for the run."""
+    reminders = check_consent_reminders(db, environment=source.env, today=today)
     connections = (
         db.query(FeedConnection)
         .filter(
@@ -531,7 +577,7 @@ def sync_all(db: Session, source: PlaidCardSource, cipher: TokenCipher) -> SyncA
                 connection_id, result.result, result.error_code or result.reason or "-",
                 extra={"connection_id": connection_id, "state": result.result},
             )
-    summary = SyncAllResult(results=tuple(results))
+    summary = SyncAllResult(results=tuple(results), reminders_sent=reminders)
     logger.info(
         "card_feed.finished total=%s ok=%s failed=%s", summary.total, summary.ok_count, summary.failed_count,
         extra={"total": summary.total, "ok": summary.ok_count, "failed": summary.failed_count},

@@ -13,12 +13,22 @@ from decimal import Decimal
 from typing import Any
 
 from shared_lib.plaid_link.client import PlaidApiError, PlaidClient, PlaidTransportError
-from shared_lib.plaid_link.link import ItemStatus, LinkedAccount, item_status, list_accounts
+from shared_lib.plaid_link.link import (
+    ExchangedItem,
+    HostedLink,
+    ItemStatus,
+    LinkedAccount,
+    exchange_public_token,
+    item_status,
+    list_accounts,
+    read_public_tokens,
+)
 
 from .settings import SYNC_ENDPOINT
 
 PAGE_SIZE = 500  # the endpoint's maximum
 MAX_PAGES = 400  # far beyond two years of one card; a feed that never ends is an error, not a loop
+HISTORY_DAYS_REQUESTED = 730  # maximum transaction history depth fixed at Link
 MUTATION_DURING_PAGINATION = "TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION"
 NOT_READY = "NOT_READY"
 UPDATE_STATUSES = frozenset(
@@ -195,8 +205,15 @@ def _rows(data: dict[str, Any], key: str) -> list[Any]:
     return value
 
 
+def _required_str(data: dict[str, Any], key: str, path: str) -> str:
+    value = data.get(key)
+    if not isinstance(value, str) or not value:
+        raise PlaidTransportError(path, BAD_RESPONSE)
+    return value
+
+
 class PlaidCardSource:
-    """The card feed's view of the provider: item state, the account list, and the transaction feed."""
+    """The card feed's view of the provider: hosted link, item state, the account list, and the transaction feed."""
 
     name = "plaid"
 
@@ -209,6 +226,46 @@ class PlaidCardSource:
 
     def __repr__(self) -> str:
         return f"PlaidCardSource(env={self._client.env!r})"
+
+    def create_link(
+        self,
+        *,
+        client_user_id: str,
+        access_token: str | None = None,
+        url_lifetime_seconds: int = 3600,
+        select_accounts: bool = False,
+    ) -> HostedLink:
+        """Create a Hosted Link session: new credit-card link (transactions, 730 days) or update mode."""
+        if select_accounts and access_token is None:
+            raise ValueError("account selection is an update-mode option; it needs an access token")
+        body: dict[str, Any] = {
+            "client_name": "HomeHub",
+            "language": "en",
+            "country_codes": ["US"],
+            "user": {"client_user_id": client_user_id},
+            "hosted_link": {"url_lifetime_seconds": url_lifetime_seconds},
+        }
+        if access_token is not None:
+            # Update mode works on the existing Item: no products, and no new Item comes out of it.
+            body["access_token"] = access_token
+            if select_accounts:
+                body["update"] = {"account_selection_enabled": True}
+        else:
+            body["products"] = ["transactions"]
+            body["transactions"] = {"days_requested": HISTORY_DAYS_REQUESTED}
+        resp = self._client.post("/link/token/create", body)
+        data = resp.data
+        return HostedLink(
+            link_token=_required_str(data, "link_token", "/link/token/create"),
+            hosted_link_url=_required_str(data, "hosted_link_url", "/link/token/create"),
+            expiration=str(data.get("expiration") or ""),
+        )
+
+    def read_public_tokens(self, link_token: str) -> list[str]:
+        return read_public_tokens(self._client, link_token)
+
+    def exchange_public_token(self, public_token: str) -> ExchangedItem:
+        return exchange_public_token(self._client, public_token)
 
     def item_status(self, access_token: str) -> ItemStatus:
         return item_status(self._client, access_token)
