@@ -1,11 +1,14 @@
 """Market-data parsers, upsert idempotency, and history endpoint."""
 
+from __future__ import annotations
+
 import json
 from datetime import date
 from decimal import Decimal
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 import pytest
+import requests
 
 from app.models.price_history import PriceHistory
 from app.services import market_data_service as svc
@@ -314,3 +317,279 @@ def test_backfill_endpoint_rejects_unknown_market(client, market):
         params={"date": TRADING_DAY.isoformat(), "market": market},
     )
     assert response.status_code == 422
+
+
+# ---------- HTTP retry, timeout, logging, and idempotent backfill (#623) ----------
+
+
+def _http_response(status_code: int = 200, payload: dict | None = None) -> requests.Response:
+    response = requests.Response()
+    response.status_code = status_code
+    response.reason = "OK" if status_code < 400 else "Error"
+    response.url = "https://example.test/market-data?token=0000secret"
+    response._content = (
+        json.dumps(payload).encode("utf-8") if payload is not None else b""
+    )
+    return response
+
+
+def test_tpex_timeout_then_success_stores_rows_once(db_session, rendered_log_lines):
+    tpex_body = _tpex_payload(
+        ["6488", "環球晶", "400.00", "398.00", "405.00", "395.00", "1,000,000", "400,000,000"],
+    )
+    with (
+        patch.object(
+            svc.requests,
+            "get",
+            side_effect=[
+                requests.exceptions.ReadTimeout("read timed out"),
+                _http_response(200, tpex_body),
+            ],
+        ) as mock_get,
+        patch.object(svc, "_sleep") as mock_sleep,
+    ):
+        result = svc.backfill_date(db_session, TRADING_DAY, market="TPEX")
+
+    assert mock_get.call_count == 2
+    assert [c.kwargs["timeout"] for c in mock_get.call_args_list] == [(10, 60), (10, 60)]
+    assert mock_sleep.call_args_list == [call(5.0)]
+    assert result["tpex_rows"] == 1
+    assert result["written"] == 1
+    stored = db_session.query(PriceHistory).one()
+    assert stored.symbol == "6488"
+    assert stored.close == Decimal("400.00")
+    assert stored.source == "TPEx"
+
+    service_lines = [
+        line for line in rendered_log_lines()
+        if line.get("logger") == "app.services.market_data_service"
+    ]
+    warnings = [line for line in service_lines if line["level"] == "warning"]
+    errors = [line for line in service_lines if line["level"] == "error"]
+    assert len(warnings) == 1
+    assert "attempt 1/3" in warnings[0]["event"]
+    assert "www.tpex.org.tw" in warnings[0]["event"]
+    assert "ReadTimeout" in warnings[0]["event"]
+    assert errors == []
+
+
+def test_tpex_5xx_then_success_stores_rows(db_session):
+    tpex_body = _tpex_payload(
+        ["6488", "環球晶", "400.00", "398.00", "405.00", "395.00", "1,000,000", "400,000,000"],
+    )
+    with (
+        patch.object(
+            svc.requests,
+            "get",
+            side_effect=[
+                _http_response(503),
+                _http_response(502),
+                _http_response(200, tpex_body),
+            ],
+        ) as mock_get,
+        patch.object(svc, "_sleep") as mock_sleep,
+    ):
+        result = svc.backfill_date(db_session, TRADING_DAY, market="TPEX")
+
+    assert mock_get.call_count == 3
+    assert [c.kwargs["timeout"] for c in mock_get.call_args_list] == [(10, 60)] * 3
+    assert mock_sleep.call_args_list == [call(5.0), call(15.0)]
+    assert result["tpex_rows"] == 1
+    assert result["written"] == 1
+    assert db_session.query(PriceHistory).count() == 1
+
+
+def test_tpex_all_attempts_fail_returns_empty_and_logs_error(rendered_log_lines):
+    with (
+        patch.object(
+            svc.requests,
+            "get",
+            side_effect=[
+                requests.exceptions.ConnectTimeout("connect timed out"),
+                requests.exceptions.ConnectionError("connection reset"),
+                requests.exceptions.ReadTimeout("read timed out"),
+            ],
+        ) as mock_get,
+        patch.object(svc, "_sleep") as mock_sleep,
+    ):
+        rows = svc.fetch_tpex_date(TRADING_DAY)
+
+    assert rows == []
+    assert mock_get.call_count == 3
+    assert [c.kwargs["timeout"] for c in mock_get.call_args_list] == [(10, 60)] * 3
+    assert mock_sleep.call_args_list == [call(5.0), call(15.0)]
+
+    service_lines = [
+        line for line in rendered_log_lines()
+        if line.get("logger") == "app.services.market_data_service"
+    ]
+    warnings = [line for line in service_lines if line["level"] == "warning"]
+    errors = [line for line in service_lines if line["level"] == "error"]
+    assert len(warnings) == 3
+    assert "attempt 1/3" in warnings[0]["event"] and "ConnectTimeout" in warnings[0]["event"]
+    assert "attempt 2/3" in warnings[1]["event"] and "ConnectionError" in warnings[1]["event"]
+    assert "attempt 3/3" in warnings[2]["event"] and "ReadTimeout" in warnings[2]["event"]
+    assert all("www.tpex.org.tw" in w["event"] for w in warnings)
+    assert len(errors) == 1
+    assert "3/3" in errors[0]["event"]
+    assert "www.tpex.org.tw" in errors[0]["event"]
+
+
+def test_http_get_does_not_retry_tls_error_or_404(rendered_log_lines):
+    with (
+        patch.object(
+            svc.requests,
+            "get",
+            side_effect=requests.exceptions.SSLError("certificate verify failed"),
+        ) as mock_get,
+        patch.object(svc, "_sleep") as mock_sleep,
+    ):
+        assert svc.fetch_tpex_date(TRADING_DAY) == []
+
+    assert mock_get.call_count == 1
+    mock_sleep.assert_not_called()
+
+    with (
+        patch.object(
+            svc.requests,
+            "get",
+            return_value=_http_response(404),
+        ) as mock_get_404,
+        patch.object(svc, "_sleep") as mock_sleep_404,
+    ):
+        assert svc.fetch_tpex_date(TRADING_DAY) == []
+
+    assert mock_get_404.call_count == 1
+    mock_sleep_404.assert_not_called()
+
+    errors = [
+        line for line in rendered_log_lines()
+        if line.get("logger") == "app.services.market_data_service" and line["level"] == "error"
+    ]
+    assert len(errors) == 2
+    assert "TLS verification failed" in errors[0]["event"]
+    assert "status=404" in errors[1]["event"]
+    # Query parameters must never appear in logged lines.
+    assert all("0000secret" not in line["event"] for line in rendered_log_lines())
+
+
+def test_http_retry_backoff_pauses_and_connect_read_timeout(rendered_log_lines):
+    with (
+        patch.object(
+            svc.requests,
+            "get",
+            side_effect=requests.exceptions.ConnectionError("peer closed"),
+        ) as mock_get,
+        patch.object(svc, "_sleep") as mock_sleep,
+    ):
+        out = svc._http_get(
+            "https://www.tpex.org.tw/www/zh-tw/afterTrading/dailyQuotes?token=0000secret",
+            {"response": "json"},
+        )
+
+    assert out is None
+    assert mock_get.call_count == 3
+    assert mock_sleep.call_args_list == [call(5.0), call(15.0)]
+    assert [c.kwargs["timeout"] for c in mock_get.call_args_list] == [(10, 60)] * 3
+    logged_events = [line["event"] for line in rendered_log_lines()]
+    assert any("www.tpex.org.tw" in ev and "/www/zh-tw/afterTrading/dailyQuotes" in ev for ev in logged_events)
+    assert all("0000secret" not in ev for ev in logged_events)
+
+
+def test_http_post_form_retries_on_5xx_and_uses_connect_read_timeout():
+    with (
+        patch.object(
+            svc.requests,
+            "post",
+            side_effect=[
+                _http_response(500),
+                _http_response(200, {"tables": []}),
+            ],
+        ) as mock_post,
+        patch.object(svc, "_sleep") as mock_sleep,
+    ):
+        body = svc._http_post_form(
+            "https://www.tpex.org.tw/www/zh-tw/exright/dailyquo",
+            {"response": "json"},
+        )
+
+    assert body == b'{"tables": []}'
+    assert mock_post.call_count == 2
+    assert [c.kwargs["timeout"] for c in mock_post.call_args_list] == [(10, 60)] * 2
+    assert mock_sleep.call_args_list == [call(5.0)]
+
+
+def test_twse_fetch_retries_on_timeout_and_stores_rows(db_session):
+    twse_body = _twse_payload(
+        ["2330", "台積電", "12,345,678", "9,000", "8,500,000,000", "600.00", "612.00", "599.00", "610.00"],
+    )
+    with (
+        patch.object(
+            svc.requests,
+            "get",
+            side_effect=[
+                requests.exceptions.Timeout("twse timed out"),
+                _http_response(200, twse_body),
+            ],
+        ) as mock_get,
+        patch.object(svc, "_sleep") as mock_sleep,
+    ):
+        result = svc.backfill_date(db_session, TRADING_DAY, market="TWSE")
+
+    assert mock_get.call_count == 2
+    assert [c.kwargs["timeout"] for c in mock_get.call_args_list] == [(10, 60)] * 2
+    assert mock_sleep.call_args_list == [call(5.0)]
+    assert result["twse_rows"] == 1
+    assert result["written"] == 1
+    stored = db_session.query(PriceHistory).one()
+    assert stored.symbol == "2330"
+    assert stored.close == Decimal("610.00")
+    assert stored.source == "TWSE"
+
+
+def test_backfill_date_second_run_on_stored_day_changes_nothing(db_session):
+    twse_body = _twse_payload(
+        ["2330", "台積電", "12,345,678", "9,000", "8,500,000,000", "600.00", "612.00", "599.00", "610.00"],
+    )
+    tpex_body = _tpex_payload(
+        ["6488", "環球晶", "400.00", "398.00", "405.00", "395.00", "1,000,000", "400,000,000"],
+    )
+
+    def _fake_get(url, **kwargs):
+        if url == svc.TWSE_MI_INDEX_URL:
+            return _http_response(200, twse_body)
+        if url == svc.TPEX_DAILY_URL:
+            return _http_response(200, tpex_body)
+        raise AssertionError(f"Unexpected URL: {url}")
+
+    def _snapshot():
+        return [
+            (
+                row.symbol,
+                row.market,
+                row.date,
+                row.open,
+                row.high,
+                row.low,
+                row.close,
+                row.volume,
+                row.turnover,
+                row.currency,
+                row.source,
+                row.created_at,
+            )
+            for row in db_session.query(PriceHistory)
+            .order_by(PriceHistory.symbol.asc())
+            .all()
+        ]
+
+    with patch.object(svc.requests, "get", side_effect=_fake_get):
+        first = svc.backfill_date(db_session, TRADING_DAY, market="BOTH")
+        before = _snapshot()
+        second = svc.backfill_date(db_session, TRADING_DAY, market="BOTH")
+        after = _snapshot()
+
+    assert first["written"] == 2
+    assert second["written"] == 2
+    assert db_session.query(PriceHistory).count() == 2
+    assert after == before

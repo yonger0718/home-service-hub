@@ -79,6 +79,11 @@ def _today_tw() -> date:
     return _now_tw().date()
 
 
+def _is_tw_trading_day(day: date) -> bool:
+    """Return true on a TW weekday (Mon-Fri); no holiday calendar."""
+    return day.weekday() < 5
+
+
 def run_tw_daily_prices(session_factory: Callable[[], ContextManager]) -> dict:
     """Backfill TWSE+TPEx EoD for today (TW)."""
     today = _today_tw()
@@ -93,6 +98,17 @@ def run_tw_daily_prices(session_factory: Callable[[], ContextManager]) -> dict:
             "written": result["written"],
         },
     )
+    if _is_tw_trading_day(today):
+        for exchange, row_count in (
+            ("TWSE", result["twse_rows"]),
+            ("TPEx", result["tpex_rows"]),
+        ):
+            if row_count == 0:
+                log.warning(
+                    "scheduler.tw_daily_prices.partial",
+                    exchange=exchange,
+                    date=result["date"],
+                )
     return result
 
 

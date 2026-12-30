@@ -1,10 +1,14 @@
 """Scheduler boot, gate logic, and job callable wiring."""
 
-from datetime import datetime, time, timedelta, timezone
-from unittest.mock import MagicMock, patch
+from contextlib import contextmanager
+from datetime import date, datetime, time, timedelta, timezone
+import json
+from unittest.mock import MagicMock, call, patch
 
 import pytest
+import requests
 
+from app.services import market_data_service
 from app.services import scheduler as sched
 
 TW = timezone(timedelta(hours=8))
@@ -93,6 +97,95 @@ def test_run_tw_daily_prices_calls_backfill_with_both():
     assert args[0] is db
     assert kwargs["market"] == "BOTH"
     assert result["written"] == 3
+
+
+def _ok_json_response(payload: dict) -> requests.Response:
+    response = requests.Response()
+    response.status_code = 200
+    response.reason = "OK"
+    response.url = "https://example.test/daily"
+    response._content = json.dumps(payload).encode("utf-8")
+    return response
+
+
+def test_run_tw_daily_prices_logs_partial_and_error_when_tpex_exhausts_retries(
+    db_session, rendered_log_lines
+):
+    twse_body = {
+        "tables": [
+            {
+                "fields": [
+                    "證券代號",
+                    "證券名稱",
+                    "成交股數",
+                    "成交筆數",
+                    "成交金額",
+                    "開盤價",
+                    "最高價",
+                    "最低價",
+                    "收盤價",
+                ],
+                "data": [
+                    ["2330", "台積電", "12,345,678", "9,000", "8,500,000,000", "600.00", "612.00", "599.00", "610.00"],
+                ],
+            }
+        ]
+    }
+
+    @contextmanager
+    def _factory():
+        yield db_session
+
+    def _fake_get(url, **kwargs):
+        if url == market_data_service.TWSE_MI_INDEX_URL:
+            return _ok_json_response(twse_body)
+        if url == market_data_service.TPEX_DAILY_URL:
+            raise requests.exceptions.ReadTimeout("tpex read timed out")
+        raise AssertionError(f"Unexpected URL: {url}")
+
+    with (
+        patch.object(sched, "_today_tw", return_value=date(2026, 5, 14)),
+        patch.object(market_data_service.requests, "get", side_effect=_fake_get) as mock_get,
+        patch.object(market_data_service, "_sleep") as mock_sleep,
+    ):
+        result = sched.run_tw_daily_prices(_factory)
+
+    assert result["date"] == "2026-05-14"
+    assert result["twse_rows"] == 1
+    assert result["tpex_rows"] == 0
+    assert result["written"] == 1
+    assert mock_get.call_count == 4  # 1 TWSE + 3 TPEx attempts
+    assert mock_sleep.call_args_list == [call(5.0), call(15.0)]
+
+    (partial,) = rendered_log_lines("scheduler.tw_daily_prices.partial")
+    assert partial["level"] == "warning"
+    assert partial["exchange"] == "TPEx"
+    assert partial["date"] == "2026-05-14"
+    assert len(rendered_log_lines("scheduler.tw_daily_prices.done")) == 1
+    errors = [
+        line for line in rendered_log_lines()
+        if line.get("logger") == "app.services.market_data_service" and line["level"] == "error"
+    ]
+    assert len(errors) == 1
+
+
+def test_run_tw_daily_prices_does_not_log_partial_on_weekend(rendered_log_lines):
+    db = MagicMock()
+    factory = MagicMock()
+    factory.return_value.__enter__.return_value = db
+    factory.return_value.__exit__.return_value = False
+    with (
+        patch.object(sched, "_today_tw", return_value=date(2026, 5, 16)),  # Saturday
+        patch.object(
+            sched.market_data_service,
+            "backfill_date",
+            return_value={"date": "2026-05-16", "twse_rows": 0, "tpex_rows": 0, "written": 0, "market": "BOTH"},
+        ),
+    ):
+        sched.run_tw_daily_prices(factory)
+
+    assert rendered_log_lines("scheduler.tw_daily_prices.partial") == []
+    assert len(rendered_log_lines("scheduler.tw_daily_prices.done")) == 1
 
 
 def test_run_quote_refresh_skips_outside_session():

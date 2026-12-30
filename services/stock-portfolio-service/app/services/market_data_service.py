@@ -18,10 +18,12 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from dataclasses import dataclass
 from datetime import date as dt_date
 from decimal import Decimal, InvalidOperation
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
+from urllib.parse import urlsplit
 
 import requests
 from sqlalchemy.orm import Session
@@ -33,7 +35,19 @@ logger = logging.getLogger(__name__)
 
 TWSE_MI_INDEX_URL = "https://www.twse.com.tw/rwd/zh/afterTrading/MI_INDEX"
 TPEX_DAILY_URL = "https://www.tpex.org.tw/www/zh-tw/afterTrading/dailyQuotes"
-DEFAULT_TIMEOUT_SEC = 20.0
+DEFAULT_CONNECT_TIMEOUT_SEC = 10
+DEFAULT_READ_TIMEOUT_SEC = 60
+DEFAULT_TIMEOUT_SEC: tuple[float, float] = (
+    DEFAULT_CONNECT_TIMEOUT_SEC,
+    DEFAULT_READ_TIMEOUT_SEC,
+)
+HTTP_RETRY_BACKOFF_SECS: tuple[float, ...] = (5.0, 15.0)
+HTTP_RETRY_MAX_ATTEMPTS = len(HTTP_RETRY_BACKOFF_SECS) + 1
+
+
+def _sleep(seconds: float) -> None:
+    """Module-level sleep wrapper so tests can patch pauses without sleeping."""
+    time.sleep(seconds)
 
 
 @dataclass(frozen=True, slots=True)
@@ -272,8 +286,150 @@ def _int_or_none(value: object) -> int | None:
 # ---------- HTTP fetch ----------
 
 
-def _http_get(url: str, params: dict[str, str]) -> bytes | None:
-    """GET ``url`` with TLS verification.
+def _url_host_and_path(url: str) -> tuple[str, str]:
+    """Return ``(host, path)`` without query string or fragment for safe logging."""
+    parts = urlsplit(url)
+    return parts.netloc, parts.path
+
+
+def _is_retryable_http_error(
+    exc: requests.exceptions.HTTPError,
+    response: requests.Response | None,
+) -> tuple[bool, int | None]:
+    resp = exc.response if exc.response is not None else response
+    status_code = getattr(resp, "status_code", None)
+    if isinstance(status_code, int):
+        return 500 <= status_code < 600, status_code
+    return False, None
+
+
+def _http_request(
+    method: str,
+    url: str,
+    *,
+    timeout: float | tuple[float, float] = DEFAULT_TIMEOUT_SEC,
+    sleep: Callable[[float], None] | None = None,
+    **kwargs: Any,
+) -> bytes | None:
+    """Send an HTTP request with fail-closed TLS verification and bounded retries.
+
+    Retries timeouts, connection errors (excluding ``SSLError``), and HTTP 5xx
+    responses up to ``HTTP_RETRY_MAX_ATTEMPTS`` attempts with pauses from
+    ``HTTP_RETRY_BACKOFF_SECS``. TLS verification errors and HTTP 4xx fail at
+    once without retrying.
+    """
+
+    bootstrap_truststore()
+    verify = get_tls_mode() != TLSMode.INSECURE
+    sleep_fn = _sleep if sleep is None else sleep
+    host, path = _url_host_and_path(url)
+    request_fn = requests.get if method == "GET" else requests.post
+    total_attempts = len(HTTP_RETRY_BACKOFF_SECS) + 1
+
+    for attempt in range(1, total_attempts + 1):
+        response: requests.Response | None = None
+        try:
+            response = request_fn(url, timeout=timeout, verify=verify, **kwargs)
+            response.raise_for_status()
+            return response.content
+        except requests.exceptions.SSLError as exc:
+            error_class = type(exc).__name__
+            logger.warning(
+                "Market-data %s attempt %d/%d failed host=%s path=%s error=%s",
+                method,
+                attempt,
+                total_attempts,
+                host,
+                path,
+                error_class,
+            )
+            logger.error(
+                "Market-data TLS verification failed (failing closed) host=%s path=%s error=%s",
+                host,
+                path,
+                error_class,
+            )
+            return None
+        except requests.exceptions.HTTPError as exc:
+            error_class = type(exc).__name__
+            retryable, status_code = _is_retryable_http_error(exc, response)
+            logger.warning(
+                "Market-data %s attempt %d/%d failed host=%s path=%s error=%s status=%s",
+                method,
+                attempt,
+                total_attempts,
+                host,
+                path,
+                error_class,
+                status_code,
+            )
+            if not retryable or attempt >= total_attempts:
+                logger.error(
+                    "Market-data %s failed after %d/%d attempts host=%s path=%s error=%s status=%s",
+                    method,
+                    attempt,
+                    total_attempts,
+                    host,
+                    path,
+                    error_class,
+                    status_code,
+                )
+                return None
+        except (requests.exceptions.Timeout, requests.exceptions.ConnectionError) as exc:
+            error_class = type(exc).__name__
+            logger.warning(
+                "Market-data %s attempt %d/%d failed host=%s path=%s error=%s",
+                method,
+                attempt,
+                total_attempts,
+                host,
+                path,
+                error_class,
+            )
+            if attempt >= total_attempts:
+                logger.error(
+                    "Market-data %s failed after %d/%d attempts host=%s path=%s error=%s",
+                    method,
+                    attempt,
+                    total_attempts,
+                    host,
+                    path,
+                    error_class,
+                )
+                return None
+        except requests.exceptions.RequestException as exc:
+            error_class = type(exc).__name__
+            logger.warning(
+                "Market-data %s attempt %d/%d failed host=%s path=%s error=%s",
+                method,
+                attempt,
+                total_attempts,
+                host,
+                path,
+                error_class,
+            )
+            logger.error(
+                "Market-data %s failed host=%s path=%s error=%s",
+                method,
+                host,
+                path,
+                error_class,
+            )
+            return None
+
+        sleep_fn(HTTP_RETRY_BACKOFF_SECS[attempt - 1])
+
+    return None
+
+
+def _http_get(
+    url: str,
+    params: dict[str, str],
+    *,
+    timeout: float | tuple[float, float] = DEFAULT_TIMEOUT_SEC,
+    sleep: Callable[[float], None] | None = None,
+) -> bytes | None:
+    """GET ``url`` with TLS verification and bounded retries.
 
     Fails closed on certificate errors. Operator-only ``TWSE_TLS_MODE=insecure``
     skips verification entirely; any other mode (including ``fallback``) requires
@@ -281,38 +437,19 @@ def _http_get(url: str, params: dict[str, str]) -> bytes | None:
     MITM-tampered OHLC into ``price_history``.
     """
 
-    bootstrap_truststore()
-    verify = get_tls_mode() != TLSMode.INSECURE
-    try:
-        response = requests.get(
-            url, params=params, timeout=DEFAULT_TIMEOUT_SEC, verify=verify
-        )
-        response.raise_for_status()
-        return response.content
-    except requests.exceptions.SSLError as exc:
-        logger.error("Market-data TLS verification failed (failing closed): %s", exc)
-        return None
-    except requests.exceptions.RequestException as exc:
-        logger.error("Market-data request failed: %s", exc)
-        return None
+    return _http_request("GET", url, params=params, timeout=timeout, sleep=sleep)
 
 
-def _http_post_form(url: str, data: dict[str, str]) -> bytes | None:
-    """POST form-encoded body with the same fail-closed TLS policy as ``_http_get``."""
-    bootstrap_truststore()
-    verify = get_tls_mode() != TLSMode.INSECURE
-    try:
-        response = requests.post(
-            url, data=data, timeout=DEFAULT_TIMEOUT_SEC, verify=verify
-        )
-        response.raise_for_status()
-        return response.content
-    except requests.exceptions.SSLError as exc:
-        logger.error("Market-data TLS verification failed (failing closed): %s", exc)
-        return None
-    except requests.exceptions.RequestException as exc:
-        logger.error("Market-data POST failed: %s", exc)
-        return None
+def _http_post_form(
+    url: str,
+    data: dict[str, str],
+    *,
+    timeout: float | tuple[float, float] = DEFAULT_TIMEOUT_SEC,
+    sleep: Callable[[float], None] | None = None,
+) -> bytes | None:
+    """POST form-encoded body with the same retry and fail-closed TLS policy as ``_http_get``."""
+
+    return _http_request("POST", url, data=data, timeout=timeout, sleep=sleep)
 
 
 def fetch_twse_date(date: dt_date) -> list[DailyPriceRow]:
