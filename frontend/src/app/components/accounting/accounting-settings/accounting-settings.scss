@@ -61,7 +61,7 @@ summary.srow::-webkit-details-marker { display: none; }
 .row-name { background: none; border: 0; color: var(--app-text); flex: 1 1 8rem; font: inherit; min-width: 0; }
 .cat-icon { text-align: center; width: 2.5rem; }
 .cat-color { height: 28px; padding: 0; width: 32px; }
-.hidden-cat { opacity: 0.5; }
+.hidden-cat .row-name { color: var(--app-text-muted); }
 /* 釘選 toggle of a category row: an outlined pin when off, a filled primary chip when on (`aria-pressed`). */
 .data-row button.cat-pin {
   align-items: center;

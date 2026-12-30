@@ -11,8 +11,8 @@
   padding: 10px 0;
 }
 
-/* A non-active rule dims its text only; the switch and ⋯ stay full strength. */
-.rule-row.inactive .rule-open { opacity: 0.7; }
+/* A non-active rule mutes its label only; the switch, badges and ⋯ stay full strength. */
+.rule-row.inactive .rule-label { color: var(--app-text-muted); }
 
 .rule-handle, .rule-more {
   align-items: center;
