@@ -519,7 +519,12 @@ def test_split_group_with_both_whole_and_member_charges_claims_nothing_wrongly(d
     )
     stored = by_provider_id(db_session)
     assert (stored["0000-tx-100-second"].state, stored["0000-tx-100-second"].ledger_entry_id) == ("matched", e_exp1.id)
-    assert stored["0000-tx-60-first"].ledger_entry_id is None and stored["0000-tx-60-first"].state != "matched"
+    assert (
+        stored["0000-tx-60-first"].state,
+        stored["0000-tx-60-first"].review_reason,
+        stored["0000-tx-60-first"].ledger_entry_id,
+        stored["0000-tx-60-first"].hint_entry_id,
+    ) == ("review", REASON_AMBIGUOUS, None, e_exp1.id)
 
     # Separate syncs: $60 arrives first (goes to review with hint, claims nothing), then $100 arrives and matches whole.
     sync_rows(
@@ -579,6 +584,127 @@ def test_uncertain_cross_account_split_group_goes_to_review_with_hint(db_session
             None,
             e_card.id,
         )
+
+
+def test_uncertain_cross_account_split_blocks_exact_standalone_claim_and_keeps_hint(db_session, cipher):
+    conn, card, _ = make_live_card(db_session, cipher)
+    cash = make_account(db_session, name="Cash USD", currency="USD", is_credit=False)
+    _, (e_card, _e_cash) = _make_split_group(
+        db_session,
+        card,
+        [(card, "-60.00", "expense"), (cash, "-40.00", "expense")],
+        entry_date=date(2026, 3, 5),
+        merchant="Shared Bistro",
+    )
+    e_standalone = make_entry(
+        db_session,
+        card,
+        "-100.00",
+        kind="expense",
+        entry_date=date(2026, 3, 5),
+        posted_date=date(2026, 3, 5),
+        merchant="Solo Market",
+    )
+    db_session.commit()
+
+    res = sync_rows(
+        db_session,
+        cipher,
+        conn,
+        page(
+            [tx("0000-tx-cross-vs-solo-100", 100.0, "2026-03-05", account=CARD_SRC, merchant="Solo Market")],
+            cursor="0000-cur-01",
+        ),
+        today=date(2026, 3, 7),
+    )
+
+    row = by_provider_id(db_session)["0000-tx-cross-vs-solo-100"]
+    assert res.match is not None and res.match.matched == 0 and res.match.review == 1
+    assert (row.state, row.review_reason, row.ledger_entry_id, row.matched_at, row.hint_entry_id) == (
+        "review",
+        REASON_AMBIGUOUS,
+        None,
+        None,
+        e_card.id,
+    )
+    assert row.ledger_entry_id != e_standalone.id
+
+
+def test_split_group_member_evidence_survives_whole_claim_in_same_batch(db_session, cipher):
+    conn, card, _ = make_live_card(db_session, cipher)
+    _, (e_81_a, _e_40_a) = _make_split_group(
+        db_session,
+        card,
+        [(card, "-81.00", "expense"), (card, "-40.00", "receivable")],
+        entry_date=date(2026, 3, 5),
+        merchant="Split Harbor",
+    )
+    _, (e_81_b, _e_40_b) = _make_split_group(
+        db_session,
+        card,
+        [(card, "-81.00", "expense"), (card, "-40.00", "receivable")],
+        entry_date=date(2026, 3, 15),
+        merchant="Split Harbor",
+    )
+    db_session.commit()
+
+    # $81 before $121 on Mar 5, evaluated Mar 7: $121 matches whole group; $81 -> review with $81 member as hint.
+    res1 = sync_rows(
+        db_session,
+        cipher,
+        conn,
+        page(
+            [
+                tx("0000-tx-81-a", 81.0, "2026-03-05", account=CARD_SRC, merchant="Split Harbor"),
+                tx("0000-tx-121-a", 121.0, "2026-03-05", account=CARD_SRC, merchant="Split Harbor"),
+            ],
+            cursor="0000-cur-01",
+        ),
+        today=date(2026, 3, 7),
+    )
+    stored = by_provider_id(db_session)
+    assert res1.match is not None and res1.match.matched == 1 and res1.match.review == 1
+    assert (
+        stored["0000-tx-121-a"].state,
+        stored["0000-tx-121-a"].ledger_entry_id,
+        stored["0000-tx-121-a"].review_reason,
+        stored["0000-tx-121-a"].hint_entry_id,
+    ) == ("matched", e_81_a.id, None, None)
+    assert (
+        stored["0000-tx-81-a"].state,
+        stored["0000-tx-81-a"].review_reason,
+        stored["0000-tx-81-a"].ledger_entry_id,
+        stored["0000-tx-81-a"].hint_entry_id,
+    ) == ("review", REASON_AMBIGUOUS, None, e_81_a.id)
+
+    # Reversed batch order ($121 before $81) produces the same result.
+    res2 = sync_rows(
+        db_session,
+        cipher,
+        conn,
+        page(
+            [
+                tx("0000-tx-121-b", 121.0, "2026-03-15", account=CARD_SRC, merchant="Split Harbor"),
+                tx("0000-tx-81-b", 81.0, "2026-03-15", account=CARD_SRC, merchant="Split Harbor"),
+            ],
+            cursor="0000-cur-02",
+        ),
+        today=date(2026, 3, 17),
+    )
+    stored = by_provider_id(db_session)
+    assert res2.match is not None and res2.match.matched == 1 and res2.match.review == 1
+    assert (
+        stored["0000-tx-121-b"].state,
+        stored["0000-tx-121-b"].ledger_entry_id,
+        stored["0000-tx-121-b"].review_reason,
+        stored["0000-tx-121-b"].hint_entry_id,
+    ) == ("matched", e_81_b.id, None, None)
+    assert (
+        stored["0000-tx-81-b"].state,
+        stored["0000-tx-81-b"].review_reason,
+        stored["0000-tx-81-b"].ledger_entry_id,
+        stored["0000-tx-81-b"].hint_entry_id,
+    ) == ("review", REASON_AMBIGUOUS, None, e_81_b.id)
 
 
 # --- Statement coverage coexistence ---
@@ -1326,6 +1452,143 @@ def test_date_correction_across_statement_live_from_reevaluates_auto_scope_but_k
 
     resp = client.get("/card-feed/review", params={"include_all": "true"})
     assert resp.status_code == 200 and resp.json()["items"] == [] and resp.json()["total"] == 0
+
+
+def test_linked_and_decided_review_rows_respect_statement_live_from_both_directions(
+    db_session, cipher, client, today
+):
+    today(date(2026, 3, 25))
+    conn, card, _ = make_live_card(db_session, cipher, live_from=date(2026, 3, 10))
+    linked_entry = make_entry(
+        db_session, card, "-45.00", kind="expense", entry_date=date(2026, 3, 12), posted_date=date(2026, 3, 12)
+    )
+    db_session.commit()
+
+    # Initial sync: linked row matches on Mar 12; second row is unrecorded -> owner marks it ignored.
+    sync_rows(
+        db_session,
+        cipher,
+        conn,
+        page(
+            [
+                tx("0000-tx-linked-cut", 45.0, "2026-03-12", account=CARD_SRC),
+                tx("0000-tx-decided-cut", 62.0, "2026-03-12", account=CARD_SRC),
+            ],
+            cursor="0000-cur-01",
+        ),
+        today=date(2026, 3, 25),
+    )
+    assert by_provider_id(db_session)["0000-tx-linked-cut"].ledger_entry_id == linked_entry.id
+
+    db_session.execute(
+        text(
+            "UPDATE feed_transaction SET state = 'ignored', reason = 'owner', review_reason = NULL "
+            "WHERE provider_transaction_id = '0000-tx-decided-cut'"
+        )
+    )
+    db_session.commit()
+
+    # Provider turns the owner-ignored row pending again -> review with changed_after_decision preserving decision.
+    sync_rows(
+        db_session,
+        cipher,
+        conn,
+        page(
+            modified=[tx("0000-tx-decided-cut", 62.0, "2026-03-12", account=CARD_SRC, pending=True)],
+            cursor="0000-cur-02",
+        ),
+        today=date(2026, 3, 25),
+    )
+    decided_before = by_provider_id(db_session)["0000-tx-decided-cut"]
+    assert (decided_before.state, decided_before.review_reason) == ("review", "changed_after_decision")
+    assert decided_before.reason is not None and "was ignored: owner" in decided_before.reason
+    decided_reason_text = decided_before.reason
+
+    # Direction 1: provider moves both dates before statement_live_from (Mar 12 -> Mar 5).
+    # Link drops with old hint preserved; owner decision stays stored; neither row is listed (include_all included).
+    sync_rows(
+        db_session,
+        cipher,
+        conn,
+        page(
+            modified=[
+                tx("0000-tx-linked-cut", 45.0, "2026-03-05", account=CARD_SRC),
+                tx("0000-tx-decided-cut", 62.0, "2026-03-05", account=CARD_SRC, pending=False),
+            ],
+            cursor="0000-cur-03",
+        ),
+        today=date(2026, 3, 25),
+    )
+    stored = by_provider_id(db_session)
+    row_linked = stored["0000-tx-linked-cut"]
+    row_decided = stored["0000-tx-decided-cut"]
+    assert (
+        row_linked.state,
+        row_linked.review_reason,
+        row_linked.ledger_entry_id,
+        row_linked.hint_entry_id,
+        row_linked.posted_date,
+    ) == ("review", REASON_CHANGED_AFTER_LINK, None, linked_entry.id, date(2026, 3, 5))
+    assert (
+        row_decided.state,
+        row_decided.review_reason,
+        row_decided.reason,
+        row_decided.posted_date,
+    ) == ("review", "changed_after_decision", decided_reason_text, date(2026, 3, 5))
+
+    for params in ({}, {"include_all": "true"}):
+        resp = client.get("/card-feed/review", params=params)
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["items"] == [] and body["total"] == 0
+
+    # Direction 2: provider corrects both dates back on/after statement_live_from (Mar 5 -> Mar 12).
+    # Both rows reappear in the listing with their old hint and owner decision unchanged.
+    sync_rows(
+        db_session,
+        cipher,
+        conn,
+        page(
+            modified=[
+                tx("0000-tx-linked-cut", 45.0, "2026-03-12", account=CARD_SRC),
+                tx("0000-tx-decided-cut", 62.0, "2026-03-12", account=CARD_SRC, pending=False),
+            ],
+            cursor="0000-cur-04",
+        ),
+        today=date(2026, 3, 25),
+    )
+    stored = by_provider_id(db_session)
+    row_linked = stored["0000-tx-linked-cut"]
+    row_decided = stored["0000-tx-decided-cut"]
+    assert (
+        row_linked.state,
+        row_linked.review_reason,
+        row_linked.ledger_entry_id,
+        row_linked.hint_entry_id,
+        row_linked.posted_date,
+    ) == ("review", REASON_CHANGED_AFTER_LINK, None, linked_entry.id, date(2026, 3, 12))
+    assert (
+        row_decided.state,
+        row_decided.review_reason,
+        row_decided.reason,
+        row_decided.posted_date,
+    ) == ("review", "changed_after_decision", decided_reason_text, date(2026, 3, 12))
+
+    for params in ({}, {"include_all": "true"}):
+        resp = client.get("/card-feed/review", params=params)
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["total"] == 2
+        items_by_id = {item["id"]: item for item in body["items"]}
+        assert set(items_by_id) == {row_linked.id, row_decided.id}
+        assert (items_by_id[row_linked.id]["reason"], items_by_id[row_linked.id]["hint_entry_id"]) == (
+            REASON_CHANGED_AFTER_LINK,
+            linked_entry.id,
+        )
+        assert (items_by_id[row_decided.id]["reason"], items_by_id[row_decided.id]["hint_entry_id"]) == (
+            "changed_after_decision",
+            None,
+        )
 
 
 # --- Grace period: day 5 match vs day 8 unrecorded ---
