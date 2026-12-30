@@ -25,7 +25,7 @@
   width: 64px;
 
   .ico { border-radius: inherit; }
-  &.tinted { color: #fff; }
+  &.tinted { color: var(--app-on-primary); }
 }
 
 .look-body { flex: 1; min-width: 240px; display: flex; flex-direction: column; gap: 12px; }

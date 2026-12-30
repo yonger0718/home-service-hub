@@ -152,7 +152,7 @@ h3 {
   width: 42px;
 
   &::after {
-    background: #fff;
+    background: var(--app-on-primary);
     border-radius: 50%;
     content: '';
     height: 20px;

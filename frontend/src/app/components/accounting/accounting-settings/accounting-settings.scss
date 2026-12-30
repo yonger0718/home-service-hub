@@ -100,7 +100,7 @@ summary.srow::-webkit-details-marker { display: none; }
   position: relative;
   width: 42px;
 
-  &::after { background: #fff; border-radius: 50%; content: ''; height: 20px; left: 2px; position: absolute; top: 2px; width: 20px; }
+  &::after { background: var(--app-on-primary); border-radius: 50%; content: ''; height: 20px; left: 2px; position: absolute; top: 2px; width: 20px; }
   &.on { background: var(--app-success); }
   &.on::after { left: 20px; }
 }
