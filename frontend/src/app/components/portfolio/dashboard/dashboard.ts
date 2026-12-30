@@ -135,12 +135,14 @@ export class PortfolioDashboardComponent implements OnInit {
   readonly marketFilter = signal<'ALL' | MarketCode>('ALL');
   /** ISO timestamp of the latest successful summary read, from `DASHBOARD_CLOCK`. */
   private readonly summaryReadAt = signal<string | null>(null);
+  /** Whether `summaryReadAt` came from the reload following a successful quote refresh. */
+  private readonly summaryFromQuoteRefresh = signal(false);
   /** Re-evaluates the quote line each minute so the 盤中 / 台股收盤 tag follows the clock (-1: interval starts at 0). */
   private readonly minuteTick = toSignal(interval(60_000), { initialValue: -1 });
-  /** `行情更新於 HH:mm · …` under the page title; null hides it. */
+  /** `行情更新於 …` after a successful quote refresh, otherwise `資料讀取於 …`; null hides it. */
   readonly quoteLine = computed(() => {
     this.minuteTick();
-    return quoteTimeLabel(this.summaryReadAt(), this.clock());
+    return quoteTimeLabel(this.summaryReadAt(), this.clock(), this.summaryFromQuoteRefresh());
   });
   /** 待收股利 rows; null when the dividends or names are unavailable, which omits the block. */
   readonly pendingDividends = signal<PendingRow[] | null>(null);
@@ -584,25 +586,28 @@ export class PortfolioDashboardComponent implements OnInit {
     this.quoteRefreshFailed.set(false);
     this.portfolioService.refreshQuotes().subscribe({
       next: (response) => {
-        if (this.quoteRefreshGeneration === generation) {
-          this.quoteRefreshFailed.set(false);
-        }
+        if (this.quoteRefreshGeneration !== generation) return;
+        this.quoteRefreshFailed.set(false);
         if (response?.refresh_scheduled) {
           this.pollRecalcStatus(generation);
           return;
         }
-        this.reloadSummary();
+        this.reloadSummary(true);
       },
       error: (err) => {
         if (err?.status === 409) {
-          this.toasts.error('另一筆重算進行中，稍候再試');
+          if (this.quoteRefreshGeneration === generation) {
+            this.toasts.error('另一筆重算進行中，稍候再試');
+          }
         } else if (err?.status !== 204) {
           console.error('refreshQuotes failed', err);
           if (this.quoteRefreshGeneration === generation) {
             this.quoteRefreshFailed.set(true);
           }
         }
-        this.reloadSummary();
+        if (this.quoteRefreshGeneration === generation) {
+          this.reloadSummary(false);
+        }
       },
     });
   }
@@ -722,18 +727,25 @@ export class PortfolioDashboardComponent implements OnInit {
   }
 
   private pollRecalcStatus(generation: number): void {
+    let completed = false;
     interval(1000)
       .pipe(
         switchMap(() => this.portfolioService.getRecalcStatus()),
         takeWhile(status => !['completed', 'partial', 'failed'].includes(status.quote_refresh?.state ?? status.state), true),
         takeUntil(timer(30000)),
         takeUntilDestroyed(this.destroyRef),
-        finalize(() => this.reloadSummary()),
+        finalize(() => {
+          if (this.quoteRefreshGeneration === generation) {
+            this.reloadSummary(completed);
+          }
+        }),
       )
       .subscribe({
         next: (status) => {
           const state = status.quote_refresh?.state ?? status.state;
-          if (state === 'failed' && this.quoteRefreshGeneration === generation) {
+          if (state === 'completed') {
+            completed = true;
+          } else if (state === 'failed' && this.quoteRefreshGeneration === generation) {
             this.quoteRefreshFailed.set(true);
           }
         },
@@ -746,7 +758,7 @@ export class PortfolioDashboardComponent implements OnInit {
       });
   }
 
-  reloadSummary(): void {
+  reloadSummary(fromQuoteRefresh = false): void {
     const generation = ++this.summaryGeneration;
     this.summaryRetrying.set(true);
     this.portfolioService.getSummary().subscribe({
@@ -758,6 +770,7 @@ export class PortfolioDashboardComponent implements OnInit {
         const filter = this.marketFilter();
         if (filter !== 'ALL' && !this.availableMarkets().includes(filter)) this.selectMarketFilter('ALL');
         this.summaryReadAt.set(this.clock().toISOString());
+        this.summaryFromQuoteRefresh.set(fromQuoteRefresh);
         this.summaryRetrying.set(false);
         this.loading.set(false);
       },

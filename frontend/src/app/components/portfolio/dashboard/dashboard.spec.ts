@@ -718,11 +718,11 @@ describe('PortfolioDashboardComponent', () => {
       return (fixture.nativeElement as HTMLElement).querySelector('app-page-header')!;
     }
 
-    it('shows the summary read time from the injected clock on open', () => {
+    it('shows 資料讀取於 with the summary read time from the injected clock on open', () => {
       const fixture = TestBed.createComponent(PortfolioDashboardComponent);
       fixture.detectChanges();
 
-      expect(header(fixture).querySelector('.page-subtitle')?.textContent?.trim()).toBe('行情更新於 13:00 · 盤中');
+      expect(header(fixture).querySelector('.page-subtitle')?.textContent?.trim()).toBe('資料讀取於 13:00 · 盤中');
       expect(portfolioService.getRecalcStatus).not.toHaveBeenCalled();
     });
 
@@ -735,9 +735,21 @@ describe('PortfolioDashboardComponent', () => {
       expect(header(fixture).querySelector('h1')).not.toBeNull();
     });
 
-    it('updates the quote time line after a click whose poll completes', () => {
+    it('shows 行情更新於 after a click whose refreshQuotes returns directly without scheduling', () => {
       const fixture = createFixture();
-      expect(header(fixture).querySelector('.page-subtitle')?.textContent?.trim()).toBe('行情更新於 13:00 · 盤中');
+      expect(header(fixture).querySelector('.page-subtitle')?.textContent?.trim()).toBe('資料讀取於 13:00 · 盤中');
+
+      now = new Date('2026-10-22T05:10:00Z');
+      portfolioService.refreshQuotes.mockReturnValue(of(null));
+      (fixture.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('app-page-header app-btn button')!.click();
+      fixture.detectChanges();
+
+      expect(header(fixture).querySelector('.page-subtitle')?.textContent?.trim()).toBe('行情更新於 13:10 · 盤中');
+    });
+
+    it('shows 行情更新於 after a click whose scheduled poll completes', () => {
+      const fixture = createFixture();
+      expect(header(fixture).querySelector('.page-subtitle')?.textContent?.trim()).toBe('資料讀取於 13:00 · 盤中');
 
       now = new Date('2026-10-22T05:15:00Z');
       portfolioService.refreshQuotes.mockReturnValue(of({ refresh_scheduled: true }));
@@ -752,40 +764,184 @@ describe('PortfolioDashboardComponent', () => {
       expect(header(fixture).querySelector('.page-subtitle')?.textContent?.trim()).toBe('行情更新於 13:15 · 盤中');
     });
 
+    it.each(['partial', 'failed'] as const)(
+      'shows 資料讀取於 when a scheduled poll ends %s',
+      (finalState) => {
+        const fixture = createFixture();
+        // Start from a refreshed header so this also verifies the label reverts to 資料讀取於.
+        now = new Date('2026-10-22T05:05:00Z');
+        portfolioService.refreshQuotes.mockReturnValue(of(null));
+        (fixture.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('app-page-header app-btn button')!.click();
+        fixture.detectChanges();
+        expect(header(fixture).querySelector('.page-subtitle')?.textContent?.trim()).toBe('行情更新於 13:05 · 盤中');
+
+        now = new Date('2026-10-22T05:15:00Z');
+        portfolioService.refreshQuotes.mockReturnValue(of({ refresh_scheduled: true }));
+        portfolioService.getRecalcStatus.mockReturnValue(of({
+          state: 'idle',
+          quote_refresh: { state: finalState },
+        }));
+        (fixture.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('app-page-header app-btn button')!.click();
+        vi.advanceTimersByTime(1000);
+        fixture.detectChanges();
+
+        expect(header(fixture).querySelector('.page-subtitle')?.textContent?.trim()).toBe('資料讀取於 13:15 · 盤中');
+      },
+    );
+
+    it('shows 資料讀取於 when a scheduled poll times out', () => {
+      const fixture = createFixture();
+      now = new Date('2026-10-22T05:05:00Z');
+      portfolioService.refreshQuotes.mockReturnValue(of(null));
+      (fixture.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('app-page-header app-btn button')!.click();
+      fixture.detectChanges();
+      expect(header(fixture).querySelector('.page-subtitle')?.textContent?.trim()).toBe('行情更新於 13:05 · 盤中');
+
+      now = new Date('2026-10-22T05:15:00Z');
+      portfolioService.refreshQuotes.mockReturnValue(of({ refresh_scheduled: true }));
+      portfolioService.getRecalcStatus.mockReturnValue(of({
+        state: 'idle',
+        quote_refresh: { state: 'running' },
+      }));
+      (fixture.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('app-page-header app-btn button')!.click();
+      vi.advanceTimersByTime(30_000);
+      fixture.detectChanges();
+
+      expect(header(fixture).querySelector('.page-subtitle')?.textContent?.trim()).toBe('資料讀取於 13:15 · 盤中');
+    });
+
+    it('shows 資料讀取於 when a scheduled poll errors', () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      const fixture = createFixture();
+      now = new Date('2026-10-22T05:05:00Z');
+      portfolioService.refreshQuotes.mockReturnValue(of(null));
+      (fixture.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('app-page-header app-btn button')!.click();
+      fixture.detectChanges();
+      expect(header(fixture).querySelector('.page-subtitle')?.textContent?.trim()).toBe('行情更新於 13:05 · 盤中');
+
+      now = new Date('2026-10-22T05:15:00Z');
+      portfolioService.refreshQuotes.mockReturnValue(of({ refresh_scheduled: true }));
+      portfolioService.getRecalcStatus.mockReturnValue(throwError(() => ({ status: 500 })));
+      (fixture.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('app-page-header app-btn button')!.click();
+      vi.advanceTimersByTime(1000);
+      fixture.detectChanges();
+
+      expect(header(fixture).querySelector('.page-subtitle')?.textContent?.trim()).toBe('資料讀取於 13:15 · 盤中');
+    });
+
+    it.each([
+      ['409', { status: 409 }],
+      ['HTTP 500', { status: 500 }],
+    ] as const)('shows 資料讀取於 when refreshQuotes fails with %s', (_label, error) => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      const fixture = createFixture();
+      now = new Date('2026-10-22T05:05:00Z');
+      portfolioService.refreshQuotes.mockReturnValue(of(null));
+      (fixture.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('app-page-header app-btn button')!.click();
+      fixture.detectChanges();
+      expect(header(fixture).querySelector('.page-subtitle')?.textContent?.trim()).toBe('行情更新於 13:05 · 盤中');
+
+      now = new Date('2026-10-22T05:15:00Z');
+      portfolioService.refreshQuotes.mockReturnValue(throwError(() => error));
+      (fixture.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('app-page-header app-btn button')!.click();
+      fixture.detectChanges();
+
+      expect(header(fixture).querySelector('.page-subtitle')?.textContent?.trim()).toBe('資料讀取於 13:15 · 盤中');
+    });
+
+    it('turns 行情更新於 back to 資料讀取於 with the newer time after a summary-error retry read', () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      const fixture = createFixture();
+      const root = fixture.nativeElement as HTMLElement;
+
+      now = new Date('2026-10-22T05:10:00Z');
+      portfolioService.refreshQuotes.mockReturnValue(of(null));
+      root.querySelector<HTMLButtonElement>('app-page-header app-btn button')!.click();
+      fixture.detectChanges();
+      expect(header(fixture).querySelector('.page-subtitle')?.textContent?.trim()).toBe('行情更新於 13:10 · 盤中');
+
+      // A later summary read fails: the earlier 行情更新於 stays until the retry succeeds.
+      now = new Date('2026-10-22T05:15:00Z');
+      portfolioService.getSummary.mockReturnValue(throwError(() => ({ status: 500 })));
+      fixture.componentInstance.reloadSummary();
+      fixture.detectChanges();
+      expect(header(fixture).querySelector('.page-subtitle')?.textContent?.trim()).toBe('行情更新於 13:10 · 盤中');
+
+      now = new Date('2026-10-22T05:25:00Z');
+      portfolioService.getSummary.mockReturnValue(of(buildSummary()));
+      root.querySelector<HTMLButtonElement>('.summary-reload-error .banner-action')!.click();
+      fixture.detectChanges();
+
+      expect(header(fixture).querySelector('.page-subtitle')?.textContent?.trim()).toBe('資料讀取於 13:25 · 盤中');
+    });
+
+    it('does not let an older in-flight refresh turn the label to 行情更新於 after a newer failing refresh', () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      const first$ = new Subject<unknown>();
+      const second$ = new Subject<unknown>();
+      const fixture = createFixture();
+      portfolioService.refreshQuotes.mockReturnValueOnce(first$).mockReturnValueOnce(second$);
+
+      fixture.componentInstance.loadSummary();
+      fixture.componentInstance.loadSummary();
+      now = new Date('2026-10-22T05:15:00Z');
+      second$.error({ status: 500 });
+      fixture.detectChanges();
+      expect(header(fixture).querySelector('.page-subtitle')?.textContent?.trim()).toBe('資料讀取於 13:15 · 盤中');
+
+      now = new Date('2026-10-22T05:20:00Z');
+      first$.next(null);
+      first$.complete();
+      fixture.detectChanges();
+
+      expect(header(fixture).querySelector('.page-subtitle')?.textContent?.trim()).toBe('資料讀取於 13:15 · 盤中');
+    });
+
     it('keeps the earlier quote time line when a later summary read fails', () => {
       vi.spyOn(console, 'error').mockImplementation(() => {});
       const fixture = createFixture();
-      expect(header(fixture).querySelector('.page-subtitle')?.textContent?.trim()).toBe('行情更新於 13:00 · 盤中');
+      expect(header(fixture).querySelector('.page-subtitle')?.textContent?.trim()).toBe('資料讀取於 13:00 · 盤中');
 
       now = new Date('2026-10-22T05:15:00Z');
       portfolioService.getSummary.mockReturnValue(throwError(() => ({ status: 500 })));
       fixture.componentInstance.reloadSummary();
       fixture.detectChanges();
 
-      expect(header(fixture).querySelector('.page-subtitle')?.textContent?.trim()).toBe('行情更新於 13:00 · 盤中');
+      expect(header(fixture).querySelector('.page-subtitle')?.textContent?.trim()).toBe('資料讀取於 13:00 · 盤中');
     });
 
     it('re-tags the quote line as the clock passes the session close', () => {
       now = new Date('2026-10-22T05:20:00Z');
       const fixture = createFixture();
-      expect(header(fixture).querySelector('.page-subtitle')?.textContent?.trim()).toBe('行情更新於 13:20 · 盤中');
+      expect(header(fixture).querySelector('.page-subtitle')?.textContent?.trim()).toBe('資料讀取於 13:20 · 盤中');
 
       now = new Date('2026-10-22T05:31:00Z');
       vi.advanceTimersByTime(60_000);
       fixture.detectChanges();
 
-      expect(header(fixture).querySelector('.page-subtitle')?.textContent?.trim()).toBe('行情更新於 13:20 · 台股收盤');
+      expect(header(fixture).querySelector('.page-subtitle')?.textContent?.trim()).toBe('資料讀取於 13:20 · 台股收盤');
     });
 
-    it('dates the quote line as MM/DD HH:mm when the read was on an earlier day and the clock has moved on', () => {
+    it('dates the quote line as MM/DD HH:mm when the read was on an earlier Taipei day, for both 資料讀取於 and 行情更新於', () => {
       now = new Date('2026-10-21T05:30:00Z');
       const fixture = createFixture();
+      expect(header(fixture).querySelector('.page-subtitle')?.textContent?.trim()).toBe('資料讀取於 13:30 · 台股收盤');
+
+      now = new Date('2026-10-22T05:00:00Z');
+      vi.advanceTimersByTime(60_000);
+      fixture.detectChanges();
+      expect(header(fixture).querySelector('.page-subtitle')?.textContent?.trim()).toBe('資料讀取於 10/21 13:30 · 盤中');
+
+      // Refresh on 10/21 at 13:30, then view on 10/22 at 13:00 Taipei.
+      now = new Date('2026-10-21T05:30:00Z');
+      portfolioService.refreshQuotes.mockReturnValue(of(null));
+      (fixture.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('app-page-header app-btn button')!.click();
+      fixture.detectChanges();
       expect(header(fixture).querySelector('.page-subtitle')?.textContent?.trim()).toBe('行情更新於 13:30 · 台股收盤');
 
       now = new Date('2026-10-22T05:00:00Z');
       vi.advanceTimersByTime(60_000);
       fixture.detectChanges();
-
       expect(header(fixture).querySelector('.page-subtitle')?.textContent?.trim()).toBe('行情更新於 10/21 13:30 · 盤中');
     });
 

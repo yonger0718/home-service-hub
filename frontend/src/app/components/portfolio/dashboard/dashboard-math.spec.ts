@@ -122,52 +122,62 @@ describe('dashboard math', () => {
   });
 
   describe('quoteTimeLabel', () => {
-    it('tags 盤中 inside the half-open Taipei session', () => {
-      expect(quoteTimeLabel('2026-10-22T05:29:00Z', new Date('2026-10-22T05:29:30Z'))).toBe('行情更新於 13:29 · 盤中');
+    it('tags 盤中 inside the half-open Taipei session for both 資料讀取於 and 行情更新於', () => {
+      expect(quoteTimeLabel('2026-10-22T05:29:00Z', new Date('2026-10-22T05:29:30Z'))).toBe('資料讀取於 13:29 · 盤中');
+      expect(quoteTimeLabel('2026-10-22T05:29:00Z', new Date('2026-10-22T05:29:30Z'), false)).toBe('資料讀取於 13:29 · 盤中');
+      expect(quoteTimeLabel('2026-10-22T05:29:00Z', new Date('2026-10-22T05:29:30Z'), true)).toBe('行情更新於 13:29 · 盤中');
     });
 
     it('tags 台股收盤 at 13:30 Taipei (the window is closed)', () => {
-      expect(quoteTimeLabel('2026-10-22T05:30:00Z', new Date('2026-10-22T05:30:30Z'))).toBe(
+      expect(quoteTimeLabel('2026-10-22T05:30:00Z', new Date('2026-10-22T05:30:30Z'), false)).toBe(
+        '資料讀取於 13:30 · 台股收盤',
+      );
+      expect(quoteTimeLabel('2026-10-22T05:30:00Z', new Date('2026-10-22T05:30:30Z'), true)).toBe(
         '行情更新於 13:30 · 台股收盤',
       );
     });
 
     it('tags 台股收盤 after hours', () => {
-      expect(quoteTimeLabel('2026-10-22T09:00:00Z', new Date('2026-10-22T09:00:30Z'))).toBe(
+      expect(quoteTimeLabel('2026-10-22T09:00:00Z', new Date('2026-10-22T09:00:30Z'), true)).toBe(
         '行情更新於 17:00 · 台股收盤',
       );
     });
 
     it('tags 台股收盤 before 09:00 Taipei', () => {
-      expect(quoteTimeLabel('2026-10-22T00:59:00Z', new Date('2026-10-22T00:59:30Z'))).toBe(
-        '行情更新於 08:59 · 台股收盤',
+      expect(quoteTimeLabel('2026-10-22T00:59:00Z', new Date('2026-10-22T00:59:30Z'), false)).toBe(
+        '資料讀取於 08:59 · 台股收盤',
       );
     });
 
     it('tags 台股收盤 on a Saturday morning', () => {
       // 2026-10-24 is a Saturday; 02:00Z is 10:00 Taipei.
-      expect(quoteTimeLabel('2026-10-24T02:00:00Z', new Date('2026-10-24T02:00:00Z'))).toBe(
+      expect(quoteTimeLabel('2026-10-24T02:00:00Z', new Date('2026-10-24T02:00:00Z'), true)).toBe(
         '行情更新於 10:00 · 台股收盤',
       );
     });
 
-    it('takes the time from finished_at and the tag from now, dated when finished_at is an earlier Taipei day', () => {
-      expect(quoteTimeLabel('2026-10-21T09:00:00Z', new Date('2026-10-22T02:00:00Z'))).toBe('行情更新於 10/21 17:00 · 盤中');
+    it('takes the time from the read and the tag from now, dated when on an earlier Taipei day, for both words', () => {
+      expect(quoteTimeLabel('2026-10-21T09:00:00Z', new Date('2026-10-22T02:00:00Z'), false)).toBe('資料讀取於 10/21 17:00 · 盤中');
+      expect(quoteTimeLabel('2026-10-21T09:00:00Z', new Date('2026-10-22T02:00:00Z'), true)).toBe('行情更新於 10/21 17:00 · 盤中');
       // Friday 13:30 seen on Monday 10:00 Taipei.
-      expect(quoteTimeLabel('2026-10-16T05:30:00Z', new Date('2026-10-19T02:00:00Z'))).toBe('行情更新於 10/16 13:30 · 盤中');
+      expect(quoteTimeLabel('2026-10-16T05:30:00Z', new Date('2026-10-19T02:00:00Z'), false)).toBe('資料讀取於 10/16 13:30 · 盤中');
+      expect(quoteTimeLabel('2026-10-16T05:30:00Z', new Date('2026-10-19T02:00:00Z'), true)).toBe('行情更新於 10/16 13:30 · 盤中');
     });
 
-    it('compares days in Taipei, not UTC', () => {
+    it('compares days in Taipei, not UTC, for both words', () => {
       // 23:30 UTC on 10/21 is 07:30 on 10/22 in Taipei: the same day as 08:00 Taipei.
-      expect(quoteTimeLabel('2026-10-21T23:30:00Z', new Date('2026-10-22T00:00:00Z'))).toBe('行情更新於 07:30 · 台股收盤');
+      expect(quoteTimeLabel('2026-10-21T23:30:00Z', new Date('2026-10-22T00:00:00Z'), false)).toBe('資料讀取於 07:30 · 台股收盤');
+      expect(quoteTimeLabel('2026-10-21T23:30:00Z', new Date('2026-10-22T00:00:00Z'), true)).toBe('行情更新於 07:30 · 台股收盤');
       // 15:59 UTC on 10/21 is 23:59 on 10/21 in Taipei: the day before 00:01 on 10/22.
-      expect(quoteTimeLabel('2026-10-21T15:59:00Z', new Date('2026-10-21T16:01:00Z'))).toBe('行情更新於 10/21 23:59 · 台股收盤');
+      expect(quoteTimeLabel('2026-10-21T15:59:00Z', new Date('2026-10-21T16:01:00Z'), false)).toBe('資料讀取於 10/21 23:59 · 台股收盤');
+      expect(quoteTimeLabel('2026-10-21T15:59:00Z', new Date('2026-10-21T16:01:00Z'), true)).toBe('行情更新於 10/21 23:59 · 台股收盤');
     });
 
     it('returns null without a parseable time', () => {
-      expect(quoteTimeLabel(null, new Date('2026-10-22T02:00:00Z'))).toBeNull();
-      expect(quoteTimeLabel(undefined, new Date('2026-10-22T02:00:00Z'))).toBeNull();
-      expect(quoteTimeLabel('not a date', new Date('2026-10-22T02:00:00Z'))).toBeNull();
+      expect(quoteTimeLabel(null, new Date('2026-10-22T02:00:00Z'), false)).toBeNull();
+      expect(quoteTimeLabel(null, new Date('2026-10-22T02:00:00Z'), true)).toBeNull();
+      expect(quoteTimeLabel(undefined, new Date('2026-10-22T02:00:00Z'), false)).toBeNull();
+      expect(quoteTimeLabel('not a date', new Date('2026-10-22T02:00:00Z'), true)).toBeNull();
     });
   });
 
