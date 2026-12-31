@@ -12,6 +12,9 @@
     python -m app.cli.card_feed status
     python -m app.cli.card_feed sync --connection N [--wait]
     python -m app.cli.card_feed match --connection N [--dry-run]
+    python -m app.cli.card_feed review-link --row N --entry M
+    python -m app.cli.card_feed review-ignore --row N --reason TEXT
+    python -m app.cli.card_feed review-reopen --row N
     python -m app.cli.card_feed run-scheduled
 
 Every database command prints the database it is talking to first. Nothing printed here holds a token, an item id,
@@ -34,6 +37,11 @@ from sqlalchemy.orm import Session
 
 from app.models.card_feed import FeedConnection, FeedConnectionAccount, FeedTransaction
 from app.services.card_feed import settings
+from app.services.card_feed.actions import (
+    ignore as review_ignore,
+    link as review_link,
+    reopen as review_reopen,
+)
 from app.services.card_feed.connections import (
     DEFAULT_PRUNE_DAYS,
     AccountConfigError,
@@ -57,6 +65,7 @@ from app.services.card_feed.connections import (
 from app.services.card_feed.matcher import MatchSummary, match_connection
 from app.services.card_feed.source import PlaidCardSource
 from app.services.card_feed.sync import SyncResult, sync_all, sync_connection
+from app.services.errors import ConflictError, NotFoundError, ValidationError
 
 EXIT_OK, EXIT_FAILED, EXIT_USAGE = 0, 1, 2
 
@@ -142,6 +151,14 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="compute resulting state/reason counts and roll back without writing",
     )
+    p_rlink = commands.add_parser("review-link", help="link a review/staged feed row to an existing ledger entry")
+    p_rlink.add_argument("--row", type=int, required=True, help="feed_transaction id")
+    p_rlink.add_argument("--entry", type=int, required=True, help="existing ledger_entry id")
+    p_rignore = commands.add_parser("review-ignore", help="ignore a review feed row with a reason")
+    p_rignore.add_argument("--row", type=int, required=True, help="feed_transaction id")
+    p_rignore.add_argument("--reason", required=True, help="ignore reason (1-500 chars after trim)")
+    p_rreopen = commands.add_parser("review-reopen", help="reopen a matched or ignored feed row back to review")
+    p_rreopen.add_argument("--row", type=int, required=True, help="feed_transaction id")
     commands.add_parser("run-scheduled", help="what the timer runs: every automatic connection, if enabled")
     return parser
 
@@ -442,6 +459,33 @@ def main(
             print(_match_result_line(summary), file=out)
             return EXIT_OK if summary.status in ("ok", "dry_run") else EXIT_FAILED
 
+        if args.command == "review-link":
+            item = review_link(db, args.row, args.entry, actor="cli")
+            suffix = " amount_differs=yes" if item["amount_differs"] else ""
+            print(
+                f"row {item['id']}: state={item['state']} ledger_entry={item['ledger_entry_id']} "
+                f"decided_by={item['decided_by']}{suffix}",
+                file=out,
+            )
+            return EXIT_OK
+
+        if args.command == "review-ignore":
+            item = review_ignore(db, args.row, args.reason, actor="cli")
+            print(
+                f"row {item['id']}: state={item['state']} decided_by={item['decided_by']}",
+                file=out,
+            )
+            return EXIT_OK
+
+        if args.command == "review-reopen":
+            item = review_reopen(db, args.row, actor="cli", today=today)
+            print(
+                f"row {item['id']}: state={item['state']} review_reason={item['reason'] or '-'} "
+                f"hint_entry={item['hint_entry_id'] or '-'}",
+                file=out,
+            )
+            return EXIT_OK
+
         if args.command == "run-scheduled" and not settings.is_sync_enabled(environ):
             # Before any key file or credential is read: an installed timer does nothing until the setting is on.
             print("scheduled sync is disabled (CARD_FEED_SYNC_ENABLED); nothing fetched", file=out)
@@ -544,7 +588,15 @@ def main(
     except PlaidTransportError as exc:
         print(f"error: {exc.path} transport {exc.kind}", file=out)
         return EXIT_USAGE
-    except (CardFeedError, settings.CardFeedConfigError, KeyFileError, TokenDecryptError) as exc:
+    except (
+        CardFeedError,
+        NotFoundError,
+        ConflictError,
+        ValidationError,
+        settings.CardFeedConfigError,
+        KeyFileError,
+        TokenDecryptError,
+    ) as exc:
         print(f"error: {exc}", file=out)
         return EXIT_USAGE
     except SQLAlchemyError as exc:

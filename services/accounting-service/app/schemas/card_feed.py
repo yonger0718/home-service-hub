@@ -1,14 +1,17 @@
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, field_validator
 
 CardFeedRowKind = Literal["purchase", "refund", "payment"]
+CardFeedTransactionState = Literal["pending", "staged", "matched", "created", "review", "ignored", "out_of_scope"]
+CardFeedListState = Literal["review", "ignored", "matched"]
 CardFeedReviewReason = Literal[
     "ambiguous",
     "near",
     "unrecorded",
+    "unpaired_payment",
     "changed_after_link",
     "removed_after_link",
     "changed_after_decision",
@@ -17,14 +20,33 @@ CardFeedReviewReason = Literal[
 ]
 
 
+class CardFeedLinkIn(BaseModel):
+    entry_id: int = Field(..., ge=1)
+
+
+class CardFeedIgnoreIn(BaseModel):
+    reason: str
+
+    @field_validator("reason")
+    @classmethod
+    def _validate_reason(cls, value: str) -> str:
+        trimmed = value.strip()
+        if not trimmed:
+            raise ValueError("reason must not be empty")
+        if len(trimmed) > 500:
+            raise ValueError("reason must be at most 500 characters")
+        return trimmed
+
+
 class CardFeedReviewItemOut(BaseModel):
-    """One ``feed_transaction`` row waiting for owner review. Never carries raw payloads, tokens, or provider ids."""
+    """One ``feed_transaction`` row (review or decided). Never carries raw payloads, tokens, or provider ids."""
 
     id: int
     connection_id: int
     ledger_account_id: int | None
     account_label: str
     account_mask: str | None
+    state: CardFeedTransactionState
     posted_date: date | None
     authorized_date: date | None
     amount: Decimal | None
@@ -35,6 +57,12 @@ class CardFeedReviewItemOut(BaseModel):
     reason: str | None
     hint_entry_id: int | None
     removed: bool
+    ledger_entry_id: int | None = None
+    matched_at: datetime | None = None
+    decided_at: datetime | None = None
+    decided_by: str | None = None
+    decision_note: str | None = None
+    amount_differs: bool = False
 
 
 class CardFeedStateCountsOut(BaseModel):

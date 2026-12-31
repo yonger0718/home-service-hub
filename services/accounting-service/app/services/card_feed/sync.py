@@ -266,7 +266,8 @@ def _update_row(stored: FeedTransaction, row: FeedRow, live_from: date | None = 
         # alone; one it cannot survive (pending again, or unreadable) hands the row to the owner with the decision
         # in the reason, and it stays there however the provider sends it afterwards. It is not marked pending:
         # state `pending` is the only state of a pending row, and this one waits for a person.
-        earlier = stored.state + (f": {stored.reason}" if stored.reason else "")
+        earlier_note = stored.reason or stored.decision_note
+        earlier = stored.state + (f": {earlier_note}" if earlier_note else "")
         already_waiting = stored.state == "review" and (stored.reason or "").startswith(CHANGED_AFTER_DECISION)
         _write_fields(stored, row)
         if (row.pending or row.bad_fields) and not already_waiting:
