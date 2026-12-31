@@ -90,7 +90,7 @@ The system SHALL provide a snapshot-replay function for `[from, to]` recomputing
 ## ADDED Requirements
 
 ### Requirement: Snapshot replay values holdings like the dashboard summary
-The snapshot replay SHALL value each held symbol through the same per-holding helper as `get_portfolio_summary`: Taiwan holdings net of per-holding estimated selling costs (honoring `PORTFOLIO_SELL_*` overrides and minimum fee) and foreign holdings gross. `total_unrealized_pnl` SHALL equal that market value minus cost, and `portfolio_xirr` SHALL close with that market value.
+The snapshot replay SHALL value each held symbol with the same summary-net definition as `get_portfolio_summary`: Taiwan holdings net of per-holding estimated selling costs (honoring `PORTFOLIO_SELL_*` overrides and minimum fee) and foreign holdings gross, closing `portfolio_xirr` with that `total_market_value`. Replay keeps its existing unrounded-cost `total_unrealized_pnl` calculation (`total_market_value - total_cost`).
 
 #### Scenario: Taiwan holding deducts per-holding estimated selling costs
 - **WHEN** replay values invented Taiwan holding `ZZA` of `1000` shares at close `100` TWD on date `D` (bought earlier at `90` TWD) with default selling-cost rates

@@ -482,3 +482,65 @@ def test_tw_carried_close_and_weekend_carry_rows_keep_net_value_without_double_d
             (sat, expected_net),
         ]
     )
+
+
+def test_documented_unrealized_pnl_cost_rounding_difference_preserves_market_value_and_xirr_parity(
+    db_session,
+):
+    """Documented residual (#628 review): daily rounds each holding's cost to the cent
+    while replay subtracts unrounded total cost; market value and XIRR closing value match.
+    A future P&L alignment must update this test on purpose."""
+    _buy(
+        db_session,
+        symbol="ZZUS",
+        market="US",
+        qty="1",
+        price="10",
+        trade_date=BUY_DAY,
+        currency="USD",
+        fx="30.0004",
+        fee="0",
+    )
+    _close(
+        db_session,
+        symbol="ZZUS",
+        day=TODAY,
+        close="11",
+        market="US",
+        currency="USD",
+        source="yfinance",
+    )
+    _fx(db_session, currency="USD", day=TODAY, rate="30")
+    db_session.commit()
+
+    with patch.object(portfolio_service, "get_stock_quotes", return_value={}):
+        daily_row = snap_svc.write_today_snapshot(db_session, today=TODAY)
+    daily_mv = daily_row.total_market_value
+    daily_pnl = daily_row.total_unrealized_pnl
+    daily_xirr = daily_row.portfolio_xirr
+
+    db_session.query(PortfolioSnapshot).delete()
+    db_session.commit()
+
+    nbs.replay_snapshots_range(db_session, TODAY, TODAY)
+    db_session.expire_all()
+    replayed_row = db_session.get(PortfolioSnapshot, TODAY)
+    assert replayed_row is not None
+
+    # Market value and XIRR closing value agree across both writers.
+    assert daily_mv == Decimal("330")
+    assert replayed_row.total_market_value == Decimal("330")
+    expected_xirr = _calculate_xirr(
+        [
+            (BUY_DAY, Decimal("-300.0040")),
+            (TODAY, Decimal("330")),
+        ]
+    )
+    assert expected_xirr is not None
+    assert daily_xirr == expected_xirr
+    assert replayed_row.portfolio_xirr == expected_xirr
+
+    # Documented residual: daily rounds per-holding P&L to the cent (30.0000),
+    # while replay subtracts unrounded total cost 300.0040 (29.9960).
+    assert daily_pnl == Decimal("30.0000")
+    assert replayed_row.total_unrealized_pnl == Decimal("29.9960")
