@@ -584,33 +584,33 @@ def test_link_conflict_and_not_found_rules(db_session, cipher, client):
     # 409 wrong state (matched, pending, out_of_scope).
     for bad_row in (matched_row, pend_row, oos_row):
         resp = client.post(f"/card-feed/review/{bad_row.id}/link", json={"entry_id": exp_on_card.id})
-        assert resp.status_code == 409 and "wrong state" in resp.json()["detail"].lower()
+        assert resp.status_code == 409 and "wrong state" in resp.json()["message"].lower()
 
     # 409 already claimed by another active feed row.
     resp = client.post(f"/card-feed/review/{purch_row.id}/link", json={"entry_id": exp_claimed.id})
-    assert resp.status_code == 409 and "claimed" in resp.json()["detail"].lower()
+    assert resp.status_code == 409 and "claimed" in resp.json()["message"].lower()
 
     # 409 wrong account.
     resp = client.post(f"/card-feed/review/{purch_row.id}/link", json={"entry_id": exp_other_acct.id})
-    assert resp.status_code == 409 and "wrong account" in resp.json()["detail"].lower()
+    assert resp.status_code == 409 and "wrong account" in resp.json()["message"].lower()
 
     # 409 currency mismatch.
     resp = client.post(f"/card-feed/review/{purch_row.id}/link", json={"entry_id": exp_eur.id})
-    assert resp.status_code == 409 and "currency" in resp.json()["detail"].lower()
+    assert resp.status_code == 409 and "currency" in resp.json()["message"].lower()
 
     # 409 wrong kind: purchase -> refund / income / child / transfer_in.
     for wrong_entry in (refund_on_card, income_on_card, child_fee, valid_tin):
         resp = client.post(f"/card-feed/review/{purch_row.id}/link", json={"entry_id": wrong_entry.id})
-        assert resp.status_code == 409 and "wrong kind" in resp.json()["detail"].lower()
+        assert resp.status_code == 409 and "wrong kind" in resp.json()["message"].lower()
 
     # 409 wrong kind: refund -> expense.
     resp = client.post(f"/card-feed/review/{ref_row.id}/link", json={"entry_id": exp_on_card.id})
-    assert resp.status_code == 409 and "wrong kind" in resp.json()["detail"].lower()
+    assert resp.status_code == 409 and "wrong kind" in resp.json()["message"].lower()
 
     # 409 wrong kind: payment -> expense, lone transfer_in, card-to-card transfer_in.
     for wrong_entry in (exp_on_card, lone_tin, card_peer_tin):
         resp = client.post(f"/card-feed/review/{pay_row.id}/link", json={"entry_id": wrong_entry.id})
-        assert resp.status_code == 409 and "wrong kind" in resp.json()["detail"].lower()
+        assert resp.status_code == 409 and "wrong kind" in resp.json()["message"].lower()
 
     # Valid payment link to non-card transfer_in (even when date is 19 days apart) succeeds.
     resp_ok = client.post(f"/card-feed/review/{pay_row.id}/link", json={"entry_id": valid_tin.id})
@@ -651,7 +651,7 @@ def test_ignore_success_validation_and_state_rules(db_session, cipher, client, d
     # 404 unknown row; 409 wrong state (staged cannot be ignored).
     assert client.post("/card-feed/review/99999/ignore", json={"reason": "duplicate notice"}).status_code == 404
     resp_staged = client.post(f"/card-feed/review/{staged_row.id}/ignore", json={"reason": "not review"})
-    assert resp_staged.status_code == 409 and "wrong state" in resp_staged.json()["detail"].lower()
+    assert resp_staged.status_code == 409 and "wrong state" in resp_staged.json()["message"].lower()
 
     snap_before = snapshot_ledger_tables(db_session)
     dirty_before = int(db_session.scalar(select(func.count()).select_from(CoverageDirty)))
@@ -848,13 +848,13 @@ def test_action_while_connection_lock_is_held_fails_cleanly(db_session, cipher, 
     with connection_sync_lock(db_session, conn.id) as acquired:
         assert acquired is True
         resp_link = client.post(f"/card-feed/review/{row.id}/link", json={"entry_id": entry.id})
-        assert resp_link.status_code == 409 and "busy" in resp_link.json()["detail"].lower()
+        assert resp_link.status_code == 409 and "busy" in resp_link.json()["message"].lower()
 
         resp_ignore = client.post(f"/card-feed/review/{row.id}/ignore", json={"reason": "busy test"})
-        assert resp_ignore.status_code == 409 and "busy" in resp_ignore.json()["detail"].lower()
+        assert resp_ignore.status_code == 409 and "busy" in resp_ignore.json()["message"].lower()
 
         resp_reopen = client.post(f"/card-feed/review/{row.id}/reopen")
-        assert resp_reopen.status_code == 409 and "busy" in resp_reopen.json()["detail"].lower()
+        assert resp_reopen.status_code == 409 and "busy" in resp_reopen.json()["message"].lower()
 
     assert by_provider_id(db_session)["0000-tx-lock"].state == "review"
 

@@ -245,6 +245,11 @@ EXPECTED_WRITES = {
     # Auto-pay switch (write scope, notification center E3a): merges auto_pay.enabled / enabled_from into the settings
     # row only; no ledger row.
     ("/settings/reconciliation/auto-pay", "PATCH"),
+    # Card feed review actions (write scope, AMEX step 3): change only the feed row's state / match and its decision
+    # columns (decided_at, decided_by, decision_note); link points the row at an existing entry and never edits or
+    # creates a ledger row, so none is locked_until_cutover.
+    ("/card-feed/review/{row_id}/link", "POST"), ("/card-feed/review/{row_id}/ignore", "POST"),
+    ("/card-feed/review/{row_id}/reopen", "POST"),
 }
 
 
