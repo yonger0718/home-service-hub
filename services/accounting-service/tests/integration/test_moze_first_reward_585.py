@@ -1,0 +1,487 @@
+"""#585: MOZE-era purchases — no recompute on non-reward edits (Part A) and no silent first engine reward on
+reward-relevant edits (Part B). Fixtures are invented."""
+
+from datetime import date
+from decimal import Decimal
+
+import pytest
+from sqlalchemy import select
+
+from app import auth
+from app.models import EntryRewardRule, LedgerEntry, RewardAccrual
+from app.services import reward_engine, reward_posting
+
+DAY = date(2026, 3, 5)
+DAY2 = date(2026, 3, 10)
+BOOKED = date(2026, 4, 1)
+WINDOW_TEXT = "2026-02-16..2026-03-15"  # closing_day=15 containing 2026-03-05 and 2026-03-10
+
+ADMIN = {"Authorization": "Bearer adm-token"}
+WRITE = {"Authorization": "Bearer wr-token"}
+SPA = {"Authorization": "Bearer spa-token"}
+
+
+@pytest.fixture(autouse=True)
+def after_cutover(monkeypatch):
+    monkeypatch.setenv("ACCOUNTING_IMPORT_LOCKED", "true")
+
+
+@pytest.fixture
+def scoped(monkeypatch):
+    monkeypatch.setenv(auth.TOKENS_ENV, "adm:adm-token,wr:wr-token,spa:spa-token")
+    monkeypatch.setenv(auth.SCOPES_ENV, "adm=read,write,admin; wr=read,write; spa=legacy")
+
+
+def _accruals(db, entry_id: int | None = None) -> list[tuple]:
+    db.expire_all()
+    q = select(RewardAccrual).order_by(RewardAccrual.id)
+    if entry_id is not None:
+        q = q.where(RewardAccrual.source_entry_id == entry_id)
+    return [(a.source_entry_id, a.rule_id, a.state, a.amount) for a in db.scalars(q)]
+
+
+def _reward_ids(db) -> list[int]:
+    db.expire_all()
+    return list(db.scalars(select(LedgerEntry.id).where(LedgerEntry.kind == "reward").order_by(LedgerEntry.id)))
+
+
+def _moze_reward(seed, account, purchase, rule, amount, moze_id="0000-R1"):
+    return seed.entry(
+        account, amount, kind="reward", day=BOOKED, source="moze_backup", moze_id=moze_id,
+        name="測試回饋", reward_source_entry_id=purchase.id, reward_rule_id=rule.id,
+    )
+
+
+def _body(account_id: int, *rule_ids: int, amount: str = "1000", day: date = DAY, **fields) -> dict:
+    out = {
+        "account_id": account_id, "kind": "expense", "amount": amount,
+        "entry_date": day.isoformat(), "reward_rule_ids": list(rule_ids),
+    }
+    out.update(fields)
+    return out
+
+
+def _first_reward_detail(response) -> str:
+    assert response.status_code == 409, response.text
+    code, sep, detail = response.json()["message"].partition(": ")
+    assert code == "first_reward_unconfirmed" and sep == ": ", response.text
+    assert "\n" not in detail
+    return detail
+
+
+def _moze_purchase_with_second_rule(seed, db, *, second_rule_kw=None, amount="1000", day=DAY, moze_id="0000-P1"):
+    """MOZE-era purchase linked to `old` (with a MOZE reward row) and `second` (never computed, no accrual)."""
+    card = seed.account("測試卡", is_credit=True, closing_day=15)
+    old = seed.rule(card, "規則甲", rate=Decimal("1"))
+    second = seed.rule(card, "規則乙", **(second_rule_kw or {"rate": Decimal("2")}))
+    purchase = seed.entry(card, f"-{amount}", day=day, source="moze_backup", moze_id=moze_id, name="原始名稱")
+    db.add_all([
+        EntryRewardRule(entry_id=purchase.id, rule_id=old.id),
+        EntryRewardRule(entry_id=purchase.id, rule_id=second.id),
+    ])
+    reward = _moze_reward(seed, card, purchase, old, "10", f"{moze_id}-R")
+    db.commit()
+    return card, old, second, purchase, reward
+
+
+# --- Part A: no recompute when no reward-relevant field changed -----------------------------------------------
+
+
+def test_part_a_non_reward_edit_on_moze_purchase_creates_no_accrual(client, seed, db_session):
+    card, old, second, purchase, reward = _moze_purchase_with_second_rule(seed, db_session)
+    purchase_id, reward_id, old_id, second_id = purchase.id, reward.id, old.id, second.id
+
+    res = client.put(
+        f"/entries/{purchase_id}",
+        json=_body(
+            card.id, old_id, second_id,
+            name="改名稱", merchant="測試商家", description="改備註", tags=["標籤甲"],
+        ),
+    )
+
+    assert res.status_code == 200, res.text
+    assert _accruals(db_session, purchase_id) == []
+    assert _reward_ids(db_session) == [reward_id]
+    db_session.expire_all()
+    saved = db_session.get(LedgerEntry, purchase_id)
+    assert (saved.name, saved.merchant, saved.description, saved.tags) == ("改名稱", "測試商家", "改備註", ["標籤甲"])
+
+
+def test_part_a_project_change_moves_engine_rewards_without_recomputing(client, seed, db_session):
+    # (1) MOZE-era purchase with uncomputed second rule: project change -> 200, no new accrual
+    card, old, second, purchase, reward = _moze_purchase_with_second_rule(seed, db_session)
+    p1, p2 = seed.project("專案甲"), seed.project("專案乙")
+    purchase.project_id = p1.id
+    reward.project_id = p1.id
+    db_session.commit()
+    purchase_id, reward_id, old_id, second_id, p1_id, p2_id = (
+        purchase.id, reward.id, old.id, second.id, p1.id, p2.id
+    )
+
+    res = client.put(
+        f"/entries/{purchase_id}",
+        json=_body(card.id, old_id, second_id, project_id=p2_id),
+    )
+    assert res.status_code == 200, res.text
+    assert _accruals(db_session, purchase_id) == []
+    db_session.expire_all()
+    assert db_session.get(LedgerEntry, reward_id).project_id == p1_id  # MOZE rows stay history
+
+    # (2) Normal purchase with a posted engine reward: project change moves its engine reward row to new project
+    created = client.post("/entries", json=_body(card.id, old_id, amount="1000", project_id=p1_id))
+    assert created.status_code == 201, created.text
+    normal_id = created.json()["id"]
+    accrual = db_session.scalar(select(RewardAccrual).where(RewardAccrual.source_entry_id == normal_id))
+    assert reward_posting.post_accrual(db_session, accrual.id, on=BOOKED) == "posted"
+    db_session.commit()
+    engine_reward_id = accrual.ledger_entry_id
+    assert db_session.get(LedgerEntry, engine_reward_id).project_id == p1_id
+
+    moved = client.put(f"/entries/{normal_id}", json=_body(card.id, old_id, amount="1000", project_id=p2_id))
+    assert moved.status_code == 200, moved.text
+    db_session.expire_all()
+    assert db_session.get(LedgerEntry, engine_reward_id).project_id == p2_id
+    assert db_session.get(LedgerEntry, normal_id).review_reason is None
+
+
+def test_part_a_normal_purchase_amount_change_still_reprices(client, seed, db_session):
+    card = seed.account("測試卡", is_credit=True, closing_day=15)
+    rule = seed.rule(card, "規則甲", rate=Decimal("1"))
+    db_session.commit()
+    created = client.post("/entries", json=_body(card.id, rule.id, amount="1000"))
+    assert created.status_code == 201, created.text
+    entry_id = created.json()["id"]
+    assert _accruals(db_session, entry_id) == [(entry_id, rule.id, "estimated", Decimal("10.0000"))]
+
+    updated = client.put(f"/entries/{entry_id}", json=_body(card.id, rule.id, amount="2500"))
+    assert updated.status_code == 200, updated.text
+    assert _accruals(db_session, entry_id) == [(entry_id, rule.id, "estimated", Decimal("25.0000"))]
+
+
+def test_part_a_financial_key_includes_kind_and_refunds_entry_id(seed, db_session):
+    card = seed.account("測試卡", is_credit=True, closing_day=15)
+    orig = seed.entry(card, "-100", day=DAY, kind="expense")
+    entry = seed.entry(card, "-100", day=DAY, kind="expense")
+    db_session.flush()
+    base = reward_engine.financial_key(entry, [])
+
+    entry.kind = "receivable"
+    assert reward_engine.financial_key(entry, []) != base
+
+    entry.kind = "expense"
+    assert reward_engine.financial_key(entry, []) == base
+
+    entry.refunds_entry_id = orig.id
+    assert reward_engine.financial_key(entry, []) != base
+
+
+# --- Part B: first engine reward on a MOZE-era purchase needs confirmation ------------------------------------
+
+
+def test_part_b_reward_relevant_edit_returns_409_and_leaves_row_unchanged_until_confirmed(client, seed, db_session):
+    card, old, second, purchase, _ = _moze_purchase_with_second_rule(seed, db_session)
+    purchase_id, old_id, second_id = purchase.id, old.id, second.id
+
+    refused = client.put(
+        f"/entries/{purchase_id}",
+        json=_body(card.id, old_id, second_id, amount="2000", name="新名稱"),
+    )
+    detail = _first_reward_detail(refused)
+    assert f"rule {second_id}" in detail
+    assert "規則乙" in detail
+    assert "40" in detail
+    assert WINDOW_TEXT in detail
+    assert "confirm_first_reward" not in detail and "=true" not in detail
+
+    # Nothing written on 409
+    db_session.expire_all()
+    stored = db_session.get(LedgerEntry, purchase_id)
+    assert (stored.amount, stored.name) == (Decimal("-1000.0000"), "原始名稱")
+    assert _accruals(db_session, purchase_id) == []
+
+    # Confirmed call books normally
+    confirmed = client.put(
+        f"/entries/{purchase_id}",
+        params={"confirm_first_reward": "true"},
+        json=_body(card.id, old_id, second_id, amount="2000", name="新名稱"),
+    )
+    assert confirmed.status_code == 200, confirmed.text
+    db_session.expire_all()
+    assert db_session.get(LedgerEntry, purchase_id).amount == Decimal("-2000.0000")
+    assert _accruals(db_session, purchase_id) == [(purchase_id, second_id, "estimated", Decimal("40.0000"))]
+
+    # Subsequent edit on the same rule already has an accrual -> no confirmation needed
+    later = client.put(
+        f"/entries/{purchase_id}",
+        json=_body(card.id, old_id, second_id, amount="2500", name="再改"),
+    )
+    assert later.status_code == 200, later.text
+    assert _accruals(db_session, purchase_id) == [(purchase_id, second_id, "estimated", Decimal("50.0000"))]
+
+
+def test_part_b_confirm_requires_admin_scope(client, seed, db_session, scoped):
+    card, old, second, purchase, _ = _moze_purchase_with_second_rule(seed, db_session)
+    purchase_id, old_id, second_id = purchase.id, old.id, second.id
+    payload = _body(card.id, old_id, second_id, amount="2000")
+
+    # Write-only token gets 409 without param, 403 with confirm param
+    assert _first_reward_detail(client.put(f"/entries/{purchase_id}", headers=WRITE, json=payload))
+    forbidden = client.put(
+        f"/entries/{purchase_id}", headers=WRITE, params={"confirm_first_reward": "true"}, json=payload,
+    )
+    assert forbidden.status_code == 403, forbidden.text
+    assert forbidden.json()["message"] == "scope"
+    assert _accruals(db_session, purchase_id) == []
+
+    # Admin token confirms
+    ok = client.put(
+        f"/entries/{purchase_id}", headers=ADMIN, params={"confirm_first_reward": "true"}, json=payload,
+    )
+    assert ok.status_code == 200, ok.text
+    assert _accruals(db_session, purchase_id) == [(purchase_id, second_id, "estimated", Decimal("40.0000"))]
+
+
+def test_part_b_all_five_routes_accept_confirm_and_enforce_admin_scope(client, seed, db_session, scoped):
+    card = seed.account("測試卡", is_credit=True, closing_day=15)
+    wallet = seed.account("測試錢包")
+    old = seed.rule(card, "規則甲", rate=Decimal("1"))
+    second = seed.rule(card, "規則乙", rate=Decimal("2"))
+    db_session.commit()
+    old_id, second_id = old.id, second.id
+
+    # 1. PUT /entries/{id}/reward-rules
+    p_rules = seed.entry(card, "-1000", day=DAY, source="moze_backup", moze_id="0000-R5-1")
+    db_session.add(EntryRewardRule(entry_id=p_rules.id, rule_id=old_id))
+    _moze_reward(seed, card, p_rules, old, "10", "0000-RR5-1")
+    db_session.commit()
+    url_rules = f"/entries/{p_rules.id}/reward-rules"
+    assert _first_reward_detail(client.put(url_rules, headers=WRITE, json={"reward_rule_ids": [old_id, second_id]}))
+    assert client.put(url_rules, headers=WRITE, params={"confirm_first_reward": "true"},
+                      json={"reward_rule_ids": [old_id, second_id]}).status_code == 403
+    assert client.put(url_rules, headers=SPA, params={"confirm_first_reward": "true"},
+                      json={"reward_rule_ids": [old_id, second_id]}).status_code == 200
+
+    # 2. PUT /transfers/{group_id}
+    t_body = {"from_account_id": card.id, "to_account_id": wallet.id, "out_amount": "1000",
+              "entry_date": DAY.isoformat()}
+    created_t = client.post("/transfers", headers=ADMIN, json=t_body).json()
+    out_id, t_gid = created_t["out_entry_id"], created_t["transfer_group_id"]
+    db_session.add(EntryRewardRule(entry_id=out_id, rule_id=old_id))
+    _moze_reward(seed, card, db_session.get(LedgerEntry, out_id), old, "10", "0000-TR5-1")
+    db_session.commit()
+    t_put = {**t_body, "out_amount": "1500", "reward_rule_ids": [old_id, second_id]}
+    assert _first_reward_detail(client.put(f"/transfers/{t_gid}", headers=WRITE, json=t_put))
+    assert client.put(f"/transfers/{t_gid}", headers=WRITE, params={"confirm_first_reward": "true"},
+                      json=t_put).status_code == 403
+    assert client.put(f"/transfers/{t_gid}", headers=ADMIN, params={"confirm_first_reward": "true"},
+                      json=t_put).status_code == 200
+
+    # 3. PUT /splits/{id}
+    member = lambda amt, **f: {"account_id": card.id, "kind": "expense", "amount": amt, **f}  # noqa: E731
+    created_s = client.post("/splits", headers=ADMIN, json={"entry_date": DAY.isoformat(),
+                                                            "members": [member("600"), member("400")]}).json()
+    m1, m2, s_gid = created_s["member_ids"][0], created_s["member_ids"][1], created_s["group_id"]
+    db_session.add(EntryRewardRule(entry_id=m1, rule_id=old_id))
+    _moze_reward(seed, card, db_session.get(LedgerEntry, m1), old, "6", "0000-SR5-1")
+    db_session.commit()
+    s_put = {"entry_date": DAY.isoformat(),
+             "members": [member("700", id=m1, reward_rule_ids=[old_id, second_id]), member("400", id=m2)]}
+    assert _first_reward_detail(client.put(f"/splits/{s_gid}", headers=WRITE, json=s_put))
+    assert client.put(f"/splits/{s_gid}", headers=WRITE, params={"confirm_first_reward": "true"},
+                      json=s_put).status_code == 403
+    assert client.put(f"/splits/{s_gid}", headers=ADMIN, params={"confirm_first_reward": "true"},
+                      json=s_put).status_code == 200
+
+    # 4. PUT /entries/{id}/split
+    p_conv = seed.entry(card, "-1000", day=DAY, source="moze_backup", moze_id="0000-C5-1")
+    db_session.add(EntryRewardRule(entry_id=p_conv.id, rule_id=old_id))
+    _moze_reward(seed, card, p_conv, old, "10", "0000-CR5-1")
+    db_session.commit()
+    c_put = {"entry_date": DAY.isoformat(),
+             "members": [member("600", id=p_conv.id, reward_rule_ids=[old_id, second_id]), member("400")]}
+    assert _first_reward_detail(client.put(f"/entries/{p_conv.id}/split", headers=WRITE, json=c_put))
+    assert client.put(f"/entries/{p_conv.id}/split", headers=WRITE, params={"confirm_first_reward": "true"},
+                      json=c_put).status_code == 403
+    assert client.put(f"/entries/{p_conv.id}/split", headers=ADMIN, params={"confirm_first_reward": "true"},
+                      json=c_put).status_code == 200
+
+
+def test_part_b_zero_effect_proceeds_and_creates_no_accrual(client, seed, db_session):
+    # Single 0.3 % on 156 = 0.4680 -> total_rounding="round" rounds to 0 -> effect == 0 -> 200 and no accrual
+    card, old, small, purchase, _ = _moze_purchase_with_second_rule(
+        seed, db_session,
+        second_rule_kw={"rate": Decimal("0.3"), "txn_rounding": "keep", "total_rounding": "round"},
+        amount="150",
+    )
+    purchase_id, old_id, small_id = purchase.id, old.id, small.id
+
+    res = client.put(f"/entries/{purchase_id}", json=_body(card.id, old_id, small_id, amount="156"))
+
+    assert res.status_code == 200, res.text
+    assert _accruals(db_session, purchase_id) == []
+    db_session.expire_all()
+    assert db_session.get(LedgerEntry, purchase_id).amount == Decimal("-156.0000")
+
+
+def test_part_b_window_aggregation_two_fifties_round_half_up_and_floor(client, seed, db_session):
+    """Window aggregation case:
+    1) Rule: 1% rate, txn_rounding="keep", total_rounding="round" (ROUND_HALF_UP in reward_math).
+       Two MOZE-era purchases of 50 in the same statement window:
+       - Each has estimate 0.5000.
+       - Because reward_math maps "round" to Decimal.ROUND_HALF_UP, the first 50 ALONE rounds 0.5 -> 1, so the
+         first edit already sees window delta = 1 -> 409 `first_reward_unconfirmed`!
+       - Once the first 50 is confirmed (window total is now 1), editing the second 50 brings the raw sum from
+         0.5 to 1.0, whose rounded window total is STILL 1 (delta = 1 - 1 = 0), so the second edit succeeds with
+         no accrual created for the second 50.
+    2) With total_rounding="floor" (or two 30s with total_rounding="round"), a single purchase alone rounds to 0,
+       while a second purchase in the same window pushes the window total from 0 to 1 -> 409!
+    """
+    card = seed.account("測試卡", is_credit=True, closing_day=15)
+    old = seed.rule(card, "規則甲", rate=Decimal("1"))
+    round_rule = seed.rule(card, "四捨五入規則", rate=Decimal("1"), txn_rounding="keep", total_rounding="round")
+    floor_rule = seed.rule(card, "無條件捨去規則", rate=Decimal("1"), txn_rounding="keep", total_rounding="floor")
+
+    p1 = seed.entry(card, "-40", day=DAY, source="moze_backup", moze_id="0000-W1")
+    p2 = seed.entry(card, "-40", day=DAY2, source="moze_backup", moze_id="0000-W2")
+    db_session.add_all([
+        EntryRewardRule(entry_id=p1.id, rule_id=old.id),
+        EntryRewardRule(entry_id=p1.id, rule_id=round_rule.id),
+        EntryRewardRule(entry_id=p2.id, rule_id=old.id),
+        EntryRewardRule(entry_id=p2.id, rule_id=round_rule.id),
+    ])
+    _moze_reward(seed, card, p1, old, "1", "0000-WR1")
+    _moze_reward(seed, card, p2, old, "1", "0000-WR2")
+    db_session.commit()
+    p1_id, p2_id, old_id, round_id, floor_id = p1.id, p2.id, old.id, round_rule.id, floor_rule.id
+
+    # First 50 alone with total_rounding="round": ROUND_HALF_UP(0.5) = 1 -> 409
+    first_409 = client.put(f"/entries/{p1_id}", json=_body(card.id, old_id, round_id, amount="50", day=DAY))
+    detail1 = _first_reward_detail(first_409)
+    assert f"rule {round_id}" in detail1 and ": 1," in detail1
+
+    # Confirm the first 50 -> window total becomes 1
+    assert client.put(
+        f"/entries/{p1_id}", params={"confirm_first_reward": "true"},
+        json=_body(card.id, old_id, round_id, amount="50", day=DAY),
+    ).status_code == 200
+    assert _accruals(db_session, p1_id) == [(p1_id, round_id, "estimated", Decimal("1.0000"))]
+
+    # Second 50 in the same window: raw 0.5 + 0.5 = 1.0 -> rounded total still 1 -> delta 0 -> 200, no accrual on p2
+    second_ok = client.put(f"/entries/{p2_id}", json=_body(card.id, old_id, round_id, amount="50", day=DAY2))
+    assert second_ok.status_code == 200, second_ok.text
+    assert _accruals(db_session, p2_id) == []
+
+    # Now test true aggregation jump (0 -> 1) across two entries in the same window:
+    # A normal purchase of 50 under floor_rule has estimate=0.5, amount=0 (floor(0.5) = 0).
+    normal = client.post("/entries", json=_body(card.id, floor_id, amount="50", day=DAY))
+    assert normal.status_code == 201, normal.text
+    normal_id = normal.json()["id"]
+    assert _accruals(db_session, normal_id) == [(normal_id, floor_id, "estimated", Decimal("0.0000"))]
+
+    # A MOZE-era purchase of 50 in the same window: alone floor(0.5) = 0, together floor(0.5 + 0.5) = 1 -> 409!
+    m_floor = seed.entry(card, "-40", day=DAY2, source="moze_backup", moze_id="0000-WF1")
+    db_session.add_all([
+        EntryRewardRule(entry_id=m_floor.id, rule_id=old_id),
+        EntryRewardRule(entry_id=m_floor.id, rule_id=floor_id),
+    ])
+    _moze_reward(seed, card, m_floor, old, "1", "0000-WRF1")
+    db_session.commit()
+    m_floor_id = m_floor.id
+
+    agg_409 = client.put(f"/entries/{m_floor_id}", json=_body(card.id, old_id, floor_id, amount="50", day=DAY2))
+    detail_agg = _first_reward_detail(agg_409)
+    assert f"rule {floor_id}" in detail_agg and ": 1," in detail_agg and WINDOW_TEXT in detail_agg
+    assert _accruals(db_session, m_floor_id) == []
+
+    # Confirming it books the accrual and recomputes the window total to 1
+    agg_ok = client.put(
+        f"/entries/{m_floor_id}", params={"confirm_first_reward": "true"},
+        json=_body(card.id, old_id, floor_id, amount="50", day=DAY2),
+    )
+    assert agg_ok.status_code == 200, agg_ok.text
+    floor_rows = [row for row in _accruals(db_session) if row[1] == floor_id]
+    assert len(floor_rows) == 2
+    assert sum(row[3] for row in floor_rows) == Decimal("1.0000")
+
+
+def test_part_b_disabled_linked_rule_behaves_the_same(client, seed, db_session):
+    card, old, disabled, purchase, _ = _moze_purchase_with_second_rule(
+        seed, db_session, second_rule_kw={"rate": Decimal("2"), "enabled": False},
+    )
+    purchase_id, old_id, disabled_id = purchase.id, old.id, disabled.id
+
+    # Non-reward edit -> 200, no accrual
+    cosmetic = client.put(f"/entries/{purchase_id}", json=_body(card.id, old_id, disabled_id, description="備註"))
+    assert cosmetic.status_code == 200, cosmetic.text
+    assert _accruals(db_session, purchase_id) == []
+
+    # Reward-relevant edit -> 409 because _desired still prices an already-linked disabled rule
+    refused = client.put(f"/entries/{purchase_id}", json=_body(card.id, old_id, disabled_id, amount="1500"))
+    assert f"rule {disabled_id}" in _first_reward_detail(refused)
+    assert _accruals(db_session, purchase_id) == []
+
+    # Confirmed -> books accrual
+    ok = client.put(
+        f"/entries/{purchase_id}", params={"confirm_first_reward": "true"},
+        json=_body(card.id, old_id, disabled_id, amount="1500"),
+    )
+    assert ok.status_code == 200, ok.text
+    assert _accruals(db_session, purchase_id) == [(purchase_id, disabled_id, "estimated", Decimal("30.0000"))]
+
+
+def test_part_b_purchase_without_moze_reward_is_never_asked(client, seed, db_session):
+    card = seed.account("測試卡", is_credit=True, closing_day=15)
+    rule = seed.rule(card, "規則甲", rate=Decimal("2"))
+    purchase = seed.entry(card, "-1000", day=DAY, source="moze_backup", moze_id="0000-NOMOZE")
+    db_session.commit()
+    purchase_id, rule_id = purchase.id, rule.id
+
+    # No MOZE reward rows -> adding a rule creates the first accrual directly without 409
+    res = client.put(f"/entries/{purchase_id}/reward-rules", json={"reward_rule_ids": [rule_id]})
+    assert res.status_code == 200, res.text
+    assert _accruals(db_session, purchase_id) == [(purchase_id, rule_id, "estimated", Decimal("20.0000"))]
+
+
+def test_part_b_refund_of_moze_purchase_follows_same_rule(client, seed, db_session):
+    # (1) MOZE-era purchase linked to second rule with NO accrual -> refunding it sees nonzero clawback -> 409
+    card, old, second, purchase, _ = _moze_purchase_with_second_rule(seed, db_session)
+    purchase_id, old_id, second_id = purchase.id, old.id, second.id
+
+    refused = client.post(
+        f"/entries/{purchase_id}/refund",
+        json={"amount": "300", "entry_date": DAY2.isoformat()},
+    )
+    detail = _first_reward_detail(refused)
+    assert f"rule {second_id}" in detail and "-6" in detail
+    assert _accruals(db_session) == []
+
+    # (2) Refund whose effect rounds to 0 -> 201 and no accrual created
+    tiny = seed.rule(card, "微小規則", rate=Decimal("0.3"), txn_rounding="keep", total_rounding="round")
+    p_tiny = seed.entry(card, "-1000", day=DAY, source="moze_backup", moze_id="0000-RT1")
+    db_session.add_all([
+        EntryRewardRule(entry_id=p_tiny.id, rule_id=old_id),
+        EntryRewardRule(entry_id=p_tiny.id, rule_id=tiny.id),
+    ])
+    _moze_reward(seed, card, p_tiny, old, "10", "0000-RTR1")
+    db_session.commit()
+    p_tiny_id = p_tiny.id
+    zero_refund = client.post(
+        f"/entries/{p_tiny_id}/refund",
+        json={"amount": "100", "entry_date": DAY2.isoformat()},
+    )
+    assert zero_refund.status_code == 201, zero_refund.text
+    assert _accruals(db_session, zero_refund.json()["id"]) == []
+
+    # (3) Once the purchase itself has an accrual for second_id (confirmed), refunding it works without 409
+    confirm = client.put(
+        f"/entries/{purchase_id}", params={"confirm_first_reward": "true"},
+        json=_body(card.id, old_id, second_id, amount="1200"),
+    )
+    assert confirm.status_code == 200, confirm.text
+    ok_refund = client.post(
+        f"/entries/{purchase_id}/refund",
+        json={"amount": "300", "entry_date": DAY2.isoformat()},
+    )
+    assert ok_refund.status_code == 201, ok_refund.text
+    refund_id = ok_refund.json()["id"]
+    assert _accruals(db_session, refund_id) == [(refund_id, second_id, "estimated", Decimal("-6.0000"))]

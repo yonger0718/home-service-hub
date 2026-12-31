@@ -145,6 +145,7 @@ def _leg_values(
 def _write_leg_extras(
     db: Session, out_leg: LedgerEntry, in_leg: LedgerEntry, payload: TransferIn, *, source: str = "manual",
     remember: bool = True, before: dict[int, tuple] | None = None, drop_children: bool = False,
+    confirm_first_reward: bool = False,
 ) -> None:
     """`before`: leg id -> (financial key, project id, (needs_review, review_reason)) read before the update
     rewrote the legs (update_transfer); None for a new transfer. An update reconciles each leg's fee / discount
@@ -162,7 +163,8 @@ def _write_leg_extras(
     reward_engine.lock_written_entries(db, (out_leg, in_leg))
     for leg in (out_leg, in_leg):
         key, project_id, flag = (before or {}).get(leg.id, (None, None, (False, None)))
-        reward_engine.after_write(db, leg, before_key=key, before_project_id=project_id, before_flag=flag)
+        reward_engine.after_write(db, leg, before_key=key, before_project_id=project_id, before_flag=flag,
+                                  confirm_first_reward=confirm_first_reward)
     if remember:
         remember_defaults(db, payload.category_id, payload.from_account_id, payload.project_id)
 
@@ -210,7 +212,7 @@ _TRANSFER_LEG_KEEPABLE = ("entry_time", "posted_date", "name", "merchant", "desc
 
 
 def update_transfer(db: Session, group_id: UUID, payload: TransferIn, *, drop_children: bool = False,
-                    keep: Collection[str] = ()) -> None:
+                    confirm_first_reward: bool = False, keep: Collection[str] = ()) -> None:
     """Replace both legs' fields, children and rule links in place (the leg ids stay). A leg's stored fee / discount
     child the payload does not carry is dropped only with `drop_children` (#396; else `children_unconfirmed`, raised
     by `sync_children` after the out leg is written: the caller's rollback takes that back).
@@ -265,4 +267,5 @@ def update_transfer(db: Session, group_id: UUID, payload: TransferIn, *, drop_ch
         for column, value in values.items():
             setattr(leg, column, value)
     db.flush()
-    _write_leg_extras(db, out_leg, in_leg, payload, source=source, before=before, drop_children=drop_children)
+    _write_leg_extras(db, out_leg, in_leg, payload, source=source, before=before, drop_children=drop_children,
+                      confirm_first_reward=confirm_first_reward)

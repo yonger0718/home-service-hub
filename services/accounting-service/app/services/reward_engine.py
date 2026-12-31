@@ -26,6 +26,7 @@ from .reward_windows import post_on_for, window_for
 
 FROZEN = ("posted", "bank_confirmed", "forfeited")
 REVIEW_REASON = "reward_posted"  # ledger_entry.review_reason (P10): an edit changed a purchase with a frozen accrual
+FIRST_REWARD_UNCONFIRMED = "first_reward_unconfirmed"  # 409 (#585): first engine accrual on a MOZE-era purchase
 EARLY_HINT = "reward_early"  # the case hint of a reward line credited before the rule's posting date (P5, P6)
 SURPLUS_HINT = "reward_surplus"  # the case hint of a reward line bank wins left without an engine row (spec 7.5)
 _OPEN_CASE = ("open", "proposed")
@@ -64,6 +65,22 @@ def _has_moze_reward(db: Session, purchase_id: int, rule_id: int) -> bool:
         LedgerEntry.reward_source_entry_id == purchase_id,
         LedgerEntry.reward_rule_id == rule_id,
         _no_accrual(),
+    ))))
+
+
+def _is_moze_purchase(db: Session, purchase_id: int) -> bool:
+    """Whether `purchase_id` has at least one MOZE-era (no-accrual) reward row under some rule (#585)."""
+    return bool(db.scalar(select(exists().where(
+        LedgerEntry.reward_source_entry_id == purchase_id,
+        LedgerEntry.reward_rule_id.is_not(None),
+        _no_accrual(),
+    ))))
+
+
+def _has_accrual(db: Session, source_entry_id: int, rule_id: int) -> bool:
+    return bool(db.scalar(select(exists().where(
+        RewardAccrual.source_entry_id == source_entry_id,
+        RewardAccrual.rule_id == rule_id,
     ))))
 
 
@@ -569,11 +586,97 @@ def _set(row: RewardAccrual, window, post_on, value: Decimal) -> None:
     row.estimate = value
 
 
-def sync_entry(db: Session, entry_id: int) -> None:
+def _rule_window_estimated_total(db: Session, rule_id: int, window_start: date) -> Decimal:
+    """Sum of estimated accrual amounts for `rule_id` in `window_start` (frozen & external rows never move)."""
+    rows = _window_rows(db, [(rule_id, window_start)], lock=False)
+    return sum((Decimal(r.amount) for r in rows if r.state == "estimated" and r.rule_id == rule_id), _ZERO)
+
+
+def _format_amount(value: Decimal) -> str:
+    return format(value.normalize(), "f") if value != 0 else "0"
+
+
+def _first_reward_effect(db: Session, rule_id: int, items: list[tuple[int, tuple]]) -> tuple[Decimal, tuple[date, date]]:
+    """Measure the change in `rule_id`'s window total (after `total_rounding` and `total_cap`, with the window's
+    other entries) from adding `items` (`[(source_id, (window, post_on, estimate)), ...]`), inside a SAVEPOINT
+    that always rolls back (no window math duplicated, #585). Preserves the outer transaction's lock tracking."""
+    window = items[0][1][0]
+    window_start = window[0]
+    before_total = _rule_window_estimated_total(db, rule_id, window_start)
+    # `_hook` clears `db.info` lock tracking on any rollback (a savepoint's too), whereas locks taken before
+    # `begin_nested()` stay held by PostgreSQL after the savepoint rolls back.
+    saved_locked = set(db.info.get(_LOCKED_KEY, ()))
+    saved_rules = dict(db.info.get(_RULES_KEY, {}))
+    saved_cards = dict(db.info.get(_CARDS_KEY, {}))
+    db.flush()
+    nested = db.begin_nested()
+    try:
+        for source_id, (win, post_on, value) in items:
+            db.add(RewardAccrual(
+                source_entry_id=source_id, rule_id=rule_id, window_start=win[0],
+                window_end=win[1], post_on=post_on, estimate=value, amount=value,
+            ))
+        db.flush()
+        recompute_window(db, rule_id, window_start, locked=True)
+        after_total = _rule_window_estimated_total(db, rule_id, window_start)
+    finally:
+        nested.rollback()
+        if saved_locked:
+            db.info[_LOCKED_KEY] = saved_locked
+        if saved_rules:
+            db.info[_RULES_KEY] = saved_rules
+        if saved_cards:
+            db.info[_CARDS_KEY] = saved_cards
+    return (after_total - before_total).quantize(_Q), window
+
+
+def _apply_moze_first_accruals(
+    db: Session,
+    candidates: dict[int, list[tuple[int, tuple]]],
+    pairs: set[Pair],
+    *,
+    confirm_first_reward: bool,
+) -> None:
+    """#585: check each candidate first-accrual rule's money effect inside a savepoint. Effect == 0 skips creating
+    the accrual (so no 0-amount reward row can be posted); effect != 0 raises 409 `first_reward_unconfirmed`
+    unless `confirm_first_reward=True`, in which case the accruals are created and recomputed normally."""
+    nonzero: list[tuple[int, list[tuple[int, tuple]], Decimal, tuple[date, date]]] = []
+    for rule_id in sorted(candidates):
+        items = candidates[rule_id]
+        delta, window = _first_reward_effect(db, rule_id, items)
+        if delta != 0:
+            nonzero.append((rule_id, items, delta, window))
+    if not nonzero:
+        return
+    if not confirm_first_reward:
+        parts = []
+        for rule_id, _, delta, (start, end) in nonzero:
+            rule = db.get(RewardRule, rule_id)
+            name = rule.name if rule is not None else f"#{rule_id}"
+            parts.append(
+                f"rule {rule_id} ({name}): {_format_amount(delta)}, window {start.isoformat()}..{end.isoformat()}"
+            )
+        raise CodedConflictError(FIRST_REWARD_UNCONFIRMED, "; ".join(parts))
+    for rule_id, items, _, _ in nonzero:
+        for source_id, (window, post_on, value) in items:
+            db.add(RewardAccrual(
+                source_entry_id=source_id, rule_id=rule_id, window_start=window[0],
+                window_end=window[1], post_on=post_on, estimate=value, amount=value,
+            ))
+    db.flush()
+    _recompute_all(db, pairs)
+
+
+def sync_entry(db: Session, entry_id: int, *, confirm_first_reward: bool = False) -> None:
     """Create, re-bucket or delete `entry_id`'s estimated accruals to match its rule links (a refund: its
     purchase's links, in the purchase's window), then recompute every window touched, old and new. Frozen
     accruals are never changed. A purchase brings its refunds along (same links, date and amount base); the
-    purchase's and its refunds' windows are locked in one `lock_windows` (P12)."""
+    purchase's and its refunds' windows are locked in one `lock_windows` (P12).
+
+    #585: for a MOZE-era purchase (one with at least one no-accrual reward row under some rule) — and for a
+    refund of one whose rule has no accrual — creating the FIRST accrual of a linked rule measures the window's
+    money effect inside a savepoint. Effect == 0 skips creating the accrual; effect != 0 raises 409
+    `first_reward_unconfirmed` unless `confirm_first_reward=True`."""
     db.flush()  # _desired reloads rule rows (populate_existing) and must not discard pending changes
     entry = db.get(LedgerEntry, entry_id)
     if entry is None:
@@ -600,14 +703,23 @@ def sync_entry(db: Session, entry_id: int) -> None:
             db.delete(accrual)
         else:
             _set(accrual, *wanted[accrual.rule_id])
+    purchase = _purchase_of(db, entry)
+    moze_purchase = purchase is not None and _is_moze_purchase(db, purchase.id)
+    candidates: dict[int, list[tuple[int, tuple]]] = {}
     for source_id, wanted in desired.items():
-        for rule_id, (window, post_on, value) in wanted.items():
+        for rule_id, target in wanted.items():
             if (source_id, rule_id) in have:
                 continue
-            db.add(RewardAccrual(source_entry_id=source_id, rule_id=rule_id, window_start=window[0],
-                                 window_end=window[1], post_on=post_on, estimate=value, amount=value))
+            if moze_purchase and (purchase.id, rule_id) not in have and not _has_accrual(db, purchase.id, rule_id):
+                candidates.setdefault(rule_id, []).append((source_id, target))
+            else:
+                window, post_on, value = target
+                db.add(RewardAccrual(source_entry_id=source_id, rule_id=rule_id, window_start=window[0],
+                                     window_end=window[1], post_on=post_on, estimate=value, amount=value))
     db.flush()
     _recompute_all(db, pairs)
+    if candidates:
+        _apply_moze_first_accruals(db, candidates, pairs, confirm_first_reward=confirm_first_reward)
 
 
 def _accruals_of(db: Session, entry_ids: Iterable[int]) -> list[RewardAccrual]:
@@ -830,8 +942,16 @@ def delete_estimated_for(db: Session, entry_ids: Iterable[int], *, nowait: bool 
 
 
 def financial_key(entry: LedgerEntry, rule_ids: Collection[int]) -> tuple:
-    """What a frozen accrual was priced on (5.1): (amount, entry_date, account_id, sorted rule ids)."""
-    return (Decimal(entry.amount), entry.entry_date, entry.account_id, tuple(sorted(set(rule_ids))))
+    """Reward-relevant fields of an entry (5.1, #585):
+    (amount, entry_date, account_id, kind, refunds_entry_id, sorted rule ids)."""
+    return (
+        Decimal(entry.amount),
+        entry.entry_date,
+        entry.account_id,
+        entry.kind,
+        entry.refunds_entry_id,
+        tuple(sorted(set(rule_ids))),
+    )
 
 
 def _linked_rule_ids(db: Session, entry_id: int) -> list[int]:
@@ -872,13 +992,16 @@ def move_reward_projects(db: Session, entry: LedgerEntry, before_project_id: int
 
 
 def after_write(db: Session, entry: LedgerEntry, *, before_key: tuple | None, before_project_id: int | None,
-                before_flag: tuple[bool, str | None]) -> None:
-    """Called after `_apply` and `write_rule_links` (insert: `before_key=None`). Syncs the entry's accruals, then
-    sets or restores the `reward_posted` flag and moves reward projects (5.1)."""
-    sync_entry(db, entry.id)
+                before_flag: tuple[bool, str | None], confirm_first_reward: bool = False) -> None:
+    """Called after `_apply` and `write_rule_links` (insert: `before_key=None`). On inserts, syncs accruals as
+    before. On updates (`before_key` not None), syncs accruals only when a reward-relevant field changed (#585);
+    always sets or restores the `reward_posted` flag and moves reward projects (5.1)."""
     if before_key is None:
+        sync_entry(db, entry.id)
         return
     changed = financial_key(entry, _linked_rule_ids(db, entry.id)) != before_key
+    if changed:
+        sync_entry(db, entry.id, confirm_first_reward=confirm_first_reward)
     _settle_flag(db, entry, changed=changed, before_flag=before_flag)
     move_reward_projects(db, entry, before_project_id)
     db.flush()
@@ -890,8 +1013,9 @@ def capture(db: Session, entry: LedgerEntry) -> dict:
             "before_project_id": entry.project_id, "before_flag": (entry.needs_review, entry.review_reason)}
 
 
-def after_write_captured(db: Session, entry: LedgerEntry, before: dict) -> None:
-    after_write(db, entry, **before)
+def after_write_captured(db: Session, entry: LedgerEntry, before: dict, *,
+                         confirm_first_reward: bool = False) -> None:
+    after_write(db, entry, **before, confirm_first_reward=confirm_first_reward)
 
 
 def after_meta_write(db: Session, entry: LedgerEntry, *, before_project_id: int | None,

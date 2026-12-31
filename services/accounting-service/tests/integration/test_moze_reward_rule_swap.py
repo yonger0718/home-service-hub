@@ -235,7 +235,18 @@ def test_adding_a_rule_beside_the_booked_one_is_allowed_and_prices_only_the_new_
     case = Case(seed, db_session)
     purchase_id, reward_id, old, new = case.ids
 
-    added = client.put(f"/entries/{purchase_id}/reward-rules", json={"reward_rule_ids": [old, new]})
+    # #585: adding a second rule to a MOZE-era purchase requires confirmation before creating its first accrual
+    unconfirmed = client.put(f"/entries/{purchase_id}/reward-rules", json={"reward_rule_ids": [old, new]})
+    assert unconfirmed.status_code == 409, unconfirmed.text
+    assert unconfirmed.json()["message"].startswith("first_reward_unconfirmed: ")
+    assert links(db_session, purchase_id) == {old}
+    assert accruals(db_session, purchase_id) == []
+
+    added = client.put(
+        f"/entries/{purchase_id}/reward-rules",
+        params={"confirm_first_reward": "true"},
+        json={"reward_rule_ids": [old, new]},
+    )
 
     assert added.status_code == 200, added.text
     assert links(db_session, purchase_id) == {old, new}

@@ -127,10 +127,13 @@ def release_split(group_id: int, request: Request, release_matches: bool = False
 
 @router.put("/{group_id}", response_model=SplitOut)
 def put_split(group_id: int, payload: SplitIn, request: Request, drop_children: bool = False,
-              db: Session = Depends(get_db)):
+              confirm_first_reward: bool = False, db: Session = Depends(get_db)):
     """A rewritten member's stored fee / discount child the payload does not carry is dropped only with
     `?drop_children=true` (409 `children_unconfirmed`, #396; the parameter needs the admin scope); a member left
     out of the payload goes with its children as before.
+
+    `?confirm_first_reward=true` (#585; admin scope): confirms creating the first engine accrual for a linked rule
+    on a MOZE-era member (409 `first_reward_unconfirmed`).
 
     An existing member sent in the full form keeps omitted optional fields (`name`, `merchant`, `description`,
     `category_id`, `counterparty_id`, `invoice_number`, `invoice_random`, `reward_rule_ids`, `tags`, and the amount
@@ -139,11 +142,12 @@ def put_split(group_id: int, payload: SplitIn, request: Request, drop_children: 
     group's tags, the card's basic rule. A kept value a member no longer fits answers 422 `members.{i}.{field}`
     and nothing is written."""
     require_admin_to_confirm(request, drop_children)
+    require_admin_to_confirm(request, confirm_first_reward)
     with service_errors():
         payload, inferred = split_service.with_default_split_reward_rules(db, payload)
         with entry_write_service.default_rules_confirmed(db, inferred):
             result = split_service.update_split(db, group_id, payload, drop_children=drop_children,
-                                                keep_omitted=True)
+                                                confirm_first_reward=confirm_first_reward, keep_omitted=True)
         skipped = entry_write_service.skipped_split_defaults(db, inferred)
     db.commit()
     return {**result.out(), "default_rules_skipped": skipped}
