@@ -93,11 +93,17 @@
   }
 
   &.outside {
+    background: transparent;
+    border-color: var(--app-border);
+    border-style: dashed;
     color: var(--app-text-muted);
     cursor: default;
   }
 
   &.outside.sel {
+    background: var(--app-primary-soft);
+    border-color: var(--app-primary);
+    border-style: solid;
     color: var(--app-primary-soft-ink);
   }
 }
@@ -109,7 +115,7 @@
   min-height: 74px;
   padding: 5px 2px 9px;
 
-  &.future:not(.sel) {
+  &.future:not(.sel):not(.outside) {
     border-color: transparent;
   }
 }
@@ -176,6 +182,10 @@
 
 .cell.outside.sel:not(.today) .d {
   color: inherit;
+}
+
+.cell.outside:not(.sel):not(.today) .d {
+  font-weight: var(--fw-regular);
 }
 
 .tags {

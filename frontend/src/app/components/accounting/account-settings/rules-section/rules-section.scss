@@ -11,8 +11,11 @@
   padding: 10px 0;
 }
 
-/* A non-active rule mutes its label only; the switch, badges and ⋯ stay full strength. */
-.rule-row.inactive .rule-label { color: var(--app-text-muted); }
+/* A non-active rule softens its row surface, border and chips; text stays opaque with token inks. */
+.rule-row.inactive:not(.dragging) {
+  background: var(--app-surface-soft);
+  border-bottom-style: dashed;
+}
 
 .rule-handle, .rule-more {
   align-items: center;
@@ -156,6 +159,24 @@
   color: var(--app-text-muted);
 }
 .badge.warn { background: var(--app-state-danger-bg); color: var(--app-danger); }
+
+.rule-row.inactive .rule-label {
+  color: var(--app-text-muted);
+  font-weight: var(--fw-semibold);
+}
+.rule-row.inactive .rule-rate {
+  background: transparent;
+  border: 1px dashed var(--app-border);
+  color: var(--app-text-muted);
+  font-weight: var(--fw-bold);
+}
+.rule-row.inactive .badge {
+  background: transparent;
+  border: 1px solid var(--app-border);
+}
+.rule-row.inactive .badge.rule-basic {
+  color: var(--app-text-muted);
+}
 
 /* Phone (< 760 px): the same row; tighter gaps so the text column keeps its width down to 320 px. */
 @media (max-width: 759.98px) {

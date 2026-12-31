@@ -61,6 +61,10 @@ summary.srow::-webkit-details-marker { display: none; }
 .row-name { background: none; border: 0; color: var(--app-text); flex: 1 1 8rem; font: inherit; min-width: 0; }
 .cat-icon { text-align: center; width: 2.5rem; }
 .cat-color { height: 28px; padding: 0; width: 32px; }
+.data-row.hidden-cat {
+  background: var(--app-surface-soft);
+  border-bottom-style: dashed;
+}
 .hidden-cat .row-name { color: var(--app-text-muted); }
 /* 釘選 toggle of a category row: an outlined pin when off, a filled primary chip when on (`aria-pressed`). */
 .data-row button.cat-pin {
@@ -77,6 +81,13 @@ summary.srow::-webkit-details-marker { display: none; }
   &:focus-visible { outline: 2px solid var(--app-primary); outline-offset: 2px; }
   /* Its write is in flight: presses are ignored. `aria-disabled`, not `disabled`, so the keyboard focus stays put. */
   &[aria-disabled='true'] { cursor: progress; opacity: 0.55; }
+}
+.data-row.hidden-cat button.cat-pin { border-style: dashed; }
+.data-row.hidden-cat button.cat-pin.on {
+  background: var(--app-accent-soft);
+  border-color: var(--app-border);
+  border-style: solid;
+  color: var(--app-text-muted);
 }
 .cp-open { color: var(--app-text-muted); font-size: var(--fs-xs); font-variant-numeric: tabular-nums; }
 .cp-filter { margin: 6px 0; max-width: 100%; width: 100%; }

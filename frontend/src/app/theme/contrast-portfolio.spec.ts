@@ -331,4 +331,47 @@ describe('portfolio objective visual rules (contrast, shadows, colours, text opa
     expect(found.sort()).toEqual(expected);
     for (const entry of OPACITY_ALLOWLIST) expect(entry.reason.length, entry.file).toBeGreaterThan(12);
   });
+
+  it('import preview tr.dimmed de-emphasises row surface, border, side tag and result tag without text opacity', () => {
+    const importScss = stripScssComments(src('src/app/components/portfolio/import/import.scss'));
+    const blocks = ruleBlocks(importScss);
+    const findRule = (sel: string) => blocks.find((r) => normalize(r.selector) === sel);
+
+    const dimmedCell = findRule('tr.dimmed td');
+    expect(dimmedCell, 'tr.dimmed td rule exists in import.scss').toBeDefined();
+    expect(dimmedCell!.body).toMatch(/(?<![\w-])background\s*:\s*var\(--app-surface-soft\)/);
+    expect(dimmedCell!.body).toMatch(/(?<![\w-])border-bottom-style\s*:\s*dashed\b/);
+    expect(dimmedCell!.body).toMatch(/(?<![\w-])color\s*:\s*var\(--app-text-muted\)/);
+    expect(dimmedCell!.body).not.toMatch(/(?<![\w-])opacity\s*:/);
+
+    const dimmedStock = findRule('tr.dimmed .c-stock b');
+    expect(dimmedStock, 'tr.dimmed .c-stock b rule exists in import.scss').toBeDefined();
+    expect(dimmedStock!.body).toMatch(/(?<![\w-])font-weight\s*:\s*var\(--fw-regular\)/);
+    expect(dimmedStock!.body).not.toMatch(/(?<![\w-])opacity\s*:/);
+
+    const dimmedSide = findRule('tr.dimmed app-side-tag ::ng-deep .side-tag');
+    expect(dimmedSide, 'tr.dimmed side tag rule exists in import.scss').toBeDefined();
+    expect(dimmedSide!.body).toMatch(/(?<![\w-])background\s*:\s*transparent\b/);
+    expect(dimmedSide!.body).toMatch(/(?<![\w-])border\s*:\s*1px dashed var\(--app-border\)/);
+    expect(dimmedSide!.body).toMatch(/(?<![\w-])color\s*:\s*var\(--app-text-muted\)/);
+    expect(dimmedSide!.body).not.toMatch(/(?<![\w-])opacity\s*:/);
+
+    const dimmedTag = findRule('tr.dimmed app-tag ::ng-deep .tag');
+    expect(dimmedTag, 'tr.dimmed result tag rule exists in import.scss').toBeDefined();
+    expect(dimmedTag!.body).toMatch(/(?<![\w-])background\s*:\s*transparent\b/);
+    expect(dimmedTag!.body).toMatch(/(?<![\w-])border-color\s*:\s*var\(--app-border\)/);
+    expect(dimmedTag!.body).toMatch(/(?<![\w-])border-style\s*:\s*dashed\b/);
+    expect(dimmedTag!.body).toMatch(/(?<![\w-])color\s*:\s*var\(--app-text-muted\)/);
+    expect(dimmedTag!.body).not.toMatch(/(?<![\w-])opacity\s*:/);
+
+    for (const [name, theme] of [
+      ['light', light],
+      ['dark', dark],
+    ] as const) {
+      expect(
+        ratio(hex(theme, '--app-text-muted'), hex(theme, '--app-surface-soft')),
+        `${name} dimmed row text on --app-surface-soft`,
+      ).toBeGreaterThanOrEqual(4.5);
+    }
+  });
 });

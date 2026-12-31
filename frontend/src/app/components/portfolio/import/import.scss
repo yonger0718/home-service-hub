@@ -225,6 +225,26 @@
   }
 
   tr.dimmed td {
+    background: var(--app-surface-soft);
+    border-bottom-style: dashed;
+    color: var(--app-text-muted);
+  }
+
+  tr.dimmed .c-stock b {
+    font-weight: var(--fw-regular);
+  }
+
+  tr.dimmed app-side-tag ::ng-deep .side-tag {
+    background: transparent;
+    border: 1px dashed var(--app-border);
+    color: var(--app-text-muted);
+    font-weight: var(--fw-semibold);
+  }
+
+  tr.dimmed app-tag ::ng-deep .tag {
+    background: transparent;
+    border-color: var(--app-border);
+    border-style: dashed;
     color: var(--app-text-muted);
   }
 
