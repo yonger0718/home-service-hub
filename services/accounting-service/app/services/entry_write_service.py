@@ -6,7 +6,7 @@ lookup before anything is written, so a multi-entry write (split) inserts all of
 
 import json
 from contextlib import contextmanager
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from datetime import date
 from decimal import ROUND_CEILING, ROUND_FLOOR, ROUND_HALF_UP, Decimal
 from typing import Collection, Iterable
@@ -21,7 +21,9 @@ from ..models import (
 )
 from ..models.einvoice import Einvoice, EinvoiceLink
 from ..models.statements import StatementCoverage
-from ..schemas.writes import EDITABLE_KINDS, MAX_ABS_AMOUNT, BalanceAdjustmentIn, ChildIn, EntryIn, EntryUpdateIn
+from ..schemas.writes import (
+    EDITABLE_KINDS, MAX_ABS_AMOUNT, BalanceAdjustmentIn, ChildIn, EntryIn, EntryUpdateIn, SplitMemberIn, TransferIn,
+)
 from . import category_keys, coverage_service, fx_rate_service, ledger_service, reward_engine
 from . import schedule_entry_hooks
 from .edit_lock import assert_editable
@@ -378,25 +380,130 @@ def check_rules(
     return unique
 
 
-KEEPABLE_FIELDS = frozenset({"reward_rule_ids", "tags"})
+AMOUNT_GROUP_FIELDS = frozenset({"amount", "original_amount", "original_currency", "fx_rate"})
+
+KEEPABLE_FIELDS = frozenset({
+    "reward_rule_ids", "tags",
+    "name", "merchant", "description",
+    "category_id", "project_id", "counterparty_id",
+    "entry_time", "posted_date",
+    "invoice_number", "invoice_random",
+})
+
+# Split members inherit entry_date, entry_time, posted_date and project_id from the group when omitted.
+SPLIT_MEMBER_KEEPABLE_FIELDS = KEEPABLE_FIELDS - {"entry_time", "posted_date", "project_id"}
+
+# Transfers keep out_amount required and in_amount with its existing meaning (not keepable).
+TRANSFER_KEEPABLE_FIELDS = frozenset({
+    "reward_rule_ids", "tags",
+    "name", "merchant", "description",
+    "category_id", "project_id",
+    "entry_time", "posted_date",
+})
+
+
+@dataclass(frozen=True)
+class StoredFxSnapshot:
+    """Stored amount and FX columns of one entry row: keeps the amount group intact when omitted and verifies
+    nothing moved before the locks on split writes."""
+
+    amount: Decimal
+    currency: str
+    original_amount: Decimal | None
+    original_currency: str | None
+    fx_rate: Decimal | None
+    fx_source: str | None
+
+
+def entry_fx_snapshot(entry: LedgerEntry) -> StoredFxSnapshot:
+    return StoredFxSnapshot(
+        amount=Decimal(entry.amount),
+        currency=entry.currency,
+        original_amount=None if entry.original_amount is None else Decimal(entry.original_amount),
+        original_currency=entry.original_currency,
+        fx_rate=None if entry.fx_rate is None else Decimal(entry.fx_rate),
+        fx_source=entry.fx_source,
+    )
+
+
+def kept_fx_for_account(snapshot: StoredFxSnapshot, account: Account, kind: str) -> FxResult:
+    """Keep the stored amount and FX triple (re-signed for `kind`). Refuses an account currency change because the
+    stored amount / FX triple was priced in `snapshot.currency`."""
+    if account.currency != snapshot.currency:
+        if snapshot.original_currency is not None:
+            raise ValidationError(
+                "amount",
+                f"stored FX ({snapshot.original_currency}→{snapshot.currency}) does not fit account currency {account.currency}",
+            )
+        raise ValidationError("amount", f"stored amount is in {snapshot.currency}, not {account.currency}")
+    return FxResult(
+        amount=signed(kind, abs(snapshot.amount)),
+        original_amount=None if snapshot.original_amount is None else signed(kind, abs(snapshot.original_amount)),
+        original_currency=snapshot.original_currency,
+        fx_rate=snapshot.fx_rate,
+        fx_source=snapshot.fx_source,
+    )
 
 
 def omitted_keepable(payload: BaseModel) -> frozenset[str]:
-    """The fields of `KEEPABLE_FIELDS` an update's HTTP body did not send: the update keeps their stored value.
-    Sent, `[]` included, the value replaces the stored one. Every other optional field is still written as the
-    body has it, its default when left out.
+    """The optional fields an update's HTTP body did not send whose stored value stays. Sent, `null` and `[]`
+    included, the value replaces the stored one.
+
+    - Entry (`EntryUpdateIn`): `KEEPABLE_FIELDS`, plus all four of `AMOUNT_GROUP_FIELDS` when none of the four
+      was sent (if any one was sent, none of the four is kept).
+    - Existing split member (`SplitMemberIn`): `SPLIT_MEMBER_KEEPABLE_FIELDS` (`entry_date`, `entry_time`,
+      `posted_date` and `project_id` still default to the group), plus `AMOUNT_GROUP_FIELDS` when none of the four
+      was sent.
+    - Transfer (`TransferIn`): `TRANSFER_KEEPABLE_FIELDS` (`out_amount` stays required; `in_amount` is not kept).
 
     Called at the HTTP boundary only. A payload built in code has set only what its constructor was given, and for
     such a caller a field left out keeps meaning its default."""
-    return KEEPABLE_FIELDS - payload.model_fields_set
+    sent = payload.model_fields_set
+    if isinstance(payload, TransferIn):
+        return TRANSFER_KEEPABLE_FIELDS - sent
+    if isinstance(payload, SplitMemberIn):
+        kept = SPLIT_MEMBER_KEEPABLE_FIELDS - sent
+    else:
+        kept = KEEPABLE_FIELDS - sent
+    if sent.isdisjoint(AMOUNT_GROUP_FIELDS):
+        kept = kept | AMOUNT_GROUP_FIELDS
+    return kept
+
+
+@contextmanager
+def kept_fields_checked(kept: Collection[str]):
+    """Around validation of an update that keeps omitted stored fields (`kept`): a kept value the update no longer
+    fits (a rule link of another account, a category of another kind, a counterparty on a kind that forbids it, a
+    kept amount / FX triple on an account of another currency) is the caller's to decide, never dropped silently.
+    The 422 keeps its field and says the field was not sent so the stored value would be kept, and to send it
+    (or `null` / `[]` to clear); nothing has been written."""
+    try:
+        yield
+    except ValidationError as exc:
+        if exc.field not in kept:
+            raise
+        if exc.field == "reward_rule_ids":
+            raise ValidationError(
+                exc.field,
+                f"{exc.message}; reward_rule_ids was not sent, so the stored rule links would be kept: "
+                "send reward_rule_ids with the links this entry should have ([] for none)",
+            ) from exc
+        if exc.field in AMOUNT_GROUP_FIELDS:
+            raise ValidationError(
+                exc.field,
+                f"{exc.message}; amount and FX fields were not sent, so the stored values would be kept: "
+                "send amount (and original_amount / original_currency / fx_rate if foreign, or null to clear)",
+            ) from exc
+        raise ValidationError(
+            exc.field,
+            f"{exc.message}; {exc.field} was not sent, so the stored value would be kept: "
+            f"send {exc.field} with the value this entry should have (or null to clear)",
+        ) from exc
 
 
 @contextmanager
 def kept_rules_checked(kept: Collection[str], field: str = "reward_rule_ids"):
-    """Around the rule check of an update that keeps the stored links (`"reward_rule_ids" in kept`): a link the
-    update no longer fits (the entry moved to another account) is the caller's to decide, never dropped for them.
-    The 422 keeps its field and says how to go on; nothing has been written. `field`: the name the error carries
-    on the way out of the wrapped call."""
+    """Narrow wrapper for `reward_rule_ids` validation when kept links no longer fit the update."""
     try:
         yield
     except ValidationError as exc:
@@ -409,23 +516,47 @@ def kept_rules_checked(kept: Collection[str], field: str = "reward_rule_ids"):
         ) from exc
 
 
-def with_kept_fields(db: Session, entry: LedgerEntry, prepared: PreparedEntry, keep: Collection[str]) -> PreparedEntry:
-    """`prepared` with the stored value of every field in `keep` (`omitted_keepable`) in place of its default.
-    `entry` is the row the caller holds FOR UPDATE, so the values are the ones the write replaces: every writer of
-    an entry's tags or rule links locks the entry first. The kept links are checked against the update's account
-    here (`prepare_entry` saw an empty list); as current links they pass a disabled or expired rule, as they do
-    when a caller sends them back."""
-    if not keep:
-        return prepared
+def _kept_entry_updates(entry: LedgerEntry, keep: Collection[str], attached: Collection[int]) -> dict:
+    """Stored values of `entry` for every individual field in `keep` (`AMOUNT_GROUP_FIELDS` handled separately)."""
     kept: dict = {}
-    if "tags" in keep:
-        kept["tags"] = list(entry.tags or [])
-    if "reward_rule_ids" in keep:
-        stored = sorted(attached_rule_ids(db, entry.id))
-        with kept_rules_checked(keep):
-            check_rules(db, stored, prepared.account.id, prepared.payload.entry_date, stored)
-        kept["reward_rule_ids"] = stored
-    return replace(prepared, payload=prepared.payload.model_copy(update=kept))
+    for attr in keep:
+        if attr in AMOUNT_GROUP_FIELDS:
+            continue
+        if attr == "tags":
+            kept["tags"] = list(entry.tags or [])
+        elif attr == "reward_rule_ids":
+            kept["reward_rule_ids"] = sorted(attached)
+        else:
+            kept[attr] = getattr(entry, attr)
+    return kept
+
+
+def with_kept_fields(
+    db: Session,
+    entry: LedgerEntry,
+    payload: EntryIn,
+    account: Account,
+    fx: FxResult | None,
+    keep: Collection[str],
+) -> PreparedEntry:
+    """Build `PreparedEntry` under `entry`'s FOR UPDATE lock, substituting the locked row's stored value for every
+    field in `keep` (`omitted_keepable`). Checks linked-original immutability and validates every field against
+    the effective payload: a kept value that no longer fits answers 422 on that field (via `kept_fields_checked`)
+    before anything is written. When `fx` is None (the amount group was kept), keeps the locked row's amount and
+    FX triple via `kept_fx_for_account`."""
+    keep_set = frozenset(keep)
+    attached = attached_rule_ids(db, entry.id)
+    kept = _kept_entry_updates(entry, keep_set, attached)
+    effective = payload.model_copy(update=kept) if kept else payload
+    resolved_fx = _check_linked_original(db, entry, effective, account, fx)
+    with kept_fields_checked(keep_set):
+        if resolved_fx is None:
+            resolved_fx = kept_fx_for_account(entry_fx_snapshot(entry), account, effective.kind)
+        _check_counterparty(db, effective.kind, effective.counterparty_id)
+        check_category(db, effective.category_id, effective.kind)
+        check_project(db, effective.project_id)
+        check_rules(db, effective.reward_rule_ids, account.id, effective.entry_date, attached)
+    return PreparedEntry(effective, account, resolved_fx, effective.posted_date or effective.entry_date)
 
 
 def _check_counterparty(db: Session, kind: str, counterparty_id: int | None) -> None:
@@ -438,25 +569,35 @@ def _check_counterparty(db: Session, kind: str, counterparty_id: int | None) -> 
 
 
 def prepare_entry(
-    db: Session, payload: EntryIn, *, http_get=None, attached_rules: Collection[int] = ()
+    db: Session,
+    payload: EntryIn,
+    *,
+    http_get=None,
+    attached_rules: Collection[int] = (),
+    kept_fx: StoredFxSnapshot | None = None,
 ) -> PreparedEntry:
     """Validate one entry payload and resolve its FX without writing anything. `attached_rules`: the rule ids
-    the edited entry already links (check_rules)."""
+    the edited entry already links (check_rules). `kept_fx`: when the amount group was omitted on an update, keep
+    the stored amount and FX triple (re-signed for `payload.kind`, refusing a currency change) instead of calling
+    `resolve_fx`."""
     account = _require(db, Account, payload.account_id, "account_id", "account")
     _check_counterparty(db, payload.kind, payload.counterparty_id)
     check_category(db, payload.category_id, payload.kind)
     check_project(db, payload.project_id)
     check_rules(db, payload.reward_rule_ids, account.id, payload.entry_date, attached_rules)
-    fx = resolve_fx(
-        db,
-        account,
-        signed_amount=None if payload.amount is None else signed(payload.kind, payload.amount),
-        original_amount=None if payload.original_amount is None else signed(payload.kind, payload.original_amount),
-        original_currency=payload.original_currency,
-        fx_rate=payload.fx_rate,
-        entry_date=payload.entry_date,
-        http_get=http_get,
-    )
+    if kept_fx is not None:
+        fx = kept_fx_for_account(kept_fx, account, payload.kind)
+    else:
+        fx = resolve_fx(
+            db,
+            account,
+            signed_amount=None if payload.amount is None else signed(payload.kind, payload.amount),
+            original_amount=None if payload.original_amount is None else signed(payload.kind, payload.original_amount),
+            original_currency=payload.original_currency,
+            fx_rate=payload.fx_rate,
+            entry_date=payload.entry_date,
+            http_get=http_get,
+        )
     return PreparedEntry(payload, account, fx, payload.posted_date or payload.entry_date)
 
 
@@ -847,23 +988,33 @@ def has_settlements_or_refunds(db: Session, entry_id: int) -> bool:
     return dependant is not None
 
 
-def _check_linked_original(db: Session, entry: LedgerEntry, prepared: PreparedEntry) -> None:
+def _check_linked_original(
+    db: Session, entry: LedgerEntry, payload: EntryIn, account: Account, fx: FxResult | None
+) -> FxResult | None:
     """A settled or refunded original keeps kind, account, counterparty, currency and amount; other fields stay
-    editable. Call it with `entry` loaded by `locked_entry`, so no settle / refund can commit in between."""
+    editable. Call it with `entry` loaded by `locked_entry`, so no settle / refund can commit in between.
+    When `fx` is None (amount group kept), resolves it after kind/account/currency pass so a forbidden kind or
+    account change reports that field first."""
     if not has_settlements_or_refunds(db, entry.id):
-        return
-    changes = (
-        ("kind", entry.kind, prepared.payload.kind),
-        ("account_id", entry.account_id, prepared.account.id),
-        ("counterparty_id", entry.counterparty_id, prepared.payload.counterparty_id),
-        ("currency", entry.currency, prepared.account.currency),
-        ("amount", Decimal(entry.amount), prepared.fx.amount),
-    )
-    for field, old, new in changes:
+        return fx
+    for field_name, old, new in (
+        ("kind", entry.kind, payload.kind),
+        ("account_id", entry.account_id, account.id),
+        ("counterparty_id", entry.counterparty_id, payload.counterparty_id),
+        ("currency", entry.currency, account.currency),
+    ):
         if old != new:
             raise ValidationError(
-                field, f"{field} cannot change while settlements or refunds point at this entry; delete them first"
+                field_name,
+                f"{field_name} cannot change while settlements or refunds point at this entry; delete them first",
             )
+    resolved = kept_fx_for_account(entry_fx_snapshot(entry), account, payload.kind) if fx is None else fx
+    if Decimal(entry.amount) != resolved.amount:
+        raise ValidationError(
+            "amount",
+            "amount cannot change while settlements or refunds point at this entry; delete them first",
+        )
+    return resolved
 
 
 def _assert_form_kind(entry: LedgerEntry) -> None:
@@ -883,30 +1034,47 @@ def update_entry(db: Session, entry_id: int, payload: EntryUpdateIn, *, http_get
     here: `signed(kind, amount)` would flip a +200 collection to −200. They are edited by deleting and
     re-settling / re-refunding.
 
-    Order: `prepare_entry` (and with it resolve_fx) runs first because fx_rate_service.get_rate commits the
-    session when it fetches and caches a daily rate, which would release a row lock taken before it. The target
-    is then loaded with SELECT … FOR UPDATE (`locked_entry`, the same lock settle / refund take), and every guard
-    runs inside that lock: a concurrent settle / refund has either committed (has_settlements_or_refunds sees
-    it) or waits until this transaction commits.
+    Order: when the caller sent any amount / FX field, `resolve_fx` runs before the lock because
+    `fx_rate_service.get_rate` commits the session when it fetches and caches a daily rate, which would release a
+    row lock taken before it. When all four amount / FX fields are kept, no rate lookup happens. The target is
+    then loaded with SELECT … FOR UPDATE (`locked_entry`, the same lock settle / refund take), and every guard,
+    kept-field merge and validation runs inside that lock: a concurrent settle / refund has either committed
+    (`has_settlements_or_refunds` sees it) or waits until this transaction commits, and kept values come strictly
+    from the locked row.
 
     `drop_children` (#396): a stored fee / discount child the payload does not carry is dropped only with it; else
     `children_unconfirmed`, raised by `sync_children` after the entry's own columns are rewritten (the caller's
     rollback takes that back).
 
     `keep` (`omitted_keepable`, the HTTP route's): the fields the body left out whose stored value stays. They are
-    read from the locked row (`with_kept_fields`), after every guard and before the first write.
+    read from the locked row (`with_kept_fields`), validated against the new body, and applied before the first
+    write.
     """
-    prepared = prepare_entry(db, payload, http_get=http_get, attached_rules=attached_rule_ids(db, entry_id))
+    keep_set = frozenset(keep)
+    keep_amount = AMOUNT_GROUP_FIELDS <= keep_set
+    account = _require(db, Account, payload.account_id, "account_id", "account")
+    fx: FxResult | None = None
+    if not keep_amount:
+        fx = resolve_fx(
+            db,
+            account,
+            signed_amount=None if payload.amount is None else signed(payload.kind, payload.amount),
+            original_amount=None if payload.original_amount is None else signed(payload.kind, payload.original_amount),
+            original_currency=payload.original_currency,
+            fx_rate=payload.fx_rate,
+            entry_date=payload.entry_date,
+            http_get=http_get,
+        )
     entry = locked_entry(db, entry_id)
     assert_entry_editable(db, entry)
     if entry.transfer_group_id is not None and (payload.kind != entry.kind or payload.account_id != entry.account_id):
         field = "kind" if payload.kind != entry.kind else "account_id"
         raise ValidationError(field, "transfer legs keep kind and account; edit them with PUT /transfers/{transfer_group_id}")
     _assert_form_kind(entry)
-    _check_linked_original(db, entry, prepared)
-    prepared = with_kept_fields(db, entry, prepared, keep)
+    account = _require(db, Account, payload.account_id, "account_id", "account")
+    prepared = with_kept_fields(db, entry, payload, account, fx, keep_set)
     apply_prepared_update(db, entry, prepared, drop_children=drop_children)
-    remember_defaults(db, payload.category_id, prepared.account.id, payload.project_id)
+    remember_defaults(db, prepared.payload.category_id, prepared.account.id, prepared.payload.project_id)
 
 
 def update_reward_rules(db: Session, entry_id: int, rule_ids: Iterable[int]) -> None:

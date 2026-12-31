@@ -21,7 +21,7 @@ from .entry_write_service import (
     check_project,
     check_rules,
     display_quantum,
-    kept_rules_checked,
+    kept_fields_checked,
     locked_with_legs,
     remember_defaults,
     sync_children,
@@ -193,16 +193,21 @@ def _locked_legs(db: Session, group_id: UUID) -> tuple[LedgerEntry, LedgerEntry]
     return _out_and_in(legs, group_id)
 
 
+_TRANSFER_LEG_KEEPABLE = ("entry_time", "posted_date", "name", "merchant", "description", "project_id", "tags")
+
+
 def update_transfer(db: Session, group_id: UUID, payload: TransferIn, *, drop_children: bool = False,
                     keep: Collection[str] = ()) -> None:
     """Replace both legs' fields, children and rule links in place (the leg ids stay). A leg's stored fee / discount
     child the payload does not carry is dropped only with `drop_children` (#396; else `children_unconfirmed`, raised
     by `sync_children` after the out leg is written: the caller's rollback takes that back).
 
-    `keep` (`entry_write_service.omitted_keepable`, the HTTP route's): the fields the body left out whose stored
-    value stays, read from the locked legs. `reward_rule_ids`: the out leg's links, checked against the update's
-    source account (422 `reward_rule_ids` when they no longer belong to it, before anything is written). `tags`:
-    each leg keeps its own.
+    `keep` (`entry_write_service.omitted_keepable`, the HTTP route's): the optional fields the body left out whose
+    stored value stays, read from the locked legs. `reward_rule_ids` (the out leg's links) and `category_id` (the
+    out leg's transfer_out category, with the in leg's matching category) are checked against the update under
+    `kept_fields_checked` (422 naming the field when a kept value no longer fits, before anything is written).
+    `entry_time`, `posted_date`, `name`, `merchant`, `description`, `project_id` and `tags` keep each leg's own
+    stored value.
 
     Lock order: no FX lookup happens here (the rates derive from the two amounts, nothing commits the session),
     so both legs are locked first, together, then validated and written; remember_defaults runs after the locks.
@@ -211,13 +216,25 @@ def update_transfer(db: Session, group_id: UUID, payload: TransferIn, *, drop_ch
     assert_entry_editable(db, out_leg)
     assert_entry_editable(db, in_leg)
     source = "schedule" if out_leg.source == "schedule" else "manual"
+    keep_set = frozenset(keep)
     attached = frozenset(attached_rule_ids(db, out_leg.id))
-    if "reward_rule_ids" in keep:
-        payload = payload.model_copy(update={"reward_rule_ids": sorted(attached)})
-    with kept_rules_checked(keep):
+    kept_payload: dict = {}
+    if "reward_rule_ids" in keep_set:
+        kept_payload["reward_rule_ids"] = sorted(attached)
+    if "category_id" in keep_set:
+        kept_payload["category_id"] = out_leg.category_id
+    if "project_id" in keep_set:
+        kept_payload["project_id"] = out_leg.project_id
+    if kept_payload:
+        payload = payload.model_copy(update=kept_payload)
+    with kept_fields_checked(keep_set):
         out_values, in_values = _leg_values(db, payload, attached, entry_source=source)
-    if "tags" in keep:
-        out_values["tags"], in_values["tags"] = list(out_leg.tags or []), list(in_leg.tags or [])
+    for col in _TRANSFER_LEG_KEEPABLE:
+        if col in keep_set:
+            if col == "tags":
+                out_values["tags"], in_values["tags"] = list(out_leg.tags or []), list(in_leg.tags or [])
+            else:
+                out_values[col], in_values[col] = getattr(out_leg, col), getattr(in_leg, col)
     before = {
         leg.id: (reward_engine.financial_key(leg, attached_rule_ids(db, leg.id)), leg.project_id,
                  (leg.needs_review, leg.review_reason))

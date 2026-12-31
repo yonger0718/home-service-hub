@@ -32,9 +32,10 @@ def put_transfer(group_id: UUID, payload: TransferIn, request: Request, drop_chi
     """A leg's stored fee / discount child the payload does not carry is dropped only with `?drop_children=true`
     (409 `children_unconfirmed`, #396); the parameter needs the admin scope.
 
-    `reward_rule_ids` (the out leg's links) and `tags` (each leg its own) keep their stored value when the body
-    does not send them; `[]` clears. Kept links that no longer belong to the source account answer 422
-    `reward_rule_ids` and nothing is written."""
+    Optional fields omitted from the body (`entry_time`, `posted_date`, `category_id`, `name`, `merchant`,
+    `description`, `project_id`, `reward_rule_ids` and `tags`) keep their stored value; `null` (and `[]` for lists)
+    clears. `out_amount` stays required and `in_amount` keeps its current meaning. A kept value that no longer fits
+    the update answers 422 naming that field and nothing is written."""
     require_admin_to_confirm(request, drop_children)
     with service_errors():
         transfer_service.update_transfer(db, group_id, payload, drop_children=drop_children,
