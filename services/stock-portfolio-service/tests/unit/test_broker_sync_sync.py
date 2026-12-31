@@ -1817,7 +1817,9 @@ def test_more_than_24_months_since_the_last_success_is_reported_as_a_gap(db_sess
     factory = sessionmaker(autocommit=False, autoflush=False, bind=db_session.get_bind())
     conn.last_sync_at = datetime(2024, 10, 13, 3, 0, tzinfo=timezone.utc)
     db_session.commit()
-    rc = cli_main(["sync", "--connection", str(conn.id)], db_factory=factory, source=source, cipher=cipher)
+    rc = cli_main(
+        ["sync", "--connection", str(conn.id)], db_factory=factory, source=source, cipher=cipher, today=TODAY
+    )
     out = capsys.readouterr().out
     assert rc == 0 and "GAP 2024-10-13..2024-12-2" in out and "more than 24 months" in out
     assert cli_main(["runs", "--connection", str(conn.id)], db_factory=factory) == 0
