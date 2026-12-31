@@ -2221,6 +2221,105 @@ describe('EntryFormComponent', () => {
       tap(el, '.rule-chip', '規則甲');
       expect(notice(el)).toBeNull();
     });
+
+    it('opens the confirm dialog on 409 first_reward_unconfirmed and resends with confirm_first_reward=true (#585)', async () => {
+      const { el, form, left } = await openPurchase();
+      tap(el, '.rule-chip', '規則乙');
+      form.save(false);
+      settle();
+
+      const first = httpMock.expectOne(r => r.method === 'PUT' && r.url === '/api/accounting/entries/9/reward-rules');
+      expect(first.request.params.has('confirm_first_reward')).toBe(false);
+      expect(first.request.body).toEqual({ reward_rule_ids: [11, 12] });
+      first.flush(
+        {
+          code: 'CONFLICT',
+          message: 'first_reward_unconfirmed: rule 12 (規則乙): 30, window 2026-02-16..2026-03-15',
+          trace_id: 't-585-1',
+        },
+        { status: 409, statusText: 'Conflict' },
+      );
+      settle();
+
+      const dialog = el.querySelector('.first-reward-dialog');
+      expect(dialog).not.toBeNull();
+      expect(text(dialog!.querySelector('p'))).toBe(
+        '這筆消費已有 MOZE 匯入的回饋，這次修改會另外記一筆引擎回饋：rule 12 (規則乙): 30, window 2026-02-16..2026-03-15，確定要記嗎？',
+      );
+      expect(left()).toBe(false);
+
+      // Confirm resends the same request with confirm_first_reward=true
+      (dialog!.querySelector('.first-reward-confirm') as HTMLButtonElement).click();
+      settle();
+      expect(el.querySelector('.first-reward-dialog')).toBeNull();
+
+      const second = httpMock.expectOne(r => r.method === 'PUT' && r.url === '/api/accounting/entries/9/reward-rules');
+      expect(second.request.params.get('confirm_first_reward')).toBe('true');
+      expect(second.request.body).toEqual({ reward_rule_ids: [11, 12] });
+      second.flush(makeEntryDetail({ id: 9, account_id: 2, rules }));
+      settle();
+      expect(left()).toBe(true);
+    });
+
+    it('cancelling the first_reward_unconfirmed dialog sends no second request and keeps the form open (#585)', async () => {
+      const { el, form, left } = await openPurchase();
+      form.amountExpr.set('3200');
+      settle();
+      form.save(false);
+      settle();
+
+      const first = httpMock.expectOne(r => r.method === 'PUT' && r.url === '/api/accounting/entries/9');
+      expect(first.request.params.has('confirm_first_reward')).toBe(false);
+      first.flush(
+        {
+          code: 'CONFLICT',
+          message: 'first_reward_unconfirmed: rule 12 (規則乙): 32, window 2026-02-16..2026-03-15',
+          trace_id: 't-585-2',
+        },
+        { status: 409, statusText: 'Conflict' },
+      );
+      settle();
+
+      const dialog = el.querySelector('.first-reward-dialog');
+      expect(dialog).not.toBeNull();
+      (dialog!.querySelector('.first-reward-cancel') as HTMLButtonElement).click();
+      settle();
+
+      expect(el.querySelector('.first-reward-dialog')).toBeNull();
+      expect(left()).toBe(false);
+      httpMock.expectNone(r => r.url === '/api/accounting/entries/9');
+    });
+
+    it('shows the error if the confirmed resend is refused (#585)', async () => {
+      const { el, form, left } = await openPurchase();
+      form.amountExpr.set('3200');
+      settle();
+      form.save(false);
+      settle();
+
+      const first = httpMock.expectOne(r => r.method === 'PUT' && r.url === '/api/accounting/entries/9');
+      first.flush(
+        {
+          code: 'CONFLICT',
+          message: 'first_reward_unconfirmed: rule 12 (規則乙): 32, window 2026-02-16..2026-03-15',
+          trace_id: 't-585-3',
+        },
+        { status: 409, statusText: 'Conflict' },
+      );
+      settle();
+
+      (el.querySelector('.first-reward-confirm') as HTMLButtonElement).click();
+      settle();
+
+      const second = httpMock.expectOne(r => r.method === 'PUT' && r.url === '/api/accounting/entries/9');
+      expect(second.request.params.get('confirm_first_reward')).toBe('true');
+      second.flush({ code: 'FORBIDDEN', message: 'scope', trace_id: 't-585-4' }, { status: 403, statusText: 'Forbidden' });
+      settle();
+
+      expect(el.querySelector('.first-reward-dialog')).toBeNull();
+      expect(text(el.querySelector('.form-error'))).toBe('scope');
+      expect(left()).toBe(false);
+    });
   });
 
   it('preserves the new-form distinction between automatic basic rules and a manual selection', async () => {

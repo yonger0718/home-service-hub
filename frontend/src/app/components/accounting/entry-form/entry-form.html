@@ -491,4 +491,21 @@
       </div>
     </section>
   }
+
+  @if (firstRewardPrompt(); as prompt) {
+    <section
+      class="first-reward-dialog"
+      data-overlay
+      role="alertdialog"
+      aria-modal="true"
+      aria-label="確認記錄引擎回饋？"
+      (keydown)="onFirstRewardKey($event)"
+    >
+      <p>{{ firstRewardConfirmText(prompt.detail) }}</p>
+      <div class="first-reward-actions">
+        <button type="button" class="first-reward-cancel" [disabled]="saving()" (click)="closeFirstRewardPrompt()">取消</button>
+        <button type="button" class="first-reward-confirm" [disabled]="saving()" (click)="confirmFirstReward()">確定</button>
+      </div>
+    </section>
+  }
 </div>

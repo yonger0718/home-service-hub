@@ -662,4 +662,32 @@ describe('AccountingService', () => {
       expect(service.accountsChanged()).toBe(before + 1);
     });
   });
+
+  describe('confirm_first_reward (#585)', () => {
+    const tid = '6f1c3a52-0000-4000-8000-000000000001';
+
+    it.each([
+      ['updateEntry', (s: AccountingService) => s.updateEntry(9, ENTRY_INPUT, false, true), `${API}/entries/9`, ['confirm_first_reward']],
+      ['updateEntry with dropChildren', (s: AccountingService) => s.updateEntry(9, ENTRY_INPUT, true, true), `${API}/entries/9`, ['drop_children', 'confirm_first_reward']],
+      ['updateEntryRewardRules', (s: AccountingService) => s.updateEntryRewardRules(9, [11, 12], true), `${API}/entries/9/reward-rules`, ['confirm_first_reward']],
+      ['updateTransfer', (s: AccountingService) => s.updateTransfer(tid, TRANSFER_INPUT, false, true), `${API}/transfers/${tid}`, ['confirm_first_reward']],
+      ['updateSplit', (s: AccountingService) => s.updateSplit(4, SPLIT_INPUT, false, true), `${API}/splits/4`, ['confirm_first_reward']],
+      ['convertEntryToSplit', (s: AccountingService) => s.convertEntryToSplit(7, SPLIT_INPUT, true, true), `${API}/entries/7/split`, ['drop_children', 'confirm_first_reward']],
+    ])('%s sends confirm_first_reward=true when confirmed', (_label, call, url, expectedKeys) => {
+      call(service).subscribe();
+      const req = httpMock.expectOne(r => r.method === 'PUT' && r.url === url);
+      expect(req.request.params.keys().sort()).toEqual([...expectedKeys].sort());
+      for (const key of expectedKeys) {
+        expect(req.request.params.get(key)).toBe('true');
+      }
+      req.flush({});
+    });
+
+    it('omits confirm_first_reward by default on updateEntryRewardRules', () => {
+      service.updateEntryRewardRules(9, [11]).subscribe();
+      const req = httpMock.expectOne(r => r.method === 'PUT' && r.url === `${API}/entries/9/reward-rules`);
+      expect(req.request.params.keys()).toEqual([]);
+      req.flush({});
+    });
+  });
 });

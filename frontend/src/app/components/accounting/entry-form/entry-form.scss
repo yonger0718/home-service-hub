@@ -657,7 +657,8 @@
   padding: 0.1rem 0.5rem;
 }
 
-.delete-group-dialog {
+.delete-group-dialog,
+.first-reward-dialog {
   background: var(--app-surface);
   border: 1px solid var(--app-border);
   border-radius: var(--radius-md);
@@ -674,7 +675,8 @@
     margin: 0 0 0.75rem;
   }
 
-  .delete-group-actions {
+  .delete-group-actions,
+  .first-reward-actions {
     display: flex;
     gap: 0.5rem;
     justify-content: flex-end;
@@ -692,6 +694,12 @@
     background: var(--app-danger);
     border-color: var(--app-danger);
     color: var(--app-on-state);
+  }
+
+  .first-reward-confirm {
+    background: var(--app-primary-ink-bg, var(--app-primary));
+    border-color: var(--app-primary-ink-bg, var(--app-primary));
+    color: var(--app-on-primary);
   }
 }
 

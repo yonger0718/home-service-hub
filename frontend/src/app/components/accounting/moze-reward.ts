@@ -48,11 +48,36 @@ export interface MozeDeletePreview {
 export type RewardFigure = (value: string, accountId: number, accountName: string, currency: string) => string;
 
 export const MOZE_BOOKED_CODE = 'moze_reward_booked';
+export const FIRST_REWARD_UNCONFIRMED_CODE = 'first_reward_unconfirmed';
 
 /** The rules area's line once a rule is added beside a rule MOZE already booked (the add is allowed). */
 export const MOZE_ADD_BESIDE_HINT = '這筆消費已有 MOZE 入帳的回饋，新加的規則會另外再算一筆。';
 /** The delete dialog when the server's preview could not be read: nothing to confirm. */
 export const MOZE_PREVIEW_FAILED_TEXT = '讀不到這筆回饋的刪除內容，現在不能刪除。請稍後再試。';
+
+/** A 409 `first_reward_unconfirmed: <one-line detail>` (#585) → the server's one-line detail, else null. */
+export function parseFirstRewardUnconfirmed(err: unknown): string | null {
+  const e = err as { status?: number; error?: { message?: unknown; detail?: unknown } | null } | null;
+  if (!e || e.status !== 409) {
+    return null;
+  }
+  const text = e.error?.message ?? e.error?.detail;
+  if (typeof text !== 'string') {
+    return null;
+  }
+  const prefix = `${FIRST_REWARD_UNCONFIRMED_CODE}: `;
+  if (text.startsWith(prefix)) {
+    return text.slice(prefix.length).trim();
+  }
+  return text.trim() === FIRST_REWARD_UNCONFIRMED_CODE ? '' : null;
+}
+
+/** The confirm dialog's line for a 409 `first_reward_unconfirmed` (#585). */
+export function firstRewardConfirmText(detail: string): string {
+  return detail
+    ? `這筆消費已有 MOZE 匯入的回饋，這次修改會另外記一筆引擎回饋：${detail}，確定要記嗎？`
+    : '這筆消費已有 MOZE 匯入的回饋，這次修改會另外記一筆引擎回饋，確定要記嗎？';
+}
 
 /** `<code>: <json>` of a 409 body (shared_lib `message`, or a string `detail`) → the parsed JSON, else null. */
 export function codedJson(err: unknown, code: string): unknown {
