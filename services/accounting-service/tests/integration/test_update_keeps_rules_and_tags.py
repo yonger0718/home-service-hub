@@ -3,7 +3,8 @@
 One rule for PUT /entries/{id}, PUT /transfers/{group_id}, the existing full members of PUT /splits/{group_id} and
 the converted entry of PUT /entries/{id}/split. Kept rule links the update no longer fits (the entry moved to
 another account) answer 422 `reward_rule_ids` and nothing is written. A new split member is as before: the group's
-tags and the card's basic rule. Every other optional field is still written as the body has it.
+tags and the card's basic rule. Other keepable optional fields follow the same rule (#588; see
+`test_update_keeps_omitted_fields.py`).
 
 The kept values are the ones the write replaces: read from the locked row, or (splits) confirmed inside the locks.
 Fixtures are fictional."""
@@ -191,7 +192,7 @@ def test_put_entry_keeps_rules_and_tags_it_does_not_send(client, db_session, wor
     assert links(db_session, entry_id) == {rule}
     stored = row(db_session, entry_id)
     assert (stored.tags, stored.name, str(stored.amount)) == (["旅行", "報帳"], "測試午餐", "-1500.0000")
-    assert stored.merchant is None  # every other optional field is still written as sent: left out, it is cleared
+    assert stored.merchant == "測試商家"  # #588: omitted optional fields also keep their stored value
 
 
 def test_put_entry_keeps_one_and_replaces_the_other(client, db_session, world):
