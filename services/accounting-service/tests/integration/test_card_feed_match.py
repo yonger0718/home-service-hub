@@ -34,6 +34,7 @@ from app.services.card_feed.matcher import (
     REASON_CHANGED_AFTER_LINK,
     REASON_NEAR,
     REASON_REMOVED_AFTER_LINK,
+    REASON_UNPAIRED_PAYMENT,
     REASON_UNRECORDED,
     match_connection,
 )
@@ -1128,9 +1129,11 @@ def test_provider_removes_matched_row_drops_link_keeps_removed_flag_and_logs(db_
 
 def test_payment_rows_are_classified_and_left_staged(db_session, cipher):
     conn, card, _ = make_live_card(db_session, cipher)
+    # One-legged transfer_in (no transfer_group_id / peer leg) is never a valid payment candidate.
     make_entry(db_session, card, "200.00", kind="transfer_in", entry_date=date(2026, 3, 5), posted_date=date(2026, 3, 5))
     db_session.commit()
 
+    # Inside the 7-day grace period, unmatched payments are classified and stay staged.
     res = sync_rows(
         db_session,
         cipher,
@@ -1160,7 +1163,7 @@ def test_payment_rows_are_classified_and_left_staged(db_session, cipher):
             ],
             cursor="0000-cur-01",
         ),
-        today=date(2026, 3, 25),  # well past 7-day grace period: payments still stay staged
+        today=date(2026, 3, 10),
     )
 
     stored = by_provider_id(db_session)
@@ -1172,6 +1175,18 @@ def test_payment_rows_are_classified_and_left_staged(db_session, cipher):
             None,
         )
     assert res.match is not None and res.match.staged_payments == 2 and res.match.review == 0
+
+    # Once past the 7-day grace period, unpaired payments move to review (unpaired_payment).
+    after = match_connection(db_session, conn, today=date(2026, 3, 25))
+    stored = by_provider_id(db_session)
+    for tx_id in ("0000-tx-pay-pfc", "0000-tx-pay-txt"):
+        assert (stored[tx_id].state, stored[tx_id].kind, stored[tx_id].ledger_entry_id, stored[tx_id].review_reason) == (
+            "review",
+            "payment",
+            None,
+            REASON_UNPAIRED_PAYMENT,
+        )
+    assert after.review == 2 and after.review_count(REASON_UNPAIRED_PAYMENT) == 2
 
 
 def test_unknown_credits_go_to_review_and_never_claim_refund_while_identified_refund_matches(db_session, cipher):
