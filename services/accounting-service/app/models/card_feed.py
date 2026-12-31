@@ -30,6 +30,7 @@ FEED_REVIEW_REASONS = (
     "ambiguous",
     "near",
     "unrecorded",
+    "unpaired_payment",
     "changed_after_link",
     "removed_after_link",
     "changed_after_decision",
@@ -278,3 +279,6 @@ class FeedTransaction(Base, TimestampMixin):
     # Non-claiming pointer to a similar ledger entry (e.g. near match or previously linked entry). No FK.
     hint_entry_id = Column(Integer, nullable=True)
     matched_at = Column(DateTime(timezone=True), nullable=True)
+    decided_at = Column(DateTime(timezone=True), nullable=True)
+    decided_by = Column(String(64), nullable=True)
+    decision_note = Column(Text, nullable=True)
