@@ -210,6 +210,28 @@ export class PortfolioDashboardComponent implements OnInit {
     return this.selectedXirr(summary);
   });
 
+  readonly selectedPortfolioReturn = computed<{ value: number | null | undefined; annualised: boolean }>(() => {
+    const summary = this.summary();
+    const annualised = this.range() === '1Y' || this.range() === '5Y';
+    if (!summary || this.selectedXirrIncomplete()) return { value: null, annualised };
+    return this.selectedReturn(summary);
+  });
+
+  readonly selectedPeriodReturnStart = computed<string | null>(() => {
+    const summary = this.summary();
+    if (!summary || this.selectedXirrIncomplete()) return null;
+    switch (this.range()) {
+      case '1M':
+        return summary.portfolio_period_return_start_1m ?? null;
+      case '3M':
+        return summary.portfolio_period_return_start_3m ?? null;
+      case 'YTD':
+        return summary.portfolio_period_return_start_ytd ?? null;
+      default:
+        return null;
+    }
+  });
+
   /** The reason under the XIRR card's 資料不完整 button: the opening day and the symbols with no price. */
   readonly xirrIncompleteNote = computed(() => {
     const incomplete = this.selectedXirrIncomplete();
@@ -723,6 +745,23 @@ export class PortfolioDashboardComponent implements OnInit {
         return isSummary ? source.portfolio_xirr_1y : source.xirr_1y;
       case '5Y':
         return isSummary ? source.portfolio_xirr : source.xirr;
+    }
+  }
+
+  selectedReturn(source: PortfolioSummary | StockHolding): { value: number | null | undefined; annualised: boolean } {
+    const isSummary = 'holdings' in source;
+
+    switch (this.range()) {
+      case '1M':
+        return { value: isSummary ? source.portfolio_period_return_1m : source.period_return_1m, annualised: false };
+      case '3M':
+        return { value: isSummary ? source.portfolio_period_return_3m : source.period_return_3m, annualised: false };
+      case 'YTD':
+        return { value: isSummary ? source.portfolio_period_return_ytd : source.period_return_ytd, annualised: false };
+      case '1Y':
+        return { value: isSummary ? source.portfolio_xirr_1y : source.xirr_1y, annualised: true };
+      case '5Y':
+        return { value: isSummary ? source.portfolio_xirr : source.xirr, annualised: true };
     }
   }
 

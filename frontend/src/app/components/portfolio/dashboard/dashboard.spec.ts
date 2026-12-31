@@ -76,6 +76,9 @@ describe('PortfolioDashboardComponent', () => {
       xirr_3m: 0.0321,
       xirr_1y: 0.1234,
       xirr_ytd: 0.04,
+      period_return_1m: 0.01,
+      period_return_3m: 0.0321,
+      period_return_ytd: 0.04,
     };
   }
 
@@ -95,6 +98,12 @@ describe('PortfolioDashboardComponent', () => {
       portfolio_xirr_3m: 0.0321,
       portfolio_xirr_1y: 0.1234,
       portfolio_xirr_ytd: 0.04,
+      portfolio_period_return_1m: 0.01,
+      portfolio_period_return_3m: 0.0321,
+      portfolio_period_return_ytd: 0.04,
+      portfolio_period_return_start_1m: null,
+      portfolio_period_return_start_3m: null,
+      portfolio_period_return_start_ytd: null,
       holdings: [buildHolding()],
       ...overrides,
     };
@@ -530,14 +539,14 @@ describe('PortfolioDashboardComponent', () => {
     });
 
     it('keeps the ordinary gap text and its tooltip for a window that is null without a listing (API without the field)', () => {
-      portfolioService.getSummary.mockReturnValue(of(buildSummary({ portfolio_xirr_3m: null })));
+      portfolioService.getSummary.mockReturnValue(of(buildSummary({ portfolio_xirr_3m: null, portfolio_period_return_3m: null })));
       const fixture = createFixture();
       const root = fixture.nativeElement as HTMLElement;
       select(fixture, '3M');
 
       const placeholder = xirrCard(root).querySelector('.xirr-placeholder') as HTMLElement;
       expect(placeholder.textContent?.trim()).toBe('—');
-      expect(placeholder.getAttribute('aria-label')).toBe('缺少此期間的 XIRR 資料說明');
+      expect(placeholder.getAttribute('aria-label')).toBe('缺少此期間的期間報酬資料說明');
       // The older tooltip is as it was.
       const tooltip = fixture.debugElement.query(By.css('.kpi-card .xirr-placeholder')).injector.get(Tooltip);
       expect(tooltip.tooltipEvent).toBe('hover');
@@ -546,6 +555,113 @@ describe('PortfolioDashboardComponent', () => {
       expect(toggle(root)).toBeNull();
       expect(detail(root)).toBeNull();
       expect(xirrCard(root).querySelector('.xirr-withheld')).toBeNull();
+    });
+  });
+
+  describe('period return on short windows (#609)', () => {
+    const returnCard = (root: HTMLElement) => root.querySelectorAll('.kpi-card')[2] as HTMLElement;
+
+    function select(fixture: ReturnType<typeof createFixture>, range: string): void {
+      fixture.componentInstance.selectRange(range);
+      fixture.detectChanges();
+    }
+
+    it('shows 期間報酬, the period value, and 自 YYYY-MM-DD in meta for 3M, and 年化報酬率 XIRR for 1Y', () => {
+      portfolioService.getSummary.mockReturnValue(
+        of(buildSummary({
+          portfolio_xirr_3m: -0.469,
+          portfolio_period_return_3m: -0.1475,
+          portfolio_period_return_start_3m: '2026-07-20',
+          portfolio_xirr_1y: 0.184,
+        })),
+      );
+      const fixture = createFixture();
+      const root = fixture.nativeElement as HTMLElement;
+
+      expect(returnCard(root).querySelector('.label')?.textContent?.trim()).toBe('年化報酬率 XIRR');
+      expect(returnCard(root).querySelector('.value')?.textContent?.trim()).toBe('18.4%');
+      expect(footnote(root, 2)).toBe('1Y · 股票 · 全市場');
+
+      select(fixture, '3M');
+
+      expect(returnCard(root).querySelector('.label')?.textContent?.trim()).toBe('期間報酬');
+      expect(returnCard(root).querySelector('.value')?.textContent?.trim()).toBe('−14.8%');
+      expect(returnCard(root).querySelector('.value')?.classList.contains('down')).toBe(true);
+      expect(footnote(root, 2)).toBe('3M · 自 2026-07-20 · 股票 · 全市場');
+    });
+
+    it('shows — with 期間報酬 placeholder aria-label for YTD when period return is null', () => {
+      portfolioService.getSummary.mockReturnValue(
+        of(buildSummary({
+          portfolio_xirr_ytd: null,
+          portfolio_period_return_ytd: null,
+          portfolio_period_return_start_ytd: null,
+        })),
+      );
+      const fixture = createFixture();
+      const root = fixture.nativeElement as HTMLElement;
+      select(fixture, 'YTD');
+
+      expect(returnCard(root).querySelector('.label')?.textContent?.trim()).toBe('期間報酬');
+      const placeholder = returnCard(root).querySelector('.xirr-placeholder') as HTMLElement;
+      expect(placeholder.textContent?.trim()).toBe('—');
+      expect(placeholder.getAttribute('aria-label')).toBe('缺少此期間的期間報酬資料說明');
+      expect(footnote(root, 2)).toBe('YTD · 股票 · 全市場');
+    });
+
+    it('shows — and 資料不完整 button for an incomplete 3M window, never the period return', () => {
+      portfolioService.getSummary.mockReturnValue(
+        of(buildSummary({
+          portfolio_xirr_3m: null,
+          portfolio_period_return_3m: 0.25,
+          portfolio_period_return_start_3m: '2026-07-20',
+          portfolio_xirr_incomplete: {
+            '3m': {
+              opening_date: '2026-07-20',
+              unpriced: [{ symbol: '0000Z1', market: 'TW', reason: 'no_close_yet' }],
+            },
+          },
+        })),
+      );
+      const fixture = createFixture();
+      const root = fixture.nativeElement as HTMLElement;
+      select(fixture, '3M');
+
+      expect(returnCard(root).querySelector('.label')?.textContent?.trim()).toBe('期間報酬');
+      expect(returnCard(root).querySelector('.xirr-withheld')?.textContent?.trim()).toBe('—');
+      expect(returnCard(root).querySelector('.value')?.textContent).not.toContain('25');
+      expect(root.querySelector('[data-testid="xirr-incomplete-toggle"]')?.textContent?.trim()).toBe('資料不完整');
+      expect(footnote(root, 2)).toBe('3M · 股票 · 全市場 · 資料不完整');
+    });
+
+    it('shows 期間報酬 on an expanded holding card for 1M and XIRR for 5Y', () => {
+      const holding: StockHolding = {
+        ...buildHolding(),
+        symbol: 'ZZA',
+        name: 'ZZA',
+        xirr: 0.42,
+        xirr_1m: 0.9,
+        period_return_1m: 0.055,
+      };
+      portfolioService.getSummary.mockReturnValue(of(buildSummary({ holdings: [holding] })));
+      const fixture = createFixture();
+      const root = fixture.nativeElement as HTMLElement;
+
+      (root.querySelector('.stock-row') as HTMLElement).click();
+      fixture.detectChanges();
+
+      const lastDetail = () => {
+        const cells = Array.from(root.querySelectorAll('.detail-panel .d')) as HTMLElement[];
+        return cells[cells.length - 1];
+      };
+
+      select(fixture, '1M');
+      expect(lastDetail().querySelector('small')?.textContent?.trim()).toBe('期間報酬');
+      expect(lastDetail().querySelector('div')?.textContent?.trim()).toBe('5.5%');
+
+      select(fixture, '5Y');
+      expect(lastDetail().querySelector('small')?.textContent?.trim()).toBe('XIRR');
+      expect(lastDetail().querySelector('div')?.textContent?.trim()).toBe('42.0%');
     });
   });
 

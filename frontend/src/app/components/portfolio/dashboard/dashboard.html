@@ -154,22 +154,23 @@
 
         <app-bento class="kpi-card">
           <div class="kpi-card-body">
-            <div class="label">年化報酬率 XIRR</div>
-            @let portfolioXirr = selectedPortfolioXirr();
+            @let portfolioReturn = selectedPortfolioReturn();
+            @let periodStart = selectedPeriodReturnStart();
             @let xirrIncomplete = selectedXirrIncomplete();
             @let lifetimeNote = xirrNote();
-            <div class="value" [class.up]="xirrSign(portfolioXirr) > 0" [class.down]="xirrSign(portfolioXirr) < 0">
+            <div class="label">{{ portfolioReturn.annualised ? '年化報酬率 XIRR' : '期間報酬' }}</div>
+            <div class="value" [class.up]="xirrSign(portfolioReturn.value) > 0" [class.down]="xirrSign(portfolioReturn.value) < 0">
               @if (xirrIncomplete) {
                 <!-- No tooltip here: the reason opens inside the card, from the 資料不完整 button below. -->
                 <span class="xirr-withheld" role="img" aria-label="資料不完整，不顯示報酬率">—</span>
-              } @else if (portfolioXirr == null) {
-                <span class="xirr-placeholder" tabindex="0" aria-label="缺少此期間的 XIRR 資料說明" [pTooltip]="xirrGapTooltip">—</span>
+              } @else if (portfolioReturn.value == null) {
+                <span class="xirr-placeholder" tabindex="0" [attr.aria-label]="portfolioReturn.annualised ? '缺少此期間的 XIRR 資料說明' : '缺少此期間的期間報酬資料說明'" [pTooltip]="xirrGapTooltip">—</span>
               } @else {
-                {{ pct(portfolioXirr * 100) }}
+                {{ pct(portfolioReturn.value * 100) }}
               }
             </div>
             <div class="kpi-card-footer">
-              <div class="meta">{{ range() }} · 股票 · 全市場@if (xirrIncomplete) { · <button type="button" class="incomplete-toggle" data-testid="xirr-incomplete-toggle" [attr.aria-expanded]="xirrIncompleteOpen()" [attr.aria-controls]="xirrIncompleteOpen() ? 'xirr-incomplete-detail' : null" (click)="toggleXirrIncomplete()">資料不完整<i class="pi" [class.pi-chevron-down]="!xirrIncompleteOpen()" [class.pi-chevron-up]="xirrIncompleteOpen()" aria-hidden="true"></i></button>} @else if (lifetimeNote) { · <button type="button" class="incomplete-toggle" data-testid="xirr-note-toggle" [attr.aria-expanded]="xirrNoteOpen()" [attr.aria-controls]="xirrNoteOpen() ? 'xirr-note-detail' : null" (click)="toggleXirrNote()">註記<i class="pi" [class.pi-chevron-down]="!xirrNoteOpen()" [class.pi-chevron-up]="xirrNoteOpen()" aria-hidden="true"></i></button>}</div>
+              <div class="meta">{{ periodStart ? range() + ' · 自 ' + periodStart : range() }} · 股票 · 全市場@if (xirrIncomplete) { · <button type="button" class="incomplete-toggle" data-testid="xirr-incomplete-toggle" [attr.aria-expanded]="xirrIncompleteOpen()" [attr.aria-controls]="xirrIncompleteOpen() ? 'xirr-incomplete-detail' : null" (click)="toggleXirrIncomplete()">資料不完整<i class="pi" [class.pi-chevron-down]="!xirrIncompleteOpen()" [class.pi-chevron-up]="xirrIncompleteOpen()" aria-hidden="true"></i></button>} @else if (lifetimeNote) { · <button type="button" class="incomplete-toggle" data-testid="xirr-note-toggle" [attr.aria-expanded]="xirrNoteOpen()" [attr.aria-controls]="xirrNoteOpen() ? 'xirr-note-detail' : null" (click)="toggleXirrNote()">註記<i class="pi" [class.pi-chevron-down]="!xirrNoteOpen()" [class.pi-chevron-up]="xirrNoteOpen()" aria-hidden="true"></i></button>}</div>
               @if (xirrIncomplete && xirrIncompleteOpen()) {
                 <p class="incomplete-detail" id="xirr-incomplete-detail" data-testid="xirr-incomplete-detail">{{ xirrIncompleteNote() }}</p>
               } @else if (!xirrIncomplete && lifetimeNote && xirrNoteOpen()) {
@@ -429,13 +430,13 @@
                     <div class="d"><small>預估含息損益</small><div>{{ money(holdingEstimate(stock), 'TWD', 'change') }}</div></div>
                   }
                   <div class="d">
-                    <small>XIRR</small>
-                    @let holdingXirr = selectedXirr(stock);
-                    <div [class.up]="xirrSign(holdingXirr) > 0" [class.down]="xirrSign(holdingXirr) < 0">
-                      @if (holdingXirr == null) {
-                        <span class="xirr-placeholder" tabindex="0" aria-label="缺少此期間的 XIRR 資料說明" [pTooltip]="xirrGapTooltip">—</span>
+                    @let holdingReturn = selectedReturn(stock);
+                    <small>{{ holdingReturn.annualised ? 'XIRR' : '期間報酬' }}</small>
+                    <div [class.up]="xirrSign(holdingReturn.value) > 0" [class.down]="xirrSign(holdingReturn.value) < 0">
+                      @if (holdingReturn.value == null) {
+                        <span class="xirr-placeholder" tabindex="0" [attr.aria-label]="holdingReturn.annualised ? '缺少此期間的 XIRR 資料說明' : '缺少此期間的期間報酬資料說明'" [pTooltip]="xirrGapTooltip">—</span>
                       } @else {
-                        {{ pct(holdingXirr * 100) }}
+                        {{ pct(holdingReturn.value * 100) }}
                       }
                     </div>
                   </div>
