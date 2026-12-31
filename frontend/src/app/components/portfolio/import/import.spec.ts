@@ -1213,7 +1213,7 @@ describe('Portfolio import controls', () => {
       expect(tx[0].classList.contains('dimmed')).toBe(false);
       expect(tx[1].classList.contains('dimmed')).toBe(true);
       expect(norm(tx[1].textContent)).toContain('重複 · 略過');
-      expect(cells(tables[1].querySelector('tbody tr'))).toEqual(['2026-06-05', 'deposit', '2500.00', 'USD']);
+      expect(cells(tables[1].querySelector('tbody tr'))).toEqual(['2026-06-05', '存入', '2500.00', 'USD']);
       expect(Array.from(preview.querySelectorAll('.count-tags app-tag')).map(t => norm(t.textContent))).toEqual(['解析 3', '重複 1', '錯誤 0']);
       expect(norm(preview.textContent)).not.toMatch(/可新增|已新增/);
       expect(norm(commitButton(fixture).textContent)).toBe('確認匯入 2 筆');
@@ -1847,7 +1847,7 @@ describe('Portfolio import controls', () => {
         .toBe('其中扣稅 2 筆（本次新增 1 筆，合計 US$9.00）：有預扣稅的股息會分成股息與扣稅兩筆，所以筆數會比檔案列數多');
       expect(norm(query(fixture, '.check-lines .check-deadline')?.textContent)).toBe('最晚到台北 3/12 12:00 前匯入有效；期間帳本有變動也會失效');
       const kinds = Array.from(el(fixture).querySelectorAll('.preview-table')).at(-1)!.querySelectorAll('tbody tr td:nth-child(2)');
-      expect(Array.from(kinds).map(td => norm(td.textContent))).toEqual(['dividend_cash', '預扣稅']);
+      expect(Array.from(kinds).map(td => norm(td.textContent))).toEqual(['股利', '預扣稅']);
     });
 
     it('an answer without tax rows or a deadline shows neither line', () => {

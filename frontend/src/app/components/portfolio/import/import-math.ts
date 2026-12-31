@@ -1,7 +1,8 @@
 import {
-  BrokerCsvImportResult, FirstradeImportCheck, FirstradeOutcome, ImportResult, ImportRow, ImportRowStatus, RecalcStatus, RecalcStepStatus,
+  BrokerCsvImportResult, CASH_FLOW_TYPE_LABELS, FirstradeImportCheck, FirstradeOutcome, ImportResult, ImportRow, ImportRowStatus, RecalcStatus, RecalcStepStatus,
   UnresolvedName,
 } from '../../../models/portfolio.model';
+export { CASH_FLOW_TYPE_LABELS };
 import { slashDate } from '../../accounting/dates';
 import type { TagVariant } from '../../ui/tag/tag';
 
@@ -547,13 +548,14 @@ export interface CashFlowRowView {
   dimmed: boolean;
 }
 
-/** One 現金流 row (日期 / 類型 / 金額 / 幣別); the tax row of a dividend (`withholding`: `'True'` on the wire) reads 預扣稅, not `fee`. */
+/** One 現金流 row (日期 / 類型 / 金額 / 幣別); the tax row of a dividend (`withholding`: `'True'` on the wire) reads 預扣稅, not 費用. */
 export function cashFlowRow(row: Record<string, unknown>, r: BrokerCsvImportResult): CashFlowRowView {
   const withholding = cell(row, ['withholding']);
+  const rawKind = cell(row, ['cash_flow_type', 'type']);
   return {
     rowIndex: Number(row['row_index'] ?? 0),
     date: cell(row, ['date', 'trade_date']) ?? '-',
-    kind: withholding === 'True' || withholding === 'true' ? '預扣稅' : cell(row, ['cash_flow_type', 'type']) ?? '-',
+    kind: withholding === 'True' || withholding === 'true' ? '預扣稅' : rawKind ? labelOf(CASH_FLOW_TYPE_LABELS, rawKind) : '-',
     amount: cell(row, ['amount']) ?? '-',
     currency: cell(row, ['currency']) ?? '-',
     dimmed: DIMMED.has(rowResult(row as unknown as ImportRow, r)),

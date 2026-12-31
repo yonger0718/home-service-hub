@@ -59,6 +59,15 @@ summary.srow::-webkit-details-marker { display: none; }
 }
 
 .row-name { background: none; border: 0; color: var(--app-text); flex: 1 1 8rem; font: inherit; min-width: 0; }
+.cat-name-wrap {
+  align-items: center;
+  display: flex;
+  flex: 1 1 8rem;
+  gap: 6px;
+  min-width: 0;
+
+  .row-name { flex: 1 1 0; }
+}
 .cat-icon { text-align: center; width: 2.5rem; }
 .cat-color { height: 28px; padding: 0; width: 32px; }
 .data-row.hidden-cat {
@@ -134,7 +143,7 @@ summary.srow::-webkit-details-marker { display: none; }
   ul { margin: 0; padding-left: 1.2rem; }
 }
 
-.pill { border: 1px solid var(--app-border); border-radius: var(--radius-pill); color: var(--app-text-muted); font-size: var(--fs-micro); font-weight: 700; padding: 0 6px; }
+.pill { background: transparent; border: 1px solid var(--app-border); border-radius: var(--radius-pill); color: var(--app-text-muted); flex-shrink: 0; font-size: var(--fs-micro); font-weight: 700; padding: 0 6px; white-space: nowrap; }
 .amount { font-variant-numeric: tabular-nums; font-weight: 700; }
 .muted { color: var(--app-text-muted); font-size: var(--fs-xs); }
 .data-message, .import-error { color: var(--app-danger); font-size: var(--fs-sm); }
