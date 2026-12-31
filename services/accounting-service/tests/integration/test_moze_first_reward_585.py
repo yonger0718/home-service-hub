@@ -485,3 +485,43 @@ def test_part_b_refund_of_moze_purchase_follows_same_rule(client, seed, db_sessi
     assert ok_refund.status_code == 201, ok_refund.text
     refund_id = ok_refund.json()["id"]
     assert _accruals(db_session, refund_id) == [(refund_id, second_id, "estimated", Decimal("-6.0000"))]
+
+
+def test_part_b_app_token_confirms_and_hermes_token_is_always_refused(client, seed, db_session, monkeypatch):
+    """Owner ruling: the confirm is gated like the MOZE reward delete (`require_admin_to_confirm`): the app token
+    (legacy scope, as `spa` in production) confirms; the agent token (read, propose, write, as `hermes` in
+    production) gets 403 on every confirmable route and nothing is written."""
+    monkeypatch.setenv(auth.TOKENS_ENV, "spa:spa-token,agent:agent-token")
+    monkeypatch.setenv(auth.SCOPES_ENV, "spa=legacy; agent=read,propose,write")
+    app_token, agent = {"Authorization": "Bearer spa-token"}, {"Authorization": "Bearer agent-token"}
+    card, old, second, purchase, _ = _moze_purchase_with_second_rule(seed, db_session)
+    purchase_id, old_id, second_id, card_id = purchase.id, old.id, second.id, card.id
+    confirm = {"confirm_first_reward": "true"}
+
+    def stored_amount():
+        db_session.expire_all()
+        return db_session.get(LedgerEntry, purchase_id).amount
+
+    before = stored_amount()
+    refused = [
+        client.put(f"/entries/{purchase_id}", headers=agent, params=confirm,
+                   json=_body(card_id, old_id, second_id, amount="2000")),
+        client.put(f"/entries/{purchase_id}/reward-rules", headers=agent, params=confirm,
+                   json={"reward_rule_ids": [old_id, second_id]}),
+    ]
+    for res in refused:
+        assert res.status_code == 403, res.text
+        assert res.json()["message"] == "scope"
+    assert stored_amount() == before
+    assert _accruals(db_session, purchase_id) == []
+
+    # Without the parameter the agent sees the 409 preview, and nothing is written either.
+    assert _first_reward_detail(client.put(f"/entries/{purchase_id}", headers=agent,
+                                           json=_body(card_id, old_id, second_id, amount="2000")))
+    assert stored_amount() == before
+    assert _accruals(db_session, purchase_id) == []
+
+    ok = client.put(f"/entries/{purchase_id}", headers=app_token, params=confirm,
+                    json=_body(card_id, old_id, second_id, amount="2000"))
+    assert ok.status_code == 200, ok.text
+    assert [(a[1], a[2]) for a in _accruals(db_session, purchase_id)] == [(second_id, "estimated")]
