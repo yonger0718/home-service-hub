@@ -1350,12 +1350,13 @@ def replay_snapshots_range(
                 close_in_base = close
                 price_fx = Decimal("1")
             else:
-                if currency == "GBp":
+                stripped_currency = currency.strip()
+                if stripped_currency == "GBp":
                     close_in_base = close / Decimal("100")
                     base_currency = "GBP"
                 else:
                     close_in_base = close
-                    base_currency = currency.strip().upper()
+                    base_currency = stripped_currency.upper()
                 rate = fx_rate_service.get_rate(db, base_currency, as_of=cur)
                 if rate is None:
                     # ``get_rate`` answers with the latest rate on or

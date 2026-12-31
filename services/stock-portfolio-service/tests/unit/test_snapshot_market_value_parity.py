@@ -544,3 +544,48 @@ def test_documented_unrealized_pnl_cost_rounding_difference_preserves_market_val
     # while replay subtracts unrounded total cost 300.0040 (29.9960).
     assert daily_pnl == Decimal("30.0000")
     assert replayed_row.total_unrealized_pnl == Decimal("29.9960")
+
+
+def test_replay_strips_padded_gbp_pence_currency_before_pence_check(db_session):
+    """A stored ``price_history.currency`` with trailing whitespace (``'GBp '``)
+    must still be treated as pence (÷100 into GBP), not pounds (100x inflated)."""
+    _buy(
+        db_session,
+        symbol="ZZUK",
+        market="LSE",
+        qty="100",
+        price="200",
+        trade_date=BUY_DAY,
+        currency="GBp",
+        fx="0.40",
+        fee="0",
+    )
+    _close(
+        db_session,
+        symbol="ZZUK",
+        day=TODAY,
+        close="210",
+        market="LSE",
+        currency="GBp ",
+        source="yfinance",
+    )
+    _fx(db_session, currency="GBP", day=TODAY, rate="41")
+    db_session.commit()
+
+    with patch.object(portfolio_service, "get_stock_quotes", return_value={}):
+        daily_row = snap_svc.write_today_snapshot(db_session, today=TODAY)
+    daily = _snapshot_tuple(daily_row)
+
+    db_session.query(PortfolioSnapshot).delete()
+    db_session.commit()
+
+    nbs.replay_snapshots_range(db_session, TODAY, TODAY)
+    db_session.expire_all()
+    replayed_row = db_session.get(PortfolioSnapshot, TODAY)
+    assert replayed_row is not None
+
+    # 100 * (210 / 100) * 41 = 8610 (not 861000).
+    assert replayed_row.total_market_value == Decimal("8610")
+    assert replayed_row.total_unrealized_pnl == Decimal("610")
+    assert replayed_row.portfolio_xirr is not None
+    assert _snapshot_tuple(replayed_row) == daily
