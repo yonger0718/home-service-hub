@@ -726,6 +726,48 @@ def _estimate_sell_costs(gross_market_value: Decimal) -> Decimal:
     return fee + tax
 
 
+_CENT = Decimal("0.01")
+_PRICE_TWD_QUANT = Decimal("0.00000001")
+
+
+def holding_market_value(
+    market: Optional[str],
+    qty: Decimal,
+    close: Decimal,
+    fx: Decimal = Decimal("1"),
+) -> Tuple[Decimal, Decimal, Decimal]:
+    """Value one holding in TWD as ``(gross, sell_costs, net)``.
+
+    Shared by ``get_portfolio_summary`` (live dashboard and daily snapshot) and
+    ``networth_backfill_service.replay_snapshots_range`` so every snapshot writer
+    uses the same market-value definition (#628):
+    - Taiwan (``TW``): ``gross = (qty * close * fx).quantize(0.01, ROUND_HALF_UP)``,
+      ``sell_costs = _estimate_sell_costs(gross)``,
+      ``net = (gross - sell_costs).quantize(0.01, ROUND_HALF_UP)``.
+    - Foreign (non-``TW``): converts native unit close to TWD at 8 decimal places
+      (``(close * fx).quantize(0.00000001, ROUND_HALF_UP)``), then
+      ``gross = (qty * unit_price_twd).quantize(0.01, ROUND_HALF_UP)``,
+      ``sell_costs = Decimal("0")``, ``net = gross``.
+    """
+    normalized_market = (market or "TW").strip().upper()
+    qty_dec = Decimal(qty)
+    close_dec = Decimal(close)
+    fx_dec = Decimal(fx)
+    if normalized_market == "TW":
+        gross = (qty_dec * close_dec * fx_dec).quantize(
+            _CENT, rounding=ROUND_HALF_UP
+        )
+        sell_costs = _estimate_sell_costs(gross)
+        net = (gross - sell_costs).quantize(_CENT, rounding=ROUND_HALF_UP)
+        return gross, sell_costs, net
+
+    unit_price_twd = (close_dec * fx_dec).quantize(
+        _PRICE_TWD_QUANT, rounding=ROUND_HALF_UP
+    )
+    gross = (qty_dec * unit_price_twd).quantize(_CENT, rounding=ROUND_HALF_UP)
+    return gross, Decimal("0"), gross
+
+
 def _pence_divisor(currency: Optional[str]) -> Decimal:
     """Minor-unit divisor for a stored amount: 100 for LSE pence, else 1.
 
@@ -880,10 +922,10 @@ def _revalue_foreign_holding(db: Session, holding: Dict[str, object]) -> _Foreig
         )
 
     current_price_twd = (native_close_in_base * live_fx).quantize(
-        Decimal("0.00000001"), rounding=ROUND_HALF_UP
+        _PRICE_TWD_QUANT, rounding=ROUND_HALF_UP
     )
-    market_value_twd = (Decimal(holding["total_quantity"]) * current_price_twd).quantize(
-        Decimal("0.01"), rounding=ROUND_HALF_UP
+    _gross, _sell_costs, market_value_twd = holding_market_value(
+        market, Decimal(holding["total_quantity"]), native_close_in_base, live_fx
     )
 
     prev_close_twd: Optional[Decimal] = None
@@ -1221,9 +1263,9 @@ def get_portfolio_summary(
             avg_cost = (h["total_cost"] / total_qty_dec).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
             
             # 市值與未實現損益（以券商口徑估算賣出後淨額）
-            gross_market_value = (total_qty_dec * current_price).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-            estimated_sell_costs = _estimate_sell_costs(gross_market_value)
-            market_value = (gross_market_value - estimated_sell_costs).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            gross_market_value, estimated_sell_costs, market_value = holding_market_value(
+                market, total_qty_dec, current_price
+            )
             
             if current_price > 0:
                 unrealized_pnl = (market_value - h["total_cost"]).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)

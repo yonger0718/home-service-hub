@@ -471,8 +471,10 @@ def test_replay_stores_known_one_year_ten_percent_xirr(db_session):
 
     snap = db_session.get(PortfolioSnapshot, val_day)
     assert snap is not None
-    assert snap.total_market_value == Decimal("1100")
-    assert snap.portfolio_xirr == Decimal("0.100000")
+    # Gross 10*110 = 1100; TW sell costs = min_fee(1) + floor(1.1)=1 -> net 1098.
+    # 365 days later: (1098/1000) - 1 = 0.098000.
+    assert snap.total_market_value == Decimal("1098")
+    assert snap.portfolio_xirr == Decimal("0.098000")
 
 
 def test_replay_xirr_matches_calculate_xirr_for_mixed_ledger(db_session):
@@ -556,7 +558,7 @@ def test_replay_xirr_matches_calculate_xirr_for_mixed_ledger(db_session):
         fx_rate_to_twd="30",
         trade_date=date(2025, 5, 5),
     )
-    # Prices on val_day: ZZA 15 * 130 = 1950; ZZB 4 * 60 * 31 = 7440; total = 9390.
+    # Prices on val_day: ZZA 15 * 130 = 1950 less TW sell costs 2 = 1948; ZZB 4 * 60 * 31 = 7440; total = 9388.
     _seed_price(db_session, symbol="ZZA", d=val_day, close="130")
     _seed_price(
         db_session,
@@ -579,11 +581,11 @@ def test_replay_xirr_matches_calculate_xirr_for_mixed_ledger(db_session):
             (date(2025, 3, 3), Decimal("572")),
             (date(2025, 4, 7), Decimal("150")),
             (date(2025, 5, 5), Decimal("-6060")),
-            (val_day, Decimal("9390")),
+            (val_day, Decimal("9388")),
         ]
     )
     assert snap is not None
-    assert snap.total_market_value == Decimal("9390")
+    assert snap.total_market_value == Decimal("9388")
     assert expected is not None
     assert snap.portfolio_xirr == expected
 
@@ -696,7 +698,7 @@ def test_replay_overwrites_seeded_xirr_in_range_and_leaves_outside_untouched(db_
     row_in = db_session.get(PortfolioSnapshot, in_range)
     row_out = db_session.get(PortfolioSnapshot, outside)
     expected = _calculate_xirr(
-        [(date(2025, 1, 6), Decimal("-1000")), (in_range, Decimal("1200"))]
+        [(date(2025, 1, 6), Decimal("-1000")), (in_range, Decimal("1198"))]
     )
     assert row_in is not None and expected is not None
     assert row_in.portfolio_xirr == expected
@@ -786,7 +788,7 @@ def test_replay_xirr_null_when_any_held_symbol_has_no_close(db_session):
 
     snap = db_session.get(PortfolioSnapshot, val_day)
     assert snap is not None
-    assert snap.total_market_value == Decimal("1200")
+    assert snap.total_market_value == Decimal("1198")
     assert snap.portfolio_xirr is None
     assert [u.symbol for u in result.unpriced] == ["ZZB"]
 
@@ -828,7 +830,7 @@ def test_replay_xirr_null_when_foreign_holding_has_no_fx_rate(db_session):
 
     snap = db_session.get(PortfolioSnapshot, val_day)
     assert snap is not None
-    assert snap.total_market_value == Decimal("1200")
+    assert snap.total_market_value == Decimal("1198")
     assert snap.portfolio_xirr is None
     assert [m.symbol for m in result.missing_fx] == ["ZZB"]
 
@@ -902,10 +904,10 @@ def test_replay_forward_fill_saturday_after_complete_friday_stores_xirr(db_sessi
     sat_snap = db_session.get(PortfolioSnapshot, sat)
     assert fri_snap is not None and sat_snap is not None
     assert fri_snap.portfolio_xirr == _calculate_xirr(
-        [(date(2025, 1, 6), Decimal("-1000")), (fri, Decimal("1200"))]
+        [(date(2025, 1, 6), Decimal("-1000")), (fri, Decimal("1198"))]
     )
     assert sat_snap.portfolio_xirr == _calculate_xirr(
-        [(date(2025, 1, 6), Decimal("-1000")), (sat, Decimal("1200"))]
+        [(date(2025, 1, 6), Decimal("-1000")), (sat, Decimal("1198"))]
     )
 
 
@@ -939,7 +941,7 @@ def test_replay_forward_fill_saturday_counts_saturday_dividend(db_session):
         [
             (date(2025, 1, 6), Decimal("-1000")),
             (sat, Decimal("50")),
-            (sat, Decimal("1200")),
+            (sat, Decimal("1198")),
         ]
     )
     assert sat_snap is not None and expected is not None
@@ -1005,7 +1007,7 @@ def test_replay_forward_fill_saturday_null_when_trade_dated_on_saturday(db_sessi
     sat_snap = db_session.get(PortfolioSnapshot, sat)
     assert fri_snap is not None and sat_snap is not None
     assert fri_snap.portfolio_xirr == _calculate_xirr(
-        [(date(2025, 1, 6), Decimal("-1000")), (fri, Decimal("1200"))]
+        [(date(2025, 1, 6), Decimal("-1000")), (fri, Decimal("1198"))]
     )
     assert sat_snap.portfolio_xirr is None
 
@@ -1108,17 +1110,17 @@ def test_replay_split_sunday_after_saturday_trade_is_null(db_session):
     _seed_price(db_session, symbol="ZZA", d=fri, close="120")
     db_session.commit()
 
-    # Replay Fri-Sat first: Friday valued at 1200, Saturday carries 1200 with NULL XIRR.
+    # Replay Fri-Sat first: Friday valued at 1198 (1200 less TW sell costs 2), Saturday carries 1198 with NULL XIRR.
     nbs.replay_snapshots_range(db_session, fri, sat)
     db_session.expire_all()
     fri_snap = db_session.get(PortfolioSnapshot, fri)
     sat_snap = db_session.get(PortfolioSnapshot, sat)
     assert fri_snap is not None and sat_snap is not None
-    assert fri_snap.total_market_value == Decimal("1200")
+    assert fri_snap.total_market_value == Decimal("1198")
     assert fri_snap.portfolio_xirr == _calculate_xirr(
-        [(buy_day, Decimal("-1000")), (fri, Decimal("1200"))]
+        [(buy_day, Decimal("-1000")), (fri, Decimal("1198"))]
     )
-    assert sat_snap.total_market_value == Decimal("1200")
+    assert sat_snap.total_market_value == Decimal("1198")
     assert sat_snap.portfolio_xirr is None
 
     # Separate Sunday-only replay must use Friday (the valuation day), not Saturday,
@@ -1127,7 +1129,7 @@ def test_replay_split_sunday_after_saturday_trade_is_null(db_session):
     db_session.expire_all()
     sun_snap = db_session.get(PortfolioSnapshot, sun)
     assert sun_snap is not None
-    assert sun_snap.total_market_value == Decimal("1200")
+    assert sun_snap.total_market_value == Decimal("1198")
     assert sun_snap.portfolio_xirr is None
 
 
@@ -1165,10 +1167,10 @@ def test_replay_continuous_friday_to_sunday_with_saturday_trade_matches_split(
     sun_snap = db_session.get(PortfolioSnapshot, sun)
     assert fri_snap is not None and sat_snap is not None and sun_snap is not None
     assert fri_snap.portfolio_xirr == _calculate_xirr(
-        [(buy_day, Decimal("-1000")), (fri, Decimal("1200"))]
+        [(buy_day, Decimal("-1000")), (fri, Decimal("1198"))]
     )
     assert sat_snap.portfolio_xirr is None
-    assert sun_snap.total_market_value == Decimal("1200")
+    assert sun_snap.total_market_value == Decimal("1198")
     assert sun_snap.portfolio_xirr is None
 
 
@@ -1196,7 +1198,7 @@ def test_replay_split_sunday_without_saturday_trade_matches_continuous(db_sessio
     split_sun_xirr = split_sun_snap.portfolio_xirr
 
     expected = _calculate_xirr(
-        [(buy_day, Decimal("-1000")), (sun, Decimal("1200"))]
+        [(buy_day, Decimal("-1000")), (sun, Decimal("1198"))]
     )
     assert expected is not None
     assert split_sun_xirr == expected
@@ -1316,7 +1318,7 @@ def test_step_networth_backfill_today_only_keeps_xirr_on_today_row(
     row = db_session.get(PortfolioSnapshot, today)
 
     expected = _calculate_xirr(
-        [(date(2025, 1, 6), Decimal("-1000")), (today, Decimal("1200"))]
+        [(date(2025, 1, 6), Decimal("-1000")), (today, Decimal("1198"))]
     )
     assert step.status == "ok"
     assert row is not None and expected is not None
@@ -1723,7 +1725,7 @@ def test_replay_split_matches_continuous_for_half_tie_market_value():
             currency="USD",
             source="YFINANCE",
         )
-        _seed_fx(db, currency="USD", d=fri, rate="30.000005")
+        _seed_fx(db, currency="USD", d=fri, rate="30.0005")
         db.commit()
 
     def _read_day(db, day):
@@ -1750,12 +1752,12 @@ def test_replay_split_matches_continuous_for_half_tie_market_value():
         split_sun = _read_day(db_b, sun)
 
     expected_xirr = _calculate_xirr(
-        [(fri, Decimal("-300")), (sun, Decimal("300.0001"))]
+        [(fri, Decimal("-300")), (sun, Decimal("300.0100"))]
     )
     assert expected_xirr is not None
-    assert continuous_sat[1] == Decimal("300.0001")
-    assert split_sat[1] == Decimal("300.0001")
-    assert continuous_sun[1] == Decimal("300.0001")
+    assert continuous_sat[1] == Decimal("300.0100")
+    assert split_sat[1] == Decimal("300.0100")
+    assert continuous_sun[1] == Decimal("300.0100")
     assert continuous_sun[0] == expected_xirr
     assert split_sun[0] == continuous_sun[0]
     assert split_sun == continuous_sun

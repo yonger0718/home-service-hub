@@ -206,7 +206,8 @@ def test_replay_stock_rows_carry_futures(db_session):
     assert set(rows) == {date(2026, 3, 6), date(2026, 3, 7)}
     for row in rows.values():
         assert row.futures_equity_twd == Decimal("250")
-        assert row.total_market_value == Decimal("100")
+        # 10*10 = 100 less TW sell costs (min_fee 1) = 99
+        assert row.total_market_value == Decimal("99")
 
 
 def test_replay_matches_live_writer(db_session):
@@ -327,15 +328,17 @@ def test_replay_gap_day_existing_futures_row_carries_last_good_day(db_session, s
     rows = _rows(db_session)
     assert GAP in rows
     row, prev = rows[GAP], rows[good]
+    # 10*10 = 100 less TW sell costs (min_fee 1) = 99
     assert (row.total_market_value, row.total_cost) == (prev.total_market_value, prev.total_cost) == (
-        Decimal("100"), Decimal("100"))
-    assert row.total_unrealized_pnl == ZERO
+        Decimal("99"), Decimal("100"))
+    assert row.total_unrealized_pnl == Decimal("-1")
     assert row.total_cash_twd == Decimal("70")
     assert row.futures_equity_twd == Decimal("300")
     assert (row.total_dividends, row.total_realized_pnl) == (ZERO, ZERO)  # the replay's running totals
     # 9999 has a close on 03-09, so GAP is valued at that carried close as a trading-day row:
-    # bought 100 on 03-02, valued at 100 on GAP -> 0.
-    assert row.portfolio_xirr == _calculate_xirr([(date(2026, 3, 2), Decimal("-100")), (GAP, Decimal("100"))]) == ZERO
+    # bought 100 on 03-02, valued at net 99 on GAP.
+    assert row.portfolio_xirr == _calculate_xirr([(date(2026, 3, 2), Decimal("-100")), (GAP, Decimal("99"))])
+    assert row.portfolio_xirr is not None and row.portfolio_xirr < ZERO
 
 
 @pytest.mark.parametrize("prior", ["seeded", "replayed", "surviving", "none"])
@@ -351,9 +354,9 @@ def test_replay_gap_source_date_without_row_carries_market(db_session, prior):
     if prior == "seeded":  # a row before the range seeds last_trading_mv / last_trading_cost
         _snap(db_session, date(2026, 3, 9), mv="120", cost="100", cash="50", xirr="0.1")
         expected = (Decimal("120"), Decimal("100"))
-    elif prior == "replayed":  # 9999 priced on 03-09: the replay writes that trading day first
+    elif prior == "replayed":  # 9999 priced on 03-09: the replay writes that trading day first (net 99)
         _price(db_session, date(2026, 3, 9))
-        start, expected = date(2026, 3, 9), (Decimal("100"), Decimal("100"))
+        start, expected = date(2026, 3, 9), (Decimal("99"), Decimal("100"))
     elif prior == "surviving":  # no trading day in range; a kept weekend row in range is the fallback
         _snap(db_session, date(2026, 3, 8), mv="150", cost="100", cash="5")
         start, expected = date(2026, 3, 8), (Decimal("150"), Decimal("100"))
@@ -368,8 +371,9 @@ def test_replay_gap_source_date_without_row_carries_market(db_session, prior):
     assert row.futures_equity_twd == Decimal("800")
     if prior == "replayed":
         # 9999 has a close on 03-09, so GAP is a trading-day row valued at that carried close:
-        # bought 100 on 03-02, valued at 100 on GAP -> 0.
-        assert row.portfolio_xirr == _calculate_xirr([(date(2026, 3, 2), Decimal("-100")), (GAP, Decimal("100"))]) == ZERO
+        # bought 100 on 03-02, valued at net 99 on GAP.
+        assert row.portfolio_xirr == _calculate_xirr([(date(2026, 3, 2), Decimal("-100")), (GAP, Decimal("99"))])
+        assert row.portfolio_xirr is not None and row.portfolio_xirr < ZERO
     else:
         assert row.portfolio_xirr is None
 
@@ -386,7 +390,7 @@ def test_history_total_on_gap_source_date(client, db_session):
     points = {p["date"]: p for p in client.get("/api/portfolio/history").json()}
     prev, gap = points[good.isoformat()], points[GAP.isoformat()]
     assert Decimal(gap["total_assets_twd"]) == Decimal(prev["total_market_value"]) + Decimal("70") + Decimal("800")
-    assert Decimal(gap["total_assets_twd"]) == Decimal("970")
+    assert Decimal(gap["total_assets_twd"]) == Decimal("969")
 
 
 WEEKEND = date(2026, 3, 7)  # Saturday at the range start: stock held, no prior mv>0 row, so no held forward fill

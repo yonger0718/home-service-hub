@@ -64,7 +64,8 @@ def test_symbol_without_a_close_while_its_market_has_one_is_valued_at_its_last_c
     result = nbs.replay_snapshots_range(db_session, MON, TUE)
 
     snaps = _snaps(db_session)
-    expected = Decimal("5100") + Decimal(40 * 21 * 30) + Decimal(50 * 11 * 30)
+    # 2330 (TW): 5100 less sell costs 7 = 5093; LSE holdings stay gross.
+    expected = Decimal("5093") + Decimal(40 * 21 * 30) + Decimal(50 * 11 * 30)
     assert snaps[MON].total_market_value == expected
     assert snaps[TUE].total_market_value == expected
     assert [nbs.serialize_carried_price(c) for c in result.carried_prices] == [
@@ -93,8 +94,9 @@ def test_a_close_carried_for_more_than_seven_days_is_marked_stale_and_still_coun
     result = nbs.replay_snapshots_range(db_session, start, end)
 
     snaps = _snaps(db_session)
+    # 2330: 5100 - 7 = 5093; 0050: 2200 - 3 = 2197
     for d in days:
-        assert snaps[d].total_market_value == Decimal("5100") + Decimal("2200"), d
+        assert snaps[d].total_market_value == Decimal("5093") + Decimal("2197"), d
     assert [nbs.serialize_carried_price(c) for c in result.carried_prices] == [
         {
             "symbol": "0050", "market": "TW", "close_date": "2026-03-02", "from": "2026-03-03", "to": "2026-03-13",
@@ -133,7 +135,7 @@ def test_foreign_market_holiday_within_seven_days_is_counted_but_not_listed(db_s
 
     result = nbs.replay_snapshots_range(db_session, MON, WED)
 
-    assert _snaps(db_session)[TUE].total_market_value == Decimal("5100") + Decimal(5 * 12 * 30) + Decimal(2 * 60 * 30)
+    assert _snaps(db_session)[TUE].total_market_value == Decimal("5093") + Decimal(5 * 12 * 30) + Decimal(2 * 60 * 30)
     assert result.carried_prices == []
     assert result.market_closed_carries == 2  # two symbols, one day each
 
@@ -153,7 +155,7 @@ def test_a_closed_market_carry_older_than_seven_days_is_listed_as_stale(db_sessi
     (run,) = result.carried_prices
     assert (run.symbol, run.reason, run.price_stale, run.max_age_days, run.days) == ("UUUU", "market_closed", True, 9, 7)
     assert result.market_closed_carries == 0
-    assert _snaps(db_session)[end].total_market_value == Decimal("5100") + Decimal(5 * 12 * 30)
+    assert _snaps(db_session)[end].total_market_value == Decimal("5093") + Decimal(5 * 12 * 30)
 
 
 def test_a_symbol_never_priced_still_counts_zero_and_is_listed(db_session, caplog, rendered_log_lines):
@@ -168,7 +170,7 @@ def test_a_symbol_never_priced_still_counts_zero_and_is_listed(db_session, caplo
 
     snaps = _snaps(db_session)
     for d in (MON, TUE):
-        assert snaps[d].total_market_value == Decimal("5200")
+        assert snaps[d].total_market_value == Decimal("5193")
         assert snaps[d].total_cost == Decimal("7000")
     assert [nbs.serialize_unpriced(u) for u in result.unpriced] == [
         {"symbol": "033747", "market": "TW", "from": "2026-03-02", "to": "2026-03-03", "days": 2}
@@ -196,9 +198,9 @@ def test_a_symbol_bought_before_its_first_close_is_unpriced_until_that_close(db_
     result = nbs.replay_snapshots_range(db_session, MON, WED)
 
     snaps = _snaps(db_session)
-    assert snaps[MON].total_market_value == Decimal("5100")
-    assert snaps[TUE].total_market_value == Decimal("5100")
-    assert snaps[WED].total_market_value == Decimal("5100") + Decimal(4 * 26 * 30)
+    assert snaps[MON].total_market_value == Decimal("5093")
+    assert snaps[TUE].total_market_value == Decimal("5093")
+    assert snaps[WED].total_market_value == Decimal("5093") + Decimal(4 * 26 * 30)
     assert [nbs.serialize_unpriced(u) for u in result.unpriced] == [
         {"symbol": "QLD", "market": "US", "from": "2026-03-02", "to": "2026-03-03", "days": 2}
     ]
@@ -238,7 +240,7 @@ def test_a_close_stored_before_the_purchase_is_the_last_known_close(db_session):
 
     result = nbs.replay_snapshots_range(db_session, MON, TUE)
 
-    assert _snaps(db_session)[TUE].total_market_value == Decimal("5100") + Decimal(5 * 12 * 30)
+    assert _snaps(db_session)[TUE].total_market_value == Decimal("5093") + Decimal(5 * 12 * 30)
     assert result.market_closed_carries == 1
 
 
@@ -252,7 +254,7 @@ def test_a_close_from_before_the_range_is_carried_with_its_date(db_session):
 
     result = nbs.replay_snapshots_range(db_session, MON, MON)
 
-    assert _snaps(db_session)[MON].total_market_value == Decimal("5100") + Decimal("2200")
+    assert _snaps(db_session)[MON].total_market_value == Decimal("5093") + Decimal("2197")
     (run,) = result.carried_prices
     assert (run.close_date, run.max_age_days, run.price_stale) == (before, 10, True)
 
@@ -275,8 +277,8 @@ def test_a_new_close_ends_the_run_and_a_later_gap_starts_another(db_session):
         (days[2], days[3], days[4], 2),
     ]
     snaps = _snaps(db_session)
-    assert snaps[days[1]].total_market_value == Decimal("5100") + Decimal("2200")
-    assert snaps[days[4]].total_market_value == Decimal("5100") + Decimal("2400")
+    assert snaps[days[1]].total_market_value == Decimal("5093") + Decimal("2197")
+    assert snaps[days[4]].total_market_value == Decimal("5093") + Decimal("2397")
 
 
 def test_a_holding_with_no_fx_rate_counts_zero_and_is_listed(db_session, caplog, rendered_log_lines):
@@ -292,8 +294,8 @@ def test_a_holding_with_no_fx_rate_counts_zero_and_is_listed(db_session, caplog,
         result = nbs.replay_snapshots_range(db_session, MON, TUE)
 
     snaps = _snaps(db_session)
-    assert snaps[MON].total_market_value == Decimal("5100")
-    assert snaps[TUE].total_market_value == Decimal("5100") + Decimal(5 * 12 * 30)
+    assert snaps[MON].total_market_value == Decimal("5093")
+    assert snaps[TUE].total_market_value == Decimal("5093") + Decimal(5 * 12 * 30)
     assert [nbs.serialize_missing_fx(m) for m in result.missing_fx] == [
         {"symbol": "UUUU", "market": "US", "currency": "USD", "from": "2026-03-02", "to": "2026-03-02", "days": 1}
     ]
@@ -386,10 +388,10 @@ def test_a_re_purchase_long_after_the_last_pence_close_is_valued_in_pounds_and_m
 
     snaps = _snaps(db_session)
     in_pounds = Decimal(20) * Decimal("250") / Decimal(100) * Decimal(40)  # 20 shares x 2.50 GBP x 40
-    assert snaps[first].total_market_value == Decimal("5100") + in_pounds
-    assert snaps[date(2026, 3, 4)].total_market_value == Decimal("5100")  # flat: nothing carried, nothing listed
-    assert snaps[back].total_market_value == Decimal("5100") + in_pounds
-    assert snaps[end].total_market_value == Decimal("5100") + in_pounds
+    assert snaps[first].total_market_value == Decimal("5093") + in_pounds
+    assert snaps[date(2026, 3, 4)].total_market_value == Decimal("5093")  # flat: nothing carried, nothing listed
+    assert snaps[back].total_market_value == Decimal("5093") + in_pounds
+    assert snaps[end].total_market_value == Decimal("5093") + in_pounds
     assert [nbs.serialize_carried_price(c) for c in result.carried_prices] == [
         {
             "symbol": "VUKE", "market": "LSE", "close_date": "2026-03-02", "from": "2026-04-13", "to": "2026-04-13",

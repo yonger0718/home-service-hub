@@ -455,11 +455,12 @@ def test_replay_simple_buy_and_close(db_session):
         s.date: s
         for s in db_session.query(PortfolioSnapshot).all()
     }
-    # MV: 100*510 = 51000; cost: 100*500 + 20 = 50020
-    assert snaps[date(2026, 5, 14)].total_market_value == Decimal("51000")
+    # MV: 100*510=51000 less TW sell costs (20+51=71) = 50929; cost: 100*500 + 20 = 50020
+    assert snaps[date(2026, 5, 14)].total_market_value == Decimal("50929")
     assert snaps[date(2026, 5, 14)].total_cost == Decimal("50020")
-    assert snaps[date(2026, 5, 14)].total_unrealized_pnl == Decimal("980")
-    assert snaps[date(2026, 5, 15)].total_market_value == Decimal("52000")
+    assert snaps[date(2026, 5, 14)].total_unrealized_pnl == Decimal("909")
+    # 100*520=52000 less TW sell costs (20+52=72) = 51928
+    assert snaps[date(2026, 5, 15)].total_market_value == Decimal("51928")
 
 
 def test_replay_includes_foreign_holdings(db_session):
@@ -504,7 +505,8 @@ def test_replay_includes_foreign_holdings(db_session):
     nbs.replay_snapshots_range(db_session, snapshot_date, snapshot_date)
 
     snap = db_session.query(PortfolioSnapshot).one()
-    assert snap.total_market_value == Decimal("75750")
+    # TW 60000 less sell costs (23+60=83) = 59917 + US 50*10*31.5 = 15750 -> 75667
+    assert snap.total_market_value == Decimal("75667")
     assert snap.total_cost == Decimal("75500")
 
 
@@ -554,10 +556,10 @@ def test_replay_forward_fills_foreign_close_on_us_holiday(db_session):
     nbs.replay_snapshots_range(db_session, prior_date, holiday_date)
     snaps = {s.date: s for s in db_session.query(PortfolioSnapshot).all()}
 
-    # Prior date: TW 60000 + US 50*10*31.5 = 75750
-    assert snaps[prior_date].total_market_value == Decimal("75750")
-    # Holiday date: TW 60000 + US forward-fill 50*10*31.5 = 75750
-    assert snaps[holiday_date].total_market_value == Decimal("75750")
+    # Prior date: TW (60000 - 83 = 59917) + US 50*10*31.5 = 75667
+    assert snaps[prior_date].total_market_value == Decimal("75667")
+    # Holiday date: TW 59917 + US forward-fill 50*10*31.5 = 75667
+    assert snaps[holiday_date].total_market_value == Decimal("75667")
     # Cost stays frozen for both dates: TW 60000 + US 50*10*31.0 = 75500
     assert snaps[holiday_date].total_cost == Decimal("75500")
 
@@ -621,7 +623,8 @@ def test_replay_sell_reduces_holdings_and_cost(db_session):
 
     # After BUY 100 @ 500: qty=100, cost=50000
     # After SELL 40 @ 600: qty=60, cost reduced by 40*(50000/100)=20000 → cost=30000
-    assert snaps[date(2026, 5, 15)].total_market_value == Decimal("36000")  # 60*600
+    # 60*600 = 36000 less TW sell costs (14+36=50) = 35950
+    assert snaps[date(2026, 5, 15)].total_market_value == Decimal("35950")
     assert snaps[date(2026, 5, 15)].total_cost == Decimal("30000")
 
 
@@ -735,8 +738,8 @@ def test_replay_missing_symbol_price_contributes_zero(db_session, caplog):
 
     nbs.replay_snapshots_range(db_session, d, d)
     snap = db_session.query(PortfolioSnapshot).one()
-    # Only the priced symbol contributes to MV; the unpriced one contributes 0.
-    assert snap.total_market_value == Decimal("5200")
+    # Only the priced symbol contributes to MV (5200 less TW sell costs 7 = 5193); unpriced contributes 0.
+    assert snap.total_market_value == Decimal("5193")
     # Cost still includes both symbols' basis.
     assert snap.total_cost == Decimal("7000")
 
@@ -758,7 +761,8 @@ def test_replay_idempotent(db_session):
     nbs.replay_snapshots_range(db_session, date(2026, 5, 14), date(2026, 5, 14))
     assert db_session.query(PortfolioSnapshot).count() == 1
     snap = db_session.query(PortfolioSnapshot).one()
-    assert snap.total_market_value == Decimal("6000")
+    # 10*600 = 6000 less TW sell costs (2+6=8) = 5992
+    assert snap.total_market_value == Decimal("5992")
 
 
 def test_replay_rebuild_updates_existing_snapshot_cash_total(db_session, monkeypatch):
@@ -802,7 +806,7 @@ def test_replay_rebuild_updates_existing_snapshot_cash_total(db_session, monkeyp
 
     assert result.snapshots_written == 1
     snap = db_session.get(PortfolioSnapshot, d)
-    assert snap.total_market_value == Decimal("6000")
+    assert snap.total_market_value == Decimal("5992")
     assert snap.total_cash_twd == Decimal("123456")
 
 
@@ -966,7 +970,8 @@ def test_replay_overlapping_stock_and_cash_date_writes_one_snapshot(db_session):
 
     snaps = db_session.query(PortfolioSnapshot).filter(PortfolioSnapshot.date == d).all()
     assert len(snaps) == 1
-    assert snaps[0].total_market_value == Decimal("5100")
+    # 10*510 = 5100 less TW sell costs (2+5=7) = 5093
+    assert snaps[0].total_market_value == Decimal("5093")
     assert snaps[0].total_cash_twd == Decimal("2000.0000")
 
 
@@ -1292,7 +1297,8 @@ def test_mixed_long_short_same_symbol_same_day(db_session):
     nbs.replay_snapshots_range(db_session, d, d)
 
     snap = db_session.query(PortfolioSnapshot).one()
-    assert snap.total_market_value == Decimal("960")
+    # 60*16 = 960 less TW sell costs (min_fee 1 + tax 0 = 1) = 959
+    assert snap.total_market_value == Decimal("959")
     assert snap.total_cost == Decimal("600")
     assert snap.total_realized_pnl == _realized_total(db_session)
 
@@ -1480,8 +1486,8 @@ def test_replay_forward_fills_held_weekend(db_session: Any) -> None:
         date(2024, 9, 15),
         date(2024, 9, 16),
     }
-    assert snaps[date(2024, 9, 14)].total_market_value == Decimal("5100")
-    assert snaps[date(2024, 9, 15)].total_market_value == Decimal("5100")
+    assert snaps[date(2024, 9, 14)].total_market_value == Decimal("5093")
+    assert snaps[date(2024, 9, 15)].total_market_value == Decimal("5093")
     assert snaps[date(2024, 9, 14)].total_cost == Decimal("5000")
     assert snaps[date(2024, 9, 15)].total_cost == Decimal("5000")
 
@@ -1510,7 +1516,7 @@ def test_replay_forward_fills_lny_cluster(db_session: Any) -> None:
         date(2023, 1, day) for day in range(17, 31)
     }
     for day in range(18, 30):
-        assert snaps[date(2023, 1, day)].total_market_value == Decimal("5100")
+        assert snaps[date(2023, 1, day)].total_market_value == Decimal("5093")
         assert snaps[date(2023, 1, day)].total_cost == Decimal("5000")
 
 
@@ -1608,7 +1614,7 @@ def test_replay_forward_fill_advances_saturday_dividend(db_session: Any) -> None
         [
             (date(2024, 9, 13), Decimal("-5000")),
             (date(2024, 9, 14), Decimal("100")),
-            (date(2024, 9, 14), Decimal("5100")),
+            (date(2024, 9, 14), Decimal("5093")),
         ]
     )
 
@@ -1656,10 +1662,10 @@ def test_replay_values_a_day_without_the_held_symbols_row_at_its_last_close(
     )
 
     snaps = {s.date: s for s in db_session.query(PortfolioSnapshot).all()}
-    assert snaps[date(2024, 9, 11)].total_market_value == Decimal("5100")
-    assert snaps[date(2024, 9, 12)].total_market_value == Decimal("5100")
+    assert snaps[date(2024, 9, 11)].total_market_value == Decimal("5093")
+    assert snaps[date(2024, 9, 12)].total_market_value == Decimal("5093")
     assert snaps[date(2024, 9, 12)].total_cost == Decimal("5000")
-    assert snaps[date(2024, 9, 13)].total_market_value == Decimal("5200")
+    assert snaps[date(2024, 9, 13)].total_market_value == Decimal("5193")
     # The stale row was rewritten, not deleted.
     assert result.stale_rows_deleted == 0
     assert [(c.symbol, c.from_date, c.to_date) for c in result.carried_prices] == [
