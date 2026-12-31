@@ -66,9 +66,6 @@ summary.srow::-webkit-details-marker { display: none; }
   border-bottom-style: dashed;
 }
 .hidden-cat .row-name { color: var(--app-text-muted); }
-/* De-emphasise non-text icon and colour swatch on a hidden row; text controls stay opaque with token inks. */
-.hidden-cat .cat-icon,
-.hidden-cat .cat-color { opacity: 0.45; }
 /* 釘選 toggle of a category row: an outlined pin when off, a filled primary chip when on (`aria-pressed`). */
 .data-row button.cat-pin {
   align-items: center;

@@ -974,11 +974,6 @@ describe('accounting objective visual rules (contrast, shadows, colours, text op
   it('no accounting rule dims non-disabled text with opacity (non-text and disabled-class exceptions stay on the shrinking allowlist)', () => {
     const OPACITY_ALLOWLIST: readonly { file: string; selector: string; reason: string }[] = [
       {
-        file: 'src/app/components/accounting/accounting-settings/accounting-settings.scss',
-        selector: '.hidden-cat .cat-icon, .hidden-cat .cat-color',
-        reason: 'de-emphasises category icon and colour swatch of a hidden row; row name and action text stay opaque with --app-text-muted',
-      },
-      {
         file: 'src/app/components/accounting/merge-sheet/merge-sheet.scss',
         selector: '.merge-row--off',
         reason: 'disabled row when selection cap is reached (row checkbox is disabled)',
@@ -1062,7 +1057,7 @@ describe('accounting objective visual rules (contrast, shadows, colours, text op
     expect(outsideDay!.body).not.toMatch(/(?<![\w-])opacity\s*:/);
   });
 
-  it('accounting-settings .hidden-cat de-emphasises row surface, dashed border, icon/swatch and pin without text opacity', () => {
+  it('accounting-settings .hidden-cat de-emphasises row surface, dashed border, muted name and pin without fading controls', () => {
     const settingsScss = stripScssComments(src('src/app/components/accounting/accounting-settings/accounting-settings.scss'));
     const blocks = ruleBlocks(settingsScss);
     const findRule = (sel: string) => blocks.find((r) => normalize(r.selector) === sel);
@@ -1078,9 +1073,10 @@ describe('accounting objective visual rules (contrast, shadows, colours, text op
     expect(hiddenName!.body).toMatch(/(?<![\w-])color\s*:\s*var\(--app-text-muted\)/);
     expect(hiddenName!.body).not.toMatch(/(?<![\w-])opacity\s*:/);
 
-    const hiddenMedia = findRule('.hidden-cat .cat-icon, .hidden-cat .cat-color');
-    expect(hiddenMedia, '.hidden-cat icon/swatch de-emphasis rule exists').toBeDefined();
-    expect(hiddenMedia!.body).toMatch(/(?<![\w-])opacity\s*:\s*0\.\d+/);
+    const fadedCatInputs = blocks
+      .filter((r) => /\.(?:cat-icon|cat-color)\b/.test(r.selector) && /(?<![\w-])opacity\s*:/.test(r.body))
+      .map((r) => normalize(r.selector));
+    expect(fadedCatInputs, '.hidden-cat .cat-icon / .cat-color keep full opacity').toEqual([]);
 
     const hiddenPin = findRule('.data-row.hidden-cat button.cat-pin');
     expect(hiddenPin, '.data-row.hidden-cat button.cat-pin rule exists').toBeDefined();
