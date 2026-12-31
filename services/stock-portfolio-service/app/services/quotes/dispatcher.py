@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from datetime import date
 from typing import Iterable
 
 import structlog
@@ -18,7 +17,11 @@ log = structlog.get_logger(__name__)
 
 class _TWSEBackend:
     def refresh_daily_ohlc(self, db: Session, items: list[tuple[str, str]]) -> RefreshResult:
-        result = market_data_service.backfill_date(db, date.today(), market="BOTH")
+        from .. import portfolio_snapshot_service
+
+        result = market_data_service.backfill_date(
+            db, portfolio_snapshot_service._today_tw(), market="BOTH"
+        )
         return RefreshResult(
             ok_count=int(result.get("written", 0)),
             skipped_count=0,

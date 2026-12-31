@@ -910,7 +910,9 @@ def _revalue_foreign_holding(db: Session, holding: Dict[str, object]) -> _Foreig
         native_close_in_base = native_close
         base_currency = native_currency.upper()
 
-    live_fx = live_fx_rate_service.get_rate(db, base_currency, date_type.today())
+    from . import portfolio_snapshot_service
+
+    live_fx = live_fx_rate_service.get_rate(db, base_currency, portfolio_snapshot_service._today_tw())
     if live_fx is None:
         return _ForeignRevalue(
             market_value_twd=None,
@@ -1122,7 +1124,9 @@ def get_portfolio_summary(
             if key[1] != "TW"
         ]
         active_symbols = [symbol for symbol, _market in tw_active_keys]
-        today = date_type.today()
+        from . import portfolio_snapshot_service
+
+        today = portfolio_snapshot_service._today_tw()
         window_starts = {
             window: _window_start(today, window)
             for window in _XIRR_WINDOWS

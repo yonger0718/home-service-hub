@@ -456,7 +456,9 @@ def get_balance(
     if account is None:
         raise ValueError("account not found")
 
-    asof_date = asof or date.today()
+    from . import portfolio_snapshot_service
+
+    asof_date = asof or portfolio_snapshot_service._today_tw()
     txn_sum = session.execute(
         select(func.sum(CashTransaction.amount)).where(
             CashTransaction.account_id == account_id,
@@ -558,8 +560,10 @@ def get_total_balance_in(
     asof: date | None = None,
     include_inactive: bool = False,
 ) -> tuple[Decimal, list[str]]:
+    from . import portfolio_snapshot_service
+
     target = _normalize_currency(target_currency)
-    asof_date = asof or date.today()
+    asof_date = asof or portfolio_snapshot_service._today_tw()
     stmt = select(BrokerAccount)
     if not include_inactive:
         stmt = stmt.where(BrokerAccount.is_active.is_(True))
@@ -923,7 +927,9 @@ def list_accounts(
     in_currency: str | None = None,
     asof: date | None = None,
 ) -> AccountsListOut:
-    asof_date = asof or date.today()
+    from . import portfolio_snapshot_service
+
+    asof_date = asof or portfolio_snapshot_service._today_tw()
     target_currency = _normalize_currency(in_currency) if in_currency else None
     stmt: Select[tuple[BrokerAccount]] = select(BrokerAccount)
     if not include_inactive:

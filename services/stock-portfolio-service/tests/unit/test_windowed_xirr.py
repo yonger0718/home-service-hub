@@ -5,7 +5,7 @@ from unittest.mock import patch
 from app.models import portfolio as models
 from app.models.portfolio_snapshot import PortfolioSnapshot
 from app.models.price_history import PriceHistory
-from app.services import portfolio_service
+from app.services import portfolio_service, portfolio_snapshot_service
 
 
 class FrozenDate(date):
@@ -196,7 +196,7 @@ def test_opening_price_lookup_uses_exact_or_previous_trading_day_within_7_days(d
 def test_summary_populates_all_windowed_xirr_fields_when_snapshots_and_prices_exist(
     mock_get_quotes, db_session, monkeypatch
 ) -> None:
-    monkeypatch.setattr(portfolio_service, "date_type", FrozenDate)
+    monkeypatch.setattr(portfolio_snapshot_service, "_today_tw", FrozenDate.today)
     _seed_base_position(db_session)
     _seed_all_window_support(db_session)
     mock_get_quotes.return_value = _quote()
@@ -220,7 +220,7 @@ def test_summary_populates_all_windowed_xirr_fields_when_snapshots_and_prices_ex
 def test_summary_aggregate_xirr_includes_closed_position_sell_cashflow(
     mock_get_quotes, db_session, monkeypatch
 ) -> None:
-    monkeypatch.setattr(portfolio_service, "date_type", FrozenDate)
+    monkeypatch.setattr(portfolio_snapshot_service, "_today_tw", FrozenDate.today)
     today = date(2026, 5, 29)
     window_start = date(2026, 4, 29)
     closed_sell_flow = (date(2026, 5, 15), Decimal("1000"))
@@ -275,7 +275,7 @@ def test_summary_aggregate_xirr_includes_closed_position_sell_cashflow(
 def test_summary_returns_none_for_windows_missing_snapshot_or_price(
     mock_get_quotes, db_session, monkeypatch
 ) -> None:
-    monkeypatch.setattr(portfolio_service, "date_type", FrozenDate)
+    monkeypatch.setattr(portfolio_snapshot_service, "_today_tw", FrozenDate.today)
     _seed_base_position(db_session)
     db_session.add(_snapshot(date(2026, 4, 29)))
     db_session.add(_price("0050", date(2026, 4, 29)))
@@ -299,7 +299,7 @@ def test_summary_returns_none_for_windows_missing_snapshot_or_price(
 def test_per_stock_window_omits_opening_outflow_when_holding_opens_inside_window(
     mock_get_quotes, db_session, monkeypatch
 ) -> None:
-    monkeypatch.setattr(portfolio_service, "date_type", FrozenDate)
+    monkeypatch.setattr(portfolio_snapshot_service, "_today_tw", FrozenDate.today)
     db_session.add(_buy("0050", date(2026, 5, 1), qty=100))
     db_session.add(_snapshot(date(2026, 4, 29)))
     db_session.commit()

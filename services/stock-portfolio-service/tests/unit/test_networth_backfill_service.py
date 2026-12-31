@@ -22,6 +22,7 @@ from app.models import portfolio as portfolio_models
 from app.models.portfolio_snapshot import PortfolioSnapshot
 from app.models.price_history import PriceHistory
 from app.services import networth_backfill_service as nbs
+from app.services import portfolio_snapshot_service
 from app.services.portfolio_service import _calculate_xirr, _load_adjusted_transactions
 from app.services.realized_pnl_service import iter_realized_events
 
@@ -1010,8 +1011,10 @@ def test_main_rebuild_all_uses_earliest_cash_date_when_no_stock(
     db_session.commit()
     calls: list[tuple[date, date, bool]] = []
 
+    today = date(2026, 5, 18)
     monkeypatch.setattr(app.database, "SessionLocal", lambda: db_session)
     monkeypatch.setattr(db_session, "close", lambda: None)
+    monkeypatch.setattr(portfolio_snapshot_service, "_today_tw", lambda: today)
 
     def capture_replay(_db, from_d, to_d, *, dry_run=False):
         calls.append((from_d, to_d, dry_run))
@@ -1020,7 +1023,7 @@ def test_main_rebuild_all_uses_earliest_cash_date_when_no_stock(
     monkeypatch.setattr(nbs, "replay_snapshots_range", capture_replay)
 
     assert nbs._main(["--rebuild-all", "--dry-run"]) == 0
-    assert calls == [(cash_date, date.today(), True)]
+    assert calls == [(cash_date, today, True)]
 
 
 def test_replay_deletes_preexisting_all_zero_snapshot_on_gated_date(db_session):
@@ -1121,8 +1124,10 @@ def test_main_rebuild_all_uses_opening_date_when_only_opening_balance(
     db_session.commit()
     calls: list[tuple[date, date, bool]] = []
 
+    today = date(2026, 5, 18)
     monkeypatch.setattr(app.database, "SessionLocal", lambda: db_session)
     monkeypatch.setattr(db_session, "close", lambda: None)
+    monkeypatch.setattr(portfolio_snapshot_service, "_today_tw", lambda: today)
 
     def capture_replay(_db, from_d, to_d, *, dry_run=False):
         calls.append((from_d, to_d, dry_run))
@@ -1131,7 +1136,7 @@ def test_main_rebuild_all_uses_opening_date_when_only_opening_balance(
     monkeypatch.setattr(nbs, "replay_snapshots_range", capture_replay)
 
     assert nbs._main(["--rebuild-all", "--dry-run"]) == 0
-    assert calls == [(opening, date.today(), True)]
+    assert calls == [(opening, today, True)]
 
 
 def test_replay_handles_day_trade_with_sell_id_lower_than_buy(db_session):

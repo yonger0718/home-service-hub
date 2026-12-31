@@ -7,7 +7,7 @@ from unittest.mock import patch
 from app.models.fx_rate import FXRate
 from app.models import portfolio as models
 from app.models.price_history import PriceHistory
-from app.services import portfolio_service
+from app.services import portfolio_service, portfolio_snapshot_service
 
 
 class FrozenDate(date):
@@ -53,7 +53,7 @@ def _fx(currency: str, rate: str) -> FXRate:
 
 
 def test_us_holding_revalues_at_live_fx(db_session, monkeypatch) -> None:
-    monkeypatch.setattr(portfolio_service, "date_type", FrozenDate)
+    monkeypatch.setattr(portfolio_snapshot_service, "_today_tw", FrozenDate.today)
     db_session.add_all([_buy("AAPL", "US", "100", "30"), _price("AAPL", "US", "110", "USD"), _fx("USD", "32")])
     db_session.commit()
 
@@ -71,7 +71,7 @@ def test_us_holding_revalues_at_live_fx(db_session, monkeypatch) -> None:
 
 
 def test_foreign_dividend_contributes_to_totals_and_xirr(db_session, monkeypatch) -> None:
-    monkeypatch.setattr(portfolio_service, "date_type", FrozenDate)
+    monkeypatch.setattr(portfolio_snapshot_service, "_today_tw", FrozenDate.today)
     db_session.add_all(
         [
             _buy("AAPL", "US", "100", "32", qty="1"),
@@ -106,7 +106,7 @@ def test_same_ticker_across_markets_returns_distinct_market_holdings(
     db_session,
     monkeypatch,
 ) -> None:
-    monkeypatch.setattr(portfolio_service, "date_type", FrozenDate)
+    monkeypatch.setattr(portfolio_snapshot_service, "_today_tw", FrozenDate.today)
     tx_us = _buy("RIO", "US", "10", "32", qty="1")
     tx_lse = _buy("RIO", "LSE", "20", "40", qty="1")
     db_session.add_all(
@@ -132,7 +132,7 @@ def test_same_ticker_across_markets_returns_distinct_market_holdings(
 
 
 def test_lse_gbp_minor_unit_divides_by_100_then_applies_gbp_rate(db_session, monkeypatch) -> None:
-    monkeypatch.setattr(portfolio_service, "date_type", FrozenDate)
+    monkeypatch.setattr(portfolio_snapshot_service, "_today_tw", FrozenDate.today)
     db_session.add_all([_buy("VOD", "LSE", "80", "40", qty="100"), _price("VOD", "LSE", "8050.0", "GBp"), _fx("GBP", "40")])
     db_session.commit()
 
@@ -147,7 +147,7 @@ def test_lse_gbp_minor_unit_divides_by_100_then_applies_gbp_rate(db_session, mon
 
 
 def test_lse_usd_quoted_holding_uses_usd_rate(db_session, monkeypatch) -> None:
-    monkeypatch.setattr(portfolio_service, "date_type", FrozenDate)
+    monkeypatch.setattr(portfolio_snapshot_service, "_today_tw", FrozenDate.today)
     tx = _buy("RIO", "LSE", "10", "31", qty="2")
     tx.currency = "USD"
     db_session.add_all([tx, _price("RIO", "LSE", "12", "USD"), _fx("USD", "32")])
@@ -161,7 +161,7 @@ def test_lse_usd_quoted_holding_uses_usd_rate(db_session, monkeypatch) -> None:
 
 
 def test_missing_fx_sets_market_value_none_and_partial_status(db_session, monkeypatch) -> None:
-    monkeypatch.setattr(portfolio_service, "date_type", FrozenDate)
+    monkeypatch.setattr(portfolio_snapshot_service, "_today_tw", FrozenDate.today)
     db_session.add_all([_buy("AAPL", "US", "100", "30"), _price("AAPL", "US", "110", "USD")])
     db_session.commit()
 
@@ -173,7 +173,7 @@ def test_missing_fx_sets_market_value_none_and_partial_status(db_session, monkey
 
 
 def test_missing_price_sets_market_value_none_and_partial_status(db_session, monkeypatch) -> None:
-    monkeypatch.setattr(portfolio_service, "date_type", FrozenDate)
+    monkeypatch.setattr(portfolio_snapshot_service, "_today_tw", FrozenDate.today)
     db_session.add_all([_buy("AAPL", "US", "100", "30"), _fx("USD", "32")])
     db_session.commit()
 
@@ -217,7 +217,7 @@ def test_tw_only_portfolio_summary_is_byte_equal(db_session) -> None:
 
 
 def test_foreign_holding_returns_newest_stored_price_date(db_session, monkeypatch) -> None:
-    monkeypatch.setattr(portfolio_service, "date_type", FrozenDate)
+    monkeypatch.setattr(portfolio_snapshot_service, "_today_tw", FrozenDate.today)
     db_session.add_all(
         [
             _buy("DEMO", "US", "100", "30"),
@@ -251,7 +251,7 @@ def test_foreign_holding_returns_newest_stored_price_date(db_session, monkeypatc
 
 
 def test_foreign_holding_without_price_history_returns_none_price_date(db_session, monkeypatch) -> None:
-    monkeypatch.setattr(portfolio_service, "date_type", FrozenDate)
+    monkeypatch.setattr(portfolio_snapshot_service, "_today_tw", FrozenDate.today)
     db_session.add_all([_buy("DEMO", "US", "100", "30"), _fx("USD", "32")])
     db_session.commit()
 

@@ -391,7 +391,7 @@ def get_dividends(
         limit=limit,
     )
     # Which money counts for each foreign row is not stored: it is worked out here, as every total works it out.
-    lines = dividend_match_service.lines(db, as_of=date_type.today())
+    lines = dividend_match_service.lines(db, as_of=portfolio_snapshot_service._today_tw())
     shares: dict[int, list] = {}
     for line in lines:
         if line.estimate is not None:

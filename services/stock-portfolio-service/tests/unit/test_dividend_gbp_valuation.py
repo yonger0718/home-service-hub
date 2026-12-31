@@ -21,7 +21,7 @@ from app.models.price_history import PriceHistory
 from app.schemas.portfolio import Dividend as DividendSchema
 from app.schemas.portfolio import DividendCreate
 from app.services import networth_backfill_service as nbs
-from app.services import portfolio_service
+from app.services import portfolio_service, portfolio_snapshot_service
 from app.services.portfolio_service import _dividend_amount_twd, _pence_divisor
 
 
@@ -124,12 +124,6 @@ def test_dividend_create_defaults_and_uppercases() -> None:
 # ---------- summary ----------
 
 
-class FrozenDate(date):
-    @classmethod
-    def today(cls) -> date:
-        return date(2026, 6, 5)
-
-
 def _lse_buy(symbol: str = "VOD", qty: str = "100") -> models.Transaction:
     return models.Transaction(
         symbol=symbol,
@@ -174,7 +168,7 @@ def _lse_dividend(currency: str, amount: str = "1234.5000", symbol: str = "VOD")
 
 
 def _summary(db_session, monkeypatch):
-    monkeypatch.setattr(portfolio_service, "date_type", FrozenDate)
+    monkeypatch.setattr(portfolio_snapshot_service, "_today_tw", lambda: date(2026, 6, 5))
     with patch("app.services.portfolio_service.get_stock_quotes", return_value={}):
         return portfolio_service.get_portfolio_summary(db_session)
 

@@ -1,9 +1,10 @@
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 
 from app.models import portfolio as models
+from app.services import portfolio_snapshot_service
 
 
 def _tx(
@@ -137,7 +138,8 @@ def test_realized_pnl_endpoint_filters(client, db_session) -> None:
     assert day_trade_body["items"][0]["is_day_trade"] is True
 
 
-def test_realized_pnl_endpoint_sort_and_summary(client, db_session) -> None:
+def test_realized_pnl_endpoint_sort_and_summary(client, db_session, monkeypatch) -> None:
+    monkeypatch.setattr(portfolio_snapshot_service, "_today_tw", lambda: date(2026, 6, 1))
     _seed_endpoint_portfolio(db_session)
 
     response = client.get(

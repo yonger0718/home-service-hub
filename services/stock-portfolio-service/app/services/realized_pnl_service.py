@@ -457,7 +457,9 @@ def compute_summary(
         day_trade_only=bool(filter_query.get("day_trade_only", False)),
         broker=filter_query.get("broker"),  # type: ignore[arg-type]
     )
-    current_year = date_type.today().year
+    from . import portfolio_snapshot_service
+
+    current_year = portfolio_snapshot_service._today_tw().year
     ytd_events = [
         event for event in events
         if (

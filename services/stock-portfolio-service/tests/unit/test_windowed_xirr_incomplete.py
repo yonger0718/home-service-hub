@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from app.models.fx_rate import FXRate
 from app.models.price_history import PriceHistory
-from app.services import portfolio_service
+from app.services import portfolio_service, portfolio_snapshot_service
 
 from .test_windowed_xirr import FrozenDate, _buy, _price, _quote, _sell, _snapshot
 
@@ -16,7 +16,7 @@ OPEN_1M, OPEN_3M, OPEN_YTD, OPEN_1Y = date(2026, 4, 29), date(2026, 2, 28), date
 
 
 def _summary(db_session, mock_get_quotes, monkeypatch):
-    monkeypatch.setattr(portfolio_service, "date_type", FrozenDate)
+    monkeypatch.setattr(portfolio_snapshot_service, "_today_tw", FrozenDate.today)
     mock_get_quotes.return_value = _quote()
     return portfolio_service.get_portfolio_summary(db_session)
 
@@ -90,7 +90,7 @@ def test_the_day_of_the_row_actually_used_decides_not_the_window_start(mock_get_
     db_session.add(_buy("033747", date(2026, 4, 27), qty=1000))
     db_session.commit()
     # Quoted today, so today's value holds it: its buy after the row's day is a flow of the window (#608).
-    monkeypatch.setattr(portfolio_service, "date_type", FrozenDate)
+    monkeypatch.setattr(portfolio_snapshot_service, "_today_tw", FrozenDate.today)
     mock_get_quotes.return_value = {
         **_quote(),
         "033747": {
