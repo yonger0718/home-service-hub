@@ -38,7 +38,7 @@ For short windows (`1m`, `3m`, `ytd`), the system SHALL expose the un-annualised
 ## MODIFIED Requirements
 
 ### Requirement: XIRR window selection in dashboard UI
-The dashboard SHALL provide a range selector (`1M`, `3M`, `YTD`, `1Y`, `5Y`) with `1Y` as the default. For `1M`, `3M`, and `YTD`, the summary card SHALL show label `期間報酬`, `portfolio_period_return_*`, and `自 YYYY-MM-DD` in its meta line when `portfolio_period_return_start_*` is non-null, and expanded holding cards SHALL show label `期間報酬` and `period_return_*`. For `1Y` and `5Y`, summary and holding cards SHALL show `年化報酬率 XIRR` / `XIRR` with annualised XIRR. Incomplete or null short windows SHALL show `—`.
+The dashboard SHALL offer a range selector (`1M`, `3M`, `YTD`, `1Y`, `5Y`) with `1Y` as the default. For `1M`, `3M` and `YTD` the headline card and the expanded holding rows SHALL show the period return labelled `期間報酬`; for `1Y` and `5Y` they SHALL show the annualised XIRR labelled `年化報酬率 XIRR` / `XIRR`. An incomplete or null window SHALL show `—`.
 
 #### Scenario: Switching the chip updates the rendered field
 - **WHEN** the user selects a different chip
