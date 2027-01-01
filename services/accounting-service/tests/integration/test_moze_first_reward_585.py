@@ -3,9 +3,11 @@ reward-relevant edits (Part B). Fixtures are invented."""
 
 from datetime import date
 from decimal import Decimal
+import re
+import uuid
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from app import auth
 from app.models import EntryRewardRule, LedgerEntry, RewardAccrual
@@ -67,6 +69,53 @@ def _first_reward_detail(response) -> str:
     assert code == "first_reward_unconfirmed" and sep == ": ", response.text
     assert "\n" not in detail
     return detail
+
+
+_PREVIEW_ITEM_RE = re.compile(
+    r"^entry (\d+) rule (\d+) \((.+)\): (-?\d+(?:\.\d+)?), window (\d{4}-\d{2}-\d{2}\.\.\d{4}-\d{2}-\d{2})$"
+)
+_PREVIEW_TOTAL_RE = re.compile(r"^total (-?\d+(?:\.\d+)?)$")
+
+
+def _parse_first_reward_preview(response) -> tuple[list[tuple[int, int, str, Decimal, str]], Decimal]:
+    """Parse 409 `first_reward_unconfirmed` into `([(entry_id, rule_id, rule_name, amount, window), ...], total)`."""
+    detail = _first_reward_detail(response)
+    assert "confirm_first_reward" not in detail and "=true" not in detail
+    parts = detail.split("; ")
+    assert len(parts) >= 2, detail
+    total_match = _PREVIEW_TOTAL_RE.fullmatch(parts[-1])
+    assert total_match is not None, detail
+    total = Decimal(total_match.group(1))
+    items: list[tuple[int, int, str, Decimal, str]] = []
+    for part in parts[:-1]:
+        match = _PREVIEW_ITEM_RE.fullmatch(part)
+        assert match is not None, part
+        items.append((
+            int(match.group(1)),
+            int(match.group(2)),
+            match.group(3),
+            Decimal(match.group(4)),
+            match.group(5),
+        ))
+    assert sum((item[3] for item in items), Decimal("0")) == total
+    return items, total
+
+
+_SNAPSHOT_TABLES = {
+    "ledger_entry": "id",
+    "entry_reward_rule": "entry_id, rule_id",
+    "entry_group": "id",
+    "reward_accrual": "id",
+}
+
+
+def _db_snapshot(db) -> dict[str, list[str]]:
+    """Full row snapshot of every ledger/reward table: equal before and after proves nothing was written."""
+    db.expire_all()
+    return {
+        table: list(db.scalars(text(f"SELECT t::text FROM {table} t ORDER BY {order}")))
+        for table, order in _SNAPSHOT_TABLES.items()
+    }
 
 
 def _moze_purchase_with_second_rule(seed, db, *, second_rule_kw=None, amount="1000", day=DAY, moze_id="0000-P1"):
@@ -525,3 +574,327 @@ def test_part_b_app_token_confirms_and_hermes_token_is_always_refused(client, se
                     json=_body(card_id, old_id, second_id, amount="2000"))
     assert ok.status_code == 200, ok.text
     assert [(a[1], a[2]) for a in _accruals(db_session, purchase_id)] == [(second_id, "estimated")]
+
+
+# --- PR #648 review fixes: whole-request preview & shared-cap single trial ------------------------------------
+
+
+def test_part_b_split_two_moze_members_collects_all_previews_and_rolls_back(client, seed, db_session):
+    """Two MOZE-era split members each gain a different new rule (+10 and +20):
+    - 409 lists both members with their rules, amounts, and total 30;
+    - nothing is written on 409 (and cancel / no resend leaves every table unchanged);
+    - confirm posts exactly 10 and 20, matching the preview."""
+    card = seed.account("測試卡", is_credit=True, closing_day=15)
+    old = seed.rule(card, "規則甲", rate=Decimal("1"))
+    rule_b = seed.rule(card, "規則乙", rate=Decimal("1"))
+    rule_c = seed.rule(card, "規則丙", rate=Decimal("2"))
+    db_session.commit()
+    old_id, rule_b_id, rule_c_id = old.id, rule_b.id, rule_c.id
+
+    member = lambda amt, **f: {"account_id": card.id, "kind": "expense", "amount": amt, **f}  # noqa: E731
+    created = client.post(
+        "/splits",
+        json={"entry_date": DAY.isoformat(), "members": [member("1000"), member("1000")]},
+    ).json()
+    gid = created["group_id"]
+    m1, m2 = created["member_ids"]
+    db_session.add_all([
+        EntryRewardRule(entry_id=m1, rule_id=old_id),
+        EntryRewardRule(entry_id=m2, rule_id=old_id),
+    ])
+    _moze_reward(seed, card, db_session.get(LedgerEntry, m1), old, "10", "0000-SM1-R")
+    _moze_reward(seed, card, db_session.get(LedgerEntry, m2), old, "10", "0000-SM2-R")
+    db_session.commit()
+
+    before = _db_snapshot(db_session)
+    assert _accruals(db_session) == []
+
+    put_body = {
+        "entry_date": DAY.isoformat(),
+        "members": [
+            member("1000", id=m1, name="改名甲", reward_rule_ids=[old_id, rule_b_id]),
+            member("1000", id=m2, name="改名乙", reward_rule_ids=[old_id, rule_c_id]),
+        ],
+    }
+
+    # Unconfirmed: 409 lists both members and total 30; nothing written (cancel leaves everything as before)
+    refused = client.put(f"/splits/{gid}", json=put_body)
+    items, total = _parse_first_reward_preview(refused)
+    assert items == [
+        (m1, rule_b_id, "規則乙", Decimal("10"), WINDOW_TEXT),
+        (m2, rule_c_id, "規則丙", Decimal("20"), WINDOW_TEXT),
+    ]
+    assert total == Decimal("30")
+    assert _db_snapshot(db_session) == before
+    assert _accruals(db_session) == []
+
+    # Confirmed: posts exactly what the preview listed (10 and 20)
+    confirmed = client.put(f"/splits/{gid}", params={"confirm_first_reward": "true"}, json=put_body)
+    assert confirmed.status_code == 200, confirmed.text
+    posted = _accruals(db_session)
+    assert posted == [
+        (m1, rule_b_id, "estimated", Decimal("10.0000")),
+        (m2, rule_c_id, "estimated", Decimal("20.0000")),
+    ]
+    assert [(e, r, amt) for e, r, _, amt in posted] == [(e, r, amt) for e, r, _, amt, _ in items]
+    assert sum((amt for _, _, _, amt in posted), Decimal("0")) == total
+
+
+def test_part_b_shared_cap_single_trial_omits_zero_share_and_posts_no_zero_accrual(client, seed, db_session):
+    """Shared cap 10, keep mode, empty window:
+    (1) two new rules each estimating 10: preview lists only the first rule (+10, total 10); confirm posts only
+        that rule (+10) with no 0-amount accrual row;
+    (2) two new rules estimating 6 and 10: preview lists 6 and 4 (total 10); confirm posts 6 and 4."""
+    card = seed.account("測試卡", is_credit=True, closing_day=15)
+    old = seed.rule(card, "規則甲", rate=Decimal("1"))
+    cap_group_full = uuid.uuid4()
+    cap_a = seed.rule(
+        card, "共享甲", rate=Decimal("1"), total_cap=Decimal("10"),
+        txn_rounding="keep", total_rounding="keep", shared_cap_id=cap_group_full,
+    )
+    cap_b = seed.rule(
+        card, "共享乙", rate=Decimal("1"), total_cap=Decimal("10"),
+        txn_rounding="keep", total_rounding="keep", shared_cap_id=cap_group_full,
+    )
+    p1 = seed.entry(card, "-1000", day=DAY, source="moze_backup", moze_id="0000-SC1", name="共享消費甲")
+    db_session.add(EntryRewardRule(entry_id=p1.id, rule_id=old.id))
+    _moze_reward(seed, card, p1, old, "10", "0000-SCR1")
+    db_session.commit()
+    p1_id, old_id, cap_a_id, cap_b_id = p1.id, old.id, cap_a.id, cap_b.id
+
+    before = _db_snapshot(db_session)
+    refused = client.put(
+        f"/entries/{p1_id}/reward-rules",
+        json={"reward_rule_ids": [old_id, cap_a_id, cap_b_id]},
+    )
+    items, total = _parse_first_reward_preview(refused)
+    assert items == [(p1_id, cap_a_id, "共享甲", Decimal("10"), WINDOW_TEXT)]
+    assert total == Decimal("10")
+    assert _db_snapshot(db_session) == before
+
+    confirmed = client.put(
+        f"/entries/{p1_id}/reward-rules",
+        params={"confirm_first_reward": "true"},
+        json={"reward_rule_ids": [old_id, cap_a_id, cap_b_id]},
+    )
+    assert confirmed.status_code == 200, confirmed.text
+    posted = _accruals(db_session, p1_id)
+    assert posted == [(p1_id, cap_a_id, "estimated", Decimal("10.0000"))]
+    assert all(row[3] != 0 for row in posted)
+
+    # (2) Partial shared cap split: 6 + 4 = 10
+    cap_group_partial = uuid.uuid4()
+    cap_c = seed.rule(
+        card, "共享丙", rate=Decimal("0.6"), total_cap=Decimal("10"),
+        txn_rounding="keep", total_rounding="keep", shared_cap_id=cap_group_partial,
+    )
+    cap_d = seed.rule(
+        card, "共享丁", rate=Decimal("1"), total_cap=Decimal("10"),
+        txn_rounding="keep", total_rounding="keep", shared_cap_id=cap_group_partial,
+    )
+    p2 = seed.entry(card, "-1000", day=DAY, source="moze_backup", moze_id="0000-SC2", name="共享消費乙")
+    db_session.add(EntryRewardRule(entry_id=p2.id, rule_id=old_id))
+    _moze_reward(seed, card, p2, old, "10", "0000-SCR2")
+    db_session.commit()
+    p2_id, cap_c_id, cap_d_id = p2.id, cap_c.id, cap_d.id
+
+    refused_partial = client.put(
+        f"/entries/{p2_id}/reward-rules",
+        json={"reward_rule_ids": [old_id, cap_c_id, cap_d_id]},
+    )
+    items_p, total_p = _parse_first_reward_preview(refused_partial)
+    assert items_p == [
+        (p2_id, cap_c_id, "共享丙", Decimal("6"), WINDOW_TEXT),
+        (p2_id, cap_d_id, "共享丁", Decimal("4"), WINDOW_TEXT),
+    ]
+    assert total_p == Decimal("10")
+
+    confirmed_partial = client.put(
+        f"/entries/{p2_id}/reward-rules",
+        params={"confirm_first_reward": "true"},
+        json={"reward_rule_ids": [old_id, cap_c_id, cap_d_id]},
+    )
+    assert confirmed_partial.status_code == 200, confirmed_partial.text
+    posted_p = _accruals(db_session, p2_id)
+    assert posted_p == [
+        (p2_id, cap_c_id, "estimated", Decimal("6.0000")),
+        (p2_id, cap_d_id, "estimated", Decimal("4.0000")),
+    ]
+
+
+def test_part_b_shared_cap_per_rule_rounding_matches_between_preview_and_posted(client, seed, db_session):
+    """Per-rule rounding across two rules of one shared-cap group matches exactly between preview and posted:
+    (1) total_rounding='round', two rules each estimating 1.6 -> raw 3.2 -> target 3 -> rule A gets 1.6,
+        rule B gets 1.4, total 3 (both preview and posted);
+    (2) total_rounding='floor', estimates 1.4 and 0.1 -> second rule clamps to 0 and is pruned -> first rule
+        recomputes alone to floor(1.4) = 1 (preview 1, posted 1, no 0-amount accrual)."""
+    card = seed.account("測試卡", is_credit=True, closing_day=15)
+    old = seed.rule(card, "規則甲", rate=Decimal("1"))
+    group_round = uuid.uuid4()
+    grp_a = seed.rule(
+        card, "群組甲", rate=Decimal("1"),
+        txn_rounding="keep", total_rounding="round", shared_cap_id=group_round,
+    )
+    grp_b = seed.rule(
+        card, "群組乙", rate=Decimal("1"),
+        txn_rounding="keep", total_rounding="round", shared_cap_id=group_round,
+    )
+    p1 = seed.entry(card, "-160", day=DAY, source="moze_backup", moze_id="0000-SRD1", name="四捨五入群組")
+    db_session.add(EntryRewardRule(entry_id=p1.id, rule_id=old.id))
+    _moze_reward(seed, card, p1, old, "2", "0000-SRDR1")
+    db_session.commit()
+    p1_id, old_id, grp_a_id, grp_b_id = p1.id, old.id, grp_a.id, grp_b.id
+
+    refused = client.put(
+        f"/entries/{p1_id}/reward-rules",
+        json={"reward_rule_ids": [old_id, grp_a_id, grp_b_id]},
+    )
+    items, total = _parse_first_reward_preview(refused)
+    assert items == [
+        (p1_id, grp_a_id, "群組甲", Decimal("1.6"), WINDOW_TEXT),
+        (p1_id, grp_b_id, "群組乙", Decimal("1.4"), WINDOW_TEXT),
+    ]
+    assert total == Decimal("3")
+
+    confirmed = client.put(
+        f"/entries/{p1_id}/reward-rules",
+        params={"confirm_first_reward": "true"},
+        json={"reward_rule_ids": [old_id, grp_a_id, grp_b_id]},
+    )
+    assert confirmed.status_code == 200, confirmed.text
+    posted = _accruals(db_session, p1_id)
+    assert posted == [
+        (p1_id, grp_a_id, "estimated", Decimal("1.6000")),
+        (p1_id, grp_b_id, "estimated", Decimal("1.4000")),
+    ]
+    assert [(e, r, amt) for e, r, _, amt in posted] == [(e, r, amt) for e, r, _, amt, _ in items]
+    assert sum((amt for _, _, _, amt in posted), Decimal("0")) == total
+
+    # (2) Clamping to 0 drops the second rule and recomputes the first
+    group_floor = uuid.uuid4()
+    fl_a = seed.rule(
+        card, "捨去甲", rate=Decimal("1.4"),
+        txn_rounding="keep", total_rounding="floor", shared_cap_id=group_floor,
+    )
+    fl_b = seed.rule(
+        card, "捨去乙", rate=Decimal("0.1"),
+        txn_rounding="keep", total_rounding="floor", shared_cap_id=group_floor,
+    )
+    p2 = seed.entry(card, "-100", day=DAY, source="moze_backup", moze_id="0000-SRD2", name="捨去群組")
+    db_session.add(EntryRewardRule(entry_id=p2.id, rule_id=old_id))
+    _moze_reward(seed, card, p2, old, "1", "0000-SRDR2")
+    db_session.commit()
+    p2_id, fl_a_id, fl_b_id = p2.id, fl_a.id, fl_b.id
+
+    refused_fl = client.put(
+        f"/entries/{p2_id}/reward-rules",
+        json={"reward_rule_ids": [old_id, fl_a_id, fl_b_id]},
+    )
+    items_fl, total_fl = _parse_first_reward_preview(refused_fl)
+    assert items_fl == [(p2_id, fl_a_id, "捨去甲", Decimal("1"), WINDOW_TEXT)]
+    assert total_fl == Decimal("1")
+
+    confirmed_fl = client.put(
+        f"/entries/{p2_id}/reward-rules",
+        params={"confirm_first_reward": "true"},
+        json={"reward_rule_ids": [old_id, fl_a_id, fl_b_id]},
+    )
+    assert confirmed_fl.status_code == 200, confirmed_fl.text
+    posted_fl = _accruals(db_session, p2_id)
+    assert posted_fl == [(p2_id, fl_a_id, "estimated", Decimal("1.0000"))]
+    assert all(row[3] != 0 for row in posted_fl)
+
+
+def test_part_b_transfer_moze_out_leg_preview_equals_posted(client, seed, db_session):
+    """PUT /transfers/{group_id} with a MOZE-era out leg gaining two shared-cap rules:
+    preview lists the real cap-allocated split and total, rolls back cleanly, and confirm posts the same."""
+    card = seed.account("測試卡", is_credit=True, closing_day=15)
+    wallet = seed.account("測試錢包")
+    old = seed.rule(card, "規則甲", rate=Decimal("1"))
+    cap_group = uuid.uuid4()
+    r1 = seed.rule(
+        card, "轉帳甲", rate=Decimal("1"), total_cap=Decimal("15"),
+        txn_rounding="keep", total_rounding="keep", shared_cap_id=cap_group,
+    )
+    r2 = seed.rule(
+        card, "轉帳乙", rate=Decimal("1"), total_cap=Decimal("15"),
+        txn_rounding="keep", total_rounding="keep", shared_cap_id=cap_group,
+    )
+    db_session.commit()
+    old_id, r1_id, r2_id = old.id, r1.id, r2.id
+
+    t_body = {
+        "from_account_id": card.id, "to_account_id": wallet.id,
+        "out_amount": "1000", "entry_date": DAY.isoformat(),
+    }
+    created = client.post("/transfers", json=t_body).json()
+    out_id, t_gid = created["out_entry_id"], created["transfer_group_id"]
+    db_session.add(EntryRewardRule(entry_id=out_id, rule_id=old_id))
+    _moze_reward(seed, card, db_session.get(LedgerEntry, out_id), old, "10", "0000-TR-PREV")
+    db_session.commit()
+
+    before = _db_snapshot(db_session)
+    put_body = {**t_body, "out_amount": "1000", "reward_rule_ids": [old_id, r1_id, r2_id]}
+
+    refused = client.put(f"/transfers/{t_gid}", json=put_body)
+    items, total = _parse_first_reward_preview(refused)
+    assert items == [
+        (out_id, r1_id, "轉帳甲", Decimal("10"), WINDOW_TEXT),
+        (out_id, r2_id, "轉帳乙", Decimal("5"), WINDOW_TEXT),
+    ]
+    assert total == Decimal("15")
+    assert _db_snapshot(db_session) == before
+
+    confirmed = client.put(f"/transfers/{t_gid}", params={"confirm_first_reward": "true"}, json=put_body)
+    assert confirmed.status_code == 200, confirmed.text
+    posted = _accruals(db_session, out_id)
+    assert posted == [
+        (out_id, r1_id, "estimated", Decimal("10.0000")),
+        (out_id, r2_id, "estimated", Decimal("5.0000")),
+    ]
+    assert [(e, r, amt) for e, r, _, amt in posted] == [(e, r, amt) for e, r, _, amt, _ in items]
+    assert sum((amt for _, _, _, amt in posted), Decimal("0")) == total
+
+
+def test_part_b_convert_to_split_evaluates_anchor_after_new_member_shared_cap(client, seed, db_session):
+    """PUT /entries/{id}/split collects MOZE-era anchor candidates after inserting the new member so shared-cap
+    consumption by the new member is reflected in both the 409 preview and the confirmed posting."""
+    card = seed.account("測試卡", is_credit=True, closing_day=15)
+    old = seed.rule(card, "規則甲", rate=Decimal("1"))
+    cap_group = uuid.uuid4()
+    r1 = seed.rule(
+        card, "拆帳甲", rate=Decimal("1"), total_cap=Decimal("10"),
+        txn_rounding="keep", total_rounding="keep", shared_cap_id=cap_group,
+    )
+    r2 = seed.rule(
+        card, "拆帳乙", rate=Decimal("1"), total_cap=Decimal("10"),
+        txn_rounding="keep", total_rounding="keep", shared_cap_id=cap_group,
+    )
+    anchor = seed.entry(card, "-1000", day=DAY, source="moze_backup", moze_id="0000-CONV-CAP", name="原消費")
+    db_session.add(EntryRewardRule(entry_id=anchor.id, rule_id=old.id))
+    _moze_reward(seed, card, anchor, old, "10", "0000-CONV-CAP-R")
+    db_session.commit()
+    anchor_id, old_id, r1_id, r2_id = anchor.id, old.id, r1.id, r2.id
+
+    before = _db_snapshot(db_session)
+    member = lambda amt, **f: {"account_id": card.id, "kind": "expense", "amount": amt, **f}  # noqa: E731
+    put_body = {
+        "entry_date": DAY.isoformat(),
+        "members": [
+            member("600", id=anchor_id, reward_rule_ids=[old_id, r1_id]),
+            member("700", reward_rule_ids=[r2_id]),
+        ],
+    }
+
+    # New member takes 7 of the shared cap 10; anchor's remaining share is 3 (not 6)
+    refused = client.put(f"/entries/{anchor_id}/split", json=put_body)
+    items, total = _parse_first_reward_preview(refused)
+    assert items == [(anchor_id, r1_id, "拆帳甲", Decimal("3"), WINDOW_TEXT)]
+    assert total == Decimal("3")
+    assert _db_snapshot(db_session) == before
+
+    confirmed = client.put(f"/entries/{anchor_id}/split", params={"confirm_first_reward": "true"}, json=put_body)
+    assert confirmed.status_code == 200, confirmed.text
+    new_member_id = next(mid for mid in confirmed.json()["member_ids"] if mid != anchor_id)
+    assert _accruals(db_session, anchor_id) == [(anchor_id, r1_id, "estimated", Decimal("3.0000"))]
+    assert _accruals(db_session, new_member_id) == [(new_member_id, r2_id, "estimated", Decimal("7.0000"))]
