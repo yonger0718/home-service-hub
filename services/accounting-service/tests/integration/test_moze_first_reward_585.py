@@ -3,7 +3,7 @@ reward-relevant edits (Part B). Fixtures are invented."""
 
 from datetime import date
 from decimal import Decimal
-import re
+import json
 import uuid
 
 import pytest
@@ -71,34 +71,59 @@ def _first_reward_detail(response) -> str:
     return detail
 
 
-_PREVIEW_ITEM_RE = re.compile(
-    r"^entry (\d+) rule (\d+) \((.+)\): (-?\d+(?:\.\d+)?), window (\d{4}-\d{2}-\d{2}\.\.\d{4}-\d{2}-\d{2})$"
-)
-_PREVIEW_TOTAL_RE = re.compile(r"^total (-?\d+(?:\.\d+)?)$")
+def _preview_body(response) -> dict:
+    body = json.loads(_first_reward_detail(response))
+    assert set(body) == {"new_items", "adjustments", "total"}
+    assert body["new_items"]
+    net = sum((Decimal(item["amount"]) for item in body["new_items"]), Decimal("0"))
+    net += sum((Decimal(item["after"]) - Decimal(item["before"]) for item in body["adjustments"]), Decimal("0"))
+    assert net == Decimal(body["total"])
+    return body
 
 
 def _parse_first_reward_preview(response) -> tuple[list[tuple[int, int, str, Decimal, str]], Decimal]:
-    """Parse 409 `first_reward_unconfirmed` into `([(entry_id, rule_id, rule_name, amount, window), ...], total)`."""
-    detail = _first_reward_detail(response)
-    assert "confirm_first_reward" not in detail and "=true" not in detail
-    parts = detail.split("; ")
-    assert len(parts) >= 2, detail
-    total_match = _PREVIEW_TOTAL_RE.fullmatch(parts[-1])
-    assert total_match is not None, detail
-    total = Decimal(total_match.group(1))
-    items: list[tuple[int, int, str, Decimal, str]] = []
-    for part in parts[:-1]:
-        match = _PREVIEW_ITEM_RE.fullmatch(part)
-        assert match is not None, part
-        items.append((
-            int(match.group(1)),
-            int(match.group(2)),
-            match.group(3),
-            Decimal(match.group(4)),
-            match.group(5),
-        ))
-    assert sum((item[3] for item in items), Decimal("0")) == total
-    return items, total
+    body = _preview_body(response)
+    return [
+        (item["entry_id"], item["rule_id"], item["rule_name"], Decimal(item["amount"]),
+         f"{item['window_start']}..{item['window_end']}")
+        for item in body["new_items"]
+    ], Decimal(body["total"])
+
+
+def _accrual_rows(db) -> dict[int, tuple]:
+    """Detached scalar snapshot including identity, both window boundaries, and amount."""
+    db.expire_all()
+    return {
+        row.id: (row.source_entry_id, row.rule_id, row.window_start.isoformat(), row.window_end.isoformat(),
+                 Decimal(row.amount))
+        for row in db.scalars(select(RewardAccrual).order_by(RewardAccrual.id))
+    }
+
+
+def _assert_preview_matches_rows(body, before, after, *, ordinary_new_entry_ids=()):
+    """Compare every guarded new / changed row, including windows, and the net effect.
+
+    A convert also inserts ordinary (non-MOZE) members before the guarded trial. Those rows have their own
+    assertions in the caller and do not belong to this first-accrual preview.
+    """
+    def identity(item):
+        return item["entry_id"], item["rule_id"], item["window_start"], item["window_end"]
+
+    new_rows = [row for rid, row in after.items() if rid not in before and row[0] not in ordinary_new_entry_ids]
+    expected_new = [(*identity(item), Decimal(item["amount"])) for item in body["new_items"]]
+    assert all(row[-1] != 0 for row in new_rows)
+    assert sorted(expected_new) == sorted(new_rows)
+    assert set(before) <= set(after)
+    changed = [(rid, *row[:-1], before[rid][-1], row[-1])
+               for rid, row in after.items() if rid in before and row != before[rid]]
+    expected_changes = [
+        (item["accrual_id"], *identity(item), Decimal(item["before"]), Decimal(item["after"]))
+        for item in body["adjustments"]
+    ]
+    assert sorted(expected_changes) == sorted(changed)
+    net = sum((row[-1] for row in new_rows), Decimal("0"))
+    net += sum((row[-1] - row[-2] for row in changed), Decimal("0"))
+    assert Decimal(body["total"]) == net
 
 
 _SNAPSHOT_TABLES = {
@@ -235,12 +260,9 @@ def test_part_b_reward_relevant_edit_returns_409_and_leaves_row_unchanged_until_
         f"/entries/{purchase_id}",
         json=_body(card.id, old_id, second_id, amount="2000", name="新名稱"),
     )
-    detail = _first_reward_detail(refused)
-    assert f"rule {second_id}" in detail
-    assert "規則乙" in detail
-    assert "40" in detail
-    assert WINDOW_TEXT in detail
-    assert "confirm_first_reward" not in detail and "=true" not in detail
+    items, total = _parse_first_reward_preview(refused)
+    assert items == [(purchase_id, second_id, "規則乙", Decimal("40"), WINDOW_TEXT)]
+    assert total == Decimal("40")
 
     # Nothing written on 409
     db_session.expire_all()
@@ -405,8 +427,9 @@ def test_part_b_window_aggregation_two_fifties_round_half_up_and_floor(client, s
 
     # First 50 alone with total_rounding="round": ROUND_HALF_UP(0.5) = 1 -> 409
     first_409 = client.put(f"/entries/{p1_id}", json=_body(card.id, old_id, round_id, amount="50", day=DAY))
-    detail1 = _first_reward_detail(first_409)
-    assert f"rule {round_id}" in detail1 and ": 1," in detail1
+    items, total = _parse_first_reward_preview(first_409)
+    assert items == [(p1_id, round_id, "四捨五入規則", Decimal("1"), WINDOW_TEXT)]
+    assert total == Decimal("1")
 
     # Confirm the first 50 -> window total becomes 1
     assert client.put(
@@ -438,16 +461,22 @@ def test_part_b_window_aggregation_two_fifties_round_half_up_and_floor(client, s
     m_floor_id = m_floor.id
 
     agg_409 = client.put(f"/entries/{m_floor_id}", json=_body(card.id, old_id, floor_id, amount="50", day=DAY2))
-    detail_agg = _first_reward_detail(agg_409)
-    assert f"rule {floor_id}" in detail_agg and ": 1," in detail_agg and WINDOW_TEXT in detail_agg
+    items, total = _parse_first_reward_preview(agg_409)
+    assert items == [(m_floor_id, floor_id, "無條件捨去規則", Decimal("0.5"), WINDOW_TEXT)]
+    adjustment = _preview_body(agg_409)["adjustments"]
+    assert len(adjustment) == 1
+    assert (adjustment[0]["entry_id"], adjustment[0]["before"], adjustment[0]["after"]) == (normal_id, "0", "0.5")
+    assert total == Decimal("1")
     assert _accruals(db_session, m_floor_id) == []
 
+    before_rows = _accrual_rows(db_session)
     # Confirming it books the accrual and recomputes the window total to 1
     agg_ok = client.put(
         f"/entries/{m_floor_id}", params={"confirm_first_reward": "true"},
         json=_body(card.id, old_id, floor_id, amount="50", day=DAY2),
     )
     assert agg_ok.status_code == 200, agg_ok.text
+    _assert_preview_matches_rows(_preview_body(agg_409), before_rows, _accrual_rows(db_session))
     floor_rows = [row for row in _accruals(db_session) if row[1] == floor_id]
     assert len(floor_rows) == 2
     assert sum(row[3] for row in floor_rows) == Decimal("1.0000")
@@ -466,7 +495,7 @@ def test_part_b_disabled_linked_rule_behaves_the_same(client, seed, db_session):
 
     # Reward-relevant edit -> 409 because _desired still prices an already-linked disabled rule
     refused = client.put(f"/entries/{purchase_id}", json=_body(card.id, old_id, disabled_id, amount="1500"))
-    assert f"rule {disabled_id}" in _first_reward_detail(refused)
+    assert _preview_body(refused)["new_items"][0]["rule_id"] == disabled_id
     assert _accruals(db_session, purchase_id) == []
 
     # Confirmed -> books accrual
@@ -500,8 +529,8 @@ def test_part_b_refund_of_moze_purchase_follows_same_rule(client, seed, db_sessi
         f"/entries/{purchase_id}/refund",
         json={"amount": "300", "entry_date": DAY2.isoformat()},
     )
-    detail = _first_reward_detail(refused)
-    assert f"rule {second_id}" in detail and "-6" in detail
+    item = _preview_body(refused)["new_items"][0]
+    assert item["rule_id"] == second_id and Decimal(item["amount"]) == Decimal("-6")
     assert _accruals(db_session) == []
 
     # (2) Refund whose effect rounds to 0 -> 201 and no accrual created
@@ -629,8 +658,10 @@ def test_part_b_split_two_moze_members_collects_all_previews_and_rolls_back(clie
     assert _accruals(db_session) == []
 
     # Confirmed: posts exactly what the preview listed (10 and 20)
+    before_rows = _accrual_rows(db_session)
     confirmed = client.put(f"/splits/{gid}", params={"confirm_first_reward": "true"}, json=put_body)
     assert confirmed.status_code == 200, confirmed.text
+    _assert_preview_matches_rows(_preview_body(refused), before_rows, _accrual_rows(db_session))
     posted = _accruals(db_session)
     assert posted == [
         (m1, rule_b_id, "estimated", Decimal("10.0000")),
@@ -672,12 +703,14 @@ def test_part_b_shared_cap_single_trial_omits_zero_share_and_posts_no_zero_accru
     assert total == Decimal("10")
     assert _db_snapshot(db_session) == before
 
+    before_rows = _accrual_rows(db_session)
     confirmed = client.put(
         f"/entries/{p1_id}/reward-rules",
         params={"confirm_first_reward": "true"},
         json={"reward_rule_ids": [old_id, cap_a_id, cap_b_id]},
     )
     assert confirmed.status_code == 200, confirmed.text
+    _assert_preview_matches_rows(_preview_body(refused), before_rows, _accrual_rows(db_session))
     posted = _accruals(db_session, p1_id)
     assert posted == [(p1_id, cap_a_id, "estimated", Decimal("10.0000"))]
     assert all(row[3] != 0 for row in posted)
@@ -709,12 +742,14 @@ def test_part_b_shared_cap_single_trial_omits_zero_share_and_posts_no_zero_accru
     ]
     assert total_p == Decimal("10")
 
+    before_rows = _accrual_rows(db_session)
     confirmed_partial = client.put(
         f"/entries/{p2_id}/reward-rules",
         params={"confirm_first_reward": "true"},
         json={"reward_rule_ids": [old_id, cap_c_id, cap_d_id]},
     )
     assert confirmed_partial.status_code == 200, confirmed_partial.text
+    _assert_preview_matches_rows(_preview_body(refused_partial), before_rows, _accrual_rows(db_session))
     posted_p = _accruals(db_session, p2_id)
     assert posted_p == [
         (p2_id, cap_c_id, "estimated", Decimal("6.0000")),
@@ -756,12 +791,14 @@ def test_part_b_shared_cap_per_rule_rounding_matches_between_preview_and_posted(
     ]
     assert total == Decimal("3")
 
+    before_rows = _accrual_rows(db_session)
     confirmed = client.put(
         f"/entries/{p1_id}/reward-rules",
         params={"confirm_first_reward": "true"},
         json={"reward_rule_ids": [old_id, grp_a_id, grp_b_id]},
     )
     assert confirmed.status_code == 200, confirmed.text
+    _assert_preview_matches_rows(_preview_body(refused), before_rows, _accrual_rows(db_session))
     posted = _accruals(db_session, p1_id)
     assert posted == [
         (p1_id, grp_a_id, "estimated", Decimal("1.6000")),
@@ -794,12 +831,14 @@ def test_part_b_shared_cap_per_rule_rounding_matches_between_preview_and_posted(
     assert items_fl == [(p2_id, fl_a_id, "捨去甲", Decimal("1"), WINDOW_TEXT)]
     assert total_fl == Decimal("1")
 
+    before_rows = _accrual_rows(db_session)
     confirmed_fl = client.put(
         f"/entries/{p2_id}/reward-rules",
         params={"confirm_first_reward": "true"},
         json={"reward_rule_ids": [old_id, fl_a_id, fl_b_id]},
     )
     assert confirmed_fl.status_code == 200, confirmed_fl.text
+    _assert_preview_matches_rows(_preview_body(refused_fl), before_rows, _accrual_rows(db_session))
     posted_fl = _accruals(db_session, p2_id)
     assert posted_fl == [(p2_id, fl_a_id, "estimated", Decimal("1.0000"))]
     assert all(row[3] != 0 for row in posted_fl)
@@ -845,8 +884,10 @@ def test_part_b_transfer_moze_out_leg_preview_equals_posted(client, seed, db_ses
     assert total == Decimal("15")
     assert _db_snapshot(db_session) == before
 
+    before_rows = _accrual_rows(db_session)
     confirmed = client.put(f"/transfers/{t_gid}", params={"confirm_first_reward": "true"}, json=put_body)
     assert confirmed.status_code == 200, confirmed.text
+    _assert_preview_matches_rows(_preview_body(refused), before_rows, _accrual_rows(db_session))
     posted = _accruals(db_session, out_id)
     assert posted == [
         (out_id, r1_id, "estimated", Decimal("10.0000")),
@@ -893,8 +934,94 @@ def test_part_b_convert_to_split_evaluates_anchor_after_new_member_shared_cap(cl
     assert total == Decimal("3")
     assert _db_snapshot(db_session) == before
 
+    before_rows = _accrual_rows(db_session)
     confirmed = client.put(f"/entries/{anchor_id}/split", params={"confirm_first_reward": "true"}, json=put_body)
     assert confirmed.status_code == 200, confirmed.text
     new_member_id = next(mid for mid in confirmed.json()["member_ids"] if mid != anchor_id)
+    _assert_preview_matches_rows(
+        _preview_body(refused), before_rows, _accrual_rows(db_session), ordinary_new_entry_ids=[new_member_id],
+    )
     assert _accruals(db_session, anchor_id) == [(anchor_id, r1_id, "estimated", Decimal("3.0000"))]
     assert _accruals(db_session, new_member_id) == [(new_member_id, r2_id, "estimated", Decimal("7.0000"))]
+
+
+def test_part_b_keep_cap_previews_new_rows_and_existing_adjustment_separately(client, seed, db_session):
+    """Cap 10: new allocations 1 and 5 displace a later existing allocation from 8 to 4; net is 2."""
+    card = seed.account("測試卡", is_credit=True, closing_day=15)
+    old = seed.rule(card, "規則甲", rate=Decimal("1"))
+    capped = seed.rule(
+        card, "上限規則", rate=Decimal("1"), total_cap=Decimal("10"),
+        txn_rounding="keep", total_rounding="keep",
+    )
+    db_session.commit()
+    old_id, capped_id = old.id, capped.id
+    normal = client.post("/entries", json=_body(card.id, capped_id, amount="800", day=DAY2))
+    assert normal.status_code == 201, normal.text
+    normal_id = normal.json()["id"]
+    assert _accruals(db_session, normal_id) == [(normal_id, capped_id, "estimated", Decimal("8.0000"))]
+
+    def member(amount, **fields):
+        return {"account_id": card.id, "kind": "expense", "amount": amount, **fields}
+
+    created = client.post("/splits", json={"entry_date": DAY.isoformat(), "members": [member("100"), member("500")]})
+    assert created.status_code == 201, created.text
+    gid = created.json()["group_id"]
+    m1, m2 = created.json()["member_ids"]
+    for mid, ref in [(m1, "0000-KEEP-R1"), (m2, "0000-KEEP-R2")]:
+        db_session.add(EntryRewardRule(entry_id=mid, rule_id=old_id))
+        _moze_reward(seed, card, db_session.get(LedgerEntry, mid), old, "1", ref)
+    db_session.commit()
+    payload = {
+        "entry_date": DAY.isoformat(),
+        "members": [member("100", id=m1, reward_rule_ids=[old_id, capped_id]),
+                    member("500", id=m2, reward_rule_ids=[old_id, capped_id])],
+    }
+    snapshot = _db_snapshot(db_session)
+    before = _accrual_rows(db_session)
+    refused = client.put(f"/splits/{gid}", json=payload)
+    items, total = _parse_first_reward_preview(refused)
+    assert items == [(m1, capped_id, "上限規則", Decimal("1"), WINDOW_TEXT),
+                     (m2, capped_id, "上限規則", Decimal("5"), WINDOW_TEXT)]
+    assert total == Decimal("2")
+    adjustments = _preview_body(refused)["adjustments"]
+    assert len(adjustments) == 1
+    assert (adjustments[0]["entry_id"], adjustments[0]["before"], adjustments[0]["after"]) == (normal_id, "8", "4")
+    assert _db_snapshot(db_session) == snapshot
+    confirmed = client.put(f"/splits/{gid}", params={"confirm_first_reward": "true"}, json=payload)
+    assert confirmed.status_code == 200, confirmed.text
+    _assert_preview_matches_rows(_preview_body(refused), before, _accrual_rows(db_session))
+
+
+@pytest.mark.parametrize("refund_amount, refund_reward", [("1", None), ("200", Decimal("-2"))])
+def test_part_b_refund_preview_matches_each_surviving_source_row(client, seed, db_session, refund_amount, refund_reward):
+    """At 1% floor, a refund of 1 is pruned; a refund of 200 has its own preview item and accrual of -2."""
+    card = seed.account("測試卡", is_credit=True, closing_day=15)
+    old = seed.rule(card, "規則甲", rate=Decimal("1"))
+    floor = seed.rule(card, "逐筆捨去規則", rate=Decimal("1"), txn_rounding="floor", total_rounding="keep")
+    purchase = seed.entry(card, "-1000", day=DAY, source="moze_backup", moze_id="0000-REF-FLOOR-P")
+    db_session.add(EntryRewardRule(entry_id=purchase.id, rule_id=old.id))
+    _moze_reward(seed, card, purchase, old, "10", "0000-REF-FLOOR-R")
+    db_session.commit()
+    purchase_id, old_id, floor_id = purchase.id, old.id, floor.id
+    refund = client.post(f"/entries/{purchase_id}/refund", json={"amount": refund_amount, "entry_date": DAY2.isoformat()})
+    assert refund.status_code == 201, refund.text
+    refund_id = refund.json()["id"]
+    payload = {"reward_rule_ids": [old_id, floor_id]}
+    snapshot = _db_snapshot(db_session)
+    before = _accrual_rows(db_session)
+    refused = client.put(f"/entries/{purchase_id}/reward-rules", json=payload)
+    items, total = _parse_first_reward_preview(refused)
+    expected_items = [(purchase_id, floor_id, "逐筆捨去規則", Decimal("10"), WINDOW_TEXT)]
+    if refund_reward is not None:
+        expected_items.append((refund_id, floor_id, "逐筆捨去規則", refund_reward, WINDOW_TEXT))
+    assert items == expected_items
+    assert total == Decimal("10") + (refund_reward or Decimal("0"))
+    assert _preview_body(refused)["adjustments"] == []
+    assert _db_snapshot(db_session) == snapshot
+    confirmed = client.put(f"/entries/{purchase_id}/reward-rules", params={"confirm_first_reward": "true"}, json=payload)
+    assert confirmed.status_code == 200, confirmed.text
+    _assert_preview_matches_rows(_preview_body(refused), before, _accrual_rows(db_session))
+    assert _accruals(db_session, purchase_id) == [(purchase_id, floor_id, "estimated", Decimal("10.0000"))]
+    assert _accruals(db_session, refund_id) == (
+        [] if refund_reward is None else [(refund_id, floor_id, "estimated", refund_reward)]
+    )
