@@ -25,3 +25,17 @@
 - [x] Run the specified frontend specs: 17 spec files / 406 tests passed; temporarily narrow compiler inputs to the requested specs to avoid reading the forbidden environment file, then restore the original config
 - [ ] Browser screenshot validation: not performed in this session
 - [ ] Operator: run Python integration tests (not run in this worktree session; requires the operator's database)
+
+
+## 4. Round 4 stable item identity
+
+- [x] Capture adjustment identity and amount baselines before batch writes; keep post-write candidate pruning
+- [x] Include ordinary new member accruals once at their final settled amount, identified by zero-based submitted position with date/name and no database ids
+- [x] Use a request-local refund role for refund-creation previews
+- [x] Require the preview token on all five HTTP confirmation routes; bind submitted inputs and stable final rows without request-created ids
+- [x] Compare ordinary new rows item by item; cover same-day and cross-day conversion, reversed member order, real existing-row displacement, missing/stale tokens and changed requests
+- [x] Show Traditional Chinese member position/date/name labels and replay the preview token with the identical request
+- [x] Run the specified frontend specs: 17 spec files / 407 tests passed; temporarily narrow compiler inputs to the requested specs, then restore the original config
+- [ ] Strict OpenSpec validation unavailable offline: the requested package is not cached (ENOTCACHED); local checks passed for all requirement texts under 500 characters and at least one scenario each
+- [ ] Operator: run Python integration tests (not run here)
+- [ ] Browser screenshot validation: not performed in this session

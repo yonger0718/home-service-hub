@@ -56,7 +56,7 @@ The first-reward trial SHALL prune each individual source row (purchase or refun
 
 ### Requirement: First reward preview body
 
-The 409 JSON SHALL contain `new_items` (one per new accrual the confirm creates: `entry_id` of the actual source row, `rule_id`, `rule_name`, `window_start`, `window_end`, `amount`), `adjustments` (one per existing accrual whose amount changes: `accrual_id`, the same identity fields, `before`, `after`; unchanged rows omitted) and `total` (new amounts plus each `after - before`). Amounts SHALL be exact decimal strings; dates ISO dates.
+The 409 JSON SHALL contain `new_items` (each new accrual's final amount, source identity, rule and window), `adjustments` (changed pre-request accruals with stable `accrual_id`, `entry_id`, rule, window, `before`, `after`), `total` (new amounts plus adjustment deltas), and `confirm_token`. Amounts SHALL be exact decimal strings; dates ISO dates. Rows created by this request SHALL NOT be adjustments.
 
 #### Scenario: Keep cap displacement separates new allocations from existing changes
 - **GIVEN** a later existing accrual of 8 under a cap of 10 with `total_rounding` set to `keep`
@@ -66,7 +66,7 @@ The 409 JSON SHALL contain `new_items` (one per new accrual the confirm creates:
 
 ### Requirement: First reward preview equals confirmed rows
 
-The baseline SHALL be the state after the request's non-candidate writes. Each new item and adjustment SHALL equal the confirmed row in source entry, rule, both window boundaries and amount (adjustments also in identity and before/after); existing-row deltas SHALL NOT be folded into new amounts. Confirm SHALL recreate only surviving source rows in the same order. Tests SHALL compare rows item by item, not only sums.
+Item identity and adjustment baselines SHALL precede request writes. The trial SHALL still evaluate candidate effects against the post-write cap base. Each item SHALL equal its confirmed row in source identity, rule, both window boundaries and final amount. Confirm SHALL recreate only surviving candidates in trial insertion order. Tests SHALL compare every new row, including ordinary new members, and adjustment item by item.
 
 #### Scenario: Window aggregation pushes total above zero
 - **GIVEN** a window holding an accrual of 50 at 1% with `total_rounding` set to `floor` (total 0)
@@ -77,14 +77,14 @@ The baseline SHALL be the state after the request's non-candidate writes. Each n
 
 ### Requirement: Confirmation for first engine reward
 
-When surviving candidates have nonzero effects, the write SHALL fail with HTTP 409, keeping the existing error envelope and code, and SHALL roll back; its `message` SHALL be `first_reward_unconfirmed: <JSON>`. The five update routes (`PUT /entries/{id}`, `PUT /transfers/{group_id}`, `PUT /splits/{id}`, `PUT /entries/{id}/split`, `PUT /entries/{id}/reward-rules`) SHALL accept `?confirm_first_reward=true` (`admin` scope) to post the previewed accruals.
+When surviving candidates have nonzero effects, the write SHALL roll back with HTTP 409 `first_reward_unconfirmed: <JSON>` in the existing envelope. The five entry, transfer, split, convert and rule-update routes SHALL require `confirm_first_reward=true` (admin scope) and the preview's `confirm_token` to confirm. Missing tokens, changed requests or changed final plans SHALL be refused with 409.
 
 #### Scenario: Multi-member split collects all previews before raising
 - **GIVEN** a split with two MOZE-era members each gaining a different new rule (+10 and +20)
 - **WHEN** `PUT /splits/{id}` is called without confirmation
 - **THEN** the answer SHALL be 409 `first_reward_unconfirmed` listing both members and `total 30`
 - **AND** nothing SHALL be written (entries, links, groups, and accruals unchanged)
-- **AND** resending with `?confirm_first_reward=true` SHALL post exactly 10 and 20
+- **AND** resending with `?confirm_first_reward=true` and the preview token SHALL post exactly 10 and 20
 
 #### Scenario: Unconfirmed edit rolls back
 - **GIVEN** a MOZE-era purchase linked to a 2% rule with no accrual
@@ -96,4 +96,34 @@ When surviving candidates have nonzero effects, the write SHALL fail with HTTP 4
 - **GIVEN** the same purchase
 - **WHEN** `PUT /entries/{id}?confirm_first_reward=true` is called with a write-only token
 - **THEN** the answer SHALL be 403 `scope` and nothing SHALL be written
-- **AND** calling the same request with an `admin` or `legacy` token SHALL succeed and book the accrual
+- **AND** calling the same request with the preview token and an `admin` or `legacy` token SHALL succeed and book the accrual
+
+
+### Requirement: Stable identity for request-created entries
+
+New items on pre-request entries SHALL use `entry_id`. Items on new split members SHALL use `request_key` equal to `members.<index>` (zero-based submitted position), `entry_date`, and nullable `entry_name`, with no database ids. A newly created refund SHALL use `request_key` equal to `refund`. Each new accrual SHALL appear once at its final amount. The confirm token SHALL bind the request and final stable plan without request-created ids.
+
+#### Scenario: Cross-day convert survives sequence advancement
+- **GIVEN** an anchor of 600 on March 5 and a new member of 700 on March 10 sharing a cap of 10 at 1%
+- **WHEN** converting previews and rolls back
+- **THEN** the anchor SHALL be a new item of 6 with its existing id, the member a new item of 4 with its submitted position, adjustments empty, and total 10
+- **AND** confirm with the preview token SHALL succeed despite rebuilt entry and accrual ids differing
+- **AND** all preview database ids SHALL exist after confirm and member keys SHALL map by submitted position
+
+#### Scenario: Existing and new rows share a window
+- **GIVEN** a later pre-request accrual of 8 and a new member of 100 alongside an anchor of 600, sharing a cap of 10 at 1%
+- **WHEN** the request previews
+- **THEN** the existing accrual SHALL be an adjustment from 8 to 3 with its real ids
+- **AND** new items SHALL contain the anchor's 6 and the new member's final 1 with its request key, total 2
+- **AND** confirm SHALL match every item exactly
+
+#### Scenario: Changed request is refused even if its capped amount is unchanged
+- **GIVEN** a cross-day convert preview with a token and a new member capped at 4
+- **WHEN** the member amount changes from 700 to 701 before confirmation with that token
+- **THEN** the request SHALL receive 409 and write nothing
+
+#### Scenario: Changed allocation returns a fresh preview
+- **GIVEN** a preview adjusting a pre-request row from 8 to 3
+- **WHEN** that row changes to 7 before confirmation
+- **THEN** confirmation SHALL return 409 with a fresh preview and a different token
+- **AND** confirming that fresh preview SHALL match every new item and adjustment
