@@ -19,15 +19,15 @@
 
 ### Requirement: Entry form confirmation dialog for first engine reward
 
-When saving in the entry form fails with HTTP 409 `first_reward_unconfirmed`, the form SHALL open a confirmation dialog showing 「這筆消費已有 MOZE 匯入的回饋，這次修改會另外記一筆引擎回饋：<detail>，確定要記嗎？」 using the server's one-line detail. Confirming SHALL resend the same request with `confirm_first_reward=true`; cancelling SHALL close the dialog and keep the form open without resending.
+On HTTP 409 `first_reward_unconfirmed`, the entry form SHALL open a dialog showing 「這筆消費已有 MOZE 匯入的回饋，這次修改會另外記一筆引擎回饋：<detail>，確定要記嗎？」 and keep the planned request (body, resolved counterparty id, query flags) and inline created counterparties until confirmed or cancelled. Confirming SHALL resend the identical body with `confirm_first_reward=true`; cancelling SHALL discard the pending plan and created counterparties without another write or create.
 
-#### Scenario: Confirm resends with confirm_first_reward
-- **GIVEN** an entry form save that receives 409 `first_reward_unconfirmed: rule 12 (規則乙): 30, window 2026-02-16..2026-03-15`
+#### Scenario: Confirm resends identical request with confirm_first_reward
+- **GIVEN** an entry or split save (including one with a newly created counterparty) that receives 409 `first_reward_unconfirmed: entry 9 rule 12 (規則乙): 30, window 2026-02-16..2026-03-15; total 30`
 - **WHEN** the dialog opens and the user presses 確定
 - **THEN** the dialog SHALL display that detail in the required Chinese wording
-- **AND** the form SHALL resend the same PUT request with `confirm_first_reward=true`
+- **AND** the form SHALL resend the identical PUT body with `confirm_first_reward=true` without issuing a second counterparty creation request
 
-#### Scenario: Cancel keeps form open
+#### Scenario: Cancel keeps form open and discards pending plan
 - **GIVEN** the confirmation dialog is open after a 409 `first_reward_unconfirmed`
 - **WHEN** the user presses 取消
-- **THEN** the dialog SHALL close, no second request SHALL be sent, and the form SHALL remain open
+- **THEN** the dialog SHALL close, any inline created counterparty SHALL be discarded, no second PUT or counterparty create request SHALL be sent, and the form SHALL remain open
