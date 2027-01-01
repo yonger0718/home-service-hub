@@ -743,8 +743,13 @@ $holdings-cols: minmax(0, 2.2fr) minmax(0, 1fr) minmax(0, 1.2fr) minmax(0, 1.2fr
   font-size: var(--fs-label);
 }
 
-.xirr-placeholder {
+.xirr-placeholder,
+.xirr-zero-day {
   cursor: help;
+}
+
+.kpi-card-footer .meta .seg {
+  white-space: nowrap;
 }
 
 /* 資料不完整 (#604): the note is a button that opens its reason inside the card; the look of the futures page's

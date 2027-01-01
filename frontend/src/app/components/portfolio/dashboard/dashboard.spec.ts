@@ -12,7 +12,7 @@ import { Dividend, PortfolioSummary, StockHolding } from '../../../models/portfo
 import { PortfolioService } from '../../../services/portfolio.service';
 import { AppearanceService } from '../../../services/appearance.service';
 import { ToastService } from '../../../services/toast.service';
-import { DASHBOARD_CLOCK, PortfolioDashboardComponent } from './dashboard';
+import { DASHBOARD_CLOCK, PortfolioDashboardComponent, formatPeriodStart } from './dashboard';
 import { FuturesCardComponent } from './futures-card/futures-card';
 import { hoverGuidePlugin } from './chart-guide.plugin';
 import { LayoutModeService } from '../../../services/layout-mode.service';
@@ -566,12 +566,12 @@ describe('PortfolioDashboardComponent', () => {
       fixture.detectChanges();
     }
 
-    it('shows 期間報酬, the period value, and 自 YYYY-MM-DD in meta for 3M, and 年化報酬率 XIRR for 1Y', () => {
+    it('shows 期間報酬, the period value, and 自 MM/DD in meta for a same-year 3M start, and 年化報酬率 XIRR for 1Y', () => {
       portfolioService.getSummary.mockReturnValue(
         of(buildSummary({
           portfolio_xirr_3m: -0.469,
           portfolio_period_return_3m: -0.1475,
-          portfolio_period_return_start_3m: '2026-07-20',
+          portfolio_period_return_start_3m: '2026-09-24',
           portfolio_xirr_1y: 0.184,
         })),
       );
@@ -587,7 +587,27 @@ describe('PortfolioDashboardComponent', () => {
       expect(returnCard(root).querySelector('.label')?.textContent?.trim()).toBe('期間報酬');
       expect(returnCard(root).querySelector('.value')?.textContent?.trim()).toBe('−14.8%');
       expect(returnCard(root).querySelector('.value')?.classList.contains('down')).toBe(true);
-      expect(footnote(root, 2)).toBe('3M · 自 2026-07-20 · 股票 · 全市場');
+      expect(footnote(root, 2)).toBe('3M · 自 09/24 · 股票 · 全市場');
+    });
+
+    it('shows the year (自 YYYY/MM/DD) when the period start is in a different Taipei calendar year', () => {
+      expect(formatPeriodStart('2026-09-24', new Date('2026-10-22T05:00:00Z'))).toBe('自 09/24');
+      expect(formatPeriodStart('2025-12-20', new Date('2026-01-15T05:00:00Z'))).toBe('自 2025/12/20');
+      // 2026-12-31T16:30:00Z is already 2027-01-01 00:30 in Asia/Taipei.
+      expect(formatPeriodStart('2026-12-31', new Date('2026-12-31T16:30:00Z'))).toBe('自 2026/12/31');
+
+      now = new Date('2026-01-15T05:00:00Z');
+      portfolioService.getSummary.mockReturnValue(
+        of(buildSummary({
+          portfolio_period_return_3m: 0.062,
+          portfolio_period_return_start_3m: '2025-10-15',
+        })),
+      );
+      const fixture = createFixture();
+      const root = fixture.nativeElement as HTMLElement;
+      select(fixture, '3M');
+
+      expect(footnote(root, 2)).toBe('3M · 自 2025/10/15 · 股票 · 全市場');
     });
 
     it('shows — with 期間報酬 placeholder aria-label for YTD when period return is null', () => {
@@ -609,7 +629,41 @@ describe('PortfolioDashboardComponent', () => {
       expect(footnote(root, 2)).toBe('YTD · 股票 · 全市場');
     });
 
-    it('shows — and 資料不完整 button for an incomplete 3M window, never the period return', () => {
+    it.each([
+      ['without a start date on 1 January Taipei', new Date('2027-01-01T02:00:00Z'), null],
+      ['with today as the start date on 1 January Taipei', new Date('2026-12-31T16:30:00Z'), '2027-01-01'],
+    ])('shows 今年剛開始，明天起顯示 and no 請重算 anywhere in the card for 0-day YTD (%s)', (_label, clockDate, startDate) => {
+      now = clockDate;
+      portfolioService.getSummary.mockReturnValue(
+        of(buildSummary({
+          portfolio_xirr_ytd: null,
+          portfolio_period_return_ytd: null,
+          portfolio_period_return_start_ytd: startDate,
+        })),
+      );
+      const fixture = createFixture();
+      const root = fixture.nativeElement as HTMLElement;
+      select(fixture, 'YTD');
+
+      const card = returnCard(root);
+      expect(card.querySelector('.label')?.textContent?.trim()).toBe('期間報酬');
+      const dash = card.querySelector('.xirr-zero-day') as HTMLElement;
+      expect(dash).not.toBeNull();
+      expect(dash.textContent?.trim()).toBe('—');
+      expect(dash.getAttribute('aria-label')).toBe('今年剛開始，明天起顯示');
+      const tooltip = fixture.debugElement.query(By.css('.kpi-card .xirr-zero-day')).injector.get(Tooltip);
+      expect(tooltip.content).toBe('今年剛開始，明天起顯示');
+      expect(card.querySelector('.xirr-placeholder')).toBeNull();
+      expect(card.querySelector('.xirr-withheld')).toBeNull();
+
+      expect(footnote(root, 2)).toBe('YTD · 今年剛開始，明天起顯示 · 股票 · 全市場');
+      expect(card.textContent).not.toContain('請重算');
+      const ariaLabels = Array.from(card.querySelectorAll('[aria-label]')).map(el => el.getAttribute('aria-label') ?? '');
+      expect(ariaLabels.some(label => label.includes('請重算'))).toBe(false);
+      expect(String(tooltip.content ?? '')).not.toContain('請重算');
+    });
+
+    it('shows — and 資料不完整 toggle that expands the holdings list for an incomplete 3M window, never the period return', () => {
       portfolioService.getSummary.mockReturnValue(
         of(buildSummary({
           portfolio_xirr_3m: null,
@@ -630,8 +684,43 @@ describe('PortfolioDashboardComponent', () => {
       expect(returnCard(root).querySelector('.label')?.textContent?.trim()).toBe('期間報酬');
       expect(returnCard(root).querySelector('.xirr-withheld')?.textContent?.trim()).toBe('—');
       expect(returnCard(root).querySelector('.value')?.textContent).not.toContain('25');
-      expect(root.querySelector('[data-testid="xirr-incomplete-toggle"]')?.textContent?.trim()).toBe('資料不完整');
+      const button = root.querySelector('[data-testid="xirr-incomplete-toggle"]') as HTMLButtonElement;
+      expect(button.textContent?.trim()).toBe('資料不完整');
       expect(footnote(root, 2)).toBe('3M · 股票 · 全市場 · 資料不完整');
+
+      button.click();
+      fixture.detectChanges();
+      const opened = root.querySelector('[data-testid="xirr-incomplete-detail"]') as HTMLElement;
+      expect(opened).not.toBeNull();
+      expect(opened.textContent).toContain('0000Z1');
+    });
+
+    it('wraps every footer segment in the no-wrap .seg class so words cannot break mid-word', () => {
+      portfolioService.getSummary.mockReturnValue(
+        of(buildSummary({
+          portfolio_period_return_3m: 0.08,
+          portfolio_period_return_start_3m: '2026-09-24',
+          portfolio_xirr_incomplete: {
+            '1m': {
+              opening_date: '2026-09-22',
+              unpriced: [{ symbol: '0000Z2', market: 'TW', reason: 'no_close_yet' }],
+            },
+          },
+        })),
+      );
+      const fixture = createFixture();
+      const root = fixture.nativeElement as HTMLElement;
+
+      select(fixture, '3M');
+      const segs3m = Array.from(returnCard(root).querySelectorAll('.kpi-card-footer .meta .seg')).map(el => el.textContent?.trim());
+      expect(segs3m).toEqual(['3M', '自 09/24', '股票', '全市場']);
+
+      select(fixture, '1M');
+      const segs1m = Array.from(returnCard(root).querySelectorAll('.kpi-card-footer .meta .seg')).map(el => el.textContent?.trim());
+      expect(segs1m).toEqual(['1M', '股票', '全市場', '資料不完整']);
+
+      const css = readFileSync(join(process.cwd(), 'src/app/components/portfolio/dashboard/dashboard.scss'), 'utf8');
+      expect(css).toMatch(/\.kpi-card-footer\s+\.meta\s+\.seg\s*\{[^}]*white-space:\s*nowrap/s);
     });
 
     it('shows 期間報酬 on an expanded holding card for 1M and XIRR for 5Y', () => {
