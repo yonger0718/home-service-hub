@@ -331,6 +331,46 @@ describe('AccountingSettingsComponent', () => {
     http.expectOne(r => r.urlWithParams.includes('kind=expense')).flush(EXPENSE_TREE);
   });
 
+  it('shows 「已隱藏」 tag inside the name element on hidden category rows only', () => {
+    const mixedTree = [
+      {
+        ...EXPENSE_TREE[0],
+        is_hidden: false,
+        children: [
+          { ...EXPENSE_TREE[0].children[0], is_hidden: true },
+          { ...EXPENSE_TREE[0].children[1], is_hidden: false },
+        ],
+      },
+      { ...EXPENSE_TREE[1], is_hidden: true },
+    ];
+    (el.querySelectorAll('.cat-row')[1].querySelector<HTMLButtonElement>('.cat-hide'))!.click();
+    http.expectOne('/api/accounting/categories/11').flush({});
+    http.expectOne(r => r.urlWithParams.includes('kind=expense')).flush(mixedTree);
+    fixture.detectChanges();
+
+    const rows = Array.from(el.querySelectorAll('.cat-row'));
+    const [visibleMain, hiddenSub, visibleSub, hiddenMain] = rows;
+
+    for (const row of [visibleMain, visibleSub]) {
+      expect(row.classList.contains('hidden-cat')).toBe(false);
+      expect(row.querySelector('.cat-hidden-tag')).toBeNull();
+      expect(row.querySelector('.cat-name')?.getAttribute('aria-describedby')).toBeNull();
+    }
+
+    for (const row of [hiddenSub, hiddenMain]) {
+      expect(row.classList.contains('hidden-cat')).toBe(true);
+      const wrap = row.querySelector('.cat-name-wrap')!;
+      const input = wrap.querySelector<HTMLInputElement>('.cat-name')!;
+      const tag = wrap.querySelector<HTMLElement>('.pill.cat-hidden-tag')!;
+      expect(tag).not.toBeNull();
+      expect(tag.textContent?.trim()).toBe('已隱藏');
+      expect(tag.id).toBeTruthy();
+      expect(Array.from(wrap.children)).toEqual([input, tag]);
+      expect(input.nextElementSibling).toBe(tag);
+      expect(input.getAttribute('aria-describedby')).toBe(tag.id);
+    }
+  });
+
   it('reorders account groups and reports a refused delete', () => {
     el.querySelectorAll<HTMLButtonElement>('.group-row .move-up')[1].click();
     const order = http.expectOne('/api/accounting/account-groups/order');

@@ -39,6 +39,7 @@ import {
   switchMap,
   Subscription,
   takeLast,
+  take,
   tap,
 } from 'rxjs';
 
@@ -143,6 +144,7 @@ import {
 import { addAvailability, childFromDetail, splitFromDetails } from './split-load';
 import { memberError, resultIds } from './split-result';
 import { EntrySavePlan, SavedDraft, executeEntrySave, fullChild, planEntrySave } from './split-save';
+import { MemberDeletionPreview, memberDeletionPreview } from './member-delete';
 import { CurrencyNet, accountAmount, dissolveNotices, netByCurrency, rewardEstimates } from './split-summary';
 import { TransferEdit, transferCommonFrom, transferEditFrom } from './transfer-math';
 
@@ -1045,6 +1047,7 @@ export class EntryFormComponent implements OnInit, OnDestroy, DirtyAware {
 
   /** One fresh child (new key) and a new parent: every outstanding child callback and sheet owner is dropped. */
   private resetFields(kind: FormKind = 'expense'): void {
+    this.answerMemberDeletion(false);
     this.notice.set(null);
     this.amountError.set(false);
     this.targetExpr.set('');
@@ -1909,6 +1912,29 @@ export class EntryFormComponent implements OnInit, OnDestroy, DirtyAware {
     });
   }
 
+  readonly memberDeletion = signal<{ preview: MemberDeletionPreview; answer: Subject<string | null> } | null>(null);
+  private memberDeletionOpener: HTMLElement | null = null;
+
+  answerMemberDeletion(confirm: boolean): void {
+    const pending = this.memberDeletion();
+    if (!pending) return;
+    this.memberDeletion.set(null);
+    pending.answer.next(confirm ? pending.preview.confirm_token : null);
+    pending.answer.complete();
+    restoreOverlayFocus(this.memberDeletionOpener, this.host.nativeElement);
+    this.memberDeletionOpener = null;
+  }
+
+  onMemberDeletionKey(event: KeyboardEvent): void {
+    if (isHandledKey(event)) return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      this.answerMemberDeletion(false);
+    } else if (event.key === 'Tab') {
+      trapFocus(event.currentTarget as HTMLElement, event);
+    }
+  }
+
   /** #585: open confirm dialog with the server's new rows, adjustments, and net total; confirm resends the planned request with `confirm_first_reward=true`. */
   private openFirstRewardPrompt(detail: FirstRewardPreview, resend: () => void, onCancel?: () => void): void {
     this.firstRewardOpener = this.host.nativeElement.ownerDocument.activeElement as HTMLElement | null;
@@ -2119,9 +2145,9 @@ export class EntryFormComponent implements OnInit, OnDestroy, DirtyAware {
       if (!planned) {
         return;
       }
-      const sendTransfer = (confirmFirstReward: boolean, confirmToken?: string): void => {
+      const sendTransfer = (confirmFirstReward: boolean, firstRewardToken?: string): void => {
         const request = planned.groupId
-          ? this.accounting.updateTransfer(planned.groupId, planned.body, planned.drops, confirmFirstReward, confirmToken)
+          ? this.accounting.updateTransfer(planned.groupId, planned.body, planned.drops, confirmFirstReward, firstRewardToken)
           : this.accounting.createTransfer(planned.body);
         this.write(
           request,
@@ -2131,7 +2157,7 @@ export class EntryFormComponent implements OnInit, OnDestroy, DirtyAware {
           },
           confirmFirstReward
             ? undefined
-            : detail => this.openFirstRewardPrompt(detail, () => sendTransfer(true, detail.confirm_token)),
+            : detail => this.openFirstRewardPrompt(detail, () => sendTransfer(true, detail.first_reward_token)),
         );
       };
       sendTransfer(false);
@@ -2277,13 +2303,14 @@ export class EntryFormComponent implements OnInit, OnDestroy, DirtyAware {
       discardParties: () => void;
     },
     confirmFirstReward: boolean,
-    confirmToken?: string,
+    firstRewardToken?: string,
+    confirmToken: string | null = null,
   ): void {
     const { plan, submitted, selected, loadId, keepGoing, discardParties } = submission;
     this.saving.set(true);
     let answered = false;
     let pendingConfirm = false;
-    executeEntrySave(this.accounting, plan, confirmFirstReward, confirmToken)
+    executeEntrySave(this.accounting, plan, confirmFirstReward, firstRewardToken, confirmToken)
       .pipe(
         takeUntilDestroyed(this.destroyRef),
         finalize(() => {
@@ -2361,17 +2388,33 @@ export class EntryFormComponent implements OnInit, OnDestroy, DirtyAware {
             return;
           }
           this.saving.set(false);
-          if (!confirmFirstReward) {
-            const detail = parseFirstRewardUnconfirmed(error);
-            if (detail !== null) {
-              pendingConfirm = true;
-              this.openFirstRewardPrompt(
-                detail,
-                () => this.sendPlannedChildren(submission, true, detail.confirm_token),
-                discardParties,
-              );
-              return;
-            }
+          // Keep the captured plan and every token across either confirmation and stale previews.
+          const members = plan.kind === 'update-split' ? memberDeletionPreview(error) : null;
+          if (members) {
+            pendingConfirm = true;
+            const answer = new Subject<string | null>();
+            this.memberDeletionOpener = this.host.nativeElement.ownerDocument.activeElement as HTMLElement | null;
+            this.memberDeletion.set({ preview: members, answer });
+            afterNextRender(() => this.host.nativeElement.querySelector<HTMLButtonElement>('.member-delete-cancel')?.focus(), {
+              injector: this.injector,
+            });
+            answer.pipe(take(1), takeUntilDestroyed(this.destroyRef), finalize(() => {
+              if (this.memberDeletion()?.answer === answer) this.memberDeletion.set(null);
+            })).subscribe(token => {
+              if (token === null) discardParties();
+              else this.sendPlannedChildren(submission, confirmFirstReward, firstRewardToken, token);
+            });
+            return;
+          }
+          const detail = parseFirstRewardUnconfirmed(error);
+          if (detail !== null) {
+            pendingConfirm = true;
+            this.openFirstRewardPrompt(
+              detail,
+              () => this.sendPlannedChildren(submission, true, detail.first_reward_token, confirmToken),
+              discardParties,
+            );
+            return;
           }
           discardParties();
           // 404 / 409 / 422 / network: the draft and its dirty state stay; nothing is resubmitted.

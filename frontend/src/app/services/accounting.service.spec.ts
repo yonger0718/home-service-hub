@@ -329,6 +329,15 @@ describe('AccountingService', () => {
   });
 
   // #396 / #390: a confirming parameter goes out only when the caller asked for it (the API then needs `admin`).
+  it('confirms split member deletion together with an independent child-drop confirmation', () => {
+    service.updateSplit(4, SPLIT_INPUT, true, 'a'.repeat(64)).subscribe();
+    const req = httpMock.expectOne(r => r.url === `${API}/splits/4`);
+    expect(req.request.body).toBe(SPLIT_INPUT);
+    expect(req.request.params.get('confirm_token')).toBe('a'.repeat(64));
+    expect(req.request.params.get('drop_children')).toBe('true');
+    req.flush({ group_id: 4, member_ids: [7, 8], members: [] });
+  });
+
   it.each([
     ['updateEntry', (s: AccountingService, on?: boolean) => s.updateEntry(9, ENTRY_INPUT, on), `${API}/entries/9`, 'drop_children'],
     ['updateTransfer', (s: AccountingService, on?: boolean) => s.updateTransfer('g-1', TRANSFER_INPUT, on), `${API}/transfers/g-1`, 'drop_children'],

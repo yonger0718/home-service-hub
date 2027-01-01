@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { BrokerCsvImportResult, DeferredDividendEvent, FirstradeImportCheck, ImportResult, ImportRow } from '../../../models/portfolio.model';
 import {
+  CASH_FLOW_TYPE_LABELS,
   ImportAttempt,
   RECALC_STATE_LABEL,
   RECALC_STEP_LABEL,
@@ -546,20 +547,42 @@ describe('previewRow', () => {
 });
 
 describe('cashFlowRow', () => {
+  it('maps every backend cash flow enum value to Chinese labels', () => {
+    const b = brokerResult();
+    expect(CASH_FLOW_TYPE_LABELS).toEqual({
+      deposit: '存入',
+      withdrawal: '提領',
+      interest: '利息',
+      dividend_cash: '股利',
+      fee: '費用',
+    });
+    for (const [raw, label] of Object.entries(CASH_FLOW_TYPE_LABELS)) {
+      expect(cashFlowRow({ row_index: 1, payload: { date: '2026-06-05', cash_flow_type: raw, amount: '100.00', currency: 'USD' } }, b).kind).toBe(label);
+    }
+  });
+
   it('reads date / type / amount / currency from the payload and dims duplicates', () => {
     const b = brokerResult();
     expect(cashFlowRow({ row_index: 3, payload: { date: '2026-06-05', cash_flow_type: 'deposit', amount: '2500.00', currency: 'USD' } }, b))
-      .toEqual({ rowIndex: 3, date: '2026-06-05', kind: 'deposit', amount: '2500.00', currency: 'USD', dimmed: false });
-    expect(cashFlowRow({ row_index: 4, status: 'duplicate', type: 'fee' }, b)).toMatchObject({ kind: 'fee', amount: '-', dimmed: true });
+      .toEqual({ rowIndex: 3, date: '2026-06-05', kind: '存入', amount: '2500.00', currency: 'USD', dimmed: false });
+    expect(cashFlowRow({ row_index: 4, status: 'duplicate', type: 'fee' }, b)).toMatchObject({ kind: '費用', amount: '-', dimmed: true });
   });
 
-  it('the tax row of a dividend reads 預扣稅; any other fee row keeps its type', () => {
+  it('the tax row of a dividend reads 預扣稅; any other fee row reads 費用', () => {
     const b = brokerResult();
     const tax = { date: '2026-03-04', cash_flow_type: 'fee', amount: '-9.00', currency: 'USD', note: 'TAX WITHHELD ON: ZZZT' };
     expect(cashFlowRow({ row_index: 5, payload: { ...tax, withholding: 'True' } }, b)).toMatchObject({ kind: '預扣稅', amount: '-9.00' });
     expect(cashFlowRow({ row_index: 5, payload: { ...tax, withholding: true } }, b).kind).toBe('預扣稅');
-    expect(cashFlowRow({ row_index: 6, payload: { ...tax, withholding: 'False' } }, b).kind).toBe('fee');
-    expect(cashFlowRow({ row_index: 7, payload: tax }, b).kind).toBe('fee');
+    expect(cashFlowRow({ row_index: 6, payload: { ...tax, withholding: 'False' } }, b).kind).toBe('費用');
+    expect(cashFlowRow({ row_index: 7, payload: tax }, b).kind).toBe('費用');
+  });
+
+  it('keeps unknown values raw and renders empty or missing values as -', () => {
+    const b = brokerResult();
+    expect(cashFlowRow({ row_index: 8, payload: { cash_flow_type: 'custom_adjustment' } }, b).kind).toBe('custom_adjustment');
+    expect(cashFlowRow({ row_index: 9, payload: { cash_flow_type: '' } }, b).kind).toBe('-');
+    expect(cashFlowRow({ row_index: 10, payload: { cash_flow_type: null } }, b).kind).toBe('-');
+    expect(cashFlowRow({ row_index: 11, payload: {} }, b).kind).toBe('-');
   });
 });
 

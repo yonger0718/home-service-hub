@@ -10,6 +10,8 @@ from sqlalchemy.orm import sessionmaker
 
 from app.models import EntryGroup, LedgerEntry
 
+from tests.split_confirmation import confirmed_split_put
+
 DAY = date(2026, 9, 1)
 
 
@@ -191,11 +193,11 @@ def test_split_put_omitting_the_fee_of_an_otherwise_unchanged_member_is_refused(
     assert db_session.get(LedgerEntry, fee_id) is not None
 
 
-def test_split_put_removing_a_member_still_deletes_its_fee(client, db_session, seed):
+def test_split_put_confirmed_member_removal_deletes_its_fee(client, db_session, seed):
     wallet_id, group_id, (first, second, third), fee_id = _split_with_a_fee(
         client, seed, db_session, "100", "50", "30")
 
-    response = client.put(f"/splits/{group_id}", json=_split(
+    response = confirmed_split_put(client, f"/splits/{group_id}", _split(
         _member(wallet_id, id=second, amount="50"), _member(wallet_id, id=third, amount="30")))
 
     assert response.status_code == 200, response.text
@@ -265,7 +267,8 @@ def test_split_refusal_on_a_later_member_rolls_the_earlier_writes_back(client, d
     group_id, (first, second, third) = created.json()["group_id"], created.json()["member_ids"]
     fee_id = _children(db_session, second)["fee"].id
 
-    refused = client.put(f"/splits/{group_id}", json=_split(
+    # C's removal is confirmed (#652), so the delete really runs before B's children refusal rolls everything back
+    refused = confirmed_split_put(client, f"/splits/{group_id}", _split(
         _member(wallet.id, id=first, amount="80"), _member(wallet.id, id=second, amount="40")))
 
     assert f"entry {fee_id} (fee) of entry {second}" in _refused(refused)

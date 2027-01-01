@@ -475,6 +475,25 @@
     />
   }
 
+  @if (memberDeletion(); as pending) {
+    <section class="delete-group-dialog member-delete-dialog" data-overlay role="alertdialog" aria-modal="true"
+      aria-label="確認移除子項" (keydown)="onMemberDeletionKey($event)">
+      <p>儲存後會刪除以下子項及附帶的手續費、折扣：</p>
+      <ul>
+        @for (member of pending.preview.members; track member.id) {
+          <li>{{ member.entry_date }} · {{ member.account_name }} · {{ member.name || '未命名' }} · {{ member.amount }} {{ member.currency }}</li>
+          @for (child of member.children; track child.id) {
+            <li>{{ child.kind === 'fee' ? '手續費' : '折扣' }} · {{ child.entry_date }} · {{ child.account_name }} · {{ child.name || '未命名' }} · {{ child.amount }} {{ child.currency }}</li>
+          }
+        }
+      </ul>
+      <div class="delete-group-actions">
+        <button type="button" class="member-delete-cancel" (click)="answerMemberDeletion(false)">取消</button>
+        <button type="button" class="member-delete-confirm" (click)="answerMemberDeletion(true)">確認移除並儲存</button>
+      </div>
+    </section>
+  }
+
   @if (deleteGroupPrompt()) {
     <section
       class="delete-group-dialog"

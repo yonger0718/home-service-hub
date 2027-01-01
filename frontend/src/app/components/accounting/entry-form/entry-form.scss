@@ -709,3 +709,13 @@
 .first-reward-dialog p {
   white-space: pre-line;
 }
+
+.member-delete-dialog {
+  max-height: 80dvh;
+  overflow-y: auto;
+  top: 50%;
+
+  ul {
+    padding-left: var(--space-6);
+  }
+}

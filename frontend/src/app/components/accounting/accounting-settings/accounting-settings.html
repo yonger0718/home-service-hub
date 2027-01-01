@@ -51,7 +51,12 @@
       <div class="data-row cat-row" [class.hidden-cat]="main.is_hidden">
         <input class="cat-icon" maxlength="16" aria-label="圖示" [value]="main.icon ?? ''" (change)="saveCategory(main, { icon: $any($event.target).value || null })" />
         <input class="cat-color" type="color" aria-label="顏色" [value]="main.color ?? '#8e8e93'" (change)="saveCategory(main, { color: $any($event.target).value })" />
-        <input class="row-name cat-name" aria-label="類別名稱" [value]="main.name" (change)="saveCategory(main, { name: $any($event.target).value })" />
+        <span class="cat-name-wrap">
+          <input class="row-name cat-name" aria-label="類別名稱" [attr.aria-describedby]="main.is_hidden ? 'cat-hidden-' + main.id : null" [value]="main.name" (change)="saveCategory(main, { name: $any($event.target).value })" />
+          @if (main.is_hidden) {
+            <span class="pill cat-hidden-tag" [id]="'cat-hidden-' + main.id">已隱藏</span>
+          }
+        </span>
         @if (main.is_pinned !== undefined) {
           <button type="button" class="cat-pin" [class.on]="main.is_pinned" aria-label="釘選" title="釘選：記帳時排在最前面" [attr.aria-pressed]="main.is_pinned" [attr.aria-disabled]="pinBusy().has(main.id) ? 'true' : null" (click)="pinCategory(main)"><i class="pi pi-thumbtack" aria-hidden="true"></i></button>
         }
@@ -67,7 +72,12 @@
         <div class="data-row cat-row sub" [class.hidden-cat]="sub.is_hidden">
           <input class="cat-icon" maxlength="16" aria-label="圖示" [value]="sub.icon ?? ''" (change)="saveCategory(sub, { icon: $any($event.target).value || null })" />
           <input class="cat-color" type="color" aria-label="顏色" [value]="sub.color ?? '#8e8e93'" (change)="saveCategory(sub, { color: $any($event.target).value })" />
-          <input class="row-name cat-name" aria-label="子類別名稱" [value]="sub.name" (change)="saveCategory(sub, { name: $any($event.target).value })" />
+          <span class="cat-name-wrap">
+            <input class="row-name cat-name" aria-label="子類別名稱" [attr.aria-describedby]="sub.is_hidden ? 'cat-hidden-' + sub.id : null" [value]="sub.name" (change)="saveCategory(sub, { name: $any($event.target).value })" />
+            @if (sub.is_hidden) {
+              <span class="pill cat-hidden-tag" [id]="'cat-hidden-' + sub.id">已隱藏</span>
+            }
+          </span>
           @if (sub.is_pinned !== undefined) {
             <button type="button" class="cat-pin" [class.on]="sub.is_pinned" aria-label="釘選" title="釘選：記帳時排在最前面" [attr.aria-pressed]="sub.is_pinned" [attr.aria-disabled]="pinBusy().has(sub.id) ? 'true' : null" (click)="pinCategory(sub)"><i class="pi pi-thumbtack" aria-hidden="true"></i></button>
           }

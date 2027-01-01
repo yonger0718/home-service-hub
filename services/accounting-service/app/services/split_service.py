@@ -8,6 +8,8 @@ writes, through helpers that never commit. The router commits once, so a split w
 all (FX cache rows excepted).
 """
 
+import hashlib
+import json
 from dataclasses import dataclass
 from datetime import date
 from typing import Collection
@@ -15,7 +17,7 @@ from typing import Collection
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
-from ..models import EntryGroup, LedgerEntry
+from ..models import Account, EntryGroup, LedgerEntry
 from ..schemas.writes import MAX_SPLIT_MEMBERS, EntryIn, SplitIn, SplitKeepIn, SplitMemberIn
 from . import reward_engine, schedule_entry_hooks
 from .edit_lock import assert_editable
@@ -50,6 +52,7 @@ from .errors import (
     GROUP_SCHEDULED,
     KIND_NOT_SPLITTABLE,
     MEMBER_LOCKED,
+    MEMBERS_UNCONFIRMED,
     MEMBER_NOT_FOUND,
     RETRY,
     CodedConflictError,
@@ -413,6 +416,38 @@ def _refuse_locked(members: list[_Member], drop_ids: list[int], protected: dict[
             raise CodedConflictError(MEMBER_LOCKED, f"member {entry_id} is protected ({protected[entry_id]}) and cannot be removed")
 
 
+def _confirm_member_deletion(db: Session, group_id: int, current: list[LedgerEntry], kept: set[int],
+                             confirm_token: str | None) -> None:
+    """Read-only guard, before preparation and again under the group/member locks. The code covers the group,
+    omitted rows and every displayed child, including their displayed values; a changed preview needs a new yes.
+    Even an empty current set refuses an old confirmation. No token is an authorization credential."""
+    dropped = [entry for entry in current if entry.id not in kept]
+    if not dropped and confirm_token is None:
+        return
+    children = list(db.scalars(select(LedgerEntry).where(
+        LedgerEntry.parent_entry_id.in_([entry.id for entry in dropped]),
+        LedgerEntry.kind.in_(("fee", "discount")),
+    ).order_by(LedgerEntry.id).execution_options(populate_existing=True))) if dropped else []
+    accounts = dict(db.execute(select(Account.id, Account.name).where(
+        Account.id.in_({entry.account_id for entry in [*dropped, *children]})
+    )).all()) if dropped else {}
+
+    def row(entry: LedgerEntry) -> dict:
+        return {"id": entry.id, "entry_date": entry.entry_date.isoformat(), "account_id": entry.account_id,
+                "account_name": accounts[entry.account_id], "amount": str(entry.amount),
+                "currency": entry.currency, "name": entry.name, "kind": entry.kind}
+
+    preview = [dict(row(entry), children=[row(child) for child in children if child.parent_entry_id == entry.id])
+               for entry in sorted(dropped, key=lambda entry: entry.id)]
+    canonical = json.dumps({"v": 1, "op": "split-member-delete", "group_id": group_id, "members": preview},
+                           sort_keys=True, separators=(",", ":"))
+    code = hashlib.sha256(canonical.encode()).hexdigest()
+    if confirm_token != code:
+        raise CodedConflictError(MEMBERS_UNCONFIRMED, json.dumps({
+            "members": preview, "confirm_token": code, "changed": confirm_token is not None,
+        }, ensure_ascii=False))
+
+
 def _classify_full(db: Session, members: list[_Member], by_id: dict[int, LedgerEntry]) -> None:
     """The canonical comparison for every keep_full member (split_compare), on the unlocked read."""
     for member in members:
@@ -482,17 +517,18 @@ def _apply_keep(db: Session, entry: LedgerEntry, item: SplitKeepIn) -> None:
 
 def update_split(db: Session, group_id: int, payload: SplitIn, *, http_get=None,
                  drop_children: bool = False, confirm_first_reward: bool = False,
-                 keep_omitted: bool = False) -> SplitResult:
+                 keep_omitted: bool = False, confirm_token: str | None = None) -> SplitResult:
     """PUT /splits/{group_id}: upsert by member id (§1.5). keep_full members are rewritten in place (financially
     changed), get a metadata-only update (financially unchanged) or are skipped (fully unchanged); keep_meta
-    members get the sent metadata; new members are inserted; current members absent from the payload are deleted.
+    members get the sent metadata; new members are inserted; absent current members need `confirm_token`
+    before deletion.
     Protected members (split_protection) only take the keep form and are never dropped. Reward ledger rows are
     never deleted here; a member's project change moves its engine reward rows (reward engine spec 5.1). Errors in
     phase order: see _readable_split, _check_put_cardinality, _plan_members,
-    _refuse_locked, _prepare, _revalidate. `drop_children` (#396): a kept member's stored fee / discount child that
+    _refuse_locked, _confirm_member_deletion, _prepare, _revalidate. `drop_children` (#396): a kept member's stored fee / discount child that
     its payload does not carry is dropped only with it; else `children_unconfirmed` from the write phase, after
     earlier members were written and absent ones deleted (the caller's rollback takes those back). A member left
-    out of the payload goes with its children as before.
+    out of the payload needs the token of exactly its deletion preview (`members_unconfirmed` otherwise).
 
     `keep_omitted` (the HTTP route): an existing full member keeps every omitted keepable field
     (`SPLIT_MEMBER_KEEPABLE_FIELDS`, and `AMOUNT_GROUP_FIELDS` when none of the four is sent) from its stored row
@@ -508,6 +544,8 @@ def update_split(db: Session, group_id: int, payload: SplitIn, *, http_get=None,
     drop_ids = sorted(entry.id for entry in current if entry.id not in kept)
     protected = protected_reasons(db, current)
     _refuse_locked(members, drop_ids, protected)
+    # Members confirmation precedes preparation, locks and the first-reward batch.
+    _confirm_member_deletion(db, group_id, current, kept, confirm_token)
     _classify_full(db, members, {entry.id: entry for entry in current})
     before_ids = sorted(entry.id for entry in current)
     # 2. prepare: may commit through the FX cache, so it runs before any lock or ledger write
@@ -517,6 +555,12 @@ def update_split(db: Session, group_id: int, payload: SplitIn, *, http_get=None,
     locked = _locked_members(db, group_id) if group is not None else []
     # 4. re-read and re-validate inside the locks
     _revalidate(db, group, group_id, locked, before_ids, protected, members)
+    # A child can be deleted on its own without its parent's lock. Hold the displayed children through the
+    # final preview check and cascade (parent -> children -> reward windows, as on merge / release).
+    if drop_ids:
+        db.execute(select(LedgerEntry.id).where(LedgerEntry.parent_entry_id.in_(drop_ids))
+                   .order_by(LedgerEntry.id).with_for_update()).all()
+    _confirm_member_deletion(db, group_id, locked, kept, confirm_token)
     # 5. write: no helper below commits
     for entry_id in drop_ids:  # §1.5: the same refusal as a single delete; not kind-gated like SCHEDULED_LOAN
         schedule_entry_hooks.assert_not_referenced(db, loan_entry_id=entry_id)

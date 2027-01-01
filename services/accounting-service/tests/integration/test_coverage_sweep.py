@@ -19,6 +19,7 @@ from app.services import entry_write_service as ews
 from app.services import split_service as ss
 from app.services.statements import matching
 from tests.helpers import THIS_DATABASE, set_dirty, wait_until_blocked
+from tests.split_confirmation import member_delete_token
 from tests.integration.statement_fixtures import OCT, SEP, _card, _line, run  # noqa: F401  (run is a fixture)
 from tests.integration.statement_fixtures import _submit as submit_revision
 
@@ -212,8 +213,9 @@ def test_split_dissolve_releases_the_group_claim_as_a_whole(seed, db_session, ru
     db_session.commit()
     set_dirty(db_session, True)
 
-    ss.update_split(db_session, g.id, SplitIn.model_validate(
-        {"entry_date": "2026-09-03", "members": [{"id": a.id, "keep": True}]}))
+    body = {"entry_date": "2026-09-03", "members": [{"id": a.id, "keep": True}]}
+    token = member_delete_token(db_session, g.id, body)
+    ss.update_split(db_session, g.id, SplitIn.model_validate(body), confirm_token=token)
     db_session.commit()
     kinds = {(r.kind, r.op) for r in db_session.query(CoverageDirty)}
     assert {("group", "delete"), ("entry", "delete"), ("entry", "update")} <= kinds

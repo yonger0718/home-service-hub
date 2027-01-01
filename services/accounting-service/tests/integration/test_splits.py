@@ -18,6 +18,7 @@ from app.services import split_service as ss
 from app.services.edit_lock import EditLockedError
 from app.services.errors import RETRY, CodedConflictError, NotFoundError, ValidationError
 from tests.helpers import PROTECTED_REASONS, make_protected_member, race
+from tests.split_confirmation import confirmed_split_put, member_delete_token
 
 DAY = date(2026, 9, 1)
 
@@ -190,9 +191,9 @@ def test_update_with_only_new_members_replaces_the_old_ones(client, db_session, 
     old_ids = [m.id for m in _members(db_session, group_id)]
     wallet_id, card_id = wallet.id, card.id
 
-    response = client.put(
-        f"/splits/{group_id}",
-        json=_split(_member(card, amount="70"), _member(card, amount="30"), name="新", merchant="全家",
+    response = confirmed_split_put(
+        client, f"/splits/{group_id}",
+        _split(_member(card, amount="70"), _member(card, amount="30"), name="新", merchant="全家",
                     entry_date="2026-09-05"),
     )
 
@@ -255,7 +256,7 @@ def test_split_update_refuses_locked_group(client, db_session, seed, monkeypatch
 
     monkeypatch.setenv("ACCOUNTING_IMPORT_LOCKED", "true")
     two = _split(_member(wallet, amount="10"), _member(wallet, amount="5"))
-    assert client.put(f"/splits/{hidden_id}", json=two).status_code == 200
+    assert confirmed_split_put(client, f"/splits/{hidden_id}", two).status_code == 200
     assert [(m.amount, m.source, m.moze_id) for m in _members(db_session, hidden_id)] == [
         (Decimal("-10"), "manual", None), (Decimal("-5"), "manual", None),
     ]
@@ -407,10 +408,11 @@ def test_single_delete_racing_split_update_does_not_deadlock(pg_engine, db_sessi
     # dropped the member, so the delete then finds it gone (404), never a deadlock.
     wallet_id, group_id, [first_id, second_id] = _two_member_split(db_session, seed)
     body = _put_dropping_first(wallet_id, second_id)
+    token = member_delete_token(db_session, group_id, body)
 
     result = race(
         pg_engine,
-        lambda db: ss.update_split(db, group_id, SplitIn(**body)),
+        lambda db: ss.update_split(db, group_id, SplitIn(**body), confirm_token=token),
         lambda db: ews.delete_entry(db, first_id),
     )
 
@@ -426,6 +428,7 @@ def test_split_update_racing_single_delete_does_not_deadlock(pg_engine, db_sessi
     # PUT waits on it; the membership it classified is gone under the lock → 409 retry, nothing half-written.
     wallet_id, group_id, [first_id, second_id] = _two_member_split(db_session, seed)
     body = _put_dropping_first(wallet_id, second_id)
+    token = member_delete_token(db_session, group_id, body)
 
     def delete_and_prove_group_lock(db):
         ews.delete_entry(db, first_id)
@@ -434,7 +437,7 @@ def test_split_update_racing_single_delete_does_not_deadlock(pg_engine, db_sessi
                 probe.execute(select(EntryGroup.id).where(EntryGroup.id == group_id).with_for_update(nowait=True))
             probe.rollback()
 
-    result = race(pg_engine, delete_and_prove_group_lock, lambda db: ss.update_split(db, group_id, SplitIn(**body)))
+    result = race(pg_engine, delete_and_prove_group_lock, lambda db: ss.update_split(db, group_id, SplitIn(**body), confirm_token=token))
 
     assert not isinstance(result, OperationalError)  # no deadlock / lock error
     assert isinstance(result, CodedConflictError) and result.code == RETRY
@@ -546,7 +549,7 @@ def test_upsert_keeps_ids_and_applies_keep_full_keep_meta_new_and_drop(client, d
     lunch, drink, dessert = _members(db_session, group_id)
     lunch_id, drink_id, dessert_id, wallet_id = lunch.id, drink.id, dessert.id, wallet.id
 
-    response = client.put(f"/splits/{group_id}", json=_split(
+    response = confirmed_split_put(client, f"/splits/{group_id}", _split(
         _member(wallet, amount="40", name="點心", client_key="new"),
         _echo(lunch, amount="120", client_key="lunch"),
         _keep(drink_id, name="珍奶", tags=["手搖"]),
@@ -615,7 +618,7 @@ def test_protected_member_takes_metadata_only(client, db_session, seed, case):
     assert PROTECTED_REASONS[case] in full.json()["message"]
     assert _ledger(db_session) == before
 
-    kept = client.put(f"/splits/{group_id}", json=_split(plain_echo, _keep(member_id, name="改名", tags=["保護"])))
+    kept = confirmed_split_put(client, f"/splits/{group_id}", _split(plain_echo, _keep(member_id, name="改名", tags=["保護"])))
 
     assert kept.status_code == 200, kept.text
     after = _ledger(db_session)
@@ -841,7 +844,7 @@ def test_dropping_a_member_a_schedule_references_by_loan_entry_id_is_refused(cli
     group_id, kept_id, extra_id = group.id, kept.id, extra.id
     before = _ledger(db_session)
 
-    response = client.put(f"/splits/{group_id}", json=_split(_echo(kept, amount="120"), _keep(extra_id)))
+    response = confirmed_split_put(client, f"/splits/{group_id}", _split(_echo(kept, amount="120"), _keep(extra_id)))
 
     assert response.status_code == 409, response.text
     assert response.json()["message"] == "排程「分期-非借貸」仍在使用，請先結束排程"
@@ -966,7 +969,7 @@ def test_all_four_split_writes_answer_the_same_envelope(client, db_session, seed
     upserted = client.put(f"/splits/{group_id}", json=_split(
         _keep(first_id, client_key="a"), _keep(second_id), _member(wallet, amount="5", client_key="c"),
     ))
-    dissolved = client.put(f"/splits/{group_id}", json=_split(_keep(first_id, client_key="a")))
+    dissolved = confirmed_split_put(client, f"/splits/{group_id}", _split(_keep(first_id, client_key="a")))
     converted = client.put(f"/entries/{anchor_id}/split", json=_split(
         {"id": anchor_id, "account_id": wallet_id, "kind": "expense", "amount": "100", "client_key": "x"},
         _member(wallet, amount="1"),
