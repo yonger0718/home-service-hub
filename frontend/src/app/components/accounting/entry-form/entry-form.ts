@@ -2119,9 +2119,9 @@ export class EntryFormComponent implements OnInit, OnDestroy, DirtyAware {
       if (!planned) {
         return;
       }
-      const sendTransfer = (confirmFirstReward: boolean): void => {
+      const sendTransfer = (confirmFirstReward: boolean, confirmToken?: string): void => {
         const request = planned.groupId
-          ? this.accounting.updateTransfer(planned.groupId, planned.body, planned.drops, confirmFirstReward)
+          ? this.accounting.updateTransfer(planned.groupId, planned.body, planned.drops, confirmFirstReward, confirmToken)
           : this.accounting.createTransfer(planned.body);
         this.write(
           request,
@@ -2131,7 +2131,7 @@ export class EntryFormComponent implements OnInit, OnDestroy, DirtyAware {
           },
           confirmFirstReward
             ? undefined
-            : detail => this.openFirstRewardPrompt(detail, () => sendTransfer(true)),
+            : detail => this.openFirstRewardPrompt(detail, () => sendTransfer(true, detail.confirm_token)),
         );
       };
       sendTransfer(false);
@@ -2277,12 +2277,13 @@ export class EntryFormComponent implements OnInit, OnDestroy, DirtyAware {
       discardParties: () => void;
     },
     confirmFirstReward: boolean,
+    confirmToken?: string,
   ): void {
     const { plan, submitted, selected, loadId, keepGoing, discardParties } = submission;
     this.saving.set(true);
     let answered = false;
     let pendingConfirm = false;
-    executeEntrySave(this.accounting, plan, confirmFirstReward)
+    executeEntrySave(this.accounting, plan, confirmFirstReward, confirmToken)
       .pipe(
         takeUntilDestroyed(this.destroyRef),
         finalize(() => {
@@ -2366,7 +2367,7 @@ export class EntryFormComponent implements OnInit, OnDestroy, DirtyAware {
               pendingConfirm = true;
               this.openFirstRewardPrompt(
                 detail,
-                () => this.sendPlannedChildren(submission, true),
+                () => this.sendPlannedChildren(submission, true, detail.confirm_token),
                 discardParties,
               );
               return;

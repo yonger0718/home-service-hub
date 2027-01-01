@@ -22,10 +22,12 @@ import { DirtyFormRegistry } from '../dirty-form.service';
 import { EntryFormComponent, NO_RELATED, RelatedLoad } from './entry-form';
 import { todayIso } from './entry-draft';
 
-const firstRewardMessage = (entryId = 9, amount = '30'): string => `first_reward_unconfirmed: ${JSON.stringify({
+const firstRewardMessage = (entryId = 9, amount = '30', newMember = false): string => `first_reward_unconfirmed: ${JSON.stringify({
   new_items: [{ entry_id: entryId, rule_id: 12, rule_name: '規則乙', amount,
-    window_start: '2026-02-16', window_end: '2026-03-15' }],
-  adjustments: [], total: amount,
+    window_start: '2026-02-16', window_end: '2026-03-15' },
+    ...(newMember ? [{ request_key: 'members.1', entry_date: '2026-03-10', entry_name: '測試新增項目',
+      rule_id: 12, rule_name: '規則乙', amount: '4', window_start: '2026-02-16', window_end: '2026-03-15' }] : [])],
+  adjustments: [], total: newMember ? String(Number(amount) + 4) : amount, confirm_token: '0000-plan',
 })}`;
 
 /** Stands in for the timeline so the form's real `navigateByUrl('/accounting')` (leave()) has somewhere to land. */
@@ -1120,7 +1122,7 @@ describe('EntryFormComponent', () => {
       { entry_id: 7, rule_id: 13, rule_name: '規則丙', amount: '5',
         window_start: '2026-02-16', window_end: '2026-03-15' }],
       adjustments: [{ accrual_id: 41, entry_id: 19, rule_id: 12, rule_name: '規則乙',
-        window_start: '2026-02-16', window_end: '2026-03-15', before: '8', after: '4' }], total: '2',
+        window_start: '2026-02-16', window_end: '2026-03-15', before: '8', after: '4' }], total: '2', confirm_token: '0000-transfer-plan',
     })}` }, { status: 409, statusText: 'Conflict' });
     settle();
     const dialog = el.querySelector('.first-reward-dialog')!;
@@ -1133,6 +1135,7 @@ describe('EntryFormComponent', () => {
     const second = httpMock.expectOne(r => r.method === 'PUT' && r.url === '/api/accounting/transfers/g-7');
     expect(second.request.body).toEqual(body);
     expect(second.request.params.get('confirm_first_reward')).toBe('true');
+    expect(second.request.params.get('confirm_token')).toBe('0000-transfer-plan');
     second.flush({});
     settle();
     expect(left()).toBe(true);
@@ -2297,6 +2300,7 @@ describe('EntryFormComponent', () => {
 
       const second = httpMock.expectOne(r => r.method === 'PUT' && r.url === '/api/accounting/entries/9/reward-rules');
       expect(second.request.params.get('confirm_first_reward')).toBe('true');
+      expect(second.request.params.get('confirm_token')).toBe('0000-plan');
       expect(second.request.body).toEqual({ reward_rule_ids: [11, 12] });
       second.flush(makeEntryDetail({ id: 9, account_id: 2, rules }));
       settle();
@@ -2355,6 +2359,7 @@ describe('EntryFormComponent', () => {
 
       const second = httpMock.expectOne(r => r.method === 'PUT' && r.url === '/api/accounting/entries/9');
       expect(second.request.params.get('confirm_first_reward')).toBe('true');
+      expect(second.request.params.get('confirm_token')).toBe('0000-plan');
       second.flush({ code: 'FORBIDDEN', message: 'scope', trace_id: 't-585-4' }, { status: 403, statusText: 'Forbidden' });
       settle();
 
@@ -2393,6 +2398,8 @@ describe('EntryFormComponent', () => {
 
     it('replays the identical split PUT without recreating a new counterparty on 409 confirm (#585)', async () => {
       const { el, form } = await openSplitWithNewCounterparty();
+      // Replace the second member with a new request-local row.
+      form.children.update(rows => rows.map((row, index) => index === 1 ? { ...row, id: null } : row));
       form.save(false);
       settle();
 
@@ -2406,16 +2413,18 @@ describe('EntryFormComponent', () => {
       expect(first.request.params.has('confirm_first_reward')).toBe(false);
       const firstBody = structuredClone(first.request.body);
       expect(firstBody.members[1].counterparty_id).toBe(55);
+      expect(firstBody.members[1].id).toBeUndefined();
       first.flush(
         {
           code: 'CONFLICT',
-          message: firstRewardMessage(7, '20'),
+          message: firstRewardMessage(7, '20', true),
           trace_id: 't-585-split-1',
         },
         { status: 409, statusText: 'Conflict' },
       );
       settle();
 
+      expect(el.querySelector('.first-reward-dialog')!.textContent).toContain('新增第 2 項（2026-03-10）「測試新增項目」');
       // Counterparty stays alive while the confirmation dialog is open; nothing deleted or recreated.
       httpMock.expectNone(r => r.url.startsWith('/api/accounting/counterparties'));
       const dialog = el.querySelector('.first-reward-dialog');
@@ -2428,13 +2437,14 @@ describe('EntryFormComponent', () => {
       httpMock.expectNone(r => r.method === 'POST' && r.url === '/api/accounting/counterparties');
       const second = httpMock.expectOne(r => r.method === 'PUT' && r.url === '/api/accounting/splits/4');
       expect(second.request.params.get('confirm_first_reward')).toBe('true');
+      expect(second.request.params.get('confirm_token')).toBe('0000-plan');
       expect(second.request.body).toEqual(firstBody);
       second.flush({
         group_id: 4,
-        member_ids: [7, 8],
+        member_ids: [7, 18],
         members: [
           { id: 7, client_key: firstBody.members[0].client_key },
-          { id: 8, client_key: firstBody.members[1].client_key },
+          { id: 18, client_key: firstBody.members[1].client_key },
         ],
       });
       settle();

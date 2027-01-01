@@ -258,19 +258,20 @@ export function executeEntrySave(
   service: AccountingService,
   plan: EntrySavePlan,
   confirmFirstReward = false,
+  confirmToken?: string,
 ): Observable<EntryDetail | SplitResult> {
   switch (plan.kind) {
     case 'create':
       return service.createEntry(plan.input);
     case 'update':
-      return service.updateEntry(plan.id, plan.input, plan.dropChildren, confirmFirstReward);
+      return service.updateEntry(plan.id, plan.input, plan.dropChildren, confirmFirstReward, confirmToken);
     case 'rules':
-      return service.updateEntryRewardRules(plan.id, plan.input.reward_rule_ids, confirmFirstReward);
+      return service.updateEntryRewardRules(plan.id, plan.input.reward_rule_ids, confirmFirstReward, confirmToken);
     case 'create-split':
       return service.createSplit(plan.input);
     case 'update-split':
-      return service.updateSplit(plan.groupId, plan.input, plan.dropChildren, confirmFirstReward);
+      return service.updateSplit(plan.groupId, plan.input, plan.dropChildren, confirmFirstReward, confirmToken);
     case 'convert-split':
-      return service.convertEntryToSplit(plan.id, plan.input, plan.dropChildren, confirmFirstReward);
+      return service.convertEntryToSplit(plan.id, plan.input, plan.dropChildren, confirmFirstReward, confirmToken);
   }
 }

@@ -191,16 +191,41 @@ describe('parseFirstRewardUnconfirmed and firstRewardConfirmText (#585)', () => 
     window_start: '2026-02-16', window_end: '2026-03-15' };
   const adjustment = { accrual_id: 41, entry_id: 19, rule_id: 12, rule_name: '規則乙',
     window_start: row.window_start, window_end: row.window_end, before: '8', after: '4' };
-  const preview = { new_items: [row, { ...row, entry_id: 10, amount: '5' }], adjustments: [adjustment], total: '2' };
+  const preview = { new_items: [row, { ...row, entry_id: 10, amount: '5' }], adjustments: [adjustment], total: '2', confirm_token: '0000-plan' };
   const error = (body: unknown): HttpErrorResponse => conflict(`first_reward_unconfirmed: ${JSON.stringify(body)}`);
 
   it('reads actual new rows and existing adjustments with the exact net total', () => {
     expect(parseFirstRewardUnconfirmed(error(preview))).toEqual(preview);
-    expect(parseFirstRewardUnconfirmed(error({ new_items: [row], adjustments: [], total: '1' })))
-      .toEqual({ new_items: [row], adjustments: [], total: '1' });
-    const floor = { new_items: [{ ...row, amount: '0.5' }],
+    expect(parseFirstRewardUnconfirmed(error({ new_items: [row], adjustments: [], total: '1', confirm_token: '0000-plan' })))
+      .toEqual({ new_items: [row], adjustments: [], total: '1', confirm_token: '0000-plan' });
+    const floor = { confirm_token: '0000-plan', new_items: [{ ...row, amount: '0.5' }],
       adjustments: [{ ...adjustment, before: '0', after: '0.5' }], total: '1' };
     expect(parseFirstRewardUnconfirmed(error(floor))).toEqual(floor);
+  });
+
+  it('reads a new member once by stable submitted position at its final amount, without database ids', () => {
+    const member = { request_key: 'members.1', entry_date: '2026-03-10', entry_name: '測試項目',
+      rule_id: 12, rule_name: '規則乙', window_start: row.window_start, window_end: row.window_end, amount: '4' };
+    const body = { confirm_token: '0000-plan', new_items: [{ ...row, amount: '6' }, member], adjustments: [], total: '10' };
+    expect(parseFirstRewardUnconfirmed(error(body))).toEqual(body);
+    expect(firstRewardConfirmText(body)).toContain('新增第 2 項（2026-03-10）「測試項目」・規則乙（#12，2026-02-16～2026-03-15）：4');
+    expect(firstRewardConfirmText(body)).not.toContain('#undefined');
+    const unnamed = { ...body, new_items: [{ ...member, entry_name: null }], total: '4' };
+    expect(parseFirstRewardUnconfirmed(error(unnamed))).toEqual(unnamed);
+    expect(firstRewardConfirmText(unnamed)).toContain('新增第 2 項（2026-03-10）・規則乙');
+    const refund = { ...unnamed, new_items: [{ ...member, request_key: 'refund', entry_name: null }] };
+    expect(parseFirstRewardUnconfirmed(error(refund))).toEqual(refund);
+    expect(firstRewardConfirmText(refund)).toContain('新增退款（2026-03-10）');
+    for (const newMember of [
+      { ...member, entry_id: 99 }, { ...member, accrual_id: 41 }, { ...member, request_key: '' }, { ...member, request_key: 'members.-1' },
+      { ...member, request_key: 'members.01' }, { ...member, request_key: 'members.1.fee' },
+      { ...member, entry_date: undefined }, { ...member, entry_name: undefined },
+    ]) {
+      expect(parseFirstRewardUnconfirmed(error({ ...body, new_items: [newMember], total: '4' }))).toBeNull();
+    }
+    expect(parseFirstRewardUnconfirmed(error({ ...body, new_items: [member, member], total: '8' }))).toBeNull();
+    expect(parseFirstRewardUnconfirmed(error({ ...preview, adjustments: [{ ...adjustment, request_key: 'members.1' }] }))).toBeNull();
+    expect(parseFirstRewardUnconfirmed(error({ ...preview, confirm_token: undefined }))).toBeNull();
   });
 
   it('rejects malformed rows, zero allocations and a total that omits adjustments', () => {
@@ -231,7 +256,7 @@ describe('parseFirstRewardUnconfirmed and firstRewardConfirmText (#585)', () => 
       '記錄 #19・規則乙（#12，2026-02-16～2026-03-15）：8 → 4',
       '淨變動：2',
     ].join('\n'));
-    expect(firstRewardConfirmText({ new_items: [row], adjustments: [], total: '1' }))
+    expect(firstRewardConfirmText({ new_items: [row], adjustments: [], total: '1', confirm_token: '0000-plan' }))
       .toContain('既有回饋調整\n無\n淨變動：1');
   });
 });
