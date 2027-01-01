@@ -69,4 +69,15 @@ describe('CashFlowFormComponent save feedback', () => {
     expect(toasts.current()).toEqual(expect.objectContaining({ kind: 'error' }));
     expect(toasts.current()?.action?.label).toBe('重試');
   });
+
+  it('builds cash flow type option labels from the shared Chinese label map', () => {
+    const fixture = open();
+    expect(fixture.componentInstance.typeOptions).toEqual([
+      { label: '存入 Deposit', value: 'deposit' },
+      { label: '提領 Withdrawal', value: 'withdrawal' },
+      { label: '利息 Interest', value: 'interest' },
+      { label: '股利 Dividend', value: 'dividend_cash' },
+      { label: '費用 Fee', value: 'fee' },
+    ]);
+  });
 });

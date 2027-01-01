@@ -150,11 +150,21 @@ export interface ImportResult {
   import_check?: FirstradeImportCheck;
 }
 
+export type BrokerCashFlowType = 'deposit' | 'withdrawal' | 'interest' | 'dividend_cash' | 'fee';
+
+export const CASH_FLOW_TYPE_LABELS: Record<BrokerCashFlowType, string> = {
+  deposit: '存入',
+  withdrawal: '提領',
+  interest: '利息',
+  dividend_cash: '股利',
+  fee: '費用',
+};
+
 export interface BrokerCashFlow {
   id?: number;
   broker: Broker;
   date: string;
-  type: 'deposit' | 'withdrawal' | 'interest' | 'dividend_cash' | 'fee' | string;
+  type: BrokerCashFlowType | string;
   amount: string | number;
   currency: string;
   fx_rate_to_twd?: string | number | null;

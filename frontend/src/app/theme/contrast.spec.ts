@@ -1089,16 +1089,40 @@ describe('accounting objective visual rules (contrast, shadows, colours, text op
     expect(hiddenPinOn!.body).not.toContain('--app-primary');
     expect(hiddenPinOn!.body).not.toMatch(/(?<![\w-])opacity\s*:/);
 
+    const nameWrap = findRule('.cat-name-wrap');
+    expect(nameWrap, '.cat-name-wrap inline group rule exists').toBeDefined();
+    expect(nameWrap!.body).toMatch(/(?<![\w-])display\s*:\s*(?:inline-)?flex\b/);
+    expect(nameWrap!.body).toMatch(/(?<![\w-])gap\s*:\s*var\(--space-\d+\)/);
+
+    const wrapName = ruleBlocks(block(settingsScss, '.cat-name-wrap')).find((r) => normalize(r.selector) === '.row-name');
+    expect(wrapName, '.cat-name-wrap .row-name rule exists').toBeDefined();
+    expect(wrapName!.body).toMatch(/(?<![\w-])flex\s*:\s*0\b/);
+    expect(wrapName!.body).toMatch(/(?<![\w-])field-sizing\s*:\s*content\b/);
+
+    const hiddenTag = findRule('.pill');
+    expect(hiddenTag, 'accounting-settings .pill rule exists for hidden-category tag').toBeDefined();
+    expect(hiddenTag!.body).toMatch(/(?<![\w-])background\s*:\s*transparent\b/);
+    expect(hiddenTag!.body).toMatch(/(?<![\w-])border\s*:\s*1px solid var\(--app-border\)/);
+    expect(hiddenTag!.body).toMatch(/(?<![\w-])color\s*:\s*var\(--app-text-muted\)/);
+    expect(hiddenTag!.body).not.toMatch(/(?<![\w-])opacity\s*:/);
+
+    const settingsHtml = src('src/app/components/accounting/accounting-settings/accounting-settings.html');
+    expect(settingsHtml).toMatch(/class="pill cat-hidden-tag"[^>]*>已隱藏</);
+
     for (const [name, theme] of [
       ['light', light],
       ['dark', dark],
     ] as const) {
       const bg = composite(rgba(theme, '--app-accent-soft'), hex(theme, '--app-surface-soft'));
       expect(ratio(hex(theme, '--app-text-muted'), bg), `${name} hidden pinned icon contrast ≥ 3:1`).toBeGreaterThanOrEqual(3);
+      expect(
+        ratio(hex(theme, '--app-text-muted'), hex(theme, '--app-surface-soft')),
+        `${name} hidden category tag ink on --app-surface-soft ≥ 4.5:1`,
+      ).toBeGreaterThanOrEqual(4.5);
     }
   });
 
-  it('reward-rules and rules-section inactive rows de-emphasise row surface, border, rate chip and tags without text opacity', () => {
+  it('reward-rules and rules-section inactive rows de-emphasise row surface, rate chip and tags without text opacity (no top border on reward-rules)', () => {
     const rrScss = stripScssComments(src('src/app/components/accounting/reward-rules/reward-rules.scss'));
     const rrBlocks = ruleBlocks(rrScss);
     const findRr = (sel: string) => rrBlocks.find((r) => normalize(r.selector) === sel);
@@ -1106,7 +1130,11 @@ describe('accounting objective visual rules (contrast, shadows, colours, text op
     const rrInactive = findRr('&.inactive');
     expect(rrInactive, 'reward-rules &.inactive rule exists').toBeDefined();
     expect(rrInactive!.body).toMatch(/(?<![\w-])background\s*:\s*var\(--app-surface-soft\)/);
-    expect(rrInactive!.body).toMatch(/(?<![\w-])border-top-style\s*:\s*dashed\b/);
+    expect(rrInactive!.body).toMatch(/(?<![\w-])border-radius\s*:\s*var\(--radius-sm\)/);
+    expect(rrInactive!.body).toMatch(/(?<![\w-])border-top\s*:\s*(?:0|none)\b/);
+    expect(rrInactive!.body).not.toMatch(/(?<![\w-])border-top-style\s*:\s*(?!none\b)/);
+    expect(rrInactive!.body).not.toMatch(/(?<![\w-])border(?:-(?:bottom|left|right))?\s*:/);
+    expect(rrInactive!.body).not.toMatch(/\bdashed\b/);
     expect(rrInactive!.body).not.toMatch(/(?<![\w-])opacity\s*:/);
 
     const rrTitle = findRr('&.inactive .rr-title');

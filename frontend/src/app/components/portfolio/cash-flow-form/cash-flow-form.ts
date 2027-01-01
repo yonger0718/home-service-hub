@@ -9,18 +9,29 @@ import { InputNumberModule } from 'primeng/inputnumber';
 import { InputTextModule } from 'primeng/inputtext';
 import { SelectModule } from 'primeng/select';
 
-import { BROKER_LABELS, Broker, BrokerCashBalance, BrokerCashFlow } from '../../../models/portfolio.model';
+import {
+  BROKER_LABELS,
+  Broker,
+  BrokerCashBalance,
+  BrokerCashFlow,
+  BrokerCashFlowType,
+  CASH_FLOW_TYPE_LABELS,
+} from '../../../models/portfolio.model';
 import { PortfolioService } from '../../../services/portfolio.service';
 import { injectToasts, toastText } from '../../../services/toast.service';
 import { guardedRetry } from '../../../services/toast-retry';
 
-const TYPE_OPTIONS: { label: string; value: BrokerCashFlow['type'] }[] = [
-  { label: '存入 Deposit', value: 'deposit' },
-  { label: '提領 Withdrawal', value: 'withdrawal' },
-  { label: '利息 Interest', value: 'interest' },
-  { label: '股利 Dividend', value: 'dividend_cash' },
-  { label: '費用 Fee', value: 'fee' },
-];
+const TYPE_ENGLISH: Record<BrokerCashFlowType, string> = {
+  deposit: 'Deposit',
+  withdrawal: 'Withdrawal',
+  interest: 'Interest',
+  dividend_cash: 'Dividend',
+  fee: 'Fee',
+};
+
+const TYPE_OPTIONS: { label: string; value: BrokerCashFlowType }[] = (
+  Object.keys(TYPE_ENGLISH) as BrokerCashFlowType[]
+).map(value => ({ label: `${CASH_FLOW_TYPE_LABELS[value]} ${TYPE_ENGLISH[value]}`, value }));
 
 const CURRENCY_OPTIONS = ['TWD', 'USD', 'GBP', 'JPY'].map(value => ({ label: value, value }));
 
