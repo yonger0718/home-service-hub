@@ -219,6 +219,98 @@ describe('split form integration', () => {
     expect(form.groupId()).toBeNull();
   });
 
+  const deletionPreview = (name = 'Removed item', token = 'a'.repeat(64)) => ({
+    members: [{ id: 8, entry_date: '2026-08-17', account_id: 1, account_name: 'Test wallet',
+      amount: '-43.0000', currency: 'TWD', name, kind: 'expense', children: [
+        { id: 19, entry_date: '2026-08-17', account_id: 2, account_name: 'Test card',
+          amount: '-3.0000', currency: 'TWD', name: 'Test fee', kind: 'fee' },
+        { id: 20, entry_date: '2026-08-17', account_id: 1, account_name: 'Test wallet',
+          amount: '2.0000', currency: 'TWD', name: 'Test discount', kind: 'discount' },
+      ] }], confirm_token: token,
+  });
+
+  async function saveWithRemovedMember(): Promise<void> {
+    seedGroup(makeEntryDetail({ id: 7 }), makeEntryDetail({ id: 8 }));
+    await open('/accounting/entries/7/edit');
+    form.selectBubble(form.children()[1].key);
+    form.removeChild();
+    settle();
+    form.save(false);
+  }
+
+  function refuseRemoval(preview = deletionPreview()): void {
+    http.expectOne(r => r.method === 'PUT' && r.url.endsWith('/splits/4')).flush(
+      { code: 'conflict', message: `members_unconfirmed: ${JSON.stringify(preview)}` },
+      { status: 409, statusText: 'Conflict' },
+    );
+    settle();
+  }
+
+  it('removal lists members and children, then confirmation retries the identical body with its token', async () => {
+    await saveWithRemovedMember();
+    const first = http.expectOne(r => r.method === 'PUT' && r.url.endsWith('/splits/4'));
+    const body = first.request.body;
+    expect(body.members.map((m: { id: number }) => m.id)).toEqual([7]);
+    expect(first.request.params.has('confirm_token')).toBe(false);
+    first.flush({ message: `members_unconfirmed: ${JSON.stringify(deletionPreview())}` }, { status: 409, statusText: 'Conflict' });
+    settle();
+    const dialog = harness.routeNativeElement!.querySelector<HTMLElement>('.member-delete-dialog')!;
+    for (const text of ['Removed item', 'Test card', 'Test fee', 'Test discount', '-43.0000']) {
+      expect(dialog.textContent).toContain(text);
+    }
+    expect(dialog.getAttribute('role')).toBe('alertdialog');
+    expect(document.activeElement).toBe(dialog.querySelector('.member-delete-cancel'));
+    http.expectNone(r => r.method === 'PUT');
+    dialog.querySelector<HTMLButtonElement>('.member-delete-confirm')!.click();
+    const second = http.expectOne(r => r.method === 'PUT' && r.url.endsWith('/splits/4'));
+    expect(second.request.body).toBe(body);
+    expect(second.request.params.get('confirm_token')).toBe(deletionPreview().confirm_token);
+    second.flush({ group_id: null, member_ids: [7], members: [{ id: 7, client_key: body.members[0].client_key }] });
+    await harness.fixture.whenStable();
+    expect(form.groupId()).toBeNull();
+    expect(form.memberDeletion()).toBeNull();
+  });
+
+  it.each(['cancel', 'Escape'])('removal confirmation %s sends no second PUT and keeps the dirty draft', async action => {
+    await saveWithRemovedMember();
+    refuseRemoval();
+    const dialog = harness.routeNativeElement!.querySelector<HTMLElement>('.member-delete-dialog')!;
+    if (action === 'cancel') dialog.querySelector<HTMLButtonElement>('.member-delete-cancel')!.click();
+    else dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    settle();
+    expect(form.memberDeletion()).toBeNull();
+    expect(form.saving()).toBe(false);
+    expect(form.isDirty()).toBe(true);
+    expect(form.children().map(child => child.id)).toEqual([7]);
+    http.expectNone(r => r.method === 'PUT');
+  });
+
+  it('a stale confirmation shows the new list and requires another explicit confirmation', async () => {
+    await saveWithRemovedMember();
+    refuseRemoval();
+    form.answerMemberDeletion(true);
+    refuseRemoval(deletionPreview('Changed item', 'b'.repeat(64)));
+    expect(harness.routeNativeElement!.querySelector('.member-delete-dialog')?.textContent).toContain('Changed item');
+    http.expectNone(r => r.method === 'PUT');
+    form.answerMemberDeletion(true);
+    const req = http.expectOne(r => r.method === 'PUT');
+    expect(req.request.params.get('confirm_token')).toBe('b'.repeat(64));
+    req.flush({ message: 'member_locked' }, { status: 409, statusText: 'Conflict' });
+    settle();
+    expect(form.memberDeletion()).toBeNull();
+    expect(form.saving()).toBe(false);
+  });
+
+  it('a malformed deletion preview offers no confirmation or retry', async () => {
+    await saveWithRemovedMember();
+    const preview = deletionPreview();
+    preview.members[0].children[0].amount = 'invalid';
+    refuseRemoval(preview);
+    expect(form.memberDeletion()).toBeNull();
+    expect(form.saving()).toBe(false);
+    http.expectNone(r => r.method === 'PUT');
+  });
+
   it('single→split→single preserves child name/note and chooses parent merchant', async () => {
     await open();
     fill();

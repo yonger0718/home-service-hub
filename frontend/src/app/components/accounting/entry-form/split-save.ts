@@ -254,7 +254,9 @@ function onlyRulesChanged(input: EntryInput, saved: SavedDraft | null, accounts:
   return JSON.stringify({ ...input, reward_rule_ids: [] }) === JSON.stringify({ ...before, reward_rule_ids: [] });
 }
 
-export function executeEntrySave(service: AccountingService, plan: EntrySavePlan): Observable<EntryDetail | SplitResult> {
+export function executeEntrySave(
+  service: AccountingService, plan: EntrySavePlan, confirmToken: string | null = null,
+): Observable<EntryDetail | SplitResult> {
   switch (plan.kind) {
     case 'create':
       return service.createEntry(plan.input);
@@ -265,7 +267,7 @@ export function executeEntrySave(service: AccountingService, plan: EntrySavePlan
     case 'create-split':
       return service.createSplit(plan.input);
     case 'update-split':
-      return service.updateSplit(plan.groupId, plan.input, plan.dropChildren);
+      return service.updateSplit(plan.groupId, plan.input, plan.dropChildren, confirmToken);
     case 'convert-split':
       return service.convertEntryToSplit(plan.id, plan.input, plan.dropChildren);
   }

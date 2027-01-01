@@ -40,6 +40,7 @@ const CONFLICT_MESSAGES: Record<string, string> = {
   definition_changed: '排程剛變更，請重試',
   busy: '排程工作正在執行，請稍後再試',
   retry: '記錄剛被更新，請重新載入後再試',
+  members_unconfirmed: '移除子項前需要確認刪除內容；請重新載入後再試',
   member_locked: '子項已受保護，請重新載入後再試',
   already_grouped: '此記錄已屬於群組，請重新載入',
   entry_locked: '此記錄目前不能拆帳',
