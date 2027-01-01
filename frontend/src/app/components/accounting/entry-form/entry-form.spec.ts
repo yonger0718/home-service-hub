@@ -2320,6 +2320,117 @@ describe('EntryFormComponent', () => {
       expect(text(el.querySelector('.form-error'))).toBe('scope');
       expect(left()).toBe(false);
     });
+
+    async function openSplitWithNewCounterparty() {
+      const opened = await open('/accounting/entries/7/edit', 'phone', [...ACCOUNTS, POINTS]);
+      respond('/api/accounting/entries/7', {
+        ...SPLIT_SEVEN,
+        rules: [rules[0]],
+        rewards: [reward],
+        moze_rewards: [{ entry_id: 71, rule_id: 11 }],
+      });
+      respond('/api/accounting/entries/8', SPLIT_EIGHT);
+      respond('/api/accounting/categories', [FOOD]);
+      respond('/api/accounting/accounts/2', makeAccountDetail({ id: 2, reward_rules: rules }));
+      const form = harness.routeDebugElement!.componentInstance as EntryFormComponent;
+
+      // Add a second rule on the MOZE-era member and switch the other member to receivable with a new counterparty.
+      tap(opened.el, '.rule-chip', '規則乙');
+      form.selectBubble(form.children()[1].key);
+      settle();
+      form.kind.set('receivable');
+      settle();
+      httpMock
+        .expectOne(r => r.method === 'GET' && r.url === '/api/accounting/categories' && r.params.get('kind') === 'receivable')
+        .flush([]);
+      settle();
+      form.counterpartyName.set('測試新對象');
+      settle();
+      return { ...opened, form };
+    }
+
+    it('replays the identical split PUT without recreating a new counterparty on 409 confirm (#585)', async () => {
+      const { el, form } = await openSplitWithNewCounterparty();
+      form.save(false);
+      settle();
+
+      // Exactly one counterparty creation call across the whole flow.
+      const createParty = httpMock.expectOne(r => r.method === 'POST' && r.url === '/api/accounting/counterparties');
+      expect(createParty.request.body).toEqual({ name: '測試新對象' });
+      createParty.flush({ id: 55, name: '測試新對象', open_amounts: [], moze_id: null });
+      settle();
+
+      const first = httpMock.expectOne(r => r.method === 'PUT' && r.url === '/api/accounting/splits/4');
+      expect(first.request.params.has('confirm_first_reward')).toBe(false);
+      const firstBody = structuredClone(first.request.body);
+      expect(firstBody.members[1].counterparty_id).toBe(55);
+      first.flush(
+        {
+          code: 'CONFLICT',
+          message: 'first_reward_unconfirmed: entry 7 rule 12 (規則乙): 20, window 2026-02-16..2026-03-15; total 20',
+          trace_id: 't-585-split-1',
+        },
+        { status: 409, statusText: 'Conflict' },
+      );
+      settle();
+
+      // Counterparty stays alive while the confirmation dialog is open; nothing deleted or recreated.
+      httpMock.expectNone(r => r.url.startsWith('/api/accounting/counterparties'));
+      const dialog = el.querySelector('.first-reward-dialog');
+      expect(dialog).not.toBeNull();
+
+      (dialog!.querySelector('.first-reward-confirm') as HTMLButtonElement).click();
+      settle();
+
+      // No second counterparty create; the second PUT carries the identical body with confirm_first_reward=true.
+      httpMock.expectNone(r => r.method === 'POST' && r.url === '/api/accounting/counterparties');
+      const second = httpMock.expectOne(r => r.method === 'PUT' && r.url === '/api/accounting/splits/4');
+      expect(second.request.params.get('confirm_first_reward')).toBe('true');
+      expect(second.request.body).toEqual(firstBody);
+      second.flush({
+        group_id: 4,
+        member_ids: [7, 8],
+        members: [
+          { id: 7, client_key: firstBody.members[0].client_key },
+          { id: 8, client_key: firstBody.members[1].client_key },
+        ],
+      });
+      settle();
+    });
+
+    it('cancelling a split 409 dialog discards the created counterparty and sends no second PUT or create (#585)', async () => {
+      const { el, form, left } = await openSplitWithNewCounterparty();
+      form.save(false);
+      settle();
+
+      const createParty = httpMock.expectOne(r => r.method === 'POST' && r.url === '/api/accounting/counterparties');
+      createParty.flush({ id: 55, name: '測試新對象', open_amounts: [], moze_id: null });
+      settle();
+
+      const first = httpMock.expectOne(r => r.method === 'PUT' && r.url === '/api/accounting/splits/4');
+      first.flush(
+        {
+          code: 'CONFLICT',
+          message: 'first_reward_unconfirmed: entry 7 rule 12 (規則乙): 20, window 2026-02-16..2026-03-15; total 20',
+          trace_id: 't-585-split-2',
+        },
+        { status: 409, statusText: 'Conflict' },
+      );
+      settle();
+
+      (el.querySelector('.first-reward-cancel') as HTMLButtonElement).click();
+      settle();
+
+      // Cancelling discards the created counterparty and sends neither a second PUT nor a second create.
+      const cleanup = httpMock.expectOne(r => r.method === 'DELETE' && r.url === '/api/accounting/counterparties/55');
+      cleanup.flush(null);
+      settle();
+      httpMock.expectNone(r => r.method === 'POST' && r.url === '/api/accounting/counterparties');
+      httpMock.expectNone(r => r.method === 'PUT' && r.url === '/api/accounting/splits/4');
+      expect(el.querySelector('.first-reward-dialog')).toBeNull();
+      expect(left()).toBe(false);
+      expect(form.counterparties()).toEqual([]);
+    });
   });
 
   it('preserves the new-form distinction between automatic basic rules and a manual selection', async () => {

@@ -188,18 +188,24 @@ describe('the 409 codes of #509 in the generic write error line', () => {
 
 describe('parseFirstRewardUnconfirmed and firstRewardConfirmText (#585)', () => {
   it('extracts the one-line detail from a 409 first_reward_unconfirmed error', () => {
-    const err = conflict('first_reward_unconfirmed: rule 12 (規則乙): 30, window 2026-02-16..2026-03-15');
-    expect(parseFirstRewardUnconfirmed(err)).toBe('rule 12 (規則乙): 30, window 2026-02-16..2026-03-15');
+    const err = conflict('first_reward_unconfirmed: entry 9 rule 12 (規則乙): 30, window 2026-02-16..2026-03-15; total 30');
+    expect(parseFirstRewardUnconfirmed(err)).toBe('entry 9 rule 12 (規則乙): 30, window 2026-02-16..2026-03-15; total 30');
+    const multi = conflict(
+      'first_reward_unconfirmed: entry 7 rule 11 (規則乙): 10, window 2026-02-16..2026-03-15; entry 8 rule 12 (規則丙): 20, window 2026-02-16..2026-03-15; total 30',
+    );
+    expect(parseFirstRewardUnconfirmed(multi)).toBe(
+      'entry 7 rule 11 (規則乙): 10, window 2026-02-16..2026-03-15; entry 8 rule 12 (規則丙): 20, window 2026-02-16..2026-03-15; total 30',
+    );
     expect(parseFirstRewardUnconfirmed(conflict('first_reward_unconfirmed'))).toBe('');
     expect(parseFirstRewardUnconfirmed(conflict('moze_reward_booked: {}'))).toBeNull();
     expect(parseFirstRewardUnconfirmed(new HttpErrorResponse({
-      status: 422, error: { message: 'first_reward_unconfirmed: rule 12' },
+      status: 422, error: { message: 'first_reward_unconfirmed: entry 9 rule 12' },
     }))).toBeNull();
   });
 
   it('formats the confirmation dialog prompt with the server detail', () => {
-    expect(firstRewardConfirmText('rule 12 (規則乙): 30, window 2026-02-16..2026-03-15')).toBe(
-      '這筆消費已有 MOZE 匯入的回饋，這次修改會另外記一筆引擎回饋：rule 12 (規則乙): 30, window 2026-02-16..2026-03-15，確定要記嗎？',
+    expect(firstRewardConfirmText('entry 9 rule 12 (規則乙): 30, window 2026-02-16..2026-03-15; total 30')).toBe(
+      '這筆消費已有 MOZE 匯入的回饋，這次修改會另外記一筆引擎回饋：entry 9 rule 12 (規則乙): 30, window 2026-02-16..2026-03-15; total 30，確定要記嗎？',
     );
     expect(firstRewardConfirmText('')).toBe('這筆消費已有 MOZE 匯入的回饋，這次修改會另外記一筆引擎回饋，確定要記嗎？');
   });

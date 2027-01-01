@@ -373,19 +373,30 @@ export class TransferPanelComponent implements OnInit {
     );
   }
 
-  /** `POST /transfers` for a new transfer, `PUT /transfers/{groupId}` when editing; null when invalid. */
-  submit(common: TransferCommon, groupId: string | null, confirmFirstReward = false): Observable<unknown> | null {
+  /** Plan a transfer write once so a `confirm_first_reward` resend replays the exact same body and flags (#585). */
+  planSubmit(
+    common: TransferCommon,
+    groupId: string | null,
+  ): { body: TransferInput; groupId: string | null; drops: boolean } | null {
     const body = this.buildInput(common);
     if (!body) {
       return null;
     }
-    if (!groupId) {
-      return this.service.createTransfer(body);
-    }
     // #396: confirm the drop only of a fee / discount this panel loaded on that leg and the owner cleared.
     const sent = { out: { fee: body.out_fee, discount: body.out_discount }, in: { fee: body.in_fee, discount: body.in_discount } };
-    const drops = (['out', 'in'] as const).some(side => this.loadedKinds[side].some(kind => !sent[side][kind]));
-    return this.service.updateTransfer(groupId, body, drops, confirmFirstReward);
+    const drops = !!groupId && (['out', 'in'] as const).some(side => this.loadedKinds[side].some(kind => !sent[side][kind]));
+    return { body, groupId, drops };
+  }
+
+  /** `POST /transfers` for a new transfer, `PUT /transfers/{groupId}` when editing; null when invalid. */
+  submit(common: TransferCommon, groupId: string | null, confirmFirstReward = false): Observable<unknown> | null {
+    const planned = this.planSubmit(common, groupId);
+    if (!planned) {
+      return null;
+    }
+    return planned.groupId
+      ? this.service.updateTransfer(planned.groupId, planned.body, planned.drops, confirmFirstReward)
+      : this.service.createTransfer(planned.body);
   }
 
   private applyEdit(edit: TransferEdit): void {
