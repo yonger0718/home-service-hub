@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 import re
 from collections import Counter, defaultdict
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
@@ -59,12 +60,20 @@ MERCHANT_SIMILARITY_FLOOR = Decimal("0.5")
 REASON_AMBIGUOUS = "ambiguous"
 REASON_NEAR = "near"
 REASON_UNRECORDED = "unrecorded"
+REASON_UNPAIRED_PAYMENT = "unpaired_payment"
 REASON_CHANGED_AFTER_LINK = "changed_after_link"
 REASON_REMOVED_AFTER_LINK = "removed_after_link"
 
 AUTO_OUT_OF_SCOPE_REASON = "before statement_live_from"
 AUTO_REVIEW_REASONS = frozenset(
-    {REASON_AMBIGUOUS, REASON_NEAR, REASON_UNRECORDED, "ambiguous_successor", "unreadable"}
+    {
+        REASON_AMBIGUOUS,
+        REASON_NEAR,
+        REASON_UNRECORDED,
+        REASON_UNPAIRED_PAYMENT,
+        "ambiguous_successor",
+        "unreadable",
+    }
 )
 
 # Must stay aligned with app.services.card_feed.sync without introducing a circular import.
@@ -320,6 +329,7 @@ def _entry_to_matching(
     all_children: tuple[Child, ...] = (),
     instance: InstanceRef | None = None,
     claimable: bool = True,
+    transfer_peer_is_card: bool | None = None,
 ) -> Entry:
     return Entry(
         id=entry.id,
@@ -337,7 +347,7 @@ def _entry_to_matching(
         is_settlement=bool(entry.is_settlement),
         refunds_entry_id=entry.refunds_entry_id,
         transfer_group_id=None if entry.transfer_group_id is None else str(entry.transfer_group_id),
-        transfer_peer_is_card=None,
+        transfer_peer_is_card=transfer_peer_is_card,
         children=children,
         all_children=all_children,
         instance=instance,
@@ -346,6 +356,70 @@ def _entry_to_matching(
         currency=entry.currency,
         source=entry.source,
     )
+
+
+def _transfer_peer_is_card_map(db: Session, entries: list[LedgerEntry]) -> dict[int, bool | None]:
+    """Map ``entry.id`` -> whether its transfer peer leg belongs to a credit card account (``True``/``False``),
+    or ``None`` when the entry has no ``transfer_group_id`` or no top-level peer leg."""
+    transfer_ids = {e.transfer_group_id for e in entries if e.transfer_group_id is not None}
+    if not transfer_ids:
+        return {}
+    legs = db.execute(
+        sa.select(LedgerEntry.id, LedgerEntry.transfer_group_id, Account.is_credit)
+        .join(Account, Account.id == LedgerEntry.account_id)
+        .where(
+            LedgerEntry.transfer_group_id.in_(transfer_ids),
+            LedgerEntry.parent_entry_id.is_(None),
+        )
+    ).all()
+    by_group: dict[object, list[tuple[int, bool]]] = defaultdict(list)
+    for leg_id, group_id, is_credit in legs:
+        by_group[group_id].append((leg_id, bool(is_credit)))
+    out: dict[int, bool | None] = {}
+    for entry in entries:
+        if entry.transfer_group_id is None:
+            out[entry.id] = None
+            continue
+        peers = [credit for leg_id, credit in by_group.get(entry.transfer_group_id, ()) if leg_id != entry.id]
+        out[entry.id] = None if not peers else any(peers)
+    return out
+
+
+def transfer_peer_is_non_card(db: Session, entry: LedgerEntry) -> bool:
+    """True iff ``entry`` has a top-level transfer peer leg in the same ``transfer_group_id`` on a non-card account."""
+    if entry.transfer_group_id is None:
+        return False
+    return _transfer_peer_is_card_map(db, [entry]).get(entry.id) is False
+
+
+def _exact_payment_candidates(
+    row: FeedTransaction,
+    claimable_for_row: list[Entry],
+    claimed: set[int],
+) -> list[Entry]:
+    """Unclaimed standalone ``transfer_in`` legs on the mapped card account whose peer leg is NOT a card:
+    exact amount, same currency, date distance within ±3 days."""
+    if row.amount is None or row.currency is None or row.posted_date is None:
+        return []
+    target = Decimal(row.amount).quantize(Q)
+    out: list[Entry] = []
+    for entry in claimable_for_row:
+        if entry.id in claimed:
+            continue
+        if entry.parent_entry_id is not None or entry.group_id is not None:
+            continue
+        if entry.is_settlement or entry.kind != "transfer_in":
+            continue
+        if entry.transfer_peer_is_card is not False:
+            continue
+        if entry.currency != row.currency:
+            continue
+        if entry.flow.quantize(Q) != target:
+            continue
+        dist = date_distance(row.posted_date, row.authorized_date, entry.posted_date, entry.entry_date)
+        if dist <= EXACT_WINDOW_DAYS:
+            out.append(entry)
+    return out
 
 
 def _load_instances(db: Session, entry_ids: list[int]) -> dict[int, InstanceRef]:
@@ -402,6 +476,29 @@ def _expand_claimed_groups(db: Session, claimed: set[int]) -> set[int]:
         )
         claimed.update(child_ids)
     return claimed
+
+
+def claimed_ledger_entry_ids(
+    db: Session,
+    connection_id: int,
+    *,
+    exclude_row_ids: Collection[int] = (),
+) -> set[int]:
+    """Return every ledger entry id currently claimed on ``connection_id``, expanding group claims.
+
+    When an active linked feed row claims any member of an entry group (for example, an auto-matched whole split
+    group whose ``ledger_entry_id`` stores only the first member), every member of that group and its children
+    are treated as claimed.
+    """
+    query = sa.select(FeedTransaction.ledger_entry_id).where(
+        FeedTransaction.connection_id == connection_id,
+        FeedTransaction.ledger_entry_id.isnot(None),
+        FeedTransaction.state.in_(FEED_LINKED_STATES),
+    )
+    if exclude_row_ids:
+        query = query.where(FeedTransaction.id.notin_(exclude_row_ids))
+    direct = {int(entry_id) for entry_id in db.scalars(query).all()}
+    return _expand_claimed_groups(db, direct)
 
 
 def _load_account_population(
@@ -462,6 +559,7 @@ def _load_account_population(
                 claimable_children_by_parent[child.parent_entry_id].append(view)
 
     instances = _load_instances(db, all_parent_ids) if all_parent_ids else {}
+    peer_is_card = _transfer_peer_is_card_map(db, raw_entries)
     claimable_entries = [
         _entry_to_matching(
             e,
@@ -469,6 +567,7 @@ def _load_account_population(
             all_children=tuple(all_children_by_parent.get(e.id, ())),
             instance=instances.get(e.id),
             claimable=True,
+            transfer_peer_is_card=peer_is_card.get(e.id),
         )
         for e in raw_entries
     ]
@@ -739,6 +838,8 @@ def _drop_invalidated_matches(
 
         row.ledger_entry_id = None
         row.matched_at = None
+        row.decided_at = None
+        row.decided_by = None
         row.state = "review"
         row.hint_entry_id = old_entry_id
 
@@ -750,6 +851,103 @@ def _drop_invalidated_matches(
             row.review_reason = REASON_CHANGED_AFTER_LINK
             if not row.reason:
                 row.reason = _CHANGED_AFTER_LINK_PREFIX
+            review_counts[REASON_CHANGED_AFTER_LINK] += 1
+
+    # Also invalidate active `matched` rows whose linked ledger entry disappeared or no longer satisfies the link
+    # invariants (wrong account/currency/kind, missing/card peer for a payment, or drifted amount/date for an
+    # auto-matched payment). Manual links (`decided_at IS NOT NULL`) are allowed to differ in amount or date.
+    active_matched_query = (
+        db.query(FeedTransaction)
+        .filter(
+            FeedTransaction.connection_id == connection_id,
+            FeedTransaction.state == "matched",
+            FeedTransaction.ledger_entry_id.isnot(None),
+            FeedTransaction.matched_at.isnot(None),
+        )
+        .order_by(FeedTransaction.id)
+    )
+    if dropped_row_ids:
+        active_matched_query = active_matched_query.filter(FeedTransaction.id.notin_(dropped_row_ids))
+    active_matched = active_matched_query.all()
+
+    if active_matched:
+        linked_ids = sorted({row.ledger_entry_id for row in active_matched if row.ledger_entry_id is not None})
+        entries_by_id = {
+            e.id: e
+            for e in db.query(LedgerEntry).filter(LedgerEntry.id.in_(linked_ids)).all()
+        }
+        mapped_ledger_by_source = dict(
+            db.execute(
+                sa.select(FeedConnectionAccount.source_account_id, FeedConnectionAccount.ledger_account_id).where(
+                    FeedConnectionAccount.connection_id == connection_id
+                )
+            ).all()
+        )
+        peer_is_card = _transfer_peer_is_card_map(
+            db, [e for e in entries_by_id.values() if e.kind == "transfer_in"]
+        )
+
+        for row in active_matched:
+            entry = entries_by_id.get(row.ledger_entry_id)
+            expected_account_id = mapped_ledger_by_source.get(row.provider_account_id)
+            row_kind = row.kind or classify_row_kind(
+                row.amount,
+                provider_category=row.provider_category,
+                provider_category_detail=row.provider_category_detail,
+                merchant=row.merchant,
+                description=row.description,
+            )
+            invalid = False
+            if entry is None or entry.parent_entry_id is not None:
+                invalid = True
+            elif expected_account_id is not None and entry.account_id != expected_account_id:
+                invalid = True
+            elif row.currency is not None and entry.currency != row.currency:
+                invalid = True
+            elif row_kind == "payment":
+                if entry_class(entry) != "transfer_in" or peer_is_card.get(entry.id) is not False:
+                    invalid = True
+                elif row.decided_at is None:
+                    if (
+                        entry.group_id is not None
+                        or row.amount is None
+                        or row.posted_date is None
+                        or entry.amount.quantize(Q) != Decimal(row.amount).quantize(Q)
+                        or date_distance(
+                            row.posted_date,
+                            row.authorized_date,
+                            entry.posted_date or entry.entry_date,
+                            entry.entry_date,
+                        )
+                        > EXACT_WINDOW_DAYS
+                    ):
+                        invalid = True
+            elif row_kind in ("purchase", "refund"):
+                if entry_class(entry) not in eligible_kinds("card", row_kind):
+                    invalid = True
+
+            if not invalid:
+                continue
+
+            old_entry_id = row.ledger_entry_id
+            dropped_count += 1
+            dropped_row_ids.add(row.id)
+            if not dry_run:
+                logger.warning(
+                    "card_feed.match_link_dropped connection_id=%s row_id=%s cause=%s",
+                    connection_id,
+                    row.id,
+                    REASON_CHANGED_AFTER_LINK,
+                    extra={"connection_id": connection_id, "row_id": row.id, "cause": REASON_CHANGED_AFTER_LINK},
+                )
+            row.ledger_entry_id = None
+            row.matched_at = None
+            row.decided_at = None
+            row.decided_by = None
+            row.state = "review"
+            row.hint_entry_id = old_entry_id
+            row.review_reason = REASON_CHANGED_AFTER_LINK
+            row.reason = "linked ledger entry was removed or changed"
             review_counts[REASON_CHANGED_AFTER_LINK] += 1
 
     return dropped_count, dropped_row_ids, review_counts
@@ -788,15 +986,8 @@ def _run_match_pass(
         db.flush()
 
     # Ledger entries already claimed by another active linked row on this connection.
-    claimed_query = sa.select(FeedTransaction.ledger_entry_id).where(
-        FeedTransaction.connection_id == connection.id,
-        FeedTransaction.ledger_entry_id.isnot(None),
-        FeedTransaction.state.in_(FEED_LINKED_STATES),
-    )
-    if dropped_row_ids:
-        claimed_query = claimed_query.where(FeedTransaction.id.notin_(dropped_row_ids))
-    claimed: set[int] = _expand_claimed_groups(
-        db, {entry_id for (entry_id,) in db.execute(claimed_query).all()}
+    claimed: set[int] = claimed_ledger_entry_ids(
+        db, connection.id, exclude_row_ids=dropped_row_ids
     )
 
     matched_count = 0
@@ -911,14 +1102,6 @@ def _run_match_pass(
                 out_of_scope_count += 1
                 continue
 
-            if row_kind == "payment":
-                row.state = "staged"
-                row.reason = None
-                row.review_reason = None
-                row.hint_entry_id = None
-                staged_payment_count += 1
-                continue
-
             if row_kind is None:
                 if row.amount > 0:
                     row.state = "review"
@@ -950,7 +1133,51 @@ def _run_match_pass(
         orm_by_id = {e.id: e for e in raw_entries}
         structural_by_id = {e.id: e for e in structural_entries}
 
-        in_scope_lines = [(row, row_kind, _feed_row_as_line(row, row_kind)) for row, row_kind in in_scope]
+        payment_rows = [(row, row_kind) for row, row_kind in in_scope if row_kind == "payment"]
+        spend_rows = [(row, row_kind) for row, row_kind in in_scope if row_kind != "payment"]
+
+        # Payment matching: exact unclaimed transfer_in leg on this card whose peer leg is not a card, within ±3 days.
+        # 1 candidate -> matched; >1 -> review (ambiguous); 0 -> staged until 7-day grace period, then review (unpaired_payment).
+        for row, _row_kind in payment_rows:
+            claimable_for_row = [e for e in claimable_entries if e.currency == row.currency]
+            cands = _exact_payment_candidates(row, claimable_for_row, claimed)
+            if len(cands) == 1:
+                chosen = cands[0]
+                row.state = "matched"
+                row.ledger_entry_id = chosen.id
+                row.matched_at = now
+                row.reason = None
+                row.review_reason = None
+                row.hint_entry_id = None
+                claimed.add(chosen.id)
+                matched_count += 1
+            elif len(cands) >= 2:
+                row.state = "review"
+                row.review_reason = REASON_AMBIGUOUS
+                row.reason = f"{len(cands)} matching payment transfer legs"
+                row.ledger_entry_id = None
+                row.matched_at = None
+                row.hint_entry_id = None
+                review_by_reason[REASON_AMBIGUOUS] += 1
+            elif (day - row.posted_date).days >= GRACE_PERIOD_DAYS:
+                row.state = "review"
+                row.review_reason = REASON_UNPAIRED_PAYMENT
+                row.reason = "no matching payment transfer after grace period"
+                row.ledger_entry_id = None
+                row.matched_at = None
+                row.hint_entry_id = None
+                review_by_reason[REASON_UNPAIRED_PAYMENT] += 1
+            else:
+                row.state = "staged"
+                row.reason = None
+                row.review_reason = None
+                row.hint_entry_id = None
+                staged_payment_count += 1
+
+        if not spend_rows:
+            continue
+
+        in_scope_lines = [(row, row_kind, _feed_row_as_line(row, row_kind)) for row, row_kind in spend_rows]
         rules = Rules(
             period_end=day,
             exact_window_days=EXACT_WINDOW_DAYS,
@@ -1155,6 +1382,140 @@ def _run_match_pass(
     else:
         db.commit()
     return summary
+
+
+def recompute_review_state_for_row(
+    db: Session,
+    row: FeedTransaction,
+    *,
+    today: date | None = None,
+) -> tuple[str | None, str | None, int | None]:
+    """Recompute ``(review_reason, reason, hint_entry_id)`` for one reopened row without auto-matching it.
+
+    Caller holds the connection sync lock and row lock, and has already cleared ``row.ledger_entry_id``.
+    Never claims a ledger entry and never writes to any ledger table; if no exact or near candidate is found,
+    returns ``unpaired_payment`` for payments or ``unrecorded`` for purchases/refunds regardless of grace period.
+    """
+    if row.removed_at is not None:
+        return REASON_REMOVED_AFTER_LINK, _REMOVED_AFTER_LINK, row.hint_entry_id
+    if row.amount is None or row.currency is None or row.posted_date is None:
+        # Note: reason deliberately does not start with "unreadable: " so sync._is_decided keeps it in review.
+        return "unreadable", "reopened: missing amount, currency, or posted date", None
+
+    row_kind = classify_row_kind(
+        row.amount,
+        provider_category=row.provider_category,
+        provider_category_detail=row.provider_category_detail,
+        merchant=row.merchant,
+        description=row.description,
+    )
+    row.kind = row_kind
+    if row_kind is None:
+        if row.amount > 0:
+            return REASON_AMBIGUOUS, "unrecognised credit: could be payment or refund", None
+        return REASON_UNRECORDED, "reopened for review", None
+
+    mapped = db.execute(
+        sa.select(FeedConnectionAccount, Account)
+        .join(Account, Account.id == FeedConnectionAccount.ledger_account_id)
+        .where(
+            FeedConnectionAccount.connection_id == row.connection_id,
+            FeedConnectionAccount.source_account_id == row.provider_account_id,
+            FeedConnectionAccount.ledger_account_id.isnot(None),
+        )
+    ).one_or_none()
+    if mapped is None:
+        if row_kind == "payment":
+            return REASON_UNPAIRED_PAYMENT, "reopened: account not mapped", None
+        return REASON_UNRECORDED, "reopened: account not mapped", None
+
+    _feed_account, ledger_account = mapped
+    day = today or ledger_today()
+
+    claimed = claimed_ledger_entry_ids(db, row.connection_id, exclude_row_ids=(row.id,))
+
+    anchor_min = min(row.posted_date, row.authorized_date or row.posted_date) - timedelta(days=NEAR_WINDOW_DAYS)
+    anchor_max = max(row.posted_date, row.authorized_date or row.posted_date) + timedelta(days=NEAR_WINDOW_DAYS)
+    raw_entries, claimable_entries, structural_entries, groups = _load_account_population(
+        db, ledger_account, anchor_min, anchor_max
+    )
+    claimable_for_row = [e for e in claimable_entries if e.currency == row.currency]
+
+    if row_kind == "payment":
+        cands = _exact_payment_candidates(row, claimable_for_row, claimed)
+        if len(cands) == 1:
+            # Never auto-match on reopen: leave in review with the candidate as a hint.
+            return REASON_AMBIGUOUS, "reopened for review", cands[0].id
+        if len(cands) >= 2:
+            return REASON_AMBIGUOUS, f"{len(cands)} matching payment transfer legs", None
+        return REASON_UNPAIRED_PAYMENT, "no matching payment transfer", None
+
+    orm_by_id = {e.id: e for e in raw_entries}
+    structural_by_id = {e.id: e for e in structural_entries}
+    claimable_ids_for_row = {e.id for e in claimable_for_row}
+    line = _feed_row_as_line(row, row_kind)
+    rules = Rules(
+        period_end=day,
+        exact_window_days=EXACT_WINDOW_DAYS,
+        near_window_days=EXACT_WINDOW_DAYS,
+        near_tolerance_abs=NEAR_TOLERANCE_ABS,
+        near_tolerance_pct=NEAR_TOLERANCE_PCT,
+        drift_window_days=NEAR_WINDOW_DAYS,
+    )
+    ctx = statement_context("card", [line], [line], structural_entries, groups, rules, ledger_account.currency)
+    group_readings_complete = {
+        grp.id: group_readings(grp, structural_by_id, ctx.aside_all, ctx.aside_children, ledger_account.currency)[1]
+        for grp in groups.values()
+        if grp.kind == "split"
+    }
+
+    structural_hint = _uncertain_structural_group_hint(
+        row, row_kind, claimable_ids_for_row, groups, structural_by_id, claimed
+    )
+    if structural_hint is not None:
+        return REASON_AMBIGUOUS, "uncertain group representation", structural_hint
+
+    valid_reps, uncertain_hints, truncated = _evaluate_representations(
+        row,
+        row_kind,
+        line,
+        claimable_for_row,
+        orm_by_id,
+        groups,
+        claimed,
+        rules,
+        ctx,
+        group_readings_complete,
+    )
+    if len(valid_reps) == 1 and not uncertain_hints and not truncated:
+        # Never auto-match on reopen: leave in review with the exact candidate as a hint.
+        return REASON_AMBIGUOUS, "reopened for review", valid_reps[0].rows[0].entry_id
+    if len(valid_reps) >= 2 or (valid_reps and (truncated or uncertain_hints)):
+        hint = uncertain_hints[0] if (uncertain_hints and len(valid_reps) <= 1) else None
+        reason_txt = (
+            "uncertain group representation"
+            if (truncated or uncertain_hints)
+            else f"{len(valid_reps)} matching ledger entries"
+        )
+        return REASON_AMBIGUOUS, reason_txt, hint
+    if uncertain_hints:
+        return REASON_AMBIGUOUS, "uncertain group representation", uncertain_hints[0]
+
+    member_hint = _group_member_exact_hint(row, row_kind, raw_entries, claimed)
+    if member_hint is not None:
+        return REASON_AMBIGUOUS, "matches member of entry group", member_hint
+
+    near_candidates: list[tuple[tuple[Decimal, int, Decimal, int], int]] = [
+        (_near_rank(row, e), e.id)
+        for e in raw_entries
+        if e.id not in claimed and is_near_candidate(row, row_kind, e)
+    ]
+    near_candidates.extend(_near_whole_group_candidates(row, row_kind, claimable_for_row, groups, claimed))
+    if near_candidates:
+        _, best_id = min(near_candidates, key=lambda item: item[0])
+        return REASON_NEAR, "near matching ledger entry", best_id
+
+    return REASON_UNRECORDED, "no matching ledger entry", None
 
 
 def match_connection(
