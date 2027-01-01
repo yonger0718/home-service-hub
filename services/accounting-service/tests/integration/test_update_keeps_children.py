@@ -267,7 +267,8 @@ def test_split_refusal_on_a_later_member_rolls_the_earlier_writes_back(client, d
     group_id, (first, second, third) = created.json()["group_id"], created.json()["member_ids"]
     fee_id = _children(db_session, second)["fee"].id
 
-    refused = client.put(f"/splits/{group_id}", json=_split(
+    # C's removal is confirmed (#652), so the delete really runs before B's children refusal rolls everything back
+    refused = confirmed_split_put(client, f"/splits/{group_id}", _split(
         _member(wallet.id, id=first, amount="80"), _member(wallet.id, id=second, amount="40")))
 
     assert f"entry {fee_id} (fee) of entry {second}" in _refused(refused)

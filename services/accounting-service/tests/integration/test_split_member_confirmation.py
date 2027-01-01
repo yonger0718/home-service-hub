@@ -22,13 +22,13 @@ def scoped(monkeypatch):
     monkeypatch.setenv(auth.SCOPES_ENV, "admin=read,write,admin; legacy=legacy; write=read,write")
 
 
-def _case(db, seed):
-    wallet, card = seed.account("Test wallet"), seed.account("Test card")
+def _case(db, seed, tag=""):
+    wallet, card = seed.account(f"Test wallet{tag}"), seed.account(f"Test card{tag}")
     group = seed.group(name="Test group", description="Original description")
-    kept = seed.entry(wallet, "-71", group_id=group.id, entry_date=DAY, name="Kept item")
-    dropped = seed.entry(wallet, "-43", group_id=group.id, entry_date=DAY, name="Removed item")
-    fee = seed.entry(card, "-3", kind="fee", parent_entry_id=dropped.id, entry_date=DAY, name="Test fee")
-    discount = seed.entry(wallet, "2", kind="discount", parent_entry_id=dropped.id, entry_date=DAY, name="Test discount")
+    kept = seed.entry(wallet, "-71", group_id=group.id, day=DAY, name="Kept item")
+    dropped = seed.entry(wallet, "-43", group_id=group.id, day=DAY, name="Removed item")
+    fee = seed.entry(card, "-3", kind="fee", parent_entry_id=dropped.id, day=DAY, name="Test fee")
+    discount = seed.entry(wallet, "2", kind="discount", parent_entry_id=dropped.id, day=DAY, name="Test discount")
     db.commit()
     body = {"entry_date": DAY.isoformat(), "name": "Changed group", "members": [
         {"id": kept.id, "keep": True, "name": "Changed survivor"},
@@ -110,7 +110,7 @@ def test_stale_tokens_require_the_current_list(client, db_session, seed, scoped,
     elif change in ("added_child", "extra_member"):
         seed.entry(db_session.get(Account, dropped.account_id), "-5", kind="fee" if change == "added_child" else "expense",
                    parent_entry_id=dropped.id if change == "added_child" else None,
-                   group_id=None if change == "added_child" else dropped.group_id, entry_date=DAY)
+                   group_id=None if change == "added_child" else dropped.group_id, day=DAY)
     elif change == "different_set":
         body["members"] = [{"account_id": dropped.account_id, "kind": "expense", "amount": "17"},
                            {"account_id": dropped.account_id, "kind": "expense", "amount": "23"}]
@@ -174,7 +174,7 @@ def test_changed_child_between_preview_and_lock_cannot_be_deleted(client, pg_eng
 
 def test_a_token_cannot_confirm_another_group(client, db_session, seed, scoped):
     first_url, first_body, _ = _case(db_session, seed)
-    second_url, second_body, ids = _case(db_session, seed)
+    second_url, second_body, ids = _case(db_session, seed, tag=" 2")
     token = _preview(_put(client, first_url, first_body))["confirm_token"]
     before = _snapshot(db_session)
     preview = _preview(_put(client, second_url, second_body, token=token))
