@@ -1406,4 +1406,3 @@ def test_card_feed_action_columns_round_trip(database_factory, alembic_config):
     command.upgrade(cfg, "head")
     assert _version(url) == CARD_FEED_ACTIONS_HEAD
     assert new_cols <= set(feed_columns())
-
