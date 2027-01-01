@@ -132,10 +132,12 @@ def put_split(group_id: int, payload: SplitIn, request: Request, drop_children: 
     `?drop_children=true` (409 `children_unconfirmed`, #396; the parameter needs the admin scope); a member left
     out of the payload goes with its children as before.
 
-    An existing member sent in the full form keeps its stored `reward_rule_ids` and `tags` when its body does not
-    send them; `[]` clears. A new member is as on POST: the group's tags, the card's basic rule. Kept links a
-    member no longer fits (it moved to another account) answer 422 `members.{i}.reward_rule_ids` and nothing is
-    written."""
+    An existing member sent in the full form keeps omitted optional fields (`name`, `merchant`, `description`,
+    `category_id`, `counterparty_id`, `invoice_number`, `invoice_random`, `reward_rule_ids`, `tags`, and the amount
+    group when none of the four amount/FX fields is sent); `null` (and `[]` for lists) clears. `entry_date`,
+    `entry_time`, `posted_date` and `project_id` still default to the group. A new member is as on POST: the
+    group's tags, the card's basic rule. A kept value a member no longer fits answers 422 `members.{i}.{field}`
+    and nothing is written."""
     require_admin_to_confirm(request, drop_children)
     with service_errors():
         payload, inferred = split_service.with_default_split_reward_rules(db, payload)

@@ -20,19 +20,22 @@ from ..schemas.writes import MAX_SPLIT_MEMBERS, EntryIn, SplitIn, SplitKeepIn, S
 from . import reward_engine, schedule_entry_hooks
 from .edit_lock import assert_editable
 from .entry_write_service import (
+    AMOUNT_GROUP_FIELDS,
     DEFAULT_BASIC_RULE_KINDS,
     EDITABLE_KINDS,
     DefaultKey,
     InferredRules,
     PreparedEntry,
+    StoredFxSnapshot,
     apply_prepared_update,
     attached_rule_ids,
     check_project,
     delete_entries_cascade,
     dissolve_group,
+    entry_fx_snapshot,
     get_entry,
     insert_prepared,
-    kept_rules_checked,
+    kept_fields_checked,
     lock_group,
     locked_entry,
     omitted_keepable,
@@ -54,7 +57,7 @@ from .errors import (
     NotFoundError,
     ValidationError,
 )
-from .split_compare import MemberSignature, classify, payload_signature, stored_signature
+from .split_compare import MemberSignature, classify, payload_signature, stored_fx, stored_signature
 from .split_protection import protected_reason, protected_reasons
 
 SHARED_FIELDS = ("entry_date", "entry_time", "posted_date", "project_id", "tags")
@@ -144,25 +147,34 @@ class _Member:
     change: str | None = None
     prepared: PreparedEntry | None = None
     kept: frozenset[str] = frozenset()  # "full" only: the fields the body left out, filled from the stored row
+    kept_fx: StoredFxSnapshot | None = None  # "full" only: stored amount + FX triple when all 4 amount fields omitted
 
 
 def _full_member(db: Session, payload: SplitIn, index: int, item: SplitMemberIn, entry: LedgerEntry,
                  keep_omitted: bool, **fields) -> _Member:
-    """An existing member sent in the full form. With `keep_omitted` (the HTTP routes) the `reward_rule_ids` and
-    `tags` its body left out are the stored row's, not `[]` and the group's tags: the member then compares equal
-    to its row on them. They are read here, before the locks; `_assert_kept` answers 409 retry when they are no
-    longer the row's inside the locks (`_revalidate` for PUT /splits, the anchor's lock for a convert). The kept
-    links are also what `_prepare` checks the rewrite against as "already attached" (`_attached`): one read."""
+    """An existing member sent in the full form. With `keep_omitted` (the HTTP routes) every omitted keepable
+    field (`SPLIT_MEMBER_KEEPABLE_FIELDS`, plus `AMOUNT_GROUP_FIELDS` when none of the four was sent) keeps the
+    stored row's value; `entry_date`, `entry_time`, `posted_date` and `project_id` still default to the group
+    when omitted (`member_payload`). Kept values are read here, before the locks; `_assert_kept` answers 409
+    retry when any of them moved before the locks (`_revalidate` for PUT /splits, the anchor's lock for a
+    convert). The kept links are also what `_prepare` checks the rewrite against as "already attached"
+    (`_attached`): one read."""
     entry_payload = member_payload(payload, item)
     kept = omitted_keepable(item) if keep_omitted else frozenset()
-    stored = {}
-    if "tags" in kept:
-        stored["tags"] = list(entry.tags or [])
-    if "reward_rule_ids" in kept:
-        stored["reward_rule_ids"] = sorted(attached_rule_ids(db, entry.id))
+    stored: dict = {}
+    for attr in kept:
+        if attr in AMOUNT_GROUP_FIELDS:
+            continue
+        if attr == "tags":
+            stored["tags"] = list(entry.tags or [])
+        elif attr == "reward_rule_ids":
+            stored["reward_rule_ids"] = sorted(attached_rule_ids(db, entry.id))
+        else:
+            stored[attr] = getattr(entry, attr)
     if stored:
         entry_payload = entry_payload.model_copy(update=stored)
-    return _Member(index, item, item.id, "full", payload=entry_payload, kept=kept, **fields)
+    kept_fx = entry_fx_snapshot(entry) if AMOUNT_GROUP_FIELDS <= kept else None
+    return _Member(index, item, item.id, "full", payload=entry_payload, kept=kept, kept_fx=kept_fx, **fields)
 
 
 def _attached(db: Session, member: _Member) -> Collection[int]:
@@ -186,9 +198,14 @@ def _prepare(db: Session, members: list[_Member], http_get) -> None:
     for member in members:
         try:
             if member.action == "new" or member.change == "financial":
-                with kept_rules_checked(member.kept):  # kept links the rewrite does not fit: 422, nothing written
-                    member.prepared = prepare_entry(db, member.payload, http_get=http_get,
-                                                    attached_rules=_attached(db, member))
+                with kept_fields_checked(member.kept):  # kept value the rewrite does not fit: 422, nothing written
+                    member.prepared = prepare_entry(
+                        db,
+                        member.payload,
+                        http_get=http_get,
+                        attached_rules=_attached(db, member),
+                        kept_fx=member.kept_fx,
+                    )
             elif member.action == "full" and member.change == "meta":
                 check_project(db, member.payload.project_id)
             elif member.action == "keep" and "project_id" in member.item.model_fields_set:
@@ -215,12 +232,22 @@ def _lock_reward_windows(db: Session, members: list[_Member], entry_ids: list[in
 
 
 def _assert_kept(db: Session, entry: LedgerEntry, member: _Member) -> None:
-    """Inside the locks, `entry` being the member's locked row: the tags and rule links the member kept
-    (`_full_member`, read before the locks) are still the row's; else 409 retry, as for anything else that moved
-    since phase 1. Without it a link written by another request in between would be put back to the older set."""
-    if "tags" in member.kept and list(entry.tags or []) != member.payload.tags:
-        raise CodedConflictError(RETRY, f"member {entry.id} changed concurrently")
-    if "reward_rule_ids" in member.kept and attached_rule_ids(db, entry.id) != set(member.payload.reward_rule_ids):
+    """Inside the locks, `entry` being the member's locked row: every kept value (`_full_member`, read before
+    the locks) is still the row's; else 409 retry, as for anything else that moved since phase 1. Without it a
+    value written by another request in between would be put back to the older one."""
+    for attr in member.kept:
+        if attr in AMOUNT_GROUP_FIELDS:
+            continue
+        if attr == "tags":
+            if list(entry.tags or []) != member.payload.tags:
+                raise CodedConflictError(RETRY, f"member {entry.id} changed concurrently")
+        elif attr == "reward_rule_ids":
+            if attached_rule_ids(db, entry.id) != set(member.payload.reward_rule_ids):
+                raise CodedConflictError(RETRY, f"member {entry.id} changed concurrently")
+        else:
+            if getattr(entry, attr) != getattr(member.payload, attr):
+                raise CodedConflictError(RETRY, f"member {entry.id} changed concurrently")
+    if member.kept_fx is not None and entry_fx_snapshot(entry) != member.kept_fx:
         raise CodedConflictError(RETRY, f"member {entry.id} changed concurrently")
 
 
@@ -392,8 +419,15 @@ def _classify_full(db: Session, members: list[_Member], by_id: dict[int, LedgerE
         if member.action == "full":
             entry = by_id[member.entry_id]
             member.stored = stored_signature(db, entry)
-            member.change = classify(member.stored, payload_signature(member.payload, entry.currency,
-                                                                      stored_child_names(db, entry.id)))
+            member.change = classify(
+                member.stored,
+                payload_signature(
+                    member.payload,
+                    entry.currency,
+                    stored_child_names(db, entry.id),
+                    kept_fx=stored_fx(entry) if member.kept_fx is not None else None,
+                ),
+            )
 
 
 def _revalidate(
@@ -459,10 +493,11 @@ def update_split(db: Session, group_id: int, payload: SplitIn, *, http_get=None,
     earlier members were written and absent ones deleted (the caller's rollback takes those back). A member left
     out of the payload goes with its children as before.
 
-    `keep_omitted` (the HTTP route): an existing full member keeps its stored `reward_rule_ids` and `tags` when its
-    body leaves them out (`_full_member`); a new member is as before (the group's tags, the card's basic rule).
-    Kept links a rewrite does not fit (the member moved to another account) answer 422
-    `members.{i}.reward_rule_ids` in phase 2, before any lock or write."""
+    `keep_omitted` (the HTTP route): an existing full member keeps every omitted keepable field
+    (`SPLIT_MEMBER_KEEPABLE_FIELDS`, and `AMOUNT_GROUP_FIELDS` when none of the four is sent) from its stored row
+    (`_full_member`); `entry_date`, `entry_time`, `posted_date` and `project_id` still default to the group; a new
+    member is as before (the group's tags, the card's basic rule). A kept value a rewrite does not fit answers 422
+    `members.{i}.{field}` in phase 2, before any lock or write."""
     # 1. preliminary read and classification: no lock, no FX
     _readable_split(db, group_id)
     current = _current_members(db, group_id)
@@ -553,8 +588,9 @@ def convert_to_split(db: Session, entry_id: int, payload: SplitIn, *, http_get=N
     'statement'). Phases as update_split; the only row lock is the anchor (it belongs to no group, and the new group
     row is invisible to other transactions until commit). A concurrent convert of the same entry waits on that lock
     and then answers already_grouped. `drop_children` (#396): as on `update_entry`, for the anchor's stored fee /
-    discount child. `keep_omitted` (the HTTP route; the reconciliation action sends what it means): the anchor
-    keeps its stored `reward_rule_ids` and `tags` when its member leaves them out, as on `update_split`."""
+    discount child. `keep_omitted` (the HTTP route; the reconciliation action sends what it means): the anchor keeps
+    its omitted keepable fields (`SPLIT_MEMBER_KEEPABLE_FIELDS`, and `AMOUNT_GROUP_FIELDS` when none of the four
+    is sent), as on `update_split`."""
     # 1. cardinality, 404, refusals on the unlocked read
     _check_convert_cardinality(entry_id, payload)
     unlocked = get_entry(db, entry_id)

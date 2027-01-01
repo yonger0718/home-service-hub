@@ -117,9 +117,11 @@ def put_entry(entry_id: int, payload: EntryUpdateIn, request: Request, drop_chil
     """A stored fee / discount child the payload does not carry is dropped only with `?drop_children=true`
     (409 `children_unconfirmed`, #396); the parameter needs the admin scope.
 
-    `reward_rule_ids` and `tags` keep their stored value when the body does not send them; `[]` clears. Kept rule
-    links that do not fit the update (the account changed) answer 422 `reward_rule_ids` and nothing is written.
-    Every other optional field is written as sent, its default when left out."""
+    Optional fields omitted from the body (`name`, `merchant`, `description`, `category_id`, `project_id`,
+    `counterparty_id`, `entry_time`, `posted_date`, `invoice_number`, `invoice_random`, `reward_rule_ids`, `tags`,
+    and the amount group `amount`/`original_amount`/`original_currency`/`fx_rate` when none of the four is sent)
+    keep their stored value; `null` (and `[]` for lists) clears. A kept value that no longer fits the new body
+    answers 422 naming that field and nothing is written."""
     require_admin_to_confirm(request, drop_children)
     with service_errors():
         entry_write_service.update_entry(db, entry_id, payload, drop_children=drop_children,
@@ -190,8 +192,9 @@ def post_reward_reprice(entry_id: int, payload: RewardRepriceIn, db: Session = D
 def put_entry_split(entry_id: int, payload: SplitIn, request: Request, drop_children: bool = False,
                     db: Session = Depends(get_db)):
     """Convert a single entry into a split; the entry keeps its id (split rework §1.6). `drop_children`: as on
-    PUT /entries/{entry_id} (#396). The converted entry keeps its stored `reward_rule_ids` and `tags` when its
-    member does not send them, as on PUT /entries/{entry_id}."""
+    PUT /entries/{entry_id} (#396). The converted entry keeps its omitted optional fields (except `entry_date`,
+    `entry_time`, `posted_date`, `project_id`, which default to the group), and its amount group when none of the
+    four amount/FX fields is sent, as on PUT /splits/{group_id}."""
     require_admin_to_confirm(request, drop_children)
     with service_errors():
         payload, inferred = split_service.with_default_split_reward_rules(db, payload)

@@ -21,7 +21,7 @@ from .entry_write_service import (
     check_project,
     check_rules,
     display_quantum,
-    kept_rules_checked,
+    kept_fields_checked,
     locked_with_legs,
     remember_defaults,
     sync_children,
@@ -69,20 +69,33 @@ def matching_in_category_id(db: Session, out_category: Category) -> int | None:
 
 
 def _leg_values(
-    db: Session, payload: TransferIn, attached_rules: frozenset[int] = frozenset(), entry_source: str = "manual"
+    db: Session,
+    payload: TransferIn,
+    attached_rules: frozenset[int] = frozenset(),
+    entry_source: str = "manual",
+    *,
+    keep_category: bool = False,
+    kept_in_category_id: int | None = None,
 ) -> tuple[dict, dict]:
     """Validate the payload and return the column values of the out leg and the in leg. `attached_rules`: the
-    rule ids the out leg already links (an update keeps them even when an import disabled the rule)."""
+    rule ids the out leg already links (an update keeps them even when an import disabled the rule). When
+    `keep_category` is true, each leg keeps its own stored category (`payload.category_id` for out,
+    `kept_in_category_id` for in, including None) and both are validated without re-pairing."""
     if payload.from_account_id == payload.to_account_id:
         raise ValidationError("to_account_id", "must differ from from_account_id")
     source = _account(db, payload.from_account_id, "from_account_id")
     target = _account(db, payload.to_account_id, "to_account_id")
-    in_category_id = None
+    in_category_id = kept_in_category_id if keep_category else None
     if payload.category_id is not None:
         category = db.get(Category, payload.category_id)
         if category is None or category.kind != "transfer_out":
             raise ValidationError("category_id", "must be a transfer_out category")
-        in_category_id = matching_in_category_id(db, category)
+        if not keep_category:
+            in_category_id = matching_in_category_id(db, category)
+    if keep_category and in_category_id is not None:
+        in_category = db.get(Category, in_category_id)
+        if in_category is None or in_category.kind != "transfer_in":
+            raise ValidationError("category_id", "must be a transfer_in category")
     check_project(db, payload.project_id)
     check_rules(db, payload.reward_rule_ids, source.id, payload.entry_date, attached_rules)
 
@@ -193,16 +206,21 @@ def _locked_legs(db: Session, group_id: UUID) -> tuple[LedgerEntry, LedgerEntry]
     return _out_and_in(legs, group_id)
 
 
+_TRANSFER_LEG_KEEPABLE = ("entry_time", "posted_date", "name", "merchant", "description", "project_id", "tags")
+
+
 def update_transfer(db: Session, group_id: UUID, payload: TransferIn, *, drop_children: bool = False,
                     keep: Collection[str] = ()) -> None:
     """Replace both legs' fields, children and rule links in place (the leg ids stay). A leg's stored fee / discount
     child the payload does not carry is dropped only with `drop_children` (#396; else `children_unconfirmed`, raised
     by `sync_children` after the out leg is written: the caller's rollback takes that back).
 
-    `keep` (`entry_write_service.omitted_keepable`, the HTTP route's): the fields the body left out whose stored
-    value stays, read from the locked legs. `reward_rule_ids`: the out leg's links, checked against the update's
-    source account (422 `reward_rule_ids` when they no longer belong to it, before anything is written). `tags`:
-    each leg keeps its own.
+    `keep` (`entry_write_service.omitted_keepable`, the HTTP route's): the optional fields the body left out whose
+    stored value stays, read from the locked legs. `reward_rule_ids` (the out leg's links) and `category_id` (each
+    leg's own stored category, including None, without re-pairing; only an explicit `category_id` pairs the in leg)
+    are checked against the update under `kept_fields_checked` (422 naming the field when a kept value no longer
+    fits, before anything is written). `entry_time`, `posted_date`, `name`, `merchant`, `description`, `project_id`
+    and `tags` keep each leg's own stored value.
 
     Lock order: no FX lookup happens here (the rates derive from the two amounts, nothing commits the session),
     so both legs are locked first, together, then validated and written; remember_defaults runs after the locks.
@@ -211,13 +229,33 @@ def update_transfer(db: Session, group_id: UUID, payload: TransferIn, *, drop_ch
     assert_entry_editable(db, out_leg)
     assert_entry_editable(db, in_leg)
     source = "schedule" if out_leg.source == "schedule" else "manual"
+    keep_set = frozenset(keep)
     attached = frozenset(attached_rule_ids(db, out_leg.id))
-    if "reward_rule_ids" in keep:
-        payload = payload.model_copy(update={"reward_rule_ids": sorted(attached)})
-    with kept_rules_checked(keep):
-        out_values, in_values = _leg_values(db, payload, attached, entry_source=source)
-    if "tags" in keep:
-        out_values["tags"], in_values["tags"] = list(out_leg.tags or []), list(in_leg.tags or [])
+    keep_category = "category_id" in keep_set
+    kept_payload: dict = {}
+    if "reward_rule_ids" in keep_set:
+        kept_payload["reward_rule_ids"] = sorted(attached)
+    if keep_category:
+        kept_payload["category_id"] = out_leg.category_id
+    if "project_id" in keep_set:
+        kept_payload["project_id"] = out_leg.project_id
+    if kept_payload:
+        payload = payload.model_copy(update=kept_payload)
+    with kept_fields_checked(keep_set):
+        out_values, in_values = _leg_values(
+            db,
+            payload,
+            attached,
+            entry_source=source,
+            keep_category=keep_category,
+            kept_in_category_id=in_leg.category_id,
+        )
+    for col in _TRANSFER_LEG_KEEPABLE:
+        if col in keep_set:
+            if col == "tags":
+                out_values["tags"], in_values["tags"] = list(out_leg.tags or []), list(in_leg.tags or [])
+            else:
+                out_values[col], in_values[col] = getattr(out_leg, col), getattr(in_leg, col)
     before = {
         leg.id: (reward_engine.financial_key(leg, attached_rule_ids(db, leg.id)), leg.project_id,
                  (leg.needs_review, leg.review_reason))

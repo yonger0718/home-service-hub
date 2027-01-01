@@ -130,7 +130,7 @@ def test_a_moved_parent_moves_its_child_in_place(client, seed, db_session):
     parent_id = created.json()["id"]
     ((child_id, *_),) = _children(db_session, parent_id)
 
-    response = client.put(f"/entries/{parent_id}", json=_payload(other, entry_date="2026-09-05"))
+    response = client.put(f"/entries/{parent_id}", json=_payload(other, entry_date="2026-09-05", posted_date=None))
 
     assert response.status_code == 200, response.text
     db_session.expire_all()

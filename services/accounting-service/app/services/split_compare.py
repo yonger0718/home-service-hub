@@ -35,13 +35,16 @@ def _children_key(rows) -> tuple:
     return tuple(sorted((kind, _abs(amount), name) for kind, amount, name in rows))
 
 
-def _stored_fx(entry: LedgerEntry) -> tuple:
+def stored_fx(entry: LedgerEntry) -> tuple:
     if entry.original_currency is None:
         return ("plain", _abs(entry.amount))
     if entry.fx_source == ONLINE_FX_SOURCE:
         return ("online", _abs(entry.original_amount), entry.original_currency)
     rate = None if entry.fx_rate is None else Decimal(entry.fx_rate)
     return ("manual", _abs(entry.amount), _abs(entry.original_amount), entry.original_currency, rate)
+
+
+_stored_fx = stored_fx
 
 
 def _payload_fx(payload: EntryIn, account_currency: str) -> tuple:
@@ -74,19 +77,23 @@ def stored_signature(db: Session, entry: LedgerEntry) -> MemberSignature:
 
 
 def payload_signature(payload: EntryIn, account_currency: str,
-                      stored_names: Mapping[str, str | None] | None = None) -> MemberSignature:
+                      stored_names: Mapping[str, str | None] | None = None,
+                      *, kept_fx: tuple | None = None) -> MemberSignature:
     """`account_currency`: the stored row's currency (when the account differs the verdict is financial anyway).
     `stored_names`: `stored_child_names` of the stored row; a nameless payload child keeps that name, exactly as
-    `sync_children` writes it (#313 review), so echoing a 國外交易手續費 fee without its name is no financial change."""
+    `sync_children` writes it (#313 review), so echoing a 國外交易手續費 fee without its name is no financial change.
+    `kept_fx`: when the update omitted all four amount / FX fields, the stored row's `stored_fx` key so the kept
+    amount group compares equal without re-deriving rates or turning an `fx_api` row into `manual`."""
     names = stored_names or {}
     children = [
         (kind, child.amount, child_name(kind, child, names.get(kind)))
         for kind, child in (("fee", payload.fee), ("discount", payload.discount))
         if child is not None
     ]
+    fx_key = kept_fx if kept_fx is not None else _payload_fx(payload, account_currency)
     financial = (
         payload.kind, payload.account_id, payload.category_id, payload.counterparty_id,
-        _payload_fx(payload, account_currency), _children_key(children), frozenset(payload.reward_rule_ids),
+        fx_key, _children_key(children), frozenset(payload.reward_rule_ids),
         payload.invoice_number, payload.invoice_random, payload.entry_date, payload.entry_time,
         payload.posted_date or payload.entry_date,
     )
