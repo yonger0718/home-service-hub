@@ -522,16 +522,17 @@ def update_split(db: Session, group_id: int, payload: SplitIn, *, http_get=None,
         schedule_entry_hooks.assert_not_referenced(db, loan_entry_id=entry_id)
     _lock_reward_windows(db, members, before_ids, drop_ids)
     delete_entries_cascade(db, drop_ids)  # expires the session; rows are re-read below under the held locks
-    for member in members:
-        if member.action == "new":
-            member.entry_id = insert_prepared(db, member.prepared, group_id=group_id, remember=False)
-        elif member.action == "keep":
-            _apply_keep(db, db.get(LedgerEntry, member.entry_id), member.item)
-        elif member.change == "financial":
-            apply_prepared_update(db, db.get(LedgerEntry, member.entry_id), member.prepared,
-                                  drop_children=drop_children, confirm_first_reward=confirm_first_reward)  # #396, #585
-        elif member.change == "meta":
-            _apply_meta(db, db.get(LedgerEntry, member.entry_id), member.payload)
+    with reward_engine.first_reward_batch(db, confirm_first_reward=confirm_first_reward):
+        for member in members:
+            if member.action == "new":
+                member.entry_id = insert_prepared(db, member.prepared, group_id=group_id, remember=False)
+            elif member.action == "keep":
+                _apply_keep(db, db.get(LedgerEntry, member.entry_id), member.item)
+            elif member.change == "financial":
+                apply_prepared_update(db, db.get(LedgerEntry, member.entry_id), member.prepared,
+                                      drop_children=drop_children, confirm_first_reward=confirm_first_reward)  # #396, #585
+            elif member.change == "meta":
+                _apply_meta(db, db.get(LedgerEntry, member.entry_id), member.payload)
     db.flush()
     result = [(member.entry_id, member.item.client_key) for member in members]
     if len(members) == 1:
@@ -619,13 +620,14 @@ def convert_to_split(db: Session, entry_id: int, payload: SplitIn, *, http_get=N
     db.add(group)
     db.flush()
     anchor.group_id = group.id
-    for member in members:
-        if member.action == "full":
-            apply_prepared_update(db, anchor, member.prepared, drop_children=drop_children,
-                                  confirm_first_reward=confirm_first_reward)  # #396, #585
-        else:
-            member.entry_id = insert_prepared(db, member.prepared, group_id=group.id, remember=False,
-                                              source=source)
+    with reward_engine.first_reward_batch(db, confirm_first_reward=confirm_first_reward):
+        for member in members:
+            if member.action == "full":
+                apply_prepared_update(db, anchor, member.prepared, drop_children=drop_children,
+                                      confirm_first_reward=confirm_first_reward)  # #396, #585
+            else:
+                member.entry_id = insert_prepared(db, member.prepared, group_id=group.id, remember=False,
+                                                  source=source)
     db.flush()
     remember_all_defaults(db, [member.prepared for member in members])
     return SplitResult(group.id, [(member.entry_id, member.item.client_key) for member in members])

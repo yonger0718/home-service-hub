@@ -9,6 +9,8 @@ Lock contract (P12): the caller locks its ledger rows first; the engine then tak
 from __future__ import annotations
 
 from collections.abc import Collection, Iterable, Mapping
+from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 
@@ -36,6 +38,7 @@ _ZERO = Decimal("0")
 Pair = tuple[int, date]  # (rule_id, window_start)
 _LOCKED_KEY = "reward_engine.locked_windows"  # db.info: the (rule_id, window_start) keys this transaction locked
 _HOOKED_KEY = "reward_engine.lock_hooks"
+_FIRST_REWARD_BATCH_KEY = "reward_engine.first_reward_batch"  # db.info: deferred MOZE first-accrual batch (#585)
 
 
 def card_closing_day(db: Session, account: Account) -> int | None:
@@ -586,23 +589,81 @@ def _set(row: RewardAccrual, window, post_on, value: Decimal) -> None:
     row.estimate = value
 
 
-def _rule_window_estimated_total(db: Session, rule_id: int, window_start: date) -> Decimal:
-    """Sum of estimated accrual amounts for `rule_id` in `window_start` (frozen & external rows never move)."""
-    rows = _window_rows(db, [(rule_id, window_start)], lock=False)
-    return sum((Decimal(r.amount) for r in rows if r.state == "estimated" and r.rule_id == rule_id), _ZERO)
-
-
 def _format_amount(value: Decimal) -> str:
     return format(value.normalize(), "f") if value != 0 else "0"
 
 
-def _first_reward_effect(db: Session, rule_id: int, items: list[tuple[int, tuple]]) -> tuple[Decimal, tuple[date, date]]:
-    """Measure the change in `rule_id`'s window total (after `total_rounding` and `total_cap`, with the window's
-    other entries) from adding `items` (`[(source_id, (window, post_on, estimate)), ...]`), inside a SAVEPOINT
-    that always rolls back (no window math duplicated, #585). Preserves the outer transaction's lock tracking."""
-    window = items[0][1][0]
-    window_start = window[0]
-    before_total = _rule_window_estimated_total(db, rule_id, window_start)
+@dataclass(frozen=True)
+class _FirstRewardCandidate:
+    """One MOZE-era purchase's candidate first accrual under one rule (with any refunds of that purchase)."""
+
+    entry_id: int
+    rule_id: int
+    items: tuple[tuple[int, tuple], ...]  # ((source_entry_id, (window, post_on, estimate)), ...)
+    order_date: date
+
+
+@dataclass(frozen=True)
+class _FirstRewardPreviewItem:
+    candidate: _FirstRewardCandidate
+    amount: Decimal
+    window: tuple[date, date]
+
+
+@dataclass
+class _FirstRewardBatch:
+    candidates: list[_FirstRewardCandidate]
+    pairs: set[Pair]
+
+
+@contextmanager
+def first_reward_batch(db: Session, *, confirm_first_reward: bool = False):
+    """Collect MOZE-era first-accrual candidates across every `sync_entry` inside a multi-entry write
+    (split update, convert to split, transfer update) and evaluate / apply them together at exit (#585).
+
+    Collecting across the whole request guarantees:
+    - a 409 `first_reward_unconfirmed` preview lists every affected member and rule with the total before raising;
+    - the trial runs against the final post-write state of all non-candidate rows (dropped members, new members,
+      updated accruals) in real shared-cap allocation order, so preview equals confirmed posting."""
+    if _FIRST_REWARD_BATCH_KEY in db.info:
+        raise RuntimeError("nested first_reward_batch is not supported")
+    batch = _FirstRewardBatch(candidates=[], pairs=set())
+    db.info[_FIRST_REWARD_BATCH_KEY] = batch
+    try:
+        yield
+    except BaseException:
+        db.info.pop(_FIRST_REWARD_BATCH_KEY, None)
+        raise
+    db.info.pop(_FIRST_REWARD_BATCH_KEY, None)
+    if batch.candidates:
+        _apply_moze_first_accruals(db, batch.candidates, batch.pairs, confirm_first_reward=confirm_first_reward)
+
+
+def _evaluate_moze_first_accruals(
+    db: Session,
+    candidates: list[_FirstRewardCandidate],
+) -> list[_FirstRewardPreviewItem]:
+    """Run ONE trial inside a SAVEPOINT that always rolls back, grouping candidates by shared-cap window
+    `(lead_rule_id, window_start)` and evaluating each group in real allocation order `(order_date, entry_id, rule_id)`.
+
+    Zero-share candidates (whose allocated amount is 0) and zero-effect group windows (whose net estimated total
+    delta is 0) are pruned iteratively until a fixed point, so every surviving item matches what confirm will
+    actually post and no 0-amount accrual is ever created (#585)."""
+    by_window: dict[Pair, list[_FirstRewardCandidate]] = {}
+    for cand in candidates:
+        window_start = cand.items[0][1][0][0]
+        lead_rule_id = _group_ids(db, cand.rule_id)[0]
+        by_window.setdefault((lead_rule_id, window_start), []).append(cand)
+    for key in by_window:
+        by_window[key].sort(key=lambda c: (c.order_date, c.entry_id, c.rule_id))
+
+    before_by_window: dict[Pair, dict[int, tuple[int, Decimal]]] = {}
+    for lead_rule_id, window_start in by_window:
+        rows = _window_rows(db, [(lead_rule_id, window_start)], lock=False)
+        before_by_window[(lead_rule_id, window_start)] = {
+            r.id: (r.rule_id, Decimal(r.amount)) for r in rows if r.state == "estimated"
+        }
+
     # `_hook` clears `db.info` lock tracking on any rollback (a savepoint's too), whereas locks taken before
     # `begin_nested()` stay held by PostgreSQL after the savepoint rolls back.
     saved_locked = set(db.info.get(_LOCKED_KEY, ()))
@@ -610,15 +671,91 @@ def _first_reward_effect(db: Session, rule_id: int, items: list[tuple[int, tuple
     saved_cards = dict(db.info.get(_CARDS_KEY, {}))
     db.flush()
     nested = db.begin_nested()
+    preview: list[_FirstRewardPreviewItem] = []
     try:
-        for source_id, (win, post_on, value) in items:
-            db.add(RewardAccrual(
-                source_entry_id=source_id, rule_id=rule_id, window_start=win[0],
-                window_end=win[1], post_on=post_on, estimate=value, amount=value,
-            ))
-        db.flush()
-        recompute_window(db, rule_id, window_start, locked=True)
-        after_total = _rule_window_estimated_total(db, rule_id, window_start)
+        for (lead_rule_id, window_start), group_cands in sorted(by_window.items()):
+            before_est = before_by_window[(lead_rule_id, window_start)]
+            before_total = sum((amt for _, amt in before_est.values()), _ZERO)
+
+            active_indices = list(range(len(group_cands)))
+            trial_rows: dict[int, list[RewardAccrual]] = {}
+            for idx, cand in enumerate(group_cands):
+                added: list[RewardAccrual] = []
+                for source_id, (win, post_on, value) in cand.items:
+                    row = RewardAccrual(
+                        source_entry_id=source_id, rule_id=cand.rule_id,
+                        window_start=win[0], window_end=win[1],
+                        post_on=post_on, estimate=value, amount=value,
+                    )
+                    db.add(row)
+                    added.append(row)
+                trial_rows[idx] = added
+            db.flush()
+            trial_ids: dict[int, list[int]] = {
+                idx: [row.id for row in rows] for idx, rows in trial_rows.items()
+            }
+
+            after_by_id: dict[int, Decimal] = {}
+            while active_indices:
+                recompute_window(db, lead_rule_id, window_start, locked=True)
+                after_rows = _window_rows(db, [(lead_rule_id, window_start)], lock=False)
+                after_by_id = {r.id: Decimal(r.amount) for r in after_rows if r.state == "estimated"}
+                after_total = sum(after_by_id.values(), _ZERO)
+                window_delta = (after_total - before_total).quantize(_Q)
+                if window_delta == 0:
+                    doomed = [rid for idx in active_indices for rid in trial_ids.pop(idx)]
+                    if doomed:
+                        db.execute(delete(RewardAccrual).where(RewardAccrual.id.in_(doomed)).execution_options(
+                            synchronize_session="fetch"))
+                    active_indices.clear()
+                    db.flush()
+                    break
+                zero_indices = [
+                    idx for idx in active_indices
+                    if sum((after_by_id.get(rid, _ZERO) for rid in trial_ids[idx]), _ZERO) == 0
+                ]
+                if not zero_indices:
+                    break
+                doomed = [rid for idx in zero_indices for rid in trial_ids.pop(idx)]
+                if doomed:
+                    db.execute(delete(RewardAccrual).where(RewardAccrual.id.in_(doomed)).execution_options(
+                        synchronize_session="fetch"))
+                for idx in zero_indices:
+                    active_indices.remove(idx)
+                db.flush()
+
+            if not active_indices:
+                continue
+
+            # Per-candidate reported amount: strictly its own allocated accrual sum when existing rows did not
+            # move (`existing_delta == 0`); when a pre-existing estimated row shifted (e.g. rounding residual moving
+            # off an earlier entry, or an earlier-dated candidate displacing a later entry under a cap), attribute
+            # each rule's existing delta to that rule's first surviving candidate (else the group's first) so the
+            # reported items always sum to the window's net money delta.
+            own_amounts: dict[int, Decimal] = {
+                idx: sum((after_by_id.get(rid, _ZERO) for rid in trial_ids[idx]), _ZERO).quantize(_Q)
+                for idx in active_indices
+            }
+            existing_delta_by_rule: dict[int, Decimal] = {}
+            for rid, (rule_id, old_amt) in before_est.items():
+                diff = after_by_id.get(rid, _ZERO) - old_amt
+                if diff != 0:
+                    existing_delta_by_rule[rule_id] = existing_delta_by_rule.get(rule_id, _ZERO) + diff
+            if existing_delta_by_rule:
+                first_by_rule: dict[int, int] = {}
+                for idx in active_indices:
+                    first_by_rule.setdefault(group_cands[idx].rule_id, idx)
+                for rule_id, diff in existing_delta_by_rule.items():
+                    target_idx = first_by_rule.get(rule_id, active_indices[0])
+                    own_amounts[target_idx] = (own_amounts[target_idx] + diff).quantize(_Q)
+
+            for idx in active_indices:
+                cand = group_cands[idx]
+                preview.append(_FirstRewardPreviewItem(
+                    candidate=cand,
+                    amount=own_amounts[idx],
+                    window=cand.items[0][1][0],
+                ))
     finally:
         nested.rollback()
         if saved_locked:
@@ -627,40 +764,45 @@ def _first_reward_effect(db: Session, rule_id: int, items: list[tuple[int, tuple
             db.info[_RULES_KEY] = saved_rules
         if saved_cards:
             db.info[_CARDS_KEY] = saved_cards
-    return (after_total - before_total).quantize(_Q), window
+
+    preview.sort(key=lambda item: (item.candidate.order_date, item.candidate.entry_id, item.candidate.rule_id))
+    return preview
 
 
 def _apply_moze_first_accruals(
     db: Session,
-    candidates: dict[int, list[tuple[int, tuple]]],
+    candidates: list[_FirstRewardCandidate],
     pairs: set[Pair],
     *,
     confirm_first_reward: bool,
 ) -> None:
-    """#585: check each candidate first-accrual rule's money effect inside a savepoint. Effect == 0 skips creating
-    the accrual (so no 0-amount reward row can be posted); effect != 0 raises 409 `first_reward_unconfirmed`
-    unless `confirm_first_reward=True`, in which case the accruals are created and recomputed normally."""
-    nonzero: list[tuple[int, list[tuple[int, tuple]], Decimal, tuple[date, date]]] = []
-    for rule_id in sorted(candidates):
-        items = candidates[rule_id]
-        delta, window = _first_reward_effect(db, rule_id, items)
-        if delta != 0:
-            nonzero.append((rule_id, items, delta, window))
-    if not nonzero:
+    """#585: evaluate all candidate first-accrual rules of this write in ONE trial savepoint in real allocation
+    order (including shared-cap groups and rounding). Zero-share candidates and zero-effect windows are pruned
+    (so no 0-amount accrual is created); nonzero items raise 409 `first_reward_unconfirmed` listing every item
+    (entry id, rule, amount, window) and the total unless `confirm_first_reward=True`, in which case only the
+    surviving candidates are created in the same allocation order and recomputed."""
+    preview = _evaluate_moze_first_accruals(db, candidates)
+    if not preview:
         return
     if not confirm_first_reward:
         parts = []
-        for rule_id, _, delta, (start, end) in nonzero:
-            rule = db.get(RewardRule, rule_id)
-            name = rule.name if rule is not None else f"#{rule_id}"
+        total = _ZERO
+        for item in preview:
+            rule = db.get(RewardRule, item.candidate.rule_id)
+            name = rule.name if rule is not None else f"#{item.candidate.rule_id}"
+            start, end = item.window
+            total += item.amount
             parts.append(
-                f"rule {rule_id} ({name}): {_format_amount(delta)}, window {start.isoformat()}..{end.isoformat()}"
+                f"entry {item.candidate.entry_id} rule {item.candidate.rule_id} ({name}): "
+                f"{_format_amount(item.amount)}, window {start.isoformat()}..{end.isoformat()}"
             )
+        parts.append(f"total {_format_amount(total)}")
         raise CodedConflictError(FIRST_REWARD_UNCONFIRMED, "; ".join(parts))
-    for rule_id, items, _, _ in nonzero:
-        for source_id, (window, post_on, value) in items:
+    for item in preview:
+        cand = item.candidate
+        for source_id, (window, post_on, value) in cand.items:
             db.add(RewardAccrual(
-                source_entry_id=source_id, rule_id=rule_id, window_start=window[0],
+                source_entry_id=source_id, rule_id=cand.rule_id, window_start=window[0],
                 window_end=window[1], post_on=post_on, estimate=value, amount=value,
             ))
     db.flush()
@@ -703,23 +845,38 @@ def sync_entry(db: Session, entry_id: int, *, confirm_first_reward: bool = False
             db.delete(accrual)
         else:
             _set(accrual, *wanted[accrual.rule_id])
+    entries_by_id = {e.id: e for e in entries}
     purchase = _purchase_of(db, entry)
     moze_purchase = purchase is not None and _is_moze_purchase(db, purchase.id)
-    candidates: dict[int, list[tuple[int, tuple]]] = {}
+    candidates_by_rule: dict[int, list[tuple[int, tuple]]] = {}
     for source_id, wanted in desired.items():
         for rule_id, target in wanted.items():
             if (source_id, rule_id) in have:
                 continue
             if moze_purchase and (purchase.id, rule_id) not in have and not _has_accrual(db, purchase.id, rule_id):
-                candidates.setdefault(rule_id, []).append((source_id, target))
+                candidates_by_rule.setdefault(rule_id, []).append((source_id, target))
             else:
                 window, post_on, value = target
                 db.add(RewardAccrual(source_entry_id=source_id, rule_id=rule_id, window_start=window[0],
                                      window_end=window[1], post_on=post_on, estimate=value, amount=value))
     db.flush()
     _recompute_all(db, pairs)
-    if candidates:
-        _apply_moze_first_accruals(db, candidates, pairs, confirm_first_reward=confirm_first_reward)
+    if candidates_by_rule:
+        entry_candidates = [
+            _FirstRewardCandidate(
+                entry_id=purchase.id,
+                rule_id=rule_id,
+                items=tuple(sorted(items, key=lambda pair: (entries_by_id[pair[0]].entry_date, pair[0]))),
+                order_date=min(entries_by_id[source_id].entry_date for source_id, _ in items),
+            )
+            for rule_id, items in sorted(candidates_by_rule.items())
+        ]
+        batch: _FirstRewardBatch | None = db.info.get(_FIRST_REWARD_BATCH_KEY)
+        if batch is not None:
+            batch.candidates.extend(entry_candidates)
+            batch.pairs.update(pairs)
+        else:
+            _apply_moze_first_accruals(db, entry_candidates, pairs, confirm_first_reward=confirm_first_reward)
 
 
 def _accruals_of(db: Session, entry_ids: Iterable[int]) -> list[RewardAccrual]:

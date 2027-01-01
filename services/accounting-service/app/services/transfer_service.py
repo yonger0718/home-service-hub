@@ -161,10 +161,11 @@ def _write_leg_extras(
     # P12 tier 2: both legs' old and new windows in ONE lock_windows before either leg syncs, so two transfers whose
     # legs touch the same windows in opposite order cannot each hold one and wait on the other.
     reward_engine.lock_written_entries(db, (out_leg, in_leg))
-    for leg in (out_leg, in_leg):
-        key, project_id, flag = (before or {}).get(leg.id, (None, None, (False, None)))
-        reward_engine.after_write(db, leg, before_key=key, before_project_id=project_id, before_flag=flag,
-                                  confirm_first_reward=confirm_first_reward)
+    with reward_engine.first_reward_batch(db, confirm_first_reward=confirm_first_reward):
+        for leg in (out_leg, in_leg):
+            key, project_id, flag = (before or {}).get(leg.id, (None, None, (False, None)))
+            reward_engine.after_write(db, leg, before_key=key, before_project_id=project_id, before_flag=flag,
+                                      confirm_first_reward=confirm_first_reward)
     if remember:
         remember_defaults(db, payload.category_id, payload.from_account_id, payload.project_id)
 
