@@ -595,11 +595,6 @@ def test_replay_xirr_matches_summary_when_sell_costs_zero_and_quote_equals_close
 ):
     today = date(2025, 6, 9)  # Monday
 
-    class _FrozenDate(date):
-        @classmethod
-        def today(cls) -> date:
-            return today
-
     acct = _seed_cash_account(db_session, currency="TWD", opening_date=date(2025, 1, 1))
     _seed_tx(
         db_session,
@@ -653,7 +648,7 @@ def test_replay_xirr_matches_summary_when_sell_costs_zero_and_quote_equals_close
     _seed_fx(db_session, currency="USD", d=today, rate="31")
     db_session.commit()
 
-    monkeypatch.setattr(portfolio_service, "date_type", _FrozenDate)
+    monkeypatch.setattr(portfolio_snapshot_service, "_today_tw", lambda: today)
     monkeypatch.setattr(
         portfolio_service, "_estimate_sell_costs", lambda _gross: Decimal("0")
     )

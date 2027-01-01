@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 import pytest
 
-from app.services import portfolio_service
+from app.services import portfolio_service, portfolio_snapshot_service
 from app.services.portfolio_service import (
     LIFETIME_XIRR_NOTE_ENV,
     LIFETIME_XIRR_NOTE_MAX_CHARS,
@@ -81,7 +81,7 @@ def test_a_cut_does_not_leave_a_space_before_the_ellipsis(monkeypatch):
 
 @patch("app.services.portfolio_service.get_stock_quotes")
 def test_the_summary_carries_the_note(mock_get_quotes, db_session, monkeypatch):
-    monkeypatch.setattr(portfolio_service, "date_type", FrozenDate)
+    monkeypatch.setattr(portfolio_snapshot_service, "_today_tw", FrozenDate.today)
     monkeypatch.setenv(LIFETIME_XIRR_NOTE_ENV, NOTE)
     mock_get_quotes.return_value = _quote()
     db_session.add(_buy("0000T1", date(2025, 1, 10), qty=100))
@@ -95,7 +95,7 @@ def test_the_summary_carries_the_note(mock_get_quotes, db_session, monkeypatch):
 
 @patch("app.services.portfolio_service.get_stock_quotes")
 def test_the_summary_has_no_note_when_the_setting_is_unset(mock_get_quotes, db_session, monkeypatch):
-    monkeypatch.setattr(portfolio_service, "date_type", FrozenDate)
+    monkeypatch.setattr(portfolio_snapshot_service, "_today_tw", FrozenDate.today)
     monkeypatch.delenv(LIFETIME_XIRR_NOTE_ENV, raising=False)
     mock_get_quotes.return_value = _quote()
     db_session.add(_buy("0000T1", date(2025, 1, 10), qty=100))

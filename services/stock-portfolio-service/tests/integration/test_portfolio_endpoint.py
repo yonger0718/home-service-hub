@@ -7,13 +7,7 @@ from app.models.fx_rate import FxRate
 from app.models import portfolio as models
 from app.models.portfolio_snapshot import PortfolioSnapshot
 from app.models.price_history import PriceHistory
-from app.services import portfolio_service
-
-
-class FrozenDate(date):
-    @classmethod
-    def today(cls) -> date:
-        return date(2026, 5, 29)
+from app.services import portfolio_snapshot_service
 
 
 def _dt(value: date) -> datetime:
@@ -38,7 +32,7 @@ def _account(
 
 
 def test_summary_endpoint_returns_windowed_xirr_fields(client, db_session, monkeypatch) -> None:
-    monkeypatch.setattr(portfolio_service, "date_type", FrozenDate)
+    monkeypatch.setattr(portfolio_snapshot_service, "_today_tw", lambda: date(2026, 5, 29))
     db_session.add(
         models.Transaction(
             symbol="0050",
@@ -137,8 +131,9 @@ def test_summary_endpoint_includes_cash_and_assets_single_twd_account(client, db
     assert Decimal(body["total_assets_twd"]) == Decimal("100000")
 
 
-def test_summary_endpoint_includes_cash_and_assets_mixed_currencies(client, db_session) -> None:
-    today = date.today()
+def test_summary_endpoint_includes_cash_and_assets_mixed_currencies(client, db_session, monkeypatch) -> None:
+    today = date(2026, 5, 29)
+    monkeypatch.setattr(portfolio_snapshot_service, "_today_tw", lambda: today)
     db_session.add_all(
         [
             _account(

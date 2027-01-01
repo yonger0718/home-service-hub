@@ -273,7 +273,9 @@ def list_rows(
 
 
 def list_balances(db: Session, *, as_of_date: date | None = None) -> list[dict[str, object]]:
-    effective_date = as_of_date or date.today()
+    from . import portfolio_snapshot_service
+
+    effective_date = as_of_date or portfolio_snapshot_service._today_tw()
     rows = (
         db.query(
             models.BrokerCashFlow.broker,

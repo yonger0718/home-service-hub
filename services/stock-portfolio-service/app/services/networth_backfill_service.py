@@ -695,7 +695,9 @@ def dividend_flows(db: Session) -> list[tuple[dt_date, Decimal]]:
             _ex_date_of(dividend),
             (Decimal(dividend.amount) / _pence_divisor(dividend.currency)) * Decimal(dividend.fx_rate_to_twd or 1),
         ))
-    for line in dividend_match_service.lines(db, as_of=dt_date.today()):
+    from . import portfolio_snapshot_service
+
+    for line in dividend_match_service.lines(db, as_of=portfolio_snapshot_service._today_tw()):
         if line.counted:  # a line without a rate is not counted, here as in the summary
             flows.append((line.day, dividend_match_service.twd(line)))
     return sorted(flows, key=lambda flow: flow[0])
@@ -1709,7 +1711,9 @@ def _main(argv: Optional[list[str]] = None) -> int:
             return 0
 
         from_d = min(candidates)
-        to_d = dt_date.today()
+        from . import portfolio_snapshot_service
+
+        to_d = portfolio_snapshot_service._today_tw()
         result = replay_snapshots_range(db, from_d, to_d, dry_run=args.dry_run)
         if result.errors:
             for error in result.errors:

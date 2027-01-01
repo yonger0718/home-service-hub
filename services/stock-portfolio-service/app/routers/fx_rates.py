@@ -34,10 +34,12 @@ def lookup_fx_rate(
     raw_cur = currency.strip()
     is_gbp_pence = raw_cur == "GBp"
     cur = "GBp" if is_gbp_pence else raw_cur.upper()
+    from ..services import portfolio_snapshot_service
+
+    asof = on or portfolio_snapshot_service._today_tw()
     if cur == "TWD":
-        return FxRateLookupResponse(currency=cur, date=on or date.today(), rate_to_twd=Decimal("1"))
+        return FxRateLookupResponse(currency=cur, date=asof, rate_to_twd=Decimal("1"))
     base_currency = "GBP" if is_gbp_pence else cur
-    asof = on or date.today()
     rate = quotes_fx_service.get_rate(db, base_currency, asof)
     if rate is not None and is_gbp_pence:
         rate = rate / Decimal("100")

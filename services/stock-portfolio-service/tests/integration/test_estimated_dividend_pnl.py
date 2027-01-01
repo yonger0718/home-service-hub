@@ -196,11 +196,8 @@ def test_tw_calendar_cutoff_with_aware_instants(db_session):
 def test_same_symbol_foreign_native_totals_never_include_tw_pending(client, db_session, monkeypatch, missing):
     from app.models.price_history import PriceHistory
     from app.models.fx_rate import FXRate
-    class FrozenDate(date):
-        @classmethod
-        def today(cls):
-            return date(2026, 9, 12)
-    monkeypatch.setattr(portfolio, 'date_type', FrozenDate)
+    from app.services import portfolio_snapshot_service
+    monkeypatch.setattr(portfolio_snapshot_service, '_today_tw', lambda: date(2026, 9, 12))
     seed(db_session)
     pending(db_session)
     for market, currency, fx in [('US', 'USD', 32), ('LSE', 'GBP', 40)]:

@@ -14,7 +14,6 @@ from app.models import portfolio as models
 from app.models.fx_rate import FXRate
 from app.models.portfolio_snapshot import PortfolioSnapshot
 from app.models.price_history import PriceHistory
-from app.routers import portfolio as portfolio_router
 from app.services import networth_backfill_service, portfolio_service, portfolio_snapshot_service
 from tests.dividend_histories import SYMBOLS, generate
 from tests.firstrade_files import buy, csv, dividend, dividend_note, import_file
@@ -26,30 +25,16 @@ PAID = date(2026, 3, 3)  # the day of the broker's row: tests.firstrade_files.di
 TODAY = date(2026, 3, 20)
 
 
-class FrozenDate(date):
-    @classmethod
-    def today(cls) -> date:
-        return TODAY
-
-
 @pytest.fixture(autouse=True)
 def today(monkeypatch):
-    monkeypatch.setattr(portfolio_service, "date_type", FrozenDate)
-    monkeypatch.setattr(portfolio_router, "date_type", FrozenDate)
+    monkeypatch.setattr(portfolio_snapshot_service, "_today_tw", lambda: TODAY)
     with patch("app.services.portfolio_service.get_stock_quotes", return_value={}):
         yield
 
 
 def _on(monkeypatch, day: date) -> None:
     """Make ``day`` today for the summary and the list."""
-
-    class Day(date):
-        @classmethod
-        def today(cls) -> date:
-            return day
-
-    monkeypatch.setattr(portfolio_service, "date_type", Day)
-    monkeypatch.setattr(portfolio_router, "date_type", Day)
+    monkeypatch.setattr(portfolio_snapshot_service, "_today_tw", lambda: day)
 
 
 def _utc(day: date) -> datetime:
@@ -833,12 +818,7 @@ def test_the_list_marks_an_estimate_whose_broker_row_is_late(client, db_session,
 
     assert _listed(client)["items"][0]["match_lines"][0]["state"] == "estimated"
 
-    class Later(date):
-        @classmethod
-        def today(cls) -> date:
-            return EX + timedelta(days=61)
-
-    monkeypatch.setattr(portfolio_router, "date_type", Later)
+    monkeypatch.setattr(portfolio_snapshot_service, "_today_tw", lambda: EX + timedelta(days=61))
     line = _listed(client)["items"][0]["match_lines"][0]
     assert (line["state"], line["counted"], D(line["amount"])) == ("overdue", True, D("10.00"))
 

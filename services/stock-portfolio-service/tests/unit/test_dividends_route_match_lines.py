@@ -8,8 +8,7 @@ from unittest.mock import patch
 import pytest
 
 from app.models import portfolio as models
-from app.routers import portfolio as portfolio_router
-from app.services import dividend_match_service, portfolio_service
+from app.services import dividend_match_service, portfolio_service, portfolio_snapshot_service
 
 D = Decimal
 BASE = "/api/portfolio"
@@ -18,16 +17,9 @@ PAID = date(2026, 4, 14)
 TODAY = date(2026, 4, 25)
 
 
-class _FrozenDate(date):
-    @classmethod
-    def today(cls) -> date:
-        return TODAY
-
-
 @pytest.fixture(autouse=True)
 def _freeze_today(monkeypatch):
-    monkeypatch.setattr(portfolio_router, "date_type", _FrozenDate)
-    monkeypatch.setattr(portfolio_service, "date_type", _FrozenDate)
+    monkeypatch.setattr(portfolio_snapshot_service, "_today_tw", lambda: TODAY)
     with patch("app.services.portfolio_service.get_stock_quotes", return_value={}):
         yield
 

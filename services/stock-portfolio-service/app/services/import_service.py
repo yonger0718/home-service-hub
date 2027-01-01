@@ -940,7 +940,9 @@ def _broker_fx_rate(db: Session, broker: str, currency: str, date_: date_type) -
 
 
 def _yfinance_period_covering(earliest: date_type, today: date_type | None = None) -> str:
-    days = ((today or date_type.today()) - earliest).days
+    from . import portfolio_snapshot_service
+
+    days = ((today or portfolio_snapshot_service._today_tw()) - earliest).days
     for limit, period in ((180, "6mo"), (365, "1y"), (730, "2y"), (1825, "5y"), (3650, "10y")):
         if days < limit:
             return period

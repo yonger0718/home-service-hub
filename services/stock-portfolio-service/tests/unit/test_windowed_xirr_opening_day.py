@@ -13,9 +13,9 @@ from unittest.mock import patch
 import pytest
 
 from app.models import portfolio as models
-from app.services import portfolio_service
+from app.services import portfolio_service, portfolio_snapshot_service
 
-from .test_windowed_xirr import FrozenDate, _buy, _price, _quote, _sell, _snapshot
+from .test_windowed_xirr import _buy, _price, _quote, _sell, _snapshot
 
 # FrozenDate.today() is 2026-05-29; the 1y window starts 365 days before it.
 TODAY = date(2026, 5, 29)
@@ -35,7 +35,7 @@ def _dividend(symbol: str, day: date, amount: str) -> models.Dividend:
 
 def _summary_and_window_flows(db_session, mock_get_quotes, monkeypatch, opening_day: date, opening_value: str):
     """The summary, and the flows the 1y window handed to the XIRR function (found by their opening flow)."""
-    monkeypatch.setattr(portfolio_service, "date_type", FrozenDate)
+    monkeypatch.setattr(portfolio_snapshot_service, "_today_tw", lambda: TODAY)
     mock_get_quotes.return_value = _quote()
     db_session.commit()
     with patch.object(portfolio_service, "_calculate_xirr", wraps=portfolio_service._calculate_xirr) as xirr:
@@ -172,7 +172,7 @@ def test_a_holdings_own_window_still_counts_a_first_day_trade_as_a_flow(mock_get
     db_session.add(_buy("0050", OPEN_1Y, qty=40))
     db_session.add(_snapshot(OPEN_1Y, market_value="1000"))
     db_session.add(_price("0050", OPEN_1Y))
-    monkeypatch.setattr(portfolio_service, "date_type", FrozenDate)
+    monkeypatch.setattr(portfolio_snapshot_service, "_today_tw", lambda: TODAY)
     mock_get_quotes.return_value = _quote()
     db_session.commit()
 
