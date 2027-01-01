@@ -12,7 +12,8 @@ from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 
-from sqlalchemy import create_engine, select, text
+from shared_lib.database import create_taipei_engine
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from worker import composite
@@ -309,7 +310,7 @@ def run(cfg: WorkerConfig, runner: Runner, *, limit: int | None) -> dict:
     totals = {"statements": 0, "lines": 0, "claims": 0, "unmatched_lines": 0, "unmatched_entries": 0,
               "guardrail_failed": 0, "parse_failed": 0, "unmapped": 0, "existing": 0, "verify_errors": 0,
               "composite_files": 0, "composite_sections": 0, "no_text_layer": 0, "pdf_failed": 0, "cases": {}, "errors": []}
-    engine = create_engine(cfg.verify_db_url, hide_parameters=True)
+    engine = create_taipei_engine(cfg.verify_db_url, hide_parameters=True)  # Taipei session days (#653)
     try:
         # Phase 1: parse (or load the cache) with no database connection open.
         pending: list[tuple[str, int, parse_schema.StatementParse]] = []

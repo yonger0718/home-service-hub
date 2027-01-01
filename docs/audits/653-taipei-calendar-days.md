@@ -99,7 +99,7 @@ Each site below is **fixed** through `todayIso` or `currentMonth`; no separate c
 | --- | --- | --- |
 | `services/accounting-service/app/services/ledger_service.py:71` | correct as is | Accounting calendar clock already uses LEDGER_TZ. |
 | `services/stock-portfolio-service/app/services/portfolio_snapshot_service.py:32` | correct as is | Portfolio calendar clock already uses UTC+8; 00:30 regression added. |
-| `services/stock-portfolio-service/app/models/broker_account.py:60` | correct as is | Depends on the database session zone; new accounting integration test pins Asia/Taipei and server-default semantics. |
+| `services/stock-portfolio-service/app/models/broker_account.py:60` | correct with the session fix | `CURRENT_DATE` follows the session time zone, which every connection now sets to Asia/Taipei (see "Database session time zone"). |
 | `services/stock-portfolio-service/app/services/portfolio_service.py:470` | correct as is | The issue calls this _normalize_trade_date. In this checkout it is a UTC day-trade bucket helper. At 16:00 UTC it returns the preceding Taipei calendar date. Foreign rows are explicitly excluded from TW day-trade flags; this is not the ledger calendar-day converter. |
 
 ## Notifier, scripts and day naming audit
@@ -181,7 +181,7 @@ round-isolation test. The fixture now specifies Taipei instants and crosses into
 00:30 Taipei; the corrected full UTC run passes.
 
 - Python: changed files parsed with `ast.parse`; tests intentionally not run. The operator must run accounting integration, notifier and worker tests, and portfolio unit tests.
-- Database timezone is an assumption pinned by a new test, not a live database verification in this run.
+- The database session time zone is set by the program on every connection (see below), so it no longer depends on the server configuration.
 
 ### Changed regression tests
 
@@ -202,3 +202,34 @@ Operator-run Python tests:
 - `services/accounting-service/tests/worker/test_constraints.py`: metadata day default and explicit-date override.
 - `services/stock-portfolio-service/tests/unit/test_trade_calendar_date.py`: 16:00 UTC trade buckets and 00:30 Taipei snapshot date.
 - `services/stock-portfolio-service/tests/unit/test_taipei_today_642.py`: summary windows now exercise the actual Taipei clock helper at 00:30.
+
+## Database session time zone
+
+PostgreSQL evaluates `CURRENT_DATE`, `now()::date` and every `timestamptz` to `date` cast in the session time zone.
+Before this change the session took the server's `TimeZone` setting, so a server (or a replacement server) set to
+UTC would have shifted those days by eight hours without any test noticing.
+
+Every connection now sets the session time zone itself (libpq `options=-c TimeZone=Asia/Taipei`) through
+`shared_lib.database.create_taipei_engine`, which `create_db_engine` also uses. Call sites:
+
+- accounting API, CLI and scripts: `app/database.py` (`create_db_engine`; scripts and the card-feed CLI use its
+  `SessionLocal`);
+- accounting worker `verify`: `worker/verify.py` (its own read-only URL);
+- Alembic, both services: `alembic/env.py`;
+- portfolio API and timers: `app/database.py` (`create_db_engine`).
+
+Database-side day computations this protects:
+
+- portfolio `broker_account.opening_date` server default `CURRENT_DATE`;
+- portfolio Cathay import matching `date(transaction.trade_date)` and the cash-flow cut-off
+  `CAST(transaction.trade_date AS DATE)`;
+- `timestamptz` server defaults (`now()`) in both services keep the same instant; only their rendering changes.
+
+The test Postgres server stays in UTC on purpose: the tests pass only because the program sets the session zone.
+
+- `shared-python-lib/tests/test_database_session_time_zone.py`: the option is added for PostgreSQL, kept with other
+  options, idempotent, and left out for other dialects.
+- `services/accounting-service/tests/integration/test_taipei_session_date.py`: the session reports Asia/Taipei with
+  source `client`, for the test engine, for `create_db_engine` and for the connection Alembic opens.
+- `services/*/tests/unit/test_db_session_time_zone.py`: no production code calls `create_engine` or
+  `engine_from_config` directly.

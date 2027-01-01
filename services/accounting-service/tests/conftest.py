@@ -14,12 +14,13 @@ from alembic import command
 from alembic.config import Config
 from fastapi.testclient import TestClient
 from requests.exceptions import ConnectionError as RequestsConnectionError
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, text  # create_engine: the admin engine only
 from sqlalchemy.engine import URL, Engine, make_url
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import sessionmaker
 
 from app.database import SQLALCHEMY_DATABASE_URL, get_db, get_engine
+from shared_lib.database import create_taipei_engine
 from app.main import app
 from app.models import (
     Account,
@@ -210,7 +211,7 @@ def alembic_config():
 def pg_engine():
     with _disposable_database() as url:
         command.upgrade(_alembic_config(url), "head")
-        engine = create_engine(url, hide_parameters=True)  # same as app.database.engine
+        engine = create_taipei_engine(url, hide_parameters=True)  # same session settings as app.database.engine
         try:
             yield engine
         finally:
