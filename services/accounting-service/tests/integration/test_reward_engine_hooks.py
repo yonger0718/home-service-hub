@@ -28,6 +28,8 @@ from tests.helpers import (
     make_account, make_definition, make_entry, make_instance, race, schedule_line,
 )
 
+from tests.split_confirmation import member_delete_token
+
 DAY = date(2026, 11, 20)
 NOV_WINDOW = (date(2026, 11, 16), date(2026, 12, 15))
 
@@ -836,9 +838,11 @@ def test_split_writes_take_one_window_lock(db_session):
     assert window_locks(create) == 1
     first_id, second_id = (entry_id for entry_id, _ in created["result"].members)
 
+    put_body = _split_in([_member(card, rule, "400", DAY, id=second_id), _member(card, rule, "50", DEC_DAY)])
+    token = member_delete_token(db_session, created["result"].group_id, put_body.model_dump())
+
     def put():
-        split_service.update_split(db_session, created["result"].group_id, _split_in(
-            [_member(card, rule, "400", DAY, id=second_id), _member(card, rule, "50", DEC_DAY)]))
+        split_service.update_split(db_session, created["result"].group_id, put_body, confirm_token=token)
 
     assert window_locks(put) == 1
     assert _accruals(db_session, source_entry_id=first_id) == []

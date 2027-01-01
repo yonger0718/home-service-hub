@@ -29,6 +29,7 @@ class NotFoundError(Exception):
 # Codes of the split rework (§1.6). A 409 message is "<code>" or "<code>: <detail>"; the SPA matches the prefix.
 MEMBER_NOT_FOUND = "member_not_found"  # the 404 of an id that is not a member of the group
 MEMBER_LOCKED = "member_locked"
+MEMBERS_UNCONFIRMED = "members_unconfirmed"  # JSON detail: omitted members and their fee / discount children
 ALREADY_GROUPED = "already_grouped"
 ENTRY_LOCKED = "entry_locked"
 KIND_NOT_SPLITTABLE = "kind_not_splittable"
