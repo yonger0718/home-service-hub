@@ -79,6 +79,23 @@ class RewardRulesIn(BaseModel):
     reward_rule_ids: list[Int32]
 
 
+class FirstRewardPreview(BaseModel):
+    """JSON in 409 `first_reward_unconfirmed`. `new_items` contain final amounts and rule/window fields.
+
+    For pre-request entries use `entry_id`; for new split members use `request_key="members.<index>"`
+    (zero-based submitted position), `entry_date` and nullable `entry_name`, with no database ids.
+    A newly created refund uses `request_key="refund"` with the same date/name fields and no ids.
+    `adjustments` name only pre-request accruals by stable `accrual_id` and `entry_id`, with before/after.
+    `total` is all new amounts plus adjustment deltas. Confirm sends `confirm_first_reward=true` and
+    `confirm_token`; the token binds the submitted request and final stable preview, excluding trial ids.
+    """
+
+    new_items: list[dict]
+    adjustments: list[dict]
+    total: str
+    confirm_token: str
+
+
 MAX_SPLIT_MEMBERS = 50  # POST /splits and convert; PUT /splits/{id} allows max(50, the group's current member count)
 ClientKey = Annotated[str, Field(min_length=1, max_length=64)]
 

@@ -196,5 +196,5 @@ def refund(db: Session, entry_id: int, payload: RefundIn, *, source: str = "manu
     )
     db.add(entry)
     db.flush()
-    reward_engine.sync_entry(db, entry.id)  # spec 5.1: one accrual per rule of the purchase, in its window
+    reward_engine.sync_entry(db, entry.id, first_reward_entry_keys={entry.id: "refund"})  # spec 5.1: one accrual per rule of the purchase, in its window
     return entry.id

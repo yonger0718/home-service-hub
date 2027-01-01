@@ -521,11 +521,12 @@ def update_split(db: Session, group_id: int, payload: SplitIn, *, http_get=None,
     for entry_id in drop_ids:  # §1.5: the same refusal as a single delete; not kind-gated like SCHEDULED_LOAN
         schedule_entry_hooks.assert_not_referenced(db, loan_entry_id=entry_id)
     _lock_reward_windows(db, members, before_ids, drop_ids)
-    delete_entries_cascade(db, drop_ids)  # expires the session; rows are re-read below under the held locks
     with reward_engine.first_reward_batch(db, confirm_first_reward=confirm_first_reward):
+        delete_entries_cascade(db, drop_ids)  # expires the session; re-read under the held locks
         for member in members:
             if member.action == "new":
                 member.entry_id = insert_prepared(db, member.prepared, group_id=group_id, remember=False)
+                reward_engine.first_reward_member(db, member.entry_id, member.index)
             elif member.action == "keep":
                 _apply_keep(db, db.get(LedgerEntry, member.entry_id), member.item)
             elif member.change == "financial":
@@ -628,6 +629,7 @@ def convert_to_split(db: Session, entry_id: int, payload: SplitIn, *, http_get=N
             else:
                 member.entry_id = insert_prepared(db, member.prepared, group_id=group.id, remember=False,
                                                   source=source)
+                reward_engine.first_reward_member(db, member.entry_id, member.index)
     db.flush()
     remember_all_defaults(db, [member.prepared for member in members])
     return SplitResult(group.id, [(member.entry_id, member.item.client_key) for member in members])

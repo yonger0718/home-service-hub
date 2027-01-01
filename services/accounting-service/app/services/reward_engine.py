@@ -9,6 +9,7 @@ Lock contract (P12): the caller locks its ledger rows first; the engine then tak
 from __future__ import annotations
 
 import json
+from hashlib import sha256
 
 from collections.abc import Collection, Iterable, Mapping
 from contextlib import contextmanager
@@ -40,6 +41,7 @@ _ZERO = Decimal("0")
 Pair = tuple[int, date]  # (rule_id, window_start)
 _LOCKED_KEY = "reward_engine.locked_windows"  # db.info: the (rule_id, window_start) keys this transaction locked
 _HOOKED_KEY = "reward_engine.lock_hooks"
+_FIRST_REWARD_CONFIRM_KEY = "reward_engine.first_reward_confirm"
 _FIRST_REWARD_BATCH_KEY = "reward_engine.first_reward_batch"  # db.info: deferred MOZE first-accrual batch (#585)
 
 
@@ -615,24 +617,68 @@ class _FirstRewardPreviewItem:
     amount: Decimal
 
 
+def _plan_digest(value: object) -> str:
+    return sha256(json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
+
+
+@contextmanager
+def first_reward_confirmation(db: Session, *, path: str, payload: dict, drop_children: bool = False,
+                              confirmed: bool = False, token: str | None = None):
+    """Bind HTTP confirmation to the submitted request and final stable preview, never trial sequence ids.
+
+    The request digest also rejects changes that leave capped reward amounts unchanged. Internal callers still
+    own their confirmation policy; the five HTTP update routes require both this token and admin confirmation.
+    """
+    request_digest = _plan_digest({"path": path, "payload": payload, "drop_children": drop_children})
+    if confirmed and (not token or token.split(".")[0] != request_digest):
+        raise CodedConflictError(FIRST_REWARD_UNCONFIRMED, "confirmation plan changed; request a new preview")
+    confirmation = {"request_digest": request_digest, "token": token, "matched": False}
+    db.info[_FIRST_REWARD_CONFIRM_KEY] = confirmation
+    try:
+        yield
+        if confirmed and not confirmation["matched"]:
+            raise CodedConflictError(FIRST_REWARD_UNCONFIRMED, "reward plan changed; request a new preview")
+    finally:
+        db.info.pop(_FIRST_REWARD_CONFIRM_KEY, None)
+
+
+def _first_reward_rows(db: Session, pairs: Iterable[Pair]) -> dict[int, dict]:
+    """Detached identities and amounts; called before request writes and inside the final trial."""
+    return {
+        row.id: {
+            "entry_id": row.source_entry_id, "rule_id": row.rule_id,
+            "window_start": row.window_start.isoformat(), "window_end": row.window_end.isoformat(),
+            "amount": _format_amount(Decimal(row.amount)),
+        }
+        for row in _window_rows(db, pairs, lock=False) if row.state == "estimated"
+    }
+
+
 @dataclass
 class _FirstRewardBatch:
     candidates: list[_FirstRewardCandidate]
     pairs: set[Pair]
+    before: dict[int, dict]
+    entry_keys: dict[int, str]
+
+
+def first_reward_member(db: Session, entry_id: int, position: int) -> None:
+    """Register a newly inserted member by its zero-based submitted position, before batch evaluation."""
+    batch = db.info[_FIRST_REWARD_BATCH_KEY]
+    batch.entry_keys[entry_id] = f"members.{position}"
 
 
 @contextmanager
 def first_reward_batch(db: Session, *, confirm_first_reward: bool = False):
-    """Collect MOZE-era first-accrual candidates across every `sync_entry` inside a multi-entry write
-    (split update, convert to split, transfer update) and evaluate / apply them together at exit (#585).
+    """Collect first-accrual candidates and compare final trial rows to the pre-write window baseline.
 
-    Collecting across the whole request guarantees:
-    - a 409 `first_reward_unconfirmed` preview lists each new source accrual, existing adjustment, and net total;
-    - the trial runs against the final post-write state of all non-candidate rows (dropped members, new members,
-      updated accruals) in real shared-cap allocation order, so preview equals confirmed posting."""
+    Callers hold the union of affected windows before entering. New split members are registered by submitted
+    position; their accruals are new items at their final amount, never adjustments with rolled-back ids.
+    """
     if _FIRST_REWARD_BATCH_KEY in db.info:
         raise RuntimeError("nested first_reward_batch is not supported")
-    batch = _FirstRewardBatch(candidates=[], pairs=set())
+    batch = _FirstRewardBatch(candidates=[], pairs=set(held_windows(db)),
+                              before=_first_reward_rows(db, held_windows(db)), entry_keys={})
     db.info[_FIRST_REWARD_BATCH_KEY] = batch
     try:
         yield
@@ -641,14 +687,16 @@ def first_reward_batch(db: Session, *, confirm_first_reward: bool = False):
         raise
     db.info.pop(_FIRST_REWARD_BATCH_KEY, None)
     if batch.candidates:
-        _apply_moze_first_accruals(db, batch.candidates, batch.pairs, confirm_first_reward=confirm_first_reward)
+        _apply_moze_first_accruals(db, batch.candidates, batch.pairs, before=batch.before,
+                                 entry_keys=batch.entry_keys, confirm_first_reward=confirm_first_reward)
 
 
 def _evaluate_moze_first_accruals(
     db: Session,
     candidates: list[_FirstRewardCandidate],
-) -> tuple[list[_FirstRewardPreviewItem], list[dict]]:
-    """Trial all candidates in allocation order; return actual new rows and existing-row adjustments.
+    pairs: set[Pair],
+) -> tuple[list[_FirstRewardPreviewItem], dict[int, dict]]:
+    """Trial candidates in allocation order; return surviving candidates and all final window rows.
 
     Each pruning round exits or strictly shrinks the active source-row set, including refunds. Recompute
     after pruning: removing a zero row can move the group's rounding residual onto a surviving row.
@@ -662,18 +710,12 @@ def _evaluate_moze_first_accruals(
     for key in by_window:
         by_window[key].sort(key=lambda c: (c.order_date, c.entry_id, c.rule_id))
 
-    # Copy scalars before trial writes / rollback expire the ORM rows.
-    before_by_window: dict[Pair, dict[int, dict]] = {}
-    for key in by_window:
-        rows = _window_rows(db, [key], lock=False)
-        before_by_window[key] = {
-            r.id: {
-                "accrual_id": r.id, "entry_id": r.source_entry_id, "rule_id": r.rule_id,
-                "window_start": r.window_start.isoformat(), "window_end": r.window_end.isoformat(),
-                "before": _format_amount(Decimal(r.amount)),
-            }
-            for r in rows if r.state == "estimated"
-        }
+    # Gate candidates against the post-write base; item identity uses the earlier request baseline instead.
+    before_totals = {
+        key: sum((Decimal(row.amount) for row in _window_rows(db, [key], lock=False)
+                  if row.state == "estimated"), _ZERO)
+        for key in by_window
+    }
 
     # `_hook` clears tracking on savepoint rollback, but locks taken before it remain held.
     saved_locked = set(db.info.get(_LOCKED_KEY, ()))
@@ -682,12 +724,11 @@ def _evaluate_moze_first_accruals(
     db.flush()
     nested = db.begin_nested()
     preview: list[_FirstRewardPreviewItem] = []
-    adjustments: list[dict] = []
+    final_rows: dict[int, dict] = {}
     try:
         for key, group_cands in sorted(by_window.items()):
             lead_rule_id, window_start = key
-            before_est = before_by_window[key]
-            before_total = sum((Decimal(r["before"]) for r in before_est.values()), _ZERO)
+            before_total = before_totals[key]
             active: list[RewardAccrual] = []
             for cand in group_cands:
                 for source_id, (win, post_on, value) in cand.items:
@@ -723,14 +764,8 @@ def _evaluate_moze_first_accruals(
                     window=(row.window_start, row.window_end), post_on=row.post_on,
                     estimate=Decimal(row.estimate), amount=after_by_id[row.id],
                 ))
-            for rid, before in before_est.items():
-                after = after_by_id[rid]
-                if after != Decimal(before["before"]):
-                    rule = db.get(RewardRule, before["rule_id"])
-                    adjustments.append({
-                        **before, "rule_name": rule.name,
-                        "after": _format_amount(after),
-                    })
+        _recompute_all(db, pairs)
+        final_rows = _first_reward_rows(db, pairs)
     finally:
         nested.rollback()
         if saved_locked:
@@ -740,7 +775,7 @@ def _evaluate_moze_first_accruals(
         if saved_cards:
             db.info[_CARDS_KEY] = saved_cards
 
-    return preview, adjustments
+    return preview, final_rows
 
 
 def _apply_moze_first_accruals(
@@ -748,6 +783,8 @@ def _apply_moze_first_accruals(
     candidates: list[_FirstRewardCandidate],
     pairs: set[Pair],
     *,
+    before: dict[int, dict],
+    entry_keys: dict[int, str],
     confirm_first_reward: bool,
 ) -> None:
     """#585: preview actual new accruals, separate existing-row adjustments, and the net window effect.
@@ -755,24 +792,42 @@ def _apply_moze_first_accruals(
     Confirm recreates the surviving trial source rows in trial insertion order and recomputes under the same
     locks. Zero-allocation source rows and zero-effect windows never create a first accrual.
     """
-    preview, adjustments = _evaluate_moze_first_accruals(db, candidates)
+    preview, final_rows = _evaluate_moze_first_accruals(db, candidates, pairs)
     if not preview:
         return
-    if not confirm_first_reward:
-        new_items = []
-        for item in preview:
-            rule = db.get(RewardRule, item.rule_id)
-            start, end = item.window
-            new_items.append({
-                "entry_id": item.entry_id, "rule_id": item.rule_id, "rule_name": rule.name,
-                "amount": _format_amount(item.amount),
-                "window_start": start.isoformat(), "window_end": end.isoformat(),
-            })
-        total = sum((item.amount for item in preview), _ZERO)
-        total += sum((Decimal(a["after"]) - Decimal(a["before"]) for a in adjustments), _ZERO)
-        raise CodedConflictError(FIRST_REWARD_UNCONFIRMED, json.dumps({
-            "new_items": new_items, "adjustments": adjustments, "total": _format_amount(total),
-        }, ensure_ascii=False))
+    new_items, adjustments = [], []
+    for rid, row in final_rows.items():
+        rule = db.get(RewardRule, row["rule_id"])
+        if rid in before:
+            if row["amount"] != before[rid]["amount"]:
+                adjustments.append({
+                    **{key: value for key, value in row.items() if key != "amount"},
+                    "accrual_id": rid, "rule_name": rule.name,
+                    "before": before[rid]["amount"], "after": row["amount"],
+                })
+        else:
+            item = {**row, "rule_name": rule.name}
+            if row["entry_id"] in entry_keys:
+                entry = db.get(LedgerEntry, row["entry_id"])
+                item.pop("entry_id")
+                item.update(request_key=entry_keys[row["entry_id"]], entry_date=entry.entry_date.isoformat(),
+                            entry_name=entry.name)
+            new_items.append(item)
+    # Canonical ordering uses stable source identities, never sequence ids allocated by this request.
+    new_items.sort(key=lambda item: (item.get("entry_id", 0), item.get("request_key", ""),
+                                     item["rule_id"], item["window_start"]))
+    total = sum((Decimal(item["amount"]) for item in new_items), _ZERO)
+    total += sum((Decimal(a["after"]) - Decimal(a["before"]) for a in adjustments), _ZERO)
+    body = {"new_items": new_items, "adjustments": adjustments, "total": _format_amount(total)}
+    plan_digest = _plan_digest(body)
+    body["confirm_token"] = plan_digest
+    confirmation = db.info.get(_FIRST_REWARD_CONFIRM_KEY)
+    if confirmation is not None:
+        body["confirm_token"] = f"{confirmation['request_digest']}.{plan_digest}"
+    if not confirm_first_reward or (confirmation is not None and confirmation["token"] != body["confirm_token"]):
+        raise CodedConflictError(FIRST_REWARD_UNCONFIRMED, json.dumps(body, ensure_ascii=False))
+    if confirmation is not None:
+        confirmation["matched"] = True
     for item in preview:
         db.add(RewardAccrual(
             source_entry_id=item.entry_id, rule_id=item.rule_id, window_start=item.window[0],
@@ -782,7 +837,8 @@ def _apply_moze_first_accruals(
     _recompute_all(db, pairs)
 
 
-def sync_entry(db: Session, entry_id: int, *, confirm_first_reward: bool = False) -> None:
+def sync_entry(db: Session, entry_id: int, *, confirm_first_reward: bool = False,
+               first_reward_entry_keys: Mapping[int, str] | None = None) -> None:
     """Create, re-bucket or delete `entry_id`'s estimated accruals to match its rule links (a refund: its
     purchase's links, in the purchase's window), then recompute every window touched, old and new. Frozen
     accruals are never changed. A purchase brings its refunds along (same links, date and amount base); the
@@ -806,6 +862,10 @@ def sync_entry(db: Session, entry_id: int, *, confirm_first_reward: bool = False
     pairs = {(a.rule_id, a.window_start) for a in current}
     pairs |= {(rule_id, target[0][0]) for wanted in desired.values() for rule_id, target in wanted.items()}
     locked = {a.id: a for a in lock_windows(db, pairs)}
+    batch: _FirstRewardBatch | None = db.info.get(_FIRST_REWARD_BATCH_KEY)
+    before = _first_reward_rows(db, pairs) if batch is None else batch.before
+    if batch is not None:
+        batch.pairs.update(pairs)
     have: set[tuple[int, int]] = set()
     for accrual in (locked.get(a.id, a) for a in current):
         if accrual.source_entry_id not in desired:
@@ -847,9 +907,11 @@ def sync_entry(db: Session, entry_id: int, *, confirm_first_reward: bool = False
         batch: _FirstRewardBatch | None = db.info.get(_FIRST_REWARD_BATCH_KEY)
         if batch is not None:
             batch.candidates.extend(entry_candidates)
-            batch.pairs.update(pairs)
         else:
-            _apply_moze_first_accruals(db, entry_candidates, pairs, confirm_first_reward=confirm_first_reward)
+            _apply_moze_first_accruals(
+                db, entry_candidates, pairs, before=before, entry_keys=dict(first_reward_entry_keys or {}),
+                confirm_first_reward=confirm_first_reward,
+            )
 
 
 def _accruals_of(db: Session, entry_ids: Iterable[int]) -> list[RewardAccrual]:

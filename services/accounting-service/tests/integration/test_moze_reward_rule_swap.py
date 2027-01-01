@@ -244,7 +244,8 @@ def test_adding_a_rule_beside_the_booked_one_is_allowed_and_prices_only_the_new_
 
     added = client.put(
         f"/entries/{purchase_id}/reward-rules",
-        params={"confirm_first_reward": "true"},
+        params={"confirm_first_reward": "true",
+                "confirm_token": json.loads(unconfirmed.json()["message"].split(": ", 1)[1])["confirm_token"]},
         json={"reward_rule_ids": [old, new]},
     )
 
