@@ -39,3 +39,16 @@
 - [ ] Strict OpenSpec validation unavailable offline: the requested package is not cached (ENOTCACHED); local checks passed for all requirement texts under 500 characters and at least one scenario each
 - [ ] Operator: run Python integration tests (not run here)
 - [ ] Browser screenshot validation: not performed in this session
+
+
+## 5. Merge and independent confirmations
+
+- [x] Resolve all six merge conflicts preserving member deletion checks, both dialogs and both style rules
+- [x] Rename the reward query and preview field to `first_reward_token`, independent of member `confirm_token`
+- [x] Document members-first ordering, rollback on either 409, query-independent digests and sending both tokens
+- [x] Add the split integration test comparing every table after each refusal and accruals item by item after success
+- [x] Add frontend replay coverage in both confirmation orders and cancellation at the second step
+- [x] Run the specified frontend command: 18 spec files / 520 tests passed; temporarily narrow compiler inputs to avoid the forbidden environment file, then restore the original config
+- [x] Check 14 reward requirements / 24 scenarios: every requirement under 500 characters with a scenario
+- [ ] Operator: run Python integration tests; syntax parsed here, no Python tests executed
+- [ ] Browser screenshot validation: not performed in this session

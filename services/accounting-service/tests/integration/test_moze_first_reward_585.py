@@ -1190,3 +1190,52 @@ def test_part_b_confirm_refuses_when_guarded_plan_disappears(client, seed, db_se
     assert _first_reward_detail(stale)
     assert _db_snapshot(db_session) == snapshot
     assert _accruals(db_session, purchase_id) == []
+
+
+def test_split_member_confirmation_precedes_first_reward_and_both_tokens_replay(client, seed, db_session):
+    """Both refusals preserve every table; adding the reward token preserves member confirmation."""
+    from tests.split_confirmation import all_rows
+
+    card = seed.account("Dual confirmation card", is_credit=True, closing_day=15)
+    old = seed.rule(card, "Imported reward rule", rate=Decimal("1"))
+    added = seed.rule(card, "First engine rule", rate=Decimal("2"))
+    card_id, old_id, added_id = card.id, old.id, added.id
+    db_session.commit()
+    member = lambda amount, **fields: {  # noqa: E731
+        "account_id": card_id, "kind": "expense", "amount": amount, **fields,
+    }
+    created = client.post("/splits", json={
+        "entry_date": DAY.isoformat(), "members": [member("700"), member("230"), member("140")],
+    })
+    assert created.status_code == 201, created.text
+    group_id = created.json()["group_id"]
+    target, survivor, omitted = created.json()["member_ids"]
+    db_session.add(EntryRewardRule(entry_id=target, rule_id=old_id))
+    _moze_reward(seed, card, db_session.get(LedgerEntry, target), old, "7", "0000-DUAL-R")
+    db_session.commit()
+    body = {"entry_date": DAY.isoformat(), "members": [
+        member("700", id=target, reward_rule_ids=[old_id, added_id]),
+        {"id": survivor, "keep": True},
+    ]}
+    url = f"/splits/{group_id}"
+    before = all_rows(client)
+    before_accruals = _accrual_rows(db_session)
+    first = client.put(url, json=body)
+    assert first.status_code == 409, first.text
+    prefix = "members_unconfirmed: "
+    assert first.json()["message"].startswith(prefix), first.text
+    members = json.loads(first.json()["message"][len(prefix):])
+    assert [row["id"] for row in members["members"]] == [omitted]
+    assert all_rows(client) == before
+
+    member_params = {"confirm_token": members["confirm_token"]}
+    second = client.put(url, json=body, params=member_params)
+    reward_preview = _preview_body(second)
+    assert all_rows(client) == before
+    assert _accrual_rows(db_session) == before_accruals
+
+    third = client.put(url, json=body, params={**member_params, **_confirm_params(second)})
+    assert third.status_code == 200, third.text
+    assert third.json()["member_ids"] == [target, survivor]
+    _assert_preview_matches_rows(reward_preview, before_accruals, _accrual_rows(db_session))
+    assert db_session.get(LedgerEntry, omitted) is None

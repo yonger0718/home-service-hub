@@ -301,6 +301,64 @@ describe('split form integration', () => {
     expect(form.saving()).toBe(false);
   });
 
+  const rewardPreview = {
+    new_items: [{ entry_id: 7, rule_id: 12, rule_name: 'Invented rule', amount: '6',
+      window_start: '2026-02-16', window_end: '2026-03-15' }],
+    adjustments: [], total: '6', first_reward_token: '0000-dual-plan',
+  };
+
+  it.each(['members-first', 'reward-first'])('replays both confirmations with the same split body (%s)', async order => {
+    await saveWithRemovedMember();
+    const initial = http.expectOne(r => r.method === 'PUT');
+    const body = initial.request.body;
+    const memberError = { message: `members_unconfirmed: ${JSON.stringify(deletionPreview())}` };
+    const rewardError = { message: `first_reward_unconfirmed: ${JSON.stringify(rewardPreview)}` };
+    const conflict = { status: 409, statusText: 'Conflict' };
+    initial.flush(order === 'members-first' ? memberError : rewardError, conflict);
+    settle();
+    http.expectNone(r => r.method === 'PUT');
+    if (order === 'members-first') form.answerMemberDeletion(true);
+    else form.confirmFirstReward();
+    const second = http.expectOne(r => r.method === 'PUT');
+    expect(second.request.body).toBe(body);
+    expect(second.request.params.get(order === 'members-first' ? 'confirm_token' : 'first_reward_token'))
+      .toBe(order === 'members-first' ? deletionPreview().confirm_token : rewardPreview.first_reward_token);
+    second.flush(order === 'members-first' ? rewardError : memberError, conflict);
+    settle();
+    http.expectNone(r => r.method === 'PUT');
+    if (order === 'members-first') form.confirmFirstReward();
+    else form.answerMemberDeletion(true);
+    const third = http.expectOne(r => r.method === 'PUT');
+    expect(third.request.body).toBe(body);
+    expect(third.request.params.get('confirm_token')).toBe(deletionPreview().confirm_token);
+    expect(third.request.params.get('first_reward_token')).toBe(rewardPreview.first_reward_token);
+    expect(third.request.params.get('confirm_first_reward')).toBe('true');
+    third.flush({ group_id: null, member_ids: [7], members: [{ id: 7, client_key: body.members[0].client_key }] });
+    await harness.fixture.whenStable();
+    expect(form.memberDeletion()).toBeNull();
+    expect(form.firstRewardPrompt()).toBeNull();
+  });
+
+  it.each(['members-first', 'reward-first'])('cancels the second confirmation without another PUT (%s)', async order => {
+    await saveWithRemovedMember();
+    const first = http.expectOne(r => r.method === 'PUT');
+    const memberError = { message: `members_unconfirmed: ${JSON.stringify(deletionPreview())}` };
+    const rewardError = { message: `first_reward_unconfirmed: ${JSON.stringify(rewardPreview)}` };
+    const conflict = { status: 409, statusText: 'Conflict' };
+    first.flush(order === 'members-first' ? memberError : rewardError, conflict);
+    settle();
+    if (order === 'members-first') form.answerMemberDeletion(true);
+    else form.confirmFirstReward();
+    http.expectOne(r => r.method === 'PUT').flush(order === 'members-first' ? rewardError : memberError, conflict);
+    settle();
+    if (order === 'members-first') form.closeFirstRewardPrompt();
+    else form.answerMemberDeletion(false);
+    settle();
+    http.expectNone(r => r.method === 'PUT');
+    expect(form.saving()).toBe(false);
+    expect(form.isDirty()).toBe(true);
+  });
+
   it('a malformed deletion preview offers no confirmation or retry', async () => {
     await saveWithRemovedMember();
     const preview = deletionPreview();
