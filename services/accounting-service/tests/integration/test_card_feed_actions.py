@@ -17,7 +17,7 @@ from sqlalchemy.orm import sessionmaker
 
 from app import auth
 from app.cli import card_feed as cli
-from app.models import CoverageDirty, FeedTransaction, LedgerEntry, StatementAutoPay
+from app.models import CoverageDirty, EntryGroup, FeedTransaction, LedgerEntry, StatementAutoPay
 from app.schemas.writes import TransferIn
 from app.services import auto_pay_service as aps
 from app.services import statement_ingest_service as ing
@@ -616,6 +616,92 @@ def test_link_conflict_and_not_found_rules(db_session, cipher, client):
     resp_ok = client.post(f"/card-feed/review/{pay_row.id}/link", json={"entry_id": valid_tin.id})
     assert resp_ok.status_code == 200
     assert resp_ok.json()["state"] == "matched" and resp_ok.json()["ledger_entry_id"] == valid_tin.id
+
+
+def test_link_rejects_non_first_member_of_auto_matched_split_group(db_session, cipher, client):
+    conn, card, _ = make_live_card(db_session, cipher, account_name="TEST CARD SPLIT CLAIM")
+    group = EntryGroup(kind="split", name="TEST SPLIT SHOP", merchant="TEST SPLIT SHOP")
+    db_session.add(group)
+    db_session.flush()
+
+    first_member = make_entry(
+        db_session,
+        card,
+        "-30.00",
+        kind="expense",
+        entry_date=date(2026, 3, 5),
+        posted_date=date(2026, 3, 5),
+        merchant="TEST SPLIT SHOP",
+        group_id=group.id,
+    )
+    second_member = make_entry(
+        db_session,
+        card,
+        "-20.00",
+        kind="expense",
+        entry_date=date(2026, 3, 5),
+        posted_date=date(2026, 3, 5),
+        merchant="TEST SPLIT SHOP",
+        group_id=group.id,
+    )
+    db_session.commit()
+    assert first_member.id < second_member.id
+
+    # Auto-match the whole split group (-30.00 + -20.00 = -50.00); feed row stores only first_member.id.
+    sync_rows(
+        db_session,
+        cipher,
+        conn,
+        page(
+            [tx("0000-tx-split-whole", 50.0, "2026-03-05", account=CARD_SRC, merchant="TEST SPLIT SHOP")],
+            cursor="0000-cur-01",
+        ),
+        today=date(2026, 3, 15),
+    )
+    whole_row = by_provider_id(db_session)["0000-tx-split-whole"]
+    assert whole_row.state == "matched" and whole_row.ledger_entry_id == first_member.id
+    whole_matched_at = whole_row.matched_at
+
+    # Second feed row lands in review because the entire split group is already claimed.
+    sync_rows(
+        db_session,
+        cipher,
+        conn,
+        page(
+            [tx("0000-tx-split-second", 20.0, "2026-03-05", account=CARD_SRC, merchant="TEST SPLIT SHOP")],
+            cursor="0000-cur-02",
+        ),
+        today=date(2026, 3, 15),
+    )
+    other_row = by_provider_id(db_session)["0000-tx-split-second"]
+    assert other_row.state == "review" and other_row.ledger_entry_id is None
+    other_review_reason = other_row.review_reason
+
+    # Manually linking the review row to the non-first member must return 409 and write nothing.
+    resp = client.post(f"/card-feed/review/{other_row.id}/link", json={"entry_id": second_member.id})
+    assert resp.status_code == 409 and "claimed" in resp.json()["message"].lower()
+
+    db_session.expire_all()
+    stored = by_provider_id(db_session)
+    other_after = stored["0000-tx-split-second"]
+    whole_after = stored["0000-tx-split-whole"]
+    assert (
+        other_after.state,
+        other_after.review_reason,
+        other_after.ledger_entry_id,
+        other_after.matched_at,
+        other_after.decided_at,
+        other_after.decided_by,
+        other_after.decision_note,
+    ) == ("review", other_review_reason, None, None, None, None, None)
+    assert (
+        whole_after.state,
+        whole_after.ledger_entry_id,
+        whole_after.matched_at,
+        whole_after.decided_at,
+        whole_after.decided_by,
+        whole_after.decision_note,
+    ) == ("matched", first_member.id, whole_matched_at, None, None, None)
 
 
 # --- Ignore action ---

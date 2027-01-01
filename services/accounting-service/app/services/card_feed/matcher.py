@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 import re
 from collections import Counter, defaultdict
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
@@ -475,6 +476,29 @@ def _expand_claimed_groups(db: Session, claimed: set[int]) -> set[int]:
         )
         claimed.update(child_ids)
     return claimed
+
+
+def claimed_ledger_entry_ids(
+    db: Session,
+    connection_id: int,
+    *,
+    exclude_row_ids: Collection[int] = (),
+) -> set[int]:
+    """Return every ledger entry id currently claimed on ``connection_id``, expanding group claims.
+
+    When an active linked feed row claims any member of an entry group (for example, an auto-matched whole split
+    group whose ``ledger_entry_id`` stores only the first member), every member of that group and its children
+    are treated as claimed.
+    """
+    query = sa.select(FeedTransaction.ledger_entry_id).where(
+        FeedTransaction.connection_id == connection_id,
+        FeedTransaction.ledger_entry_id.isnot(None),
+        FeedTransaction.state.in_(FEED_LINKED_STATES),
+    )
+    if exclude_row_ids:
+        query = query.where(FeedTransaction.id.notin_(exclude_row_ids))
+    direct = {int(entry_id) for entry_id in db.scalars(query).all()}
+    return _expand_claimed_groups(db, direct)
 
 
 def _load_account_population(
@@ -962,15 +986,8 @@ def _run_match_pass(
         db.flush()
 
     # Ledger entries already claimed by another active linked row on this connection.
-    claimed_query = sa.select(FeedTransaction.ledger_entry_id).where(
-        FeedTransaction.connection_id == connection.id,
-        FeedTransaction.ledger_entry_id.isnot(None),
-        FeedTransaction.state.in_(FEED_LINKED_STATES),
-    )
-    if dropped_row_ids:
-        claimed_query = claimed_query.where(FeedTransaction.id.notin_(dropped_row_ids))
-    claimed: set[int] = _expand_claimed_groups(
-        db, {entry_id for (entry_id,) in db.execute(claimed_query).all()}
+    claimed: set[int] = claimed_ledger_entry_ids(
+        db, connection.id, exclude_row_ids=dropped_row_ids
     )
 
     matched_count = 0
@@ -1415,15 +1432,7 @@ def recompute_review_state_for_row(
     _feed_account, ledger_account = mapped
     day = today or ledger_today()
 
-    claimed_rows = db.execute(
-        sa.select(FeedTransaction.ledger_entry_id).where(
-            FeedTransaction.connection_id == row.connection_id,
-            FeedTransaction.ledger_entry_id.isnot(None),
-            FeedTransaction.state.in_(FEED_LINKED_STATES),
-            FeedTransaction.id != row.id,
-        )
-    ).all()
-    claimed = _expand_claimed_groups(db, {entry_id for (entry_id,) in claimed_rows})
+    claimed = claimed_ledger_entry_ids(db, row.connection_id, exclude_row_ids=(row.id,))
 
     anchor_min = min(row.posted_date, row.authorized_date or row.posted_date) - timedelta(days=NEAR_WINDOW_DAYS)
     anchor_max = max(row.posted_date, row.authorized_date or row.posted_date) + timedelta(days=NEAR_WINDOW_DAYS)

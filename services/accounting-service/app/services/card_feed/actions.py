@@ -15,13 +15,14 @@ import sqlalchemy as sa
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.models.card_feed import FEED_LINKED_STATES, FeedConnectionAccount, FeedTransaction
+from app.models.card_feed import FeedConnectionAccount, FeedTransaction
 from app.models.ledger import Account, LedgerEntry
 from app.services.errors import ConflictError, NotFoundError, ValidationError, violates
 from app.services.statements.matching import Q, eligible_kinds
 
 from .locks import connection_sync_lock
 from .matcher import (
+    claimed_ledger_entry_ids,
     classify_row_kind,
     entry_class,
     recompute_review_state_for_row,
@@ -147,15 +148,7 @@ def link(db: Session, row_id: int, entry_id: int, *, actor: str = "api") -> dict
 
             resolved_kind = _validate_link_kind(db, row, entry)
 
-            existing_claim = db.scalar(
-                sa.select(FeedTransaction.id).where(
-                    FeedTransaction.connection_id == row.connection_id,
-                    FeedTransaction.ledger_entry_id == entry.id,
-                    FeedTransaction.state.in_(FEED_LINKED_STATES),
-                    FeedTransaction.id != row.id,
-                )
-            )
-            if existing_claim is not None:
+            if entry.id in claimed_ledger_entry_ids(db, row.connection_id, exclude_row_ids=(row.id,)):
                 raise ConflictError("entry already claimed by another feed row")
 
             amount_differs = Decimal(entry.amount).quantize(Q) != Decimal(row.amount).quantize(Q)
