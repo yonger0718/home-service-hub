@@ -88,7 +88,7 @@ def merge_entries(payload: SplitMergeIn, request: Request, release_matches: bool
     with service_errors():
         fields = payload.model_dump(include=payload.model_fields_set & {"name", "merchant", "description"})
         merged = entry_grouping.merge_entries(db, payload.entry_ids, fields=fields, release_matches=release_matches,
-                                              confirm_first_reward_token=first_reward_token)
+                                              confirm_token=confirm_token)
     db.commit()
     _log_released("merge", merged.released_matches, request)
     return asdict(merged)
@@ -119,7 +119,7 @@ def release_split(group_id: int, request: Request, release_matches: bool = False
     also covers the members it would fill)."""
     with service_errors():
         released = entry_grouping.release_group(db, group_id, release_matches=release_matches,
-                                                confirm_first_reward_token=first_reward_token)
+                                                confirm_token=confirm_token)
     db.commit()
     _log_released("release", released.released_matches, request)
     return asdict(released)
