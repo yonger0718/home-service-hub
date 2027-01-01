@@ -6,13 +6,14 @@ from __future__ import annotations
 
 import io
 import logging
+import time
 import uuid
 from datetime import date
 from decimal import Decimal
 
 import pytest
 from shared_lib.plaid_link.cipher import TokenCipher, generate_key_file
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import sessionmaker
 
 from app import auth
@@ -947,6 +948,95 @@ def test_action_while_connection_lock_is_held_fails_cleanly(db_session, cipher, 
     # Once the lock is released, the action succeeds cleanly.
     resp_ok = client.post(f"/card-feed/review/{row.id}/link", json={"entry_id": entry.id})
     assert resp_ok.status_code == 200 and resp_ok.json()["state"] == "matched"
+
+
+def test_action_while_row_lock_is_held_fails_promptly(db_session, pg_engine, cipher, client):
+    conn, card, _ = make_live_card(db_session, cipher, account_name="TEST CARD ROWLOCK")
+    entry_for_link = make_entry(
+        db_session, card, "-40.00", kind="expense", entry_date=date(2026, 3, 5), posted_date=date(2026, 3, 5)
+    )
+    matched_entry = make_entry(
+        db_session, card, "-75.00", kind="expense", entry_date=date(2026, 3, 5), posted_date=date(2026, 3, 5)
+    )
+    db_session.commit()
+    sync_rows(
+        db_session,
+        cipher,
+        conn,
+        page(
+            [
+                tx("0000-tx-rowlock-rev", 45.0, "2026-03-01", account=CARD_SRC, merchant="TEST SHOP"),
+                tx("0000-tx-rowlock-matched", 75.0, "2026-03-05", account=CARD_SRC, merchant="TEST SHOP"),
+            ],
+            cursor="0000-cur-01",
+        ),
+        today=date(2026, 3, 15),
+    )
+    stored = by_provider_id(db_session)
+    rev_row = stored["0000-tx-rowlock-rev"]
+    matched_row = stored["0000-tx-rowlock-matched"]
+    assert rev_row.state == "review" and rev_row.review_reason == REASON_UNRECORDED
+    assert matched_row.state == "matched" and matched_row.ledger_entry_id == matched_entry.id
+
+    rev_row_id = rev_row.id
+    matched_row_id = matched_row.id
+    entry_for_link_id = entry_for_link.id
+    matched_entry_id = matched_entry.id
+    matched_at_before = matched_row.matched_at
+    db_session.commit()
+
+    # Hold ONLY the PostgreSQL row locks in a separate connection/transaction (no advisory lock).
+    with pg_engine.connect() as lock_conn:
+        with lock_conn.begin():
+            locked = lock_conn.execute(
+                text("SELECT id FROM feed_transaction WHERE id IN (:id1, :id2) ORDER BY id FOR UPDATE"),
+                {"id1": rev_row_id, "id2": matched_row_id},
+            ).all()
+            assert len(locked) == 2
+
+            started = time.monotonic()
+            resp_link = client.post(
+                f"/card-feed/review/{rev_row_id}/link", json={"entry_id": entry_for_link_id}
+            )
+            resp_ignore = client.post(
+                f"/card-feed/review/{rev_row_id}/ignore", json={"reason": "row lock test"}
+            )
+            resp_reopen = client.post(f"/card-feed/review/{matched_row_id}/reopen")
+            elapsed = time.monotonic() - started
+
+            assert elapsed < 5.0
+            for resp in (resp_link, resp_ignore, resp_reopen):
+                assert resp.status_code == 409
+                assert "busy" in resp.json()["message"].lower()
+
+    # Nothing was written to either row while the row lock was held.
+    db_session.expire_all()
+    stored_after = by_provider_id(db_session)
+    rev_after = stored_after["0000-tx-rowlock-rev"]
+    matched_after = stored_after["0000-tx-rowlock-matched"]
+    assert (
+        rev_after.state,
+        rev_after.review_reason,
+        rev_after.ledger_entry_id,
+        rev_after.matched_at,
+        rev_after.decided_at,
+        rev_after.decided_by,
+        rev_after.decision_note,
+    ) == ("review", REASON_UNRECORDED, None, None, None, None, None)
+    assert (
+        matched_after.state,
+        matched_after.ledger_entry_id,
+        matched_after.matched_at,
+        matched_after.decided_at,
+        matched_after.decided_by,
+        matched_after.decision_note,
+    ) == ("matched", matched_entry_id, matched_at_before, None, None, None)
+
+    # Once the row lock is released, actions succeed cleanly.
+    resp_ok_link = client.post(f"/card-feed/review/{rev_row_id}/link", json={"entry_id": entry_for_link_id})
+    assert resp_ok_link.status_code == 200 and resp_ok_link.json()["state"] == "matched"
+    resp_ok_reopen = client.post(f"/card-feed/review/{matched_row_id}/reopen")
+    assert resp_ok_reopen.status_code == 200 and resp_ok_reopen.json()["state"] == "review"
 
 
 # --- CLI wrappers ---

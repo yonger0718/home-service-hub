@@ -2,8 +2,8 @@
 
 Step 3 (first version): NO path here writes, updates, or deletes any ledger or statement row. Every action writes
 only to ``feed_transaction`` in a single transaction while holding both the per-connection advisory lock
-(``connection_sync_lock``) and a row lock (``SELECT ... FOR UPDATE``) on the target feed row, so an action and a
-sync/match pass cannot interleave.
+(``connection_sync_lock``) and a non-blocking row lock (``SELECT ... FOR UPDATE NOWAIT``) on the target feed row,
+so an action and a sync/match pass cannot interleave and a held row lock fails promptly instead of blocking.
 """
 from __future__ import annotations
 
@@ -12,7 +12,8 @@ from datetime import date, datetime, timezone
 from decimal import Decimal
 
 import sqlalchemy as sa
-from sqlalchemy.exc import IntegrityError
+from psycopg2.errors import LockNotAvailable
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
 from app.models.card_feed import FeedConnectionAccount, FeedTransaction
@@ -52,13 +53,24 @@ def _lookup_connection_id(db: Session, row_id: int) -> int:
     return int(connection_id)
 
 
+def _is_lock_not_available(exc: OperationalError) -> bool:
+    orig = exc.orig
+    return isinstance(orig, LockNotAvailable) or getattr(orig, "pgcode", None) == "55P03"
+
+
 def _lock_row(db: Session, row_id: int) -> FeedTransaction:
-    row = db.scalar(
-        sa.select(FeedTransaction)
-        .where(FeedTransaction.id == row_id)
-        .with_for_update()
-        .execution_options(populate_existing=True)
-    )
+    try:
+        row = db.scalar(
+            sa.select(FeedTransaction)
+            .where(FeedTransaction.id == row_id)
+            .with_for_update(nowait=True)
+            .execution_options(populate_existing=True)
+        )
+    except OperationalError as exc:
+        if _is_lock_not_available(exc):
+            db.rollback()
+            raise ConflictError("feed row is busy: another transaction holds a lock on this row") from exc
+        raise
     if row is None:
         raise NotFoundError(f"feed row {row_id} not found")
     return row
