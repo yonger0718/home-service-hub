@@ -61,18 +61,31 @@ summary.srow::-webkit-details-marker { display: none; }
 .row-name { background: none; border: 0; color: var(--app-text); flex: 1 1 8rem; font: inherit; min-width: 0; }
 .cat-name-wrap {
   align-items: center;
+  /* The name's width limits below are measured against this group (cqi), so they never exceed the space the row leaves it. */
+  container-type: inline-size;
   display: flex;
   flex: 1 1 8rem;
   gap: var(--space-2);
   min-width: 0;
+  /* Width of 「已隱藏」 (three characters at --fs-micro, 6px padding and 1px border each side) plus the gap before it. */
+  --cat-tag-room: calc(3 * var(--fs-micro) + 14px + var(--space-2));
 
-  /* Size the name input to its content so 「已隱藏」 sits right after the name instead of stretching to the row's action buttons. */
+  /* Size the name input to its content so 「已隱藏」 sits right after the name instead of stretching to the row's action buttons.
+     About 8 characters wide when the row has room, a 44px tap target, and never wider than the group: without
+     field-sizing support the input keeps its default width and shrinks to fit, so the row does not overflow. */
   .row-name {
     field-sizing: content;
     flex: 0 1 auto;
     max-width: 100%;
-    min-width: 2ch;
+    min-height: 44px;
+    min-width: min(8em, 100cqi);
   }
+}
+/* A hidden row keeps the name's own width so 「已隱藏」 follows the text directly (no 8-character blank before it), and
+   leaves exactly the tag's room inside the group. */
+.data-row.hidden-cat .cat-name-wrap .row-name {
+  max-width: calc(100cqi - var(--cat-tag-room));
+  min-width: min(2ch, calc(100cqi - var(--cat-tag-room)));
 }
 .cat-icon { text-align: center; width: 2.5rem; }
 .cat-color { height: 28px; padding: 0; width: 32px; }
