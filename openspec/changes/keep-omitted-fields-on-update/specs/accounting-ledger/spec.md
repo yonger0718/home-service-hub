@@ -17,7 +17,7 @@
 #### Scenario: Transfer and split member keepable scopes
 - **GIVEN** a transfer and a split with existing members
 - **WHEN** `PUT /api/accounting/transfers/{group_id}` omits `entry_time`, `posted_date`, `category_id`, `name`, `merchant`, `description`, `project_id`, `tags` and `reward_rule_ids`
-- **THEN** each leg SHALL keep its stored values while `out_amount` stays required and `in_amount` is not keepable
+- **THEN** each leg SHALL keep its own stored values (including its own stored `category_id` without re-pairing; only an explicit `category_id` pairs both legs) while `out_amount` stays required and `in_amount` is not keepable
 - **AND** on `PUT /api/accounting/splits/{group_id}` existing full members SHALL keep omitted member fields while `entry_date`, `entry_time`, `posted_date` and `project_id` still default to the group
 
 ### Requirement: Amount group is kept all-or-nothing

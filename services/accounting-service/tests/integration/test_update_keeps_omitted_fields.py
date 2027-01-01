@@ -15,7 +15,7 @@ import pytest
 from sqlalchemy import select, text
 from sqlalchemy.orm import sessionmaker
 
-from app.models import EntryRewardRule, LedgerEntry
+from app.models import Category, EntryRewardRule, LedgerEntry
 from app.schemas.writes import EntryUpdateIn, SplitIn, TransferIn
 from app.services import entry_write_service, split_service, transfer_service
 
@@ -556,6 +556,118 @@ def test_put_transfer_keeps_what_the_locked_legs_have(client, db_session, world,
     out_leg, in_leg = row(db_session, out_id), row(db_session, in_id)
     assert (out_leg.name, in_leg.name) == ("併發轉帳名", "併發轉帳名")
     assert (out_leg.category_id, in_leg.category_id) == (world.cat_tout_b_id, world.cat_tin_b_id)
+
+
+def test_put_transfer_omitted_category_keeps_null_in_leg_after_matching_category_created(
+    client, db_session, seed, world
+):
+    lonely_out = seed.category("測試獨有轉出", kind="transfer_out")
+    db_session.commit()
+    lonely_out_id = lonely_out.id
+
+    out = created(client.post("/transfers", json=full_transfer_body(world, category_id=lonely_out_id)))
+    group_id, out_id, in_id = out["transfer_group_id"], out["out_entry_id"], out["in_entry_id"]
+    assert (row(db_session, out_id).category_id, row(db_session, in_id).category_id) == (lonely_out_id, None)
+
+    seed.category("測試獨有轉出", kind="transfer_in")
+    db_session.commit()
+
+    ok(client.put(f"/transfers/{group_id}", json=minimal_transfer(world.card_id, world.wallet_id, out_amount="950")))
+
+    out_leg, in_leg = row(db_session, out_id), row(db_session, in_id)
+    assert (out_leg.category_id, in_leg.category_id) == (lonely_out_id, None)
+    assert (out_leg.amount, in_leg.amount) == (Decimal("-950"), Decimal("950"))
+
+
+def test_put_transfer_omitted_category_keeps_both_legs_after_category_rename(client, db_session, world):
+    # Rename the out category: an omitted-field PUT must keep both stored category ids.
+    out_a = created(client.post("/transfers", json=full_transfer_body(world, category_id=world.cat_tout_a_id)))
+    group_a, out_a_id, in_a_id = out_a["transfer_group_id"], out_a["out_entry_id"], out_a["in_entry_id"]
+    assert (row(db_session, out_a_id).category_id, row(db_session, in_a_id).category_id) == (
+        world.cat_tout_a_id, world.cat_tin_a_id,
+    )
+    db_session.get(Category, world.cat_tout_a_id).name = "測試轉帳甲已改名"
+    db_session.commit()
+
+    ok(client.put(f"/transfers/{group_a}", json=minimal_transfer(world.card_id, world.wallet_id, out_amount="950")))
+
+    assert (row(db_session, out_a_id).category_id, row(db_session, in_a_id).category_id) == (
+        world.cat_tout_a_id, world.cat_tin_a_id,
+    )
+
+    # Rename the same-name in category: an omitted-field PUT must likewise keep both stored category ids.
+    out_b = created(client.post("/transfers", json=full_transfer_body(world, category_id=world.cat_tout_b_id)))
+    group_b, out_b_id, in_b_id = out_b["transfer_group_id"], out_b["out_entry_id"], out_b["in_entry_id"]
+    assert (row(db_session, out_b_id).category_id, row(db_session, in_b_id).category_id) == (
+        world.cat_tout_b_id, world.cat_tin_b_id,
+    )
+    db_session.get(Category, world.cat_tin_b_id).name = "測試轉帳乙入已改名"
+    db_session.commit()
+
+    ok(client.put(f"/transfers/{group_b}", json=minimal_transfer(world.card_id, world.wallet_id, out_amount="960")))
+
+    assert (row(db_session, out_b_id).category_id, row(db_session, in_b_id).category_id) == (
+        world.cat_tout_b_id, world.cat_tin_b_id,
+    )
+
+
+def test_put_transfer_explicit_category_pairs_both_legs(client, db_session, seed, world):
+    lonely_out = seed.category("測試配對轉出", kind="transfer_out")
+    db_session.commit()
+    lonely_out_id = lonely_out.id
+
+    out = created(client.post("/transfers", json=full_transfer_body(world, category_id=lonely_out_id)))
+    group_id, out_id, in_id = out["transfer_group_id"], out["out_entry_id"], out["in_entry_id"]
+    assert (row(db_session, out_id).category_id, row(db_session, in_id).category_id) == (lonely_out_id, None)
+
+    matched_in = seed.category("測試配對轉出", kind="transfer_in")
+    db_session.commit()
+    matched_in_id = matched_in.id
+
+    ok(client.put(f"/transfers/{group_id}", json=minimal_transfer(
+        world.card_id, world.wallet_id, out_amount="950", category_id=lonely_out_id,
+    )))
+    assert (row(db_session, out_id).category_id, row(db_session, in_id).category_id) == (lonely_out_id, matched_in_id)
+
+    ok(client.put(f"/transfers/{group_id}", json=minimal_transfer(
+        world.card_id, world.wallet_id, out_amount="950", category_id=world.cat_tout_b_id,
+    )))
+    assert (row(db_session, out_id).category_id, row(db_session, in_id).category_id) == (
+        world.cat_tout_b_id, world.cat_tin_b_id,
+    )
+
+    ok(client.put(f"/transfers/{group_id}", json=minimal_transfer(
+        world.card_id, world.wallet_id, out_amount="950", category_id=None,
+    )))
+    assert (row(db_session, out_id).category_id, row(db_session, in_id).category_id) == (None, None)
+
+
+def test_put_transfer_kept_invalid_in_leg_category_is_422_and_writes_nothing(client, db_session, world):
+    out = created(client.post("/transfers", json=full_transfer_body(world)))
+    group_id, out_id, in_id = out["transfer_group_id"], out["out_entry_id"], out["in_entry_id"]
+    db_session.execute(
+        text("UPDATE ledger_entry SET category_id = :c WHERE id = :id"),
+        {"c": world.cat_tout_b_id, "id": in_id},
+    )
+    db_session.commit()
+    before = state(db_session)
+
+    refused = client.put(f"/transfers/{group_id}", json=minimal_transfer(
+        world.card_id, world.wallet_id, out_amount="950",
+    ))
+
+    [(field, msg)] = errors(refused)
+    assert field == "category_id"
+    assert "transfer_in" in msg and "category_id was not sent" in msg and "null" in msg
+    assert state(db_session) == before
+
+    # Explicit category_id re-pairs both legs and succeeds.
+    ok(client.put(f"/transfers/{group_id}", json=minimal_transfer(
+        world.card_id, world.wallet_id, out_amount="950", category_id=world.cat_tout_a_id,
+    )))
+    out_leg, in_leg = row(db_session, out_id), row(db_session, in_id)
+    assert (out_leg.category_id, in_leg.category_id) == (world.cat_tout_a_id, world.cat_tin_a_id)
+    assert (out_leg.amount, in_leg.amount) == (Decimal("-950"), Decimal("950"))
 
 
 # --- PUT /splits/{group_id} and PUT /entries/{id}/split --------------------------------------------------------
