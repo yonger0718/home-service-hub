@@ -24,6 +24,7 @@ from sqlalchemy.orm import Session
 from app.models.card_feed import (
     FEED_LINKED_STATES, FeedConnection, FeedConnectionAccount, FeedSyncRaw, FeedSyncRun, FeedTransaction,
 )
+from app.models.ledger import Account
 
 from .connections import (
     CardFeedError,
@@ -33,6 +34,13 @@ from .connections import (
     check_consent_reminders,
 )
 from .locks import connection_sync_lock
+from .matcher import (
+    AUTO_OUT_OF_SCOPE_REASON,
+    AUTO_REVIEW_REASONS,
+    MatchSummary,
+    _match_connection_locked,
+    logger as matcher_logger,
+)
 from .source import NOT_READY, Changes, FeedRow, PlaidCardSource, RawPage, read_changes
 
 logger = logging.getLogger(__name__)
@@ -64,6 +72,7 @@ class SyncResult:
     rows_skipped: int = 0
     rows_unreadable: int = 0
     update_status: str | None = None
+    match: MatchSummary | None = None
 
 
 @dataclass(frozen=True)
@@ -142,13 +151,24 @@ def _existing_rows(db: Session, connection_id: int, ids: Iterable[str]) -> dict[
     return found
 
 
-def _fresh_state(row: FeedRow) -> tuple[str, str | None]:
-    """State and reason of a row nothing has been decided about yet."""
+def _known_date(row: FeedRow) -> date | None:
+    return row.provider_date if row.provider_date is not None else row.authorized_date
+
+
+def _fresh_state(row: FeedRow, live_from: date | None = None) -> tuple[str, str | None, str | None]:
+    """State, human reason and structured review_reason of a row nothing has been decided about yet.
+
+    ``statement_live_from`` is applied before anything reaches review for every posted row with a known date,
+    including unreadable or malformed rows.
+    """
     if row.pending:
-        return "pending", None
+        return "pending", None, None
+    known = _known_date(row)
+    if live_from is not None and known is not None and known < live_from:
+        return "out_of_scope", AUTO_OUT_OF_SCOPE_REASON, None
     if row.bad_fields:
-        return "review", UNREADABLE + ", ".join(row.bad_fields)
-    return "staged", None
+        return "review", UNREADABLE + ", ".join(row.bad_fields), "unreadable"
+    return "staged", None, None
 
 
 def _write_fields(stored: FeedTransaction, row: FeedRow) -> None:
@@ -176,6 +196,16 @@ def _is_linked(stored: FeedTransaction) -> bool:
     return stored.state in FEED_LINKED_STATES or stored.ledger_entry_id is not None
 
 
+def _is_auto_out_of_scope(stored: FeedTransaction) -> bool:
+    """Automatic ``statement_live_from`` cutoff decision (distinct from an owner's ``out_of_scope`` decision)."""
+    return stored.state == "out_of_scope" and stored.reason == AUTO_OUT_OF_SCOPE_REASON
+
+
+def _is_auto_review(stored: FeedTransaction) -> bool:
+    """Automatic sync/matcher review state (distinct from owner decisions and changed/removed linked rows)."""
+    return stored.state == "review" and stored.review_reason in AUTO_REVIEW_REASONS
+
+
 def _is_decided(stored: FeedTransaction) -> bool:
     """A person, or a later step on a person's word, said what this unlinked row is: ignored, out of scope, or to
     be looked at for a reason other than "could not be read"."""
@@ -184,7 +214,7 @@ def _is_decided(stored: FeedTransaction) -> bool:
     return stored.state == "review" and not (stored.reason or "").startswith(UNREADABLE)
 
 
-def _update_row(stored: FeedTransaction, row: FeedRow) -> None:
+def _update_row(stored: FeedTransaction, row: FeedRow, live_from: date | None = None) -> None:
     if _is_linked(stored):
         # The ledger entry is never changed or deleted because the provider changed its mind: the owner looks.
         # Either date may be the one the match rests on, so a change of either counts.
@@ -205,6 +235,30 @@ def _update_row(stored: FeedTransaction, row: FeedRow) -> None:
         stored.posted_date = stored.provider_date  # a linked row stays a posted row, whatever the provider now says
         if changed and stored.state != "review":
             stored.state, stored.reason = "review", f"{CHANGED_AFTER_LINK} (was {was})"
+            stored.review_reason = "changed_after_link"
+        return
+
+    if _is_auto_out_of_scope(stored):
+        # Re-evaluate automatic out_of_scope decisions when a provider correction moves the row across live_from.
+        _write_fields(stored, row)
+        stored.pending = row.pending
+        stored.state, stored.reason, stored.review_reason = _fresh_state(row, live_from)
+        stored.hint_entry_id = None
+        return
+
+    known = _known_date(row)
+    if (
+        not row.pending
+        and live_from is not None
+        and known is not None
+        and known < live_from
+        and _is_auto_review(stored)
+    ):
+        # Automatic review item whose corrected date moved before statement_live_from moves to out_of_scope.
+        _write_fields(stored, row)
+        stored.pending = False
+        stored.state, stored.reason, stored.review_reason = "out_of_scope", AUTO_OUT_OF_SCOPE_REASON, None
+        stored.hint_entry_id = None
         return
 
     if _is_decided(stored):
@@ -219,13 +273,15 @@ def _update_row(stored: FeedTransaction, row: FeedRow) -> None:
             now = [*(["pending again"] if row.pending else []),
                    *([UNREADABLE + ", ".join(row.bad_fields)] if row.bad_fields else [])]
             stored.state, stored.reason = "review", f"{CHANGED_AFTER_DECISION} (was {earlier}); now {', '.join(now)}"
+            stored.review_reason = "changed_after_decision"
         return
 
     # Nothing was decided yet (pending, staged, or waiting only because it could not be read): the row is what the
     # provider says it is.
     _write_fields(stored, row)
     stored.pending = row.pending
-    stored.state, stored.reason = _fresh_state(row)
+    stored.state, stored.reason, stored.review_reason = _fresh_state(row, live_from)
+    stored.hint_entry_id = None
 
 
 def _apply(
@@ -246,6 +302,17 @@ def _apply(
         .all()
     )
     accounts_by_source_id = {row.source_account_id: row for row in account_rows}
+    ledger_ids = sorted({row.ledger_account_id for row in account_rows if row.ledger_account_id is not None})
+    live_from_by_ledger_id: dict[int, date | None] = {}
+    if ledger_ids:
+        live_from_by_ledger_id = dict(
+            db.execute(sa.select(Account.id, Account.statement_live_from).where(Account.id.in_(ledger_ids))).all()
+        )
+    live_from_by_source_id: dict[str, date | None] = {
+        row.source_account_id: live_from_by_ledger_id.get(row.ledger_account_id)
+        for row in account_rows
+        if row.ledger_account_id is not None
+    }
     live_enabled = {
         row.source_account_id
         for row in account_rows
@@ -266,17 +333,18 @@ def _apply(
     for row in upserts:
         key = row.provider_transaction_id
         current = stored.get(key)
+        live_from = live_from_by_source_id.get(row.provider_account_id)
         if current is None:
             if row.provider_account_id not in effective_enabled:
                 if row.provider_account_id in enabled:
                     recheck_skipped[row.provider_account_id] += 1
                 counts.skipped += 1
                 continue
-            state, reason = _fresh_state(row)
+            state, reason, review_reason = _fresh_state(row, live_from)
             current = FeedTransaction(
                 connection_id=connection.id, provider_transaction_id=key, pending=row.pending, state=state,
                 provider_pending=row.pending,
-                reason=reason, first_seen_run_id=run.id, last_seen_run_id=run.id,
+                reason=reason, review_reason=review_reason, first_seen_run_id=run.id, last_seen_run_id=run.id,
             )
             _write_fields(current, row)
             db.add(current)
@@ -288,7 +356,7 @@ def _apply(
                 counts.modified += 1
             if current.pending_transaction_id:
                 earlier_refs.add(current.pending_transaction_id)
-            _update_row(current, row)
+            _update_row(current, row, live_from)
             current.removed_at = None  # the provider lists it again
             current.last_seen_run_id = run.id
         touched[key] = current
@@ -303,6 +371,7 @@ def _apply(
         current.last_seen_run_id = run.id
         if _is_linked(current):
             current.state, current.reason = "review", REMOVED_AFTER_LINK
+            current.review_reason = "removed_after_link"
         touched[current.provider_transaction_id] = current
         counts.removed += 1
 
@@ -381,6 +450,7 @@ def _link_successors(
             for successor in successors:
                 if successor.state == "staged":
                     successor.state, successor.reason = "review", AMBIGUOUS_SUCCESSOR
+                    successor.review_reason = "ambiguous_successor"
 
 
 def _finish_after_rollback(db: Session, run_id: int, connection_id: int, error_code: str) -> None:
@@ -406,6 +476,7 @@ def sync_connection(
     require_automatic: bool = False,
     sleep: Callable[[float], None] = time.sleep,
     on_wait: Callable[[int, int], None] | None = None,
+    today: date | None = None,
 ) -> SyncResult:
     """One run for one connection. ``wait``: while the provider says it is not ready, look again (``WAIT_STEPS``)."""
     if connection.environment != source.env:
@@ -525,7 +596,20 @@ def sync_connection(
             run.rows_skipped, run.rows_unreadable = counts.skipped, counts.unreadable
             run.result, run.error_code, run.finished_at = "ok", None, now
             db.commit()  # the rows of every page and the new cursor together, or none of it
-            return finished("ok", changes, counts)
+
+            # Matching runs in a separate transaction under the same connection lock.
+            match_summary: MatchSummary | None = None
+            try:
+                match_summary = _match_connection_locked(db, connection, dry_run=False, today=today)
+            except Exception as exc:  # noqa: BLE001 - sync already committed; match failure must not mask it
+                db.rollback()
+                matcher_logger.error(
+                    "card_feed.match_error connection_id=%s error=%s",
+                    connection_id,
+                    type(exc).__name__,
+                    extra={"connection_id": connection_id, "error": type(exc).__name__},
+                )
+            return finished("ok", changes, counts, match=match_summary)
         except SQLAlchemyError as exc:
             db.rollback()
             code = _db_error_code(exc)
@@ -566,7 +650,7 @@ def sync_all(
     for connection in connections:
         connection_id = connection.id
         try:
-            result = sync_connection(db, source, cipher, connection, require_automatic=True)
+            result = sync_connection(db, source, cipher, connection, require_automatic=True, today=today)
         except Exception as exc:  # noqa: BLE001 - one connection must not stop the others
             db.rollback()
             result = SyncResult(connection_id=connection_id, result="error", error_code=type(exc).__name__)

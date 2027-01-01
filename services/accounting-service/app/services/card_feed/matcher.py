@@ -1,0 +1,1180 @@
+"""Match staged card feed rows against existing ledger entries (read-only on the ledger).
+
+Design: ``docs/superpowers/specs/2026-12-22-plaid-card-feed-design.md`` (delivery step 2).
+Nothing here ever inserts, updates or deletes any ledger or statement table; it writes only matching and review
+columns on ``feed_transaction``. Candidate rules mirror and reuse ``app.services.statements.matching`` and
+``app.services.statements.merchant`` without modifying any statement code.
+"""
+from __future__ import annotations
+
+import logging
+import re
+from collections import Counter, defaultdict
+from dataclasses import dataclass, field
+from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
+
+import sqlalchemy as sa
+from sqlalchemy.orm import Session
+
+from app.models.card_feed import (
+    FEED_LINKED_STATES,
+    FeedConnection,
+    FeedConnectionAccount,
+    FeedTransaction,
+)
+from app.models.ledger import Account, EntryGroup, LedgerEntry
+from app.models.schedule import ScheduleDefinition, ScheduleInstance
+from app.services.statements.matching import (
+    Child,
+    Entry,
+    Group,
+    InstanceRef,
+    Line,
+    Q,
+    Representation,
+    Rules,
+    ZERO,
+    _representations,
+    eligible_kinds,
+    group_readings,
+    incomplete_groups,
+    statement_context,
+)
+from app.services.statements.merchant import normalise, tokens
+
+from .connections import ledger_today
+from .locks import connection_sync_lock
+
+logger = logging.getLogger(__name__)
+
+EXACT_WINDOW_DAYS = 3
+NEAR_WINDOW_DAYS = 7
+GRACE_PERIOD_DAYS = 7
+NEAR_TOLERANCE_ABS = Decimal("1.00")
+NEAR_TOLERANCE_PCT = Decimal("0.02")
+TIP_TOLERANCE_PCT = Decimal("0.25")
+MERCHANT_SIMILARITY_FLOOR = Decimal("0.5")
+
+REASON_AMBIGUOUS = "ambiguous"
+REASON_NEAR = "near"
+REASON_UNRECORDED = "unrecorded"
+REASON_CHANGED_AFTER_LINK = "changed_after_link"
+REASON_REMOVED_AFTER_LINK = "removed_after_link"
+
+AUTO_OUT_OF_SCOPE_REASON = "before statement_live_from"
+AUTO_REVIEW_REASONS = frozenset(
+    {REASON_AMBIGUOUS, REASON_NEAR, REASON_UNRECORDED, "ambiguous_successor", "unreadable"}
+)
+
+# Must stay aligned with app.services.card_feed.sync without introducing a circular import.
+_CHANGED_AFTER_LINK_PREFIX = "the provider changed this row after it was linked"
+_REMOVED_AFTER_LINK = "the provider removed this row after it was linked"
+
+_PAYMENT_CATEGORIES = frozenset({"LOAN_PAYMENTS", "TRANSFER_IN"})
+_PAYMENT_CATEGORY_DETAILS = frozenset({"LOAN_PAYMENTS_CREDIT_CARD_PAYMENT"})
+# Plaid personal_finance_category primary values that positively identify a merchant spend category (so a positive
+# credit carrying one of these categories and merchant/description text is a merchant refund, not an unknown payment).
+_REFUND_CATEGORIES = frozenset(
+    {
+        "ENTERTAINMENT",
+        "FOOD_AND_DRINK",
+        "GENERAL_MERCHANDISE",
+        "GENERAL_SERVICES",
+        "GOVERNMENT_AND_NON_PROFIT",
+        "HOME_IMPROVEMENT",
+        "MEDICAL",
+        "PERSONAL_CARE",
+        "RENT_AND_UTILITIES",
+        "TRANSPORTATION",
+        "TRAVEL",
+    }
+)
+_REFUND_TEXT_RE = re.compile(r"\b(REFUND|RETURN|REVERSAL|CREDIT\s+ADJUSTMENT|CHARGEBACK)\b")
+_PAYMENT_TEXT_RE = re.compile(
+    r"\b("
+    r"PAYMENT\s+RECEIVED|"
+    r"PAYMENT\s+THANK\s+YOU|"
+    r"AUTOPAY|AUTO\s+PAY|"
+    r"ONLINE\s+PAYMENT|"
+    r"MOBILE\s+PAYMENT|"
+    r"AUTOMATIC\s+PAYMENT|"
+    r"ELECTRONIC\s+PAYMENT|"
+    r"CREDIT\s+CARD\s+PAYMENT|"
+    r"BILL\s+PAYMENT|"
+    r"CARD\s+PAYMENT|"
+    r"DIRECT\s+DEBIT\s+PAYMENT|"
+    r"ACH\s+PAYMENT|"
+    r"EPAYMENT"
+    r")\b"
+)
+
+
+@dataclass(frozen=True)
+class MatchSummary:
+    """Count-only summary of one matching run. Never holds merchant names, amounts, tokens or provider ids."""
+
+    connection_id: int
+    status: str = "ok"  # ok | dry_run | already_running
+    matched: int = 0
+    staged: int = 0
+    staged_payments: int = 0
+    out_of_scope: int = 0
+    review: int = 0
+    links_dropped: int = 0
+    review_by_reason: tuple[tuple[str, int], ...] = field(default_factory=tuple)
+
+    def review_count(self, reason: str) -> int:
+        for key, value in self.review_by_reason:
+            if key == reason:
+                return value
+        return 0
+
+
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def classify_row_kind(
+    amount: Decimal | None,
+    *,
+    provider_category: str | None = None,
+    provider_category_detail: str | None = None,
+    merchant: str | None = None,
+    description: str | None = None,
+) -> str | None:
+    """Classify a posted feed row in ledger sign: ``purchase`` (< 0), ``payment`` (> 0 card payment), or ``refund`` (> 0).
+
+    Positive credits require positive identification: recognised payments return ``"payment"`` (left staged in step 2),
+    positively identified refunds return ``"refund"``, and unrecognised positive credits return ``None`` so the matcher
+    routes them to ``review`` instead of claiming a refund entry (design §Payments). Zero-amount rows return None.
+    """
+    if amount is None or amount == 0:
+        return None
+    if amount < 0:
+        return "purchase"
+    if provider_category_detail in _PAYMENT_CATEGORY_DETAILS or provider_category in _PAYMENT_CATEGORIES:
+        return "payment"
+    parts = [norm for raw in (merchant, description) if raw and (norm := normalise(raw))]
+    combined = " ".join(parts)
+    if combined and not _REFUND_TEXT_RE.search(combined):
+        if _PAYMENT_TEXT_RE.search(combined) or any(part == "PAYMENT" for part in parts):
+            return "payment"
+    if combined and _REFUND_TEXT_RE.search(combined):
+        return "refund"
+    if provider_category in _REFUND_CATEGORIES and combined:
+        return "refund"
+    return None
+
+
+def entry_class(entry: LedgerEntry) -> str:
+    """Mirror ``statements.matching._entry_class`` so collections/repayments never pass purchase/refund gates."""
+    if entry.is_settlement:
+        return "settlement_in" if entry.amount > 0 else "settlement_out"
+    return entry.kind
+
+
+def date_distance(
+    posted_date: date,
+    authorized_date: date | None,
+    entry_posted_date: date,
+    entry_date: date,
+) -> int:
+    """Smaller of posted-to-posted and authorized-to-entry distance in days (mirrors statement matching)."""
+    dist = abs((posted_date - entry_posted_date).days)
+    if authorized_date is not None:
+        dist = min(dist, abs((authorized_date - entry_date).days))
+    return dist
+
+
+def merchant_similarity(
+    row_merchant: str | None,
+    row_description: str | None,
+    entry_merchant: str | None,
+    entry_name: str | None,
+) -> Decimal:
+    """Best Jaccard token overlap across merchant/description and entry merchant/name (ranks/hints only)."""
+    row_sets = [toks for raw in (row_merchant, row_description) if raw and (toks := tokens(normalise(raw)))]
+    entry_sets = [toks for raw in (entry_merchant, entry_name) if raw and (toks := tokens(normalise(raw)))]
+    if not row_sets or not entry_sets:
+        return ZERO
+    best = ZERO
+    for row_toks in row_sets:
+        for entry_toks in entry_sets:
+            inter = len(row_toks & entry_toks)
+            if inter:
+                score = (Decimal(inter) / Decimal(len(row_toks | entry_toks))).quantize(Q)
+                if score > best:
+                    best = score
+    return best
+
+
+def same_merchant(
+    row_merchant: str | None,
+    row_description: str | None,
+    entry_merchant: str | None,
+    entry_name: str | None,
+) -> bool:
+    return merchant_similarity(row_merchant, row_description, entry_merchant, entry_name) >= MERCHANT_SIMILARITY_FLOOR
+
+
+def _matches_entry_exact(row: FeedTransaction, row_kind: str, entry: LedgerEntry) -> bool:
+    """Exact amount, currency, kind gate and ±3 day date window on a top-level entry (ignores group membership)."""
+    if entry.parent_entry_id is not None:
+        return False
+    gate = eligible_kinds("card", row_kind)
+    if entry_class(entry) not in gate:
+        return False
+    if entry.currency != row.currency:
+        return False
+    if entry.amount.quantize(Q) != row.amount.quantize(Q):
+        return False
+    dist = date_distance(row.posted_date, row.authorized_date, entry.posted_date or entry.entry_date, entry.entry_date)
+    return dist <= EXACT_WINDOW_DAYS
+
+
+def is_exact_candidate(row: FeedTransaction, row_kind: str, entry: LedgerEntry) -> bool:
+    """Standalone exact candidate. Grouped entries are never claimed on their own."""
+    if entry.group_id is not None:
+        return False
+    return _matches_entry_exact(row, row_kind, entry)
+
+
+def _is_near_amount_and_date(
+    row: FeedTransaction,
+    target_amount: Decimal,
+    dist: int,
+    target_texts: tuple[tuple[str | None, str | None], ...],
+) -> bool:
+    if row.amount == 0 or target_amount == 0 or (row.amount < 0) != (target_amount < 0):
+        return False
+    if dist > NEAR_WINDOW_DAYS:
+        return False
+    delta = abs(row.amount - target_amount).quantize(Q)
+    # Beyond ±3 days (days 4–7), only an equal amount qualifies; amount and tip tolerances apply only within ±3 days.
+    if dist > EXACT_WINDOW_DAYS:
+        return delta == ZERO
+    tol = max(NEAR_TOLERANCE_ABS, (NEAR_TOLERANCE_PCT * abs(row.amount)).quantize(Q))
+    if delta <= tol:
+        return True
+    smaller = min(abs(row.amount), abs(target_amount))
+    if smaller > ZERO and delta <= (TIP_TOLERANCE_PCT * smaller).quantize(Q):
+        return any(same_merchant(row.merchant, row.description, merch, name) for merch, name in target_texts)
+    return False
+
+
+def is_near_candidate(row: FeedTransaction, row_kind: str, entry: LedgerEntry) -> bool:
+    """Near match (never claims): within ±3 days, amount within max(1.00, 2%) or same merchant text with amounts
+    within 25% of each other (tip added after authorisation); at days 4–7, equal amount only."""
+    if entry.parent_entry_id is not None:
+        return False
+    gate = eligible_kinds("card", row_kind)
+    if entry_class(entry) not in gate:
+        return False
+    if entry.currency != row.currency:
+        return False
+    dist = date_distance(row.posted_date, row.authorized_date, entry.posted_date or entry.entry_date, entry.entry_date)
+    return _is_near_amount_and_date(row, entry.amount, dist, ((entry.merchant, entry.name),))
+
+
+def _near_rank(row: FeedTransaction, entry: LedgerEntry) -> tuple[Decimal, int, Decimal, int]:
+    delta = abs(row.amount - entry.amount).quantize(Q)
+    dist = date_distance(row.posted_date, row.authorized_date, entry.posted_date or entry.entry_date, entry.entry_date)
+    sim = merchant_similarity(row.merchant, row.description, entry.merchant, entry.name)
+    return (delta, dist, -sim, entry.id)
+
+
+def _feed_row_as_line(row: FeedTransaction, row_kind: str) -> Line:
+    merchant_raw = " ".join(part for part in (row.merchant, row.description) if part)
+    return Line(
+        id=row.id,
+        event_id=row.id,
+        posted_date=row.posted_date,
+        txn_date=row.authorized_date,
+        flow=Decimal(row.amount),
+        foreign_amount=None,
+        foreign_currency=None,
+        line_kind=row_kind,
+        merchant_norm=normalise(merchant_raw),
+        installment_seq=None,
+        installment_total=None,
+    )
+
+
+def _child_to_matching(child: LedgerEntry) -> Child:
+    return Child(
+        id=child.id,
+        kind=child.kind,
+        flow=Decimal(child.amount),
+        currency=child.currency,
+        source=child.source,
+        original_amount=None if child.original_amount is None else Decimal(child.original_amount),
+        original_currency=child.original_currency,
+    )
+
+
+def _entry_to_matching(
+    entry: LedgerEntry,
+    *,
+    children: tuple[Child, ...] = (),
+    all_children: tuple[Child, ...] = (),
+    instance: InstanceRef | None = None,
+    claimable: bool = True,
+) -> Entry:
+    return Entry(
+        id=entry.id,
+        kind=entry.kind,
+        flow=Decimal(entry.amount),
+        posted_date=entry.posted_date or entry.entry_date,
+        entry_date=entry.entry_date,
+        name=entry.name,
+        merchant=entry.merchant,
+        original_amount=None if entry.original_amount is None else Decimal(entry.original_amount),
+        original_currency=entry.original_currency,
+        account_id=entry.account_id,
+        group_id=entry.group_id,
+        parent_entry_id=None,
+        is_settlement=bool(entry.is_settlement),
+        refunds_entry_id=entry.refunds_entry_id,
+        transfer_group_id=None if entry.transfer_group_id is None else str(entry.transfer_group_id),
+        transfer_peer_is_card=None,
+        children=children,
+        all_children=all_children,
+        instance=instance,
+        in_reverse=False,
+        claimable=claimable,
+        currency=entry.currency,
+        source=entry.source,
+    )
+
+
+def _load_instances(db: Session, entry_ids: list[int]) -> dict[int, InstanceRef]:
+    """Entry id -> posted schedule instance listing it (mirrors ``reconciliation_service._instances``)."""
+    out: dict[int, InstanceRef] = {}
+    wanted = set(entry_ids)
+    for start in range(0, len(entry_ids), 200):
+        chunk = entry_ids[start : start + 200]
+        rows = db.execute(
+            sa.select(
+                ScheduleInstance.posted_entry_ids,
+                ScheduleInstance.definition_id,
+                ScheduleInstance.seq,
+                ScheduleDefinition.times,
+                ScheduleDefinition.kind,
+            )
+            .join(ScheduleDefinition, ScheduleDefinition.id == ScheduleInstance.definition_id)
+            .where(sa.or_(*(ScheduleInstance.posted_entry_ids.contains([i]) for i in chunk)))
+            .order_by(ScheduleInstance.id)
+        )
+        for posted, definition_id, seq, times, definition_kind in rows:
+            for entry_id in posted or []:
+                if isinstance(entry_id, int) and entry_id in wanted:
+                    out.setdefault(entry_id, InstanceRef(definition_id, seq, times, definition_kind))
+    return out
+
+
+def _expand_claimed_groups(db: Session, claimed: set[int]) -> set[int]:
+    """If an active linked row claims an anchor member of a group, treat every member (and child) of that group as
+    claimed so no later feed row can claim the group again or treat its other members as unclaimed."""
+    if not claimed:
+        return claimed
+    group_ids = list(
+        db.scalars(
+            sa.select(LedgerEntry.group_id)
+            .where(LedgerEntry.id.in_(claimed), LedgerEntry.group_id.isnot(None))
+            .distinct()
+        )
+    )
+    if not group_ids:
+        return claimed
+    member_ids = list(
+        db.scalars(
+            sa.select(LedgerEntry.id).where(
+                LedgerEntry.group_id.in_(group_ids),
+                LedgerEntry.parent_entry_id.is_(None),
+            )
+        )
+    )
+    claimed.update(member_ids)
+    if member_ids:
+        child_ids = list(
+            db.scalars(sa.select(LedgerEntry.id).where(LedgerEntry.parent_entry_id.in_(member_ids)))
+        )
+        claimed.update(child_ids)
+    return claimed
+
+
+def _load_account_population(
+    db: Session,
+    ledger_account: Account,
+    min_date: date,
+    max_date: date,
+) -> tuple[list[LedgerEntry], list[Entry], list[Entry], dict[int, Group]]:
+    """Load candidate entries, children, and full ungated group structure for ``statements.matching`` helpers."""
+    raw_entries = (
+        db.query(LedgerEntry)
+        .filter(
+            LedgerEntry.account_id == ledger_account.id,
+            LedgerEntry.parent_entry_id.is_(None),
+            LedgerEntry.kind != "balance_adjustment",
+            sa.or_(
+                LedgerEntry.posted_date.between(min_date, max_date),
+                LedgerEntry.entry_date.between(min_date, max_date),
+            ),
+        )
+        .order_by(LedgerEntry.id)
+        .all()
+    )
+    group_ids = sorted({e.group_id for e in raw_entries if e.group_id is not None})
+    groups: dict[int, Group] = {}
+    group_member_orms: list[LedgerEntry] = []
+    if group_ids:
+        group_member_orms = (
+            db.query(LedgerEntry)
+            .filter(
+                LedgerEntry.group_id.in_(group_ids),
+                LedgerEntry.parent_entry_id.is_(None),
+            )
+            .order_by(LedgerEntry.id)
+            .all()
+        )
+        members_by_group: dict[int, list[int]] = defaultdict(list)
+        for mem in group_member_orms:
+            if mem.group_id is not None:
+                members_by_group[mem.group_id].append(mem.id)
+        for grp in db.scalars(sa.select(EntryGroup).where(EntryGroup.id.in_(group_ids))):
+            groups[grp.id] = Group(grp.id, grp.kind, tuple(members_by_group[grp.id]))
+
+    all_parent_ids = sorted({e.id for e in raw_entries} | {e.id for e in group_member_orms})
+    all_children_by_parent: dict[int, list[Child]] = defaultdict(list)
+    claimable_children_by_parent: dict[int, list[Child]] = defaultdict(list)
+    if all_parent_ids:
+        child_orms = (
+            db.query(LedgerEntry)
+            .filter(LedgerEntry.parent_entry_id.in_(all_parent_ids))
+            .order_by(LedgerEntry.id)
+            .all()
+        )
+        for child in child_orms:
+            view = _child_to_matching(child)
+            all_children_by_parent[child.parent_entry_id].append(view)
+            if child.account_id == ledger_account.id and child.currency == ledger_account.currency:
+                claimable_children_by_parent[child.parent_entry_id].append(view)
+
+    instances = _load_instances(db, all_parent_ids) if all_parent_ids else {}
+    claimable_entries = [
+        _entry_to_matching(
+            e,
+            children=tuple(claimable_children_by_parent.get(e.id, ())),
+            all_children=tuple(all_children_by_parent.get(e.id, ())),
+            instance=instances.get(e.id),
+            claimable=True,
+        )
+        for e in raw_entries
+    ]
+    loaded_ids = {e.id for e in claimable_entries}
+    structural_entries = list(claimable_entries)
+    for mem in group_member_orms:
+        if mem.id in loaded_ids or mem.id in instances:
+            continue
+        kids = tuple(all_children_by_parent.get(mem.id, ()))
+        structural_entries.append(
+            _entry_to_matching(mem, children=kids, all_children=kids, instance=None, claimable=False)
+        )
+    return raw_entries, claimable_entries, structural_entries, groups
+
+
+def _evaluate_representations(
+    row: FeedTransaction,
+    row_kind: str,
+    line: Line,
+    claimable_for_row: list[Entry],
+    orm_by_id: dict[int, LedgerEntry],
+    groups: dict[int, Group],
+    claimed: set[int],
+    rules: Rules,
+    ctx,
+    group_readings_complete: dict[int, bool],
+) -> tuple[list[Representation], list[int], bool]:
+    """Build exact representations via ``statements.matching._representations`` with group safety rules:
+
+    - Grouped entries are never claimed on their own (``apart=frozenset()`` and lone-member reps are filtered out).
+    - A split group may be claimed only through its complete whole-group representation covering every member in
+      ``group.member_ids`` when ``statement_context`` marks the group printed whole and its readings are complete.
+    - Anything uncertain (incomplete readings, subset reading, lone member) is collected in ``uncertain_hints``
+      and never claimed.
+    """
+    entry_by_id = {e.id: e for e in claimable_for_row}
+    raw_reps = _representations(
+        "card",
+        line,
+        claimable_for_row,
+        groups,
+        {},
+        claimed,
+        rules,
+        ctx.aside,
+        apart=frozenset(),
+    )
+    valid_reps: list[Representation] = []
+    uncertain_hints: list[int] = []
+
+    for rep in raw_reps:
+        if rep.kind in ("standalone", "principal_children"):
+            principal = entry_by_id.get(rep.rows[0].entry_id)
+            if principal is None:
+                continue
+            if principal.group_id is not None:
+                # Lone-member representation on a grouped entry (e.g. refund member of a split): never claim.
+                uncertain_hints.append(principal.id)
+                continue
+            valid_reps.append(rep)
+        elif rep.kind in ("group", "group_children"):
+            group_id = rep.rows[0].group_id
+            grp = groups.get(group_id) if group_id is not None else None
+            if grp is None or grp.kind != "split":
+                uncertain_hints.append(rep.rows[0].entry_id)
+                continue
+            member_ids_in_rep = {r.entry_id for r in rep.rows if r.role == "member"}
+            is_whole = member_ids_in_rep == set(grp.member_ids)
+            is_certain = (
+                is_whole
+                and grp.id in ctx.whole
+                and group_readings_complete.get(grp.id, False)
+            )
+            if is_certain:
+                valid_reps.append(rep)
+            else:
+                uncertain_hints.append(rep.rows[0].entry_id)
+        elif rep.kind == "child":
+            # Feed matching never claims child rows directly.
+            continue
+
+    truncated = bool(
+        valid_reps and incomplete_groups("card", line, list(ctx.structural), groups, set(), ctx.aside)
+    )
+    if truncated:
+        uncertain_hints.insert(0, valid_reps[0].rows[0].entry_id)
+
+    # If a standalone exact match competes with an unclaimed group member whose group is NOT printed whole,
+    # treat the match as uncertain rather than silently picking the standalone entry.
+    if len(valid_reps) == 1 and valid_reps[0].kind in ("standalone", "principal_children"):
+        for entry in claimable_for_row:
+            if (
+                entry.id not in claimed
+                and entry.group_id is not None
+                and entry.group_id not in ctx.whole
+                and _matches_entry_exact(row, row_kind, orm_by_id[entry.id])
+            ):
+                uncertain_hints.append(entry.id)
+                break
+
+    return valid_reps, uncertain_hints, truncated
+
+
+def _uncertain_structural_group_hint(
+    row: FeedTransaction,
+    row_kind: str,
+    claimable_ids: set[int],
+    groups: dict[int, Group],
+    structural_by_id: dict[int, Entry],
+    claimed: set[int],
+) -> int | None:
+    """Detect when a purchase row matches the whole total of a partial/cross-account/non-split group that cannot be
+    claimed whole on this card account, returning the lowest-id unclaimed member on this card as a review hint."""
+    if "expense" not in eligible_kinds("card", row_kind):
+        return None
+    for grp in groups.values():
+        members = [structural_by_id.get(mid) for mid in grp.member_ids]
+        if any(mem is None or mem.id in claimed for mem in members):
+            continue
+        card_member_ids = [mem.id for mem in members if mem.id in claimable_ids]
+        if not card_member_ids:
+            continue
+        # Only groups that are NOT fully claimable split groups on this card (those are handled by _representations).
+        if grp.kind == "split" and len(card_member_ids) == len(members):
+            continue
+        if any(mem.currency != row.currency for mem in members):
+            continue
+        total = sum((mem.flow for mem in members), ZERO).quantize(Q)
+        if total != row.amount.quantize(Q):
+            continue
+        dist = min(
+            date_distance(row.posted_date, row.authorized_date, mem.posted_date, mem.entry_date)
+            for mem in members
+        )
+        if dist <= EXACT_WINDOW_DAYS:
+            return card_member_ids[0]
+    return None
+
+
+def _group_member_exact_hint(
+    row: FeedTransaction,
+    row_kind: str,
+    raw_entries: list[LedgerEntry],
+    claimed: set[int],
+) -> int | None:
+    """Find an unclaimed grouped entry matching ``row`` exactly; never claimed, used to open review with a hint."""
+    matches = [
+        e
+        for e in raw_entries
+        if e.id not in claimed and e.group_id is not None and _matches_entry_exact(row, row_kind, e)
+    ]
+    if not matches:
+        return None
+    best = min(
+        matches,
+        key=lambda e: (
+            date_distance(row.posted_date, row.authorized_date, e.posted_date or e.entry_date, e.entry_date),
+            -merchant_similarity(row.merchant, row.description, e.merchant, e.name),
+            e.id,
+        ),
+    )
+    return best.id
+
+
+def _near_whole_group_candidates(
+    row: FeedTransaction,
+    row_kind: str,
+    claimable_for_row: list[Entry],
+    groups: dict[int, Group],
+    claimed: set[int],
+) -> list[tuple[tuple[Decimal, int, Decimal, int], int]]:
+    """Near candidates against unclaimed whole split groups on this card (never claims)."""
+    if "expense" not in eligible_kinds("card", row_kind):
+        return []
+    by_id = {e.id: e for e in claimable_for_row}
+    found: list[tuple[tuple[Decimal, int, Decimal, int], int]] = []
+    for grp in groups.values():
+        if grp.kind != "split":
+            continue
+        members = [by_id.get(mid) for mid in grp.member_ids]
+        if any(mem is None or mem.id in claimed or mem.instance is not None for mem in members):
+            continue
+        total = sum((mem.flow for mem in members), ZERO).quantize(Q)
+        dist = min(
+            date_distance(row.posted_date, row.authorized_date, mem.posted_date, mem.entry_date)
+            for mem in members
+        )
+        texts = tuple((mem.merchant, mem.name) for mem in members)
+        if not _is_near_amount_and_date(row, total, dist, texts):
+            continue
+        delta = abs(row.amount - total).quantize(Q)
+        sim = max((merchant_similarity(row.merchant, row.description, m, n) for m, n in texts), default=ZERO)
+        anchor_id = members[0].id
+        found.append(((delta, dist, -sim, anchor_id), anchor_id))
+    return found
+
+
+def _eligible_accounts(db: Session, connection_id: int) -> list[tuple[FeedConnectionAccount, Account]]:
+    """Enabled credit provider accounts mapped to a credit ledger account that has ``statement_live_from`` set."""
+    rows = db.execute(
+        sa.select(FeedConnectionAccount, Account)
+        .join(Account, Account.id == FeedConnectionAccount.ledger_account_id)
+        .where(
+            FeedConnectionAccount.connection_id == connection_id,
+            FeedConnectionAccount.enabled.is_(True),
+            FeedConnectionAccount.type == "credit",
+            FeedConnectionAccount.ledger_account_id.isnot(None),
+            Account.is_credit.is_(True),
+            Account.statement_live_from.isnot(None),
+        )
+        .order_by(FeedConnectionAccount.id)
+    ).all()
+    return [(feed_account, ledger_account) for feed_account, ledger_account in rows]
+
+
+def _drop_invalidated_matches(
+    db: Session,
+    connection_id: int,
+    *,
+    dry_run: bool,
+) -> tuple[int, set[int], Counter[str]]:
+    """Drop links on previously ``matched`` rows that the provider modified or removed.
+
+    Only rows with ``matched_at IS NOT NULL`` are touched here so feed-``created`` rows (PR 3) keep their owner
+    review link intact. Both modified and removed linked rows stay in ``review`` (``changed_after_link`` or
+    ``removed_after_link``) with the previous ``ledger_entry_id`` preserved as ``hint_entry_id``; they are never
+    automatically rematched (design §Pending and posted).
+    """
+    invalidated = (
+        db.query(FeedTransaction)
+        .filter(
+            FeedTransaction.connection_id == connection_id,
+            FeedTransaction.ledger_entry_id.isnot(None),
+            FeedTransaction.matched_at.isnot(None),
+            sa.or_(
+                FeedTransaction.removed_at.isnot(None),
+                sa.and_(
+                    FeedTransaction.state == "review",
+                    sa.or_(
+                        FeedTransaction.review_reason.in_((REASON_CHANGED_AFTER_LINK, REASON_REMOVED_AFTER_LINK)),
+                        FeedTransaction.reason.like(f"{_CHANGED_AFTER_LINK_PREFIX}%"),
+                        FeedTransaction.reason == _REMOVED_AFTER_LINK,
+                    ),
+                ),
+            ),
+        )
+        .order_by(FeedTransaction.id)
+        .all()
+    )
+
+    dropped_count = 0
+    dropped_row_ids: set[int] = set()
+    review_counts: Counter[str] = Counter()
+
+    for row in invalidated:
+        old_entry_id = row.ledger_entry_id
+        cause = REASON_REMOVED_AFTER_LINK if row.removed_at is not None else REASON_CHANGED_AFTER_LINK
+        dropped_count += 1
+        dropped_row_ids.add(row.id)
+        if not dry_run:
+            logger.warning(
+                "card_feed.match_link_dropped connection_id=%s row_id=%s cause=%s",
+                connection_id,
+                row.id,
+                cause,
+                extra={"connection_id": connection_id, "row_id": row.id, "cause": cause},
+            )
+
+        row.ledger_entry_id = None
+        row.matched_at = None
+        row.state = "review"
+        row.hint_entry_id = old_entry_id
+
+        if row.removed_at is not None:
+            row.review_reason = REASON_REMOVED_AFTER_LINK
+            row.reason = _REMOVED_AFTER_LINK
+            review_counts[REASON_REMOVED_AFTER_LINK] += 1
+        else:
+            row.review_reason = REASON_CHANGED_AFTER_LINK
+            if not row.reason:
+                row.reason = _CHANGED_AFTER_LINK_PREFIX
+            review_counts[REASON_CHANGED_AFTER_LINK] += 1
+
+    return dropped_count, dropped_row_ids, review_counts
+
+
+def _match_connection_locked(
+    db: Session,
+    connection: FeedConnection,
+    *,
+    dry_run: bool = False,
+    today: date | None = None,
+) -> MatchSummary:
+    """Run matching for one connection while the caller holds ``connection_sync_lock``."""
+    if dry_run:
+        with db.no_autoflush:
+            return _run_match_pass(db, connection, dry_run=True, today=today)
+    return _run_match_pass(db, connection, dry_run=False, today=today)
+
+
+def _run_match_pass(
+    db: Session,
+    connection: FeedConnection,
+    *,
+    dry_run: bool,
+    today: date | None,
+) -> MatchSummary:
+    day = today or ledger_today()
+    now = _utcnow()
+    accounts = _eligible_accounts(db, connection.id)
+
+    links_dropped, dropped_row_ids, review_by_reason = _drop_invalidated_matches(
+        db, connection.id, dry_run=dry_run
+    )
+    if not dry_run and dropped_row_ids:
+        # Clear dropped claims before any new claims flush into the partial unique index.
+        db.flush()
+
+    # Ledger entries already claimed by another active linked row on this connection.
+    claimed_query = sa.select(FeedTransaction.ledger_entry_id).where(
+        FeedTransaction.connection_id == connection.id,
+        FeedTransaction.ledger_entry_id.isnot(None),
+        FeedTransaction.state.in_(FEED_LINKED_STATES),
+    )
+    if dropped_row_ids:
+        claimed_query = claimed_query.where(FeedTransaction.id.notin_(dropped_row_ids))
+    claimed: set[int] = _expand_claimed_groups(
+        db, {entry_id for (entry_id,) in db.execute(claimed_query).all()}
+    )
+
+    matched_count = 0
+    staged_count = 0
+    staged_payment_count = 0
+    out_of_scope_count = 0
+
+    for feed_account, ledger_account in accounts:
+        live_from = ledger_account.statement_live_from
+        assert live_from is not None
+
+        known_date_col = sa.func.coalesce(
+            FeedTransaction.posted_date,
+            FeedTransaction.provider_date,
+            FeedTransaction.authorized_date,
+        )
+
+        # Scope any dated automatic review rows (including unreadable ones) that fall before statement_live_from.
+        pre_live_auto_review = (
+            db.query(FeedTransaction)
+            .filter(
+                FeedTransaction.connection_id == connection.id,
+                FeedTransaction.provider_account_id == feed_account.source_account_id,
+                FeedTransaction.state == "review",
+                FeedTransaction.review_reason.in_(AUTO_REVIEW_REASONS),
+                FeedTransaction.ledger_entry_id.is_(None),
+                FeedTransaction.removed_at.is_(None),
+                known_date_col < live_from,
+            )
+            .order_by(FeedTransaction.id)
+            .all()
+        )
+        for row in pre_live_auto_review:
+            row.state = "out_of_scope"
+            row.reason = AUTO_OUT_OF_SCOPE_REASON
+            row.review_reason = None
+            row.hint_entry_id = None
+            out_of_scope_count += 1
+
+        # Re-evaluate automatic out_of_scope rows if their known date is now on/after statement_live_from
+        # (never overrides an owner's out_of_scope decision).
+        re_scoped = (
+            db.query(FeedTransaction)
+            .filter(
+                FeedTransaction.connection_id == connection.id,
+                FeedTransaction.provider_account_id == feed_account.source_account_id,
+                FeedTransaction.state == "out_of_scope",
+                FeedTransaction.reason == AUTO_OUT_OF_SCOPE_REASON,
+                FeedTransaction.pending.is_(False),
+                FeedTransaction.provider_pending.is_(False),
+                FeedTransaction.removed_at.is_(None),
+                known_date_col >= live_from,
+            )
+            .order_by(FeedTransaction.id)
+            .all()
+        )
+        restaged_in_scope: list[FeedTransaction] = []
+        for row in re_scoped:
+            if row.amount is not None and row.currency is not None and row.posted_date is not None:
+                row.state = "staged"
+                row.reason = None
+                row.review_reason = None
+                row.hint_entry_id = None
+                restaged_in_scope.append(row)
+            else:
+                row.state = "review"
+                row.review_reason = "unreadable"
+                row.reason = "unreadable"
+                row.hint_entry_id = None
+                review_by_reason["unreadable"] += 1
+
+        db_staged = (
+            db.query(FeedTransaction)
+            .filter(
+                FeedTransaction.connection_id == connection.id,
+                FeedTransaction.provider_account_id == feed_account.source_account_id,
+                FeedTransaction.state == "staged",
+                FeedTransaction.pending.is_(False),
+                FeedTransaction.provider_pending.is_(False),
+                FeedTransaction.removed_at.is_(None),
+                FeedTransaction.amount.isnot(None),
+                FeedTransaction.currency.isnot(None),
+                FeedTransaction.posted_date.isnot(None),
+            )
+            .order_by(FeedTransaction.posted_date, FeedTransaction.id)
+            .all()
+        )
+        seen_ids = {row.id for row in db_staged}
+        candidates_to_match = list(db_staged)
+        for extra in restaged_in_scope:
+            if extra.id not in seen_ids:
+                candidates_to_match.append(extra)
+                seen_ids.add(extra.id)
+        candidates_to_match.sort(key=lambda r: (r.posted_date, r.id))
+
+        in_scope: list[tuple[FeedTransaction, str]] = []
+        for row in candidates_to_match:
+            row_kind = classify_row_kind(
+                row.amount,
+                provider_category=row.provider_category,
+                provider_category_detail=row.provider_category_detail,
+                merchant=row.merchant,
+                description=row.description,
+            )
+            row.kind = row_kind
+
+            if row.posted_date < live_from:
+                row.state = "out_of_scope"
+                row.reason = AUTO_OUT_OF_SCOPE_REASON
+                row.review_reason = None
+                row.hint_entry_id = None
+                out_of_scope_count += 1
+                continue
+
+            if row_kind == "payment":
+                row.state = "staged"
+                row.reason = None
+                row.review_reason = None
+                row.hint_entry_id = None
+                staged_payment_count += 1
+                continue
+
+            if row_kind is None:
+                if row.amount > 0:
+                    row.state = "review"
+                    row.review_reason = REASON_AMBIGUOUS
+                    row.reason = "unrecognised credit: could be payment or refund"
+                    row.ledger_entry_id = None
+                    row.matched_at = None
+                    row.hint_entry_id = None
+                    review_by_reason[REASON_AMBIGUOUS] += 1
+                else:
+                    row.state = "staged"
+                    staged_count += 1
+                continue
+
+            in_scope.append((row, row_kind))
+
+        if not in_scope:
+            continue
+
+        min_date = min(min(r.posted_date, r.authorized_date or r.posted_date) for r, _ in in_scope) - timedelta(
+            days=NEAR_WINDOW_DAYS
+        )
+        max_date = max(max(r.posted_date, r.authorized_date or r.posted_date) for r, _ in in_scope) + timedelta(
+            days=NEAR_WINDOW_DAYS
+        )
+        raw_entries, claimable_entries, structural_entries, groups = _load_account_population(
+            db, ledger_account, min_date, max_date
+        )
+        orm_by_id = {e.id: e for e in raw_entries}
+        structural_by_id = {e.id: e for e in structural_entries}
+
+        in_scope_lines = [(row, row_kind, _feed_row_as_line(row, row_kind)) for row, row_kind in in_scope]
+        rules = Rules(
+            period_end=day,
+            exact_window_days=EXACT_WINDOW_DAYS,
+            near_window_days=EXACT_WINDOW_DAYS,
+            near_tolerance_abs=NEAR_TOLERANCE_ABS,
+            near_tolerance_pct=NEAR_TOLERANCE_PCT,
+            drift_window_days=NEAR_WINDOW_DAYS,
+        )
+        all_lines = [line for _, _, line in in_scope_lines]
+        ctx = statement_context(
+            "card",
+            all_lines,
+            all_lines,
+            structural_entries,
+            groups,
+            rules,
+            ledger_account.currency,
+        )
+        group_readings_complete = {
+            grp.id: group_readings(grp, structural_by_id, ctx.aside_all, ctx.aside_children, ledger_account.currency)[1]
+            for grp in groups.values()
+            if grp.kind == "split"
+        }
+
+        # Phase 1: exact claims (standalone entries and certain whole-group representations) before routing
+        # member-only / uncertain / near rows so a whole-group charge claims the group regardless of row order.
+        # Check uncertain structural group totals before committing any claim, and record members consumed by
+        # phase-1 whole-group claims so member-only review evidence survives into phase 2.
+        remaining: list[tuple[FeedTransaction, str, Line]] = []
+        phase1_group_claimed: set[int] = set()
+        for row, row_kind, line in in_scope_lines:
+            claimable_for_row = [e for e in claimable_entries if e.currency == row.currency]
+            claimable_ids_for_row = {e.id for e in claimable_for_row}
+            if (
+                _uncertain_structural_group_hint(
+                    row, row_kind, claimable_ids_for_row, groups, structural_by_id, claimed
+                )
+                is not None
+            ):
+                remaining.append((row, row_kind, line))
+                continue
+            valid_reps, uncertain_hints, truncated = _evaluate_representations(
+                row,
+                row_kind,
+                line,
+                claimable_for_row,
+                orm_by_id,
+                groups,
+                claimed,
+                rules,
+                ctx,
+                group_readings_complete,
+            )
+            if len(valid_reps) == 1 and not uncertain_hints and not truncated:
+                chosen = valid_reps[0]
+                row.state = "matched"
+                row.ledger_entry_id = chosen.rows[0].entry_id
+                row.matched_at = now
+                row.reason = None
+                row.review_reason = None
+                row.hint_entry_id = None
+                chosen_ids = {r.entry_id for r in chosen.rows}
+                claimed.update(chosen_ids)
+                if chosen.kind in ("group", "group_children"):
+                    phase1_group_claimed.update(chosen_ids)
+                matched_count += 1
+                continue
+            remaining.append((row, row_kind, line))
+
+        # Phase 2: ambiguous, uncertain group / member-only, near, and grace-period handling.
+        claimed_before_whole = claimed - phase1_group_claimed
+        for row, row_kind, line in remaining:
+            claimable_for_row = [e for e in claimable_entries if e.currency == row.currency]
+            claimable_ids_for_row = {e.id for e in claimable_for_row}
+            structural_hint = _uncertain_structural_group_hint(
+                row, row_kind, claimable_ids_for_row, groups, structural_by_id, claimed
+            )
+            if structural_hint is not None:
+                row.state = "review"
+                row.review_reason = REASON_AMBIGUOUS
+                row.reason = "uncertain group representation"
+                row.ledger_entry_id = None
+                row.matched_at = None
+                row.hint_entry_id = structural_hint
+                review_by_reason[REASON_AMBIGUOUS] += 1
+                continue
+
+            valid_reps, uncertain_hints, truncated = _evaluate_representations(
+                row,
+                row_kind,
+                line,
+                claimable_for_row,
+                orm_by_id,
+                groups,
+                claimed,
+                rules,
+                ctx,
+                group_readings_complete,
+            )
+            if len(valid_reps) >= 2 or (valid_reps and (truncated or uncertain_hints)):
+                row.state = "review"
+                row.review_reason = REASON_AMBIGUOUS
+                row.reason = (
+                    "uncertain group representation"
+                    if (truncated or uncertain_hints)
+                    else f"{len(valid_reps)} matching ledger entries"
+                )
+                row.ledger_entry_id = None
+                row.matched_at = None
+                row.hint_entry_id = uncertain_hints[0] if (uncertain_hints and len(valid_reps) <= 1) else None
+                review_by_reason[REASON_AMBIGUOUS] += 1
+                continue
+
+            if not valid_reps and not uncertain_hints and phase1_group_claimed:
+                _, pre_whole_uncertain_hints, _ = _evaluate_representations(
+                    row,
+                    row_kind,
+                    line,
+                    claimable_for_row,
+                    orm_by_id,
+                    groups,
+                    claimed_before_whole,
+                    rules,
+                    ctx,
+                    group_readings_complete,
+                )
+                uncertain_hints = pre_whole_uncertain_hints
+
+            if uncertain_hints:
+                row.state = "review"
+                row.review_reason = REASON_AMBIGUOUS
+                row.reason = "uncertain group representation"
+                row.ledger_entry_id = None
+                row.matched_at = None
+                row.hint_entry_id = uncertain_hints[0]
+                review_by_reason[REASON_AMBIGUOUS] += 1
+                continue
+
+            member_hint = _group_member_exact_hint(row, row_kind, raw_entries, claimed)
+            if member_hint is None and phase1_group_claimed:
+                member_hint = _group_member_exact_hint(row, row_kind, raw_entries, claimed_before_whole)
+            if member_hint is not None:
+                row.state = "review"
+                row.review_reason = REASON_AMBIGUOUS
+                row.reason = "matches member of entry group"
+                row.ledger_entry_id = None
+                row.matched_at = None
+                row.hint_entry_id = member_hint
+                review_by_reason[REASON_AMBIGUOUS] += 1
+                continue
+
+            near_candidates: list[tuple[tuple[Decimal, int, Decimal, int], int]] = [
+                (_near_rank(row, e), e.id)
+                for e in raw_entries
+                if e.id not in claimed and is_near_candidate(row, row_kind, e)
+            ]
+            near_candidates.extend(
+                _near_whole_group_candidates(row, row_kind, claimable_for_row, groups, claimed)
+            )
+            if near_candidates:
+                _, best_id = min(near_candidates, key=lambda item: item[0])
+                row.state = "review"
+                row.review_reason = REASON_NEAR
+                row.reason = "near matching ledger entry"
+                row.ledger_entry_id = None
+                row.matched_at = None
+                row.hint_entry_id = best_id
+                review_by_reason[REASON_NEAR] += 1
+                continue
+
+            # Nothing exact and nothing similar: wait out the 7-day grace period before opening a review item.
+            if (day - row.posted_date).days >= GRACE_PERIOD_DAYS:
+                row.state = "review"
+                row.review_reason = REASON_UNRECORDED
+                row.reason = "no matching ledger entry after grace period"
+                row.ledger_entry_id = None
+                row.matched_at = None
+                row.hint_entry_id = None
+                review_by_reason[REASON_UNRECORDED] += 1
+            else:
+                row.state = "staged"
+                row.reason = None
+                row.review_reason = None
+                row.hint_entry_id = None
+                staged_count += 1
+
+    review_total = sum(review_by_reason.values())
+    summary = MatchSummary(
+        connection_id=connection.id,
+        status="dry_run" if dry_run else "ok",
+        matched=matched_count,
+        staged=staged_count,
+        staged_payments=staged_payment_count,
+        out_of_scope=out_of_scope_count,
+        review=review_total,
+        links_dropped=links_dropped,
+        review_by_reason=tuple(sorted(review_by_reason.items())),
+    )
+
+    if dry_run:
+        db.rollback()
+    else:
+        db.commit()
+    return summary
+
+
+def match_connection(
+    db: Session,
+    connection: FeedConnection,
+    *,
+    dry_run: bool = False,
+    today: date | None = None,
+) -> MatchSummary:
+    """Match staged feed rows for ``connection`` under the connection sync lock.
+
+    ``dry_run=True`` computes every transition and rolls back without committing any change.
+    """
+    connection_id = connection.id
+    with connection_sync_lock(db, connection_id) as acquired:
+        if not acquired:
+            return MatchSummary(connection_id=connection_id, status="already_running")
+        try:
+            db.refresh(connection)
+            return _match_connection_locked(db, connection, dry_run=dry_run, today=today)
+        except Exception:
+            db.rollback()
+            raise
