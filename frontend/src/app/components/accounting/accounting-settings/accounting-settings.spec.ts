@@ -364,6 +364,8 @@ describe('AccountingSettingsComponent', () => {
       const tag = wrap.querySelector<HTMLElement>('.pill.cat-hidden-tag')!;
       expect(tag).not.toBeNull();
       expect(tag.textContent?.trim()).toBe('已隱藏');
+      expect(tag.id).toBeTruthy();
+      expect(Array.from(wrap.children)).toEqual([input, tag]);
       expect(input.nextElementSibling).toBe(tag);
       expect(input.getAttribute('aria-describedby')).toBe(tag.id);
     }
