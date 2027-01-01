@@ -1,3 +1,4 @@
+import { taipeiDateString } from '../../../utils/taipei-date';
 import { ChangeDetectionStrategy, Component, computed, input, output, TemplateRef } from '@angular/core';
 
 import { NgTemplateOutlet } from '@angular/common';
@@ -52,20 +53,20 @@ interface TimelineMonth {
 
 const WEEKDAYS = ['週日', '週一', '週二', '週三', '週四', '週五', '週六'];
 
-/** Calendar parts: a string's own `YYYY-MM-DD` prefix (no time-zone shift), a Date's local date. */
+/** Plain API dates retain their calendar day; timestamps use the Taipei day. */
+function calendarKey(value: string | Date): string {
+  if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
+  const date = value instanceof Date ? value : new Date(value);
+  return Number.isNaN(date.getTime()) ? String(value) : taipeiDateString(date);
+}
+
 function dateParts(date: string | Date): [number, number, number] | null {
-  if (date instanceof Date) {
-    return Number.isNaN(date.getTime()) ? null : [date.getFullYear(), date.getMonth() + 1, date.getDate()];
-  }
-  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(date);
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(calendarKey(date));
   return match ? [Number(match[1]), Number(match[2]), Number(match[3])] : null;
 }
 
-/** `YYYY-MM`: the first 7 characters of a string date, a Date's local year and month. */
 function monthKeyOf(date: string | Date): string {
-  if (typeof date === 'string') return date.slice(0, 7);
-  const parts = dateParts(date);
-  return parts ? `${parts[0]}-${String(parts[1]).padStart(2, '0')}` : '';
+  return calendarKey(date).slice(0, 7);
 }
 
 /** `2026-10` → `2026 年 10 月`; anything else as is, or `—` when empty. */
@@ -224,12 +225,12 @@ export class TimelineComponent {
     const groups = new Map<string, TimelineGroup>();
 
     for (const row of this.rows()) {
-      const date = row.date instanceof Date ? row.date : new Date(row.date);
-      const key = Number.isNaN(date.getTime()) ? String(row.date) : date.toISOString().slice(0, 10);
+      const key = calendarKey(row.date);
+      const parts = dateParts(row.date);
       const group = groups.get(key) ?? {
         key,
-        day: Number.isNaN(date.getTime()) ? key : date.getDate().toString().padStart(2, '0'),
-        month: Number.isNaN(date.getTime()) ? '' : date.toLocaleString('en-US', { month: 'short' }).toUpperCase(),
+        day: parts ? String(parts[2]).padStart(2, '0') : key,
+        month: parts ? ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'][parts[1] - 1] : '',
         rows: [],
       };
 

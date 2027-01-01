@@ -235,3 +235,37 @@ describe('Timeline month mode', () => {
     expect(fixture.nativeElement.querySelectorAll('.tl-card').length).toBe(1);
   });
 });
+
+describe('Timeline Taipei calendar boundaries', () => {
+  const dates: (string | Date)[] = [
+    '2027-04-01',
+    '2027-04-01T00:30:00+08:00',
+    '2027-03-31T16:00:00Z',
+    new Date('2027-03-31T16:30:00Z'),
+    '2027-03-31T15:59:59Z',
+  ];
+  const rows: TimelineRow[] = dates.map((date, id) => ({ id, date, side: 'cash', primary: `row ${id}` }));
+
+  it('puts plain dates, 00:30 Taipei and 16:00Z under the same April day key and label', () => {
+    const fixture = TestBed.createComponent(TimelineComponent);
+    fixture.componentRef.setInput('rows', rows);
+    fixture.detectChanges();
+    expect(fixture.componentInstance['groups']().map(g => ({ key: g.key, day: g.day, month: g.month, count: g.rows.length }))).toEqual([
+      { key: '2027-04-01', day: '01', month: 'APR', count: 4 },
+      { key: '2027-03-31', day: '31', month: 'MAR', count: 1 },
+    ]);
+    expect(Array.from(fixture.nativeElement.querySelectorAll('.tl-date .d') as NodeListOf<HTMLElement>, el => el.textContent)).toEqual(['01', '31']);
+  });
+
+  it('uses the same Taipei date for month keys, compact labels and weekdays', () => {
+    const fixture = TestBed.createComponent(TimelineComponent);
+    fixture.componentRef.setInput('rows', rows);
+    fixture.componentRef.setInput('groupBy', 'month');
+    fixture.detectChanges();
+    expect(fixture.componentInstance['months']().map(g => g.key)).toEqual(['2027-04', '2027-03']);
+    for (const date of dates.slice(0, 4)) {
+      expect(fixture.componentInstance['dayLabel'](date)).toBe('04/01');
+      expect(fixture.componentInstance['weekday'](date)).toBe('週四');
+    }
+  });
+});
