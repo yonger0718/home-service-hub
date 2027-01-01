@@ -277,6 +277,9 @@ class StockHolding(BaseModel):
     xirr_3m: Optional[Decimal] = None
     xirr_1y: Optional[Decimal] = None
     xirr_ytd: Optional[Decimal] = None
+    period_return_1m: Optional[Decimal] = None
+    period_return_3m: Optional[Decimal] = None
+    period_return_ytd: Optional[Decimal] = None
     # TW rows intentionally leave native_* and live_fx_rate_to_twd as None; foreign rows carry yfinance native data.
     native_close: Optional[Decimal] = None
     native_currency: Optional[str] = None
@@ -338,6 +341,12 @@ class PortfolioSummary(BaseModel):
     portfolio_xirr_3m: Optional[Decimal] = None
     portfolio_xirr_1y: Optional[Decimal] = None
     portfolio_xirr_ytd: Optional[Decimal] = None
+    portfolio_period_return_1m: Optional[Decimal] = None
+    portfolio_period_return_3m: Optional[Decimal] = None
+    portfolio_period_return_ytd: Optional[Decimal] = None
+    portfolio_period_return_start_1m: Optional[date] = None
+    portfolio_period_return_start_3m: Optional[date] = None
+    portfolio_period_return_start_ytd: Optional[date] = None
     # Windows whose figure above is withheld (None) because the opening row is too low; a window that merely has
     # no opening row is None and not listed here. Empty when nothing is withheld.
     portfolio_xirr_incomplete: dict[Literal["1m", "3m", "1y", "ytd"], IncompleteXirrWindow] = Field(

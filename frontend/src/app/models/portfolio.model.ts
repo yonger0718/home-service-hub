@@ -392,6 +392,9 @@ export interface StockHolding {
   xirr_3m: number | null;
   xirr_1y: number | null;
   xirr_ytd: number | null;
+  period_return_1m?: number | null;
+  period_return_3m?: number | null;
+  period_return_ytd?: number | null;
 }
 
 /** A symbol held on a day with no price to value it at; the snapshot row of that day counts it as 0. */
@@ -431,6 +434,12 @@ export interface PortfolioSummary {
   portfolio_xirr_3m: number | null;
   portfolio_xirr_1y: number | null;
   portfolio_xirr_ytd: number | null;
+  portfolio_period_return_1m?: number | null;
+  portfolio_period_return_3m?: number | null;
+  portfolio_period_return_ytd?: number | null;
+  portfolio_period_return_start_1m?: string | null;
+  portfolio_period_return_start_3m?: string | null;
+  portfolio_period_return_start_ytd?: string | null;
   /** Windows whose XIRR is withheld for incomplete data; absent on an API from before the field (= none). */
   portfolio_xirr_incomplete?: Partial<Record<XirrWindowKey, IncompleteXirrWindow>>;
   /** The owner's remark on the lifetime figure (`portfolio_xirr`), set on the host; plain text. Null or missing: none. */

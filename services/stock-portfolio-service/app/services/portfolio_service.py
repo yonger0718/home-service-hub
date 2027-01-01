@@ -33,6 +33,11 @@ _XIRR_WINDOWS: Tuple[Literal["1m", "3m", "1y", "ytd"], ...] = (
     "1y",
     "ytd",
 )
+_PERIOD_RETURN_WINDOWS: Tuple[Literal["1m", "3m", "ytd"], ...] = (
+    "1m",
+    "3m",
+    "ytd",
+)
 
 
 class _AdjustedTransaction:
@@ -236,6 +241,83 @@ def _window_start(
     return date_type(today.year, 1, 1)
 
 
+def _windowed_flows(
+    window_start: date_type,
+    today: date_type,
+    cashflows: List[Tuple[date_type, Decimal]],
+    opening_mv: Optional[Decimal],
+    closing_mv: Decimal,
+    *,
+    opening_date: Optional[date_type] = None,
+) -> List[Tuple[date_type, Decimal]]:
+    """Build the ordered cashflow series of a window: opening value, in-window flows, closing value."""
+    windowed_flows: List[Tuple[date_type, Decimal]] = []
+    opening_day = opening_date if opening_date is not None else window_start
+    if opening_mv is not None and opening_mv > Decimal("0"):
+        windowed_flows.append((opening_day, -opening_mv))
+
+    windowed_flows.extend(
+        sorted(
+            [
+                (cf_date, amount)
+                for cf_date, amount in cashflows
+                if (opening_date < cf_date if opening_date is not None else window_start <= cf_date)
+                and cf_date <= today
+            ],
+            key=lambda item: item[0],
+        )
+    )
+    windowed_flows.append((today, closing_mv))
+    return windowed_flows
+
+
+def _windowed_first_day(
+    window_start: date_type,
+    today: date_type,
+    cashflows: List[Tuple[date_type, Decimal]],
+    opening_mv: Optional[Decimal],
+    *,
+    opening_date: Optional[date_type] = None,
+) -> date_type:
+    """Date of the first flow in ``_windowed_flows`` without rebuilding or sorting the flow list."""
+    opening_day = opening_date if opening_date is not None else window_start
+    if opening_mv is not None and opening_mv > Decimal("0"):
+        return opening_day
+    in_window_dates = (
+        cf_date
+        for cf_date, _ in cashflows
+        if (opening_date < cf_date if opening_date is not None else window_start <= cf_date)
+        and cf_date <= today
+    )
+    return min(in_window_dates, default=today)
+
+
+def _period_return(
+    xirr: Optional[Decimal],
+    first_day: date_type,
+    last_day: date_type,
+) -> Optional[Decimal]:
+    """Un-annualise ``xirr`` over ``[first_day, last_day]``: ``(1 + xirr) ** (days / 365) - 1``.
+
+    Returns ``None`` when ``xirr`` is ``None``, ``days <= 0``, or the result is not finite.
+    """
+    if xirr is None:
+        return None
+    days = (last_day - first_day).days
+    if days <= 0:
+        return None
+    base = 1.0 + float(xirr)
+    if base < 0.0:
+        return None
+    try:
+        result = base ** (days / 365.0) - 1.0
+    except (OverflowError, ValueError):
+        return None
+    if math.isnan(result) or math.isinf(result):
+        return None
+    return Decimal(str(round(result, 6)))
+
+
 def _calculate_windowed_xirr(
     window_start: date_type,
     today: date_type,
@@ -257,24 +339,16 @@ def _calculate_windowed_xirr(
       dated that day and the flows are those after it, up to today (#608). The day may lie before
       ``window_start`` when no row exists for the first day; the flows in between then count too.
     """
-    windowed_flows: List[Tuple[date_type, Decimal]] = []
-    opening_day = opening_date if opening_date is not None else window_start
-    if opening_mv is not None and opening_mv > Decimal("0"):
-        windowed_flows.append((opening_day, -opening_mv))
-
-    windowed_flows.extend(
-        sorted(
-            [
-                (cf_date, amount)
-                for cf_date, amount in cashflows
-                if (opening_date < cf_date if opening_date is not None else window_start <= cf_date)
-                and cf_date <= today
-            ],
-            key=lambda item: item[0],
+    return _calculate_xirr(
+        _windowed_flows(
+            window_start,
+            today,
+            cashflows,
+            opening_mv,
+            closing_mv,
+            opening_date=opening_date,
         )
     )
-    windowed_flows.append((today, closing_mv))
-    return _calculate_xirr(windowed_flows)
 
 
 def _quantity_at_window_start(
@@ -1298,7 +1372,11 @@ def get_portfolio_summary(
             stock_windowed_xirr: Dict[str, Optional[Decimal]] = {
                 window: None for window in _XIRR_WINDOWS
             }
+            stock_period_return: Dict[str, Optional[Decimal]] = {
+                window: None for window in _PERIOD_RETURN_WINDOWS
+            }
             if current_price > 0 and key in cashflows_map:
+                holding_cashflows = cashflows_map.get(key, [])
                 for window, window_start in window_starts.items():
                     qty_at_window_start = _quantity_at_window_start(
                         adjusted_transactions,
@@ -1317,13 +1395,24 @@ def get_portfolio_summary(
                         if opening_price is None:
                             continue
                         opening_mv = qty_at_window_start * opening_price
-                    stock_windowed_xirr[window] = _calculate_windowed_xirr(
+                    xirr_val = _calculate_windowed_xirr(
                         window_start,
                         today,
-                        cashflows_map.get(key, []),
+                        holding_cashflows,
                         opening_mv,
                         market_value,
                     )
+                    stock_windowed_xirr[window] = xirr_val
+                    if window in _PERIOD_RETURN_WINDOWS and xirr_val is not None:
+                        first_day = _windowed_first_day(
+                            window_start,
+                            today,
+                            holding_cashflows,
+                            opening_mv,
+                        )
+                        stock_period_return[window] = _period_return(
+                            xirr_val, first_day, today
+                        )
 
             holdings_list.append(schemas.StockHolding(
                 symbol=symbol,
@@ -1348,6 +1437,9 @@ def get_portfolio_summary(
                 xirr_3m=stock_windowed_xirr["3m"],
                 xirr_1y=stock_windowed_xirr["1y"],
                 xirr_ytd=stock_windowed_xirr["ytd"],
+                period_return_1m=stock_period_return["1m"],
+                period_return_3m=stock_period_return["3m"],
+                period_return_ytd=stock_period_return["ytd"],
                 price_date=price_date,
             ))
 
@@ -1488,6 +1580,9 @@ def get_portfolio_summary(
                 xirr_3m=None,
                 xirr_1y=None,
                 xirr_ytd=None,
+                period_return_1m=None,
+                period_return_3m=None,
+                period_return_ytd=None,
                 native_close=revalue.native_close,
                 native_currency=revalue.native_currency,
                 live_fx_rate_to_twd=revalue.live_fx_rate_to_twd,
@@ -1527,6 +1622,12 @@ def get_portfolio_summary(
         portfolio_windowed_xirr: Dict[str, Optional[Decimal]] = {
             window: None for window in _XIRR_WINDOWS
         }
+        portfolio_period_return: Dict[str, Optional[Decimal]] = {
+            window: None for window in _PERIOD_RETURN_WINDOWS
+        }
+        portfolio_period_return_start: Dict[str, Optional[date_type]] = {
+            window: None for window in _PERIOD_RETURN_WINDOWS
+        }
         # A window whose opening row was written while a held symbol had no price is not computed: the row is
         # too low by that holding, so the figure would come out too high (#604). The window is listed instead.
         portfolio_xirr_incomplete: Dict[str, schemas.IncompleteXirrWindow] = {}
@@ -1558,7 +1659,7 @@ def get_portfolio_summary(
                     )
                     continue
                 # The row is the end of its own day: dated that day, with the flows after it (#608).
-                portfolio_windowed_xirr[window] = _calculate_windowed_xirr(
+                xirr_val = _calculate_windowed_xirr(
                     window_start,
                     today,
                     all_cashflows,
@@ -1566,6 +1667,20 @@ def get_portfolio_summary(
                     total_market_value,
                     opening_date=snapshot.date,
                 )
+                portfolio_windowed_xirr[window] = xirr_val
+                if window in _PERIOD_RETURN_WINDOWS and xirr_val is not None:
+                    first_day = _windowed_first_day(
+                        window_start,
+                        today,
+                        all_cashflows,
+                        snapshot.total_market_value,
+                        opening_date=snapshot.date,
+                    )
+                    period_ret = _period_return(xirr_val, first_day, today)
+                    portfolio_period_return[window] = period_ret
+                    portfolio_period_return_start[window] = (
+                        first_day if period_ret is not None else None
+                    )
 
         # Sum realised P&L across every symbol with realized events (long close +
         # short cover + no-inventory anomalies). Sourced from iter_realized_events
@@ -1634,6 +1749,12 @@ def get_portfolio_summary(
             portfolio_xirr_3m=portfolio_windowed_xirr["3m"],
             portfolio_xirr_1y=portfolio_windowed_xirr["1y"],
             portfolio_xirr_ytd=portfolio_windowed_xirr["ytd"],
+            portfolio_period_return_1m=portfolio_period_return["1m"],
+            portfolio_period_return_3m=portfolio_period_return["3m"],
+            portfolio_period_return_ytd=portfolio_period_return["ytd"],
+            portfolio_period_return_start_1m=portfolio_period_return_start["1m"],
+            portfolio_period_return_start_3m=portfolio_period_return_start["3m"],
+            portfolio_period_return_start_ytd=portfolio_period_return_start["ytd"],
             portfolio_xirr_incomplete=portfolio_xirr_incomplete,
             portfolio_xirr_note=lifetime_xirr_note(),
             quotes_status=quote_status,

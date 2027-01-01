@@ -72,6 +72,34 @@ export const DASHBOARD_CLOCK = new InjectionToken<() => Date>('DASHBOARD_CLOCK',
   factory: () => () => new Date(),
 });
 
+const TAIPEI_DATE = new Intl.DateTimeFormat('en-GB', {
+  timeZone: 'Asia/Taipei',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
+
+/** Today's `YYYY-MM-DD` calendar date in Asia/Taipei, whatever the host time zone. */
+export function taipeiToday(now: Date): string {
+  const parts: Record<string, string> = {};
+  for (const part of TAIPEI_DATE.formatToParts(now)) parts[part.type] = part.value;
+  return `${parts['year']}-${parts['month']}-${parts['day']}`;
+}
+
+/**
+ * Formats a period-return opening date (`YYYY-MM-DD`) for the KPI card footer:
+ * `自 MM/DD` when it falls in the same Asia/Taipei calendar year as `now`,
+ * or `自 YYYY/MM/DD` when it falls in a different year.
+ */
+export function formatPeriodStart(startDate: string | null | undefined, now: Date): string | null {
+  if (!startDate) return null;
+  const trimmed = startDate.trim();
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(trimmed);
+  if (!match) return `自 ${trimmed}`;
+  const [, year, month, day] = match;
+  return year === taipeiToday(now).slice(0, 4) ? `自 ${month}/${day}` : `自 ${year}/${month}/${day}`;
+}
+
 type PortfolioRange = '1M' | '3M' | 'YTD' | '1Y' | '5Y';
 
 /** 帳戶總值 / 持股淨值 at one chart point; cash is the gap between the two lines. */
@@ -157,6 +185,7 @@ export class PortfolioDashboardComponent implements OnInit {
   ];
 
   readonly xirrGapTooltip = '缺少此期間的淨值或價格資料。請執行資料重算後再重新整理。';
+  readonly zeroDayNote = '今年剛開始，明天起顯示';
   readonly periodPnlEndsNote = '區間起點或終點當天有持股查不到收盤價或匯率，區間損益不顯示。';
   readonly estimateHint = '估算・非可用現金';
 
@@ -208,6 +237,50 @@ export class PortfolioDashboardComponent implements OnInit {
     const summary = this.summary();
     if (!summary || this.selectedXirrIncomplete()) return null;
     return this.selectedXirr(summary);
+  });
+
+  readonly selectedPortfolioReturn = computed<{ value: number | null | undefined; annualised: boolean }>(() => {
+    const summary = this.summary();
+    const annualised = this.range() === '1Y' || this.range() === '5Y';
+    if (!summary || this.selectedXirrIncomplete()) return { value: null, annualised };
+    return this.selectedReturn(summary);
+  });
+
+  readonly selectedPeriodReturnStart = computed<string | null>(() => {
+    const summary = this.summary();
+    if (!summary || this.selectedXirrIncomplete()) return null;
+    switch (this.range()) {
+      case '1M':
+        return summary.portfolio_period_return_start_1m ?? null;
+      case '3M':
+        return summary.portfolio_period_return_start_3m ?? null;
+      case 'YTD':
+        return summary.portfolio_period_return_start_ytd ?? null;
+      default:
+        return null;
+    }
+  });
+
+  readonly selectedPeriodReturnStartLabel = computed<string | null>(() => {
+    this.minuteTick();
+    return formatPeriodStart(this.selectedPeriodReturnStart(), this.clock());
+  });
+
+  /**
+   * True when the selected period-return window has 0 days of length (not withheld as incomplete,
+   * value is null, and the window starts today in Asia/Taipei: either the range's period start
+   * equals today, or it is YTD on 1 January when no start date is reported).
+   */
+  readonly selectedPeriodReturnZeroDay = computed<boolean>(() => {
+    this.minuteTick();
+    const summary = this.summary();
+    if (!summary || this.selectedXirrIncomplete()) return false;
+    const ret = this.selectedPortfolioReturn();
+    if (ret.annualised || ret.value != null) return false;
+    const today = taipeiToday(this.clock());
+    const start = this.selectedPeriodReturnStart();
+    if (start) return start.slice(0, 10) === today;
+    return this.range() === 'YTD' && today.endsWith('-01-01');
   });
 
   /** The reason under the XIRR card's 資料不完整 button: the opening day and the symbols with no price. */
@@ -723,6 +796,23 @@ export class PortfolioDashboardComponent implements OnInit {
         return isSummary ? source.portfolio_xirr_1y : source.xirr_1y;
       case '5Y':
         return isSummary ? source.portfolio_xirr : source.xirr;
+    }
+  }
+
+  selectedReturn(source: PortfolioSummary | StockHolding): { value: number | null | undefined; annualised: boolean } {
+    const isSummary = 'holdings' in source;
+
+    switch (this.range()) {
+      case '1M':
+        return { value: isSummary ? source.portfolio_period_return_1m : source.period_return_1m, annualised: false };
+      case '3M':
+        return { value: isSummary ? source.portfolio_period_return_3m : source.period_return_3m, annualised: false };
+      case 'YTD':
+        return { value: isSummary ? source.portfolio_period_return_ytd : source.period_return_ytd, annualised: false };
+      case '1Y':
+        return { value: isSummary ? source.portfolio_xirr_1y : source.xirr_1y, annualised: true };
+      case '5Y':
+        return { value: isSummary ? source.portfolio_xirr : source.xirr, annualised: true };
     }
   }
 
