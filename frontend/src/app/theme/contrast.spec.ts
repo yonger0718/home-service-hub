@@ -1105,8 +1105,11 @@ describe('accounting objective visual rules (contrast, shadows, colours, text op
     expect(wrapName!.body).toMatch(/(?<![\w-])max-width\s*:\s*100%/);
     const hiddenWrapName = findRule('.data-row.hidden-cat .cat-name-wrap .row-name');
     expect(hiddenWrapName, 'hidden row name keeps room for the tag').toBeDefined();
-    expect(hiddenWrapName!.body).toMatch(/(?<![\w-])max-width\s*:\s*calc\(\s*100cqi\s*-\s*4\.5em\s*\)/);
-    expect(hiddenWrapName!.body).toMatch(/(?<![\w-])min-width\s*:\s*min\(\s*8em\s*,\s*calc\(\s*100cqi\s*-\s*4\.5em\s*\)\s*\)/);
+    expect(nameWrap!.body).toMatch(/--cat-tag-room\s*:\s*calc\(\s*3\s*\*\s*var\(--fs-micro\)\s*\+\s*14px\s*\+\s*var\(--space-2\)\s*\)/);
+    expect(hiddenWrapName!.body).toMatch(/(?<![\w-])max-width\s*:\s*calc\(\s*100cqi\s*-\s*var\(--cat-tag-room\)\s*\)/);
+    // Hidden rows do not get the 8-character minimum: the tag follows the name's text directly.
+    expect(hiddenWrapName!.body).toMatch(/(?<![\w-])min-width\s*:\s*min\(\s*2ch\s*,\s*calc\(\s*100cqi\s*-\s*var\(--cat-tag-room\)\s*\)\s*\)/);
+    expect(hiddenWrapName!.body).not.toMatch(/8em/);
 
     const hiddenTag = findRule('.pill');
     expect(hiddenTag, 'accounting-settings .pill rule exists for hidden-category tag').toBeDefined();
