@@ -39,6 +39,8 @@ import {
   switchMap,
   Subscription,
   takeLast,
+  take,
+  throwError,
   tap,
 } from 'rxjs';
 
@@ -133,7 +135,8 @@ import {
 } from './split-draft';
 import { addAvailability, childFromDetail, splitFromDetails } from './split-load';
 import { memberError, resultIds } from './split-result';
-import { SavedDraft, executeEntrySave, fullChild, planEntrySave } from './split-save';
+import { EntrySavePlan, SavedDraft, executeEntrySave, fullChild, planEntrySave } from './split-save';
+import { MemberDeletionPreview, memberDeletionPreview } from './member-delete';
 import { CurrencyNet, accountAmount, dissolveNotices, netByCurrency, rewardEstimates } from './split-summary';
 import { TransferEdit, transferCommonFrom, transferEditFrom } from './transfer-math';
 
@@ -1027,6 +1030,7 @@ export class EntryFormComponent implements OnInit, OnDestroy, DirtyAware {
 
   /** One fresh child (new key) and a new parent: every outstanding child callback and sheet owner is dropped. */
   private resetFields(kind: FormKind = 'expense'): void {
+    this.answerMemberDeletion(false);
     this.notice.set(null);
     this.amountError.set(false);
     this.targetExpr.set('');
@@ -1887,6 +1891,50 @@ export class EntryFormComponent implements OnInit, OnDestroy, DirtyAware {
     });
   }
 
+  readonly memberDeletion = signal<{ preview: MemberDeletionPreview; answer: Subject<string | null> } | null>(null);
+  private memberDeletionOpener: HTMLElement | null = null;
+
+  answerMemberDeletion(confirm: boolean): void {
+    const pending = this.memberDeletion();
+    if (!pending) return;
+    this.memberDeletion.set(null);
+    pending.answer.next(confirm ? pending.preview.confirm_token : null);
+    pending.answer.complete();
+    restoreOverlayFocus(this.memberDeletionOpener, this.host.nativeElement);
+    this.memberDeletionOpener = null;
+  }
+
+  onMemberDeletionKey(event: KeyboardEvent): void {
+    if (isHandledKey(event)) return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      this.answerMemberDeletion(false);
+    } else if (event.key === 'Tab') {
+      trapFocus(event.currentTarget as HTMLElement, event);
+    }
+  }
+
+  /** Keep the captured plan and body across every confirmation, including a refreshed stale-token preview. */
+  private saveWithMemberConfirmation(plan: EntrySavePlan, token: string | null = null): Observable<EntryDetail | SplitResult> {
+    return executeEntrySave(this.accounting, plan, token).pipe(catchError(error => {
+      const preview = plan.kind === 'update-split' ? memberDeletionPreview(error) : null;
+      if (!preview) return throwError(() => error);
+      const answer = new Subject<string | null>();
+      this.memberDeletionOpener = this.host.nativeElement.ownerDocument.activeElement as HTMLElement | null;
+      this.memberDeletion.set({ preview, answer });
+      afterNextRender(() => this.host.nativeElement.querySelector<HTMLButtonElement>('.member-delete-cancel')?.focus(), {
+        injector: this.injector,
+      });
+      return answer.pipe(
+        take(1),
+        switchMap(confirmed => confirmed === null ? EMPTY : this.saveWithMemberConfirmation(plan, confirmed)),
+        finalize(() => {
+          if (this.memberDeletion()?.answer === answer) this.memberDeletion.set(null);
+        }),
+      );
+    }));
+  }
+
   // ---- save ---------------------------------------------------------------
 
   onSavePointerDown(): void {
@@ -2161,7 +2209,7 @@ export class EntryFormComponent implements OnInit, OnDestroy, DirtyAware {
             return EMPTY;
           }
           const plan = planEntrySave(submitted, parent, this.accounts(), parties, context);
-          return executeEntrySave(this.accounting, plan).pipe(map(result => ({ plan, result })));
+          return this.saveWithMemberConfirmation(plan).pipe(map(result => ({ plan, result })));
         }),
         takeUntilDestroyed(this.destroyRef),
         finalize(() => {

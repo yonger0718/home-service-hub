@@ -395,9 +395,10 @@ export class AccountingService {
     return this.bump(this.http.post<SplitResult>(`${this.apiUrl}/splits`, input));
   }
 
-  /** Upserts the members by id (keep / full / new / dropped); one member dissolves the split. */
-  updateSplit(groupId: number, input: SplitInput, dropChildren = false): Observable<SplitResult> {
-    return this.bump(this.http.put<SplitResult>(`${this.apiUrl}/splits/${groupId}`, input, dropOptions(dropChildren)));
+  /** Upserts by id; omitted members require the token of the server's deletion preview. One member dissolves. */
+  updateSplit(groupId: number, input: SplitInput, dropChildren = false, confirmToken: string | null = null): Observable<SplitResult> {
+    const params = { ...dropOptions(dropChildren).params, ...(confirmToken === null ? {} : { confirm_token: confirmToken }) };
+    return this.bump(this.http.put<SplitResult>(`${this.apiUrl}/splits/${groupId}`, input, { params }));
   }
 
   /** Converts an ungrouped entry into a split; the entry is the anchor and keeps its id. */

@@ -8,6 +8,7 @@ from sqlalchemy import select
 
 from app.main import app
 from app.models import Account, EntryGroup, LedgerEntry
+from tests.split_confirmation import confirmed_split_put
 
 DAY = "2026-09-10"
 
@@ -108,7 +109,7 @@ def test_write_on_a_moze_row_succeeds_after_cutover(client, books, case, monkeyp
     monkeypatch.setenv("ACCOUNTING_IMPORT_LOCKED", "true")
     method, path, body, expected = CASES[case](books)
 
-    response = client.request(method, path, json=body)
+    response = confirmed_split_put(client, path, body) if case == "put_split" else client.request(method, path, json=body)
 
     assert response.status_code == expected, response.text
 

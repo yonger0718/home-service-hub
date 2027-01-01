@@ -15,6 +15,7 @@ from app.services import schedule_service
 from app.services import split_service as ss
 from app.services.errors import RETRY, CodedConflictError, NotFoundError
 from tests.helpers import race
+from tests.split_confirmation import confirmed_split_put, member_delete_token
 
 DAY = date(2026, 9, 1)
 
@@ -49,7 +50,7 @@ def test_dissolve_with_a_full_member_fills_blank_fields_from_the_payload(client,
     survivor = {"id": survivor_id, "account_id": wallet_id, "kind": "expense", "amount": "50", "merchant": "自己的店",
                 "description": "  "}
 
-    response = client.put(f"/splits/{group_id}", json=_split(survivor, name="新名", merchant="新店", description="新備註"))
+    response = confirmed_split_put(client, f"/splits/{group_id}", _split(survivor, name="新名", merchant="新店", description="新備註"))
 
     assert response.status_code == 200, response.text
     assert response.json() == {"group_id": None, "member_ids": [survivor_id],
@@ -64,7 +65,7 @@ def test_dissolve_with_a_full_member_fills_blank_fields_from_the_payload(client,
 def test_dissolve_with_a_keep_member(client, db_session, seed):
     wallet_id, group_id, doomed_id, survivor_id = _group_of_two(db_session, seed)
 
-    response = client.put(f"/splits/{group_id}", json=_split(_keep(survivor_id, name="自取", client_key="s"), name="新名", merchant="新店"))
+    response = confirmed_split_put(client, f"/splits/{group_id}", _split(_keep(survivor_id, name="自取", client_key="s"), name="新名", merchant="新店"))
 
     assert response.status_code == 200, response.text
     assert response.json()["members"] == [{"id": survivor_id, "client_key": "s"}]
@@ -84,7 +85,7 @@ def test_dissolve_onto_a_protected_survivor_keeps_its_dates(client, db_session, 
     as_full = {"id": collection_id, "account_id": wallet_id, "kind": "receivable", "amount": "200", "counterparty_id": alan_id}
 
     refused = client.put(f"/splits/{group_id}", json=_split(as_full, entry_date="2026-09-09"))
-    kept = client.put(f"/splits/{group_id}", json=_split(_keep(collection_id), name="代墊", entry_date="2026-09-09"))
+    kept = confirmed_split_put(client, f"/splits/{group_id}", _split(_keep(collection_id), name="代墊", entry_date="2026-09-09"))
 
     assert (refused.status_code, refused.json()["message"].split(":")[0]) == (409, "member_locked")
     assert (kept.status_code, kept.json()["group_id"]) == (200, None)
@@ -251,8 +252,9 @@ def test_delete_dissolve_then_group_put_retries(pg_engine, db_session, seed):
         {"id": survivor_id, "account_id": wallet_id, "kind": "expense", "amount": "70"},
         {"account_id": wallet_id, "kind": "expense", "amount": "5"},
     ))
+    token = member_delete_token(db_session, group_id, body.model_dump())
 
-    result = race(pg_engine, lambda db: ews.delete_entry(db, doomed_id), lambda db: ss.update_split(db, group_id, body))
+    result = race(pg_engine, lambda db: ews.delete_entry(db, doomed_id), lambda db: ss.update_split(db, group_id, body, confirm_token=token))
 
     assert isinstance(result, CodedConflictError) and result.code == RETRY
     row = _row(db_session, survivor_id)
@@ -265,8 +267,9 @@ def test_group_put_then_delete_finds_the_member_gone(pg_engine, db_session, seed
         {"id": survivor_id, "account_id": wallet_id, "kind": "expense", "amount": "70"},
         {"account_id": wallet_id, "kind": "expense", "amount": "5"},
     ))
+    token = member_delete_token(db_session, group_id, body.model_dump())
 
-    result = race(pg_engine, lambda db: ss.update_split(db, group_id, body), lambda db: ews.delete_entry(db, doomed_id))
+    result = race(pg_engine, lambda db: ss.update_split(db, group_id, body, confirm_token=token), lambda db: ews.delete_entry(db, doomed_id))
 
     assert isinstance(result, NotFoundError)  # the PUT dropped it first
     db_session.expire_all()
