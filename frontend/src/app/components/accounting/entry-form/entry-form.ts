@@ -74,6 +74,7 @@ import { currencyDecimals, formatMoney, formatNumber } from '../format';
 import { FxSheetComponent, FxValue } from '../fx-sheet/fx-sheet';
 import { fieldErrors, writeErrorMessage } from '../http-errors';
 import {
+  FirstRewardPreview,
   MOZE_ADD_BESIDE_HINT,
   firstRewardConfirmText,
   mozeBookedText,
@@ -402,7 +403,7 @@ export class EntryFormComponent implements OnInit, OnDestroy, DirtyAware {
   readonly saveResponseInvalid = signal(false);
   readonly deleteGroupPrompt = signal(false);
   /** #585: confirm dialog when a save answers 409 `first_reward_unconfirmed` on a MOZE-era purchase. */
-  readonly firstRewardPrompt = signal<{ detail: string; resend: () => void; onCancel?: () => void } | null>(null);
+  readonly firstRewardPrompt = signal<{ detail: FirstRewardPreview; resend: () => void; onCancel?: () => void } | null>(null);
   private firstRewardOpener: HTMLElement | null = null;
   readonly firstRewardConfirmText = firstRewardConfirmText;
   readonly transferEdit = signal<TransferEdit | null>(null);
@@ -1908,8 +1909,8 @@ export class EntryFormComponent implements OnInit, OnDestroy, DirtyAware {
     });
   }
 
-  /** #585: open confirm dialog with the server's one-line detail; confirm resends the planned request with `confirm_first_reward=true`. */
-  private openFirstRewardPrompt(detail: string, resend: () => void, onCancel?: () => void): void {
+  /** #585: open confirm dialog with the server's new rows, adjustments, and net total; confirm resends the planned request with `confirm_first_reward=true`. */
+  private openFirstRewardPrompt(detail: FirstRewardPreview, resend: () => void, onCancel?: () => void): void {
     this.firstRewardOpener = this.host.nativeElement.ownerDocument.activeElement as HTMLElement | null;
     this.firstRewardPrompt.set({ detail, resend, onCancel });
     afterNextRender(() => this.host.nativeElement.querySelector<HTMLButtonElement>('.first-reward-cancel')?.focus(), {
@@ -2609,7 +2610,7 @@ export class EntryFormComponent implements OnInit, OnDestroy, DirtyAware {
   private write<T>(
     request: Observable<T> | null,
     done: (result: T) => void,
-    onFirstReward?: (detail: string) => void,
+    onFirstReward?: (detail: FirstRewardPreview) => void,
   ): void {
     if (!request) {
       this.saving.set(false);

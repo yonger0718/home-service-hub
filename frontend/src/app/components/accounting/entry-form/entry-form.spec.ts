@@ -22,6 +22,12 @@ import { DirtyFormRegistry } from '../dirty-form.service';
 import { EntryFormComponent, NO_RELATED, RelatedLoad } from './entry-form';
 import { todayIso } from './entry-draft';
 
+const firstRewardMessage = (entryId = 9, amount = '30'): string => `first_reward_unconfirmed: ${JSON.stringify({
+  new_items: [{ entry_id: entryId, rule_id: 12, rule_name: '規則乙', amount,
+    window_start: '2026-02-16', window_end: '2026-03-15' }],
+  adjustments: [], total: amount,
+})}`;
+
 /** Stands in for the timeline so the form's real `navigateByUrl('/accounting')` (leave()) has somewhere to land. */
 @Component({ template: '' })
 class AccountingStubComponent {}
@@ -1092,6 +1098,42 @@ describe('EntryFormComponent', () => {
     expect(put.request.url).toBe('/api/accounting/transfers/g-7');
     expect(put.request.body).toMatchObject({ from_account_id: 1, to_account_id: 2, out_amount: '5000', category_id: 40 });
     put.flush({});
+    settle();
+    expect(left()).toBe(true);
+  });
+
+  it('shows new rewards, existing adjustments and net for a transfer and confirms the same plan (#585)', async () => {
+    const { el, left } = await open('/accounting/entries/8/edit');
+    const inLeg = makeEntryDetail({ id: 8, kind: 'transfer_in', account_id: 2, amount: '1000.0000',
+      category_id: 40, transfer_group_id: 'g-7',
+      transfer_counterpart: makeEntry({ id: 7, kind: 'transfer_out', account_id: 1 }) });
+    respond('/api/accounting/entries/8', inLeg);
+    respond('/api/accounting/entries/7', { ...inLeg, id: 7, kind: 'transfer_out', account_id: 1, amount: '-1000.0000' });
+    respondTransferCategories();
+    (el.querySelector('button.save') as HTMLButtonElement).click();
+    settle();
+    const first = httpMock.expectOne(r => r.method === 'PUT' && r.url === '/api/accounting/transfers/g-7');
+    const body = structuredClone(first.request.body);
+    first.flush({ message: `first_reward_unconfirmed: ${JSON.stringify({
+      new_items: [{ entry_id: 7, rule_id: 12, rule_name: '規則乙', amount: '1',
+        window_start: '2026-02-16', window_end: '2026-03-15' },
+      { entry_id: 7, rule_id: 13, rule_name: '規則丙', amount: '5',
+        window_start: '2026-02-16', window_end: '2026-03-15' }],
+      adjustments: [{ accrual_id: 41, entry_id: 19, rule_id: 12, rule_name: '規則乙',
+        window_start: '2026-02-16', window_end: '2026-03-15', before: '8', after: '4' }], total: '2',
+    })}` }, { status: 409, statusText: 'Conflict' });
+    settle();
+    const dialog = el.querySelector('.first-reward-dialog')!;
+    expect(dialog.textContent).toContain('新增回饋');
+    expect(dialog.textContent).toContain('既有回饋調整');
+    expect(dialog.textContent).toContain('記錄 #19・規則乙（#12，2026-02-16～2026-03-15）：8 → 4');
+    expect(dialog.textContent).toContain('淨變動：2');
+    (dialog.querySelector('.first-reward-confirm') as HTMLButtonElement).click();
+    settle();
+    const second = httpMock.expectOne(r => r.method === 'PUT' && r.url === '/api/accounting/transfers/g-7');
+    expect(second.request.body).toEqual(body);
+    expect(second.request.params.get('confirm_first_reward')).toBe('true');
+    second.flush({});
     settle();
     expect(left()).toBe(true);
   });
@@ -2234,7 +2276,7 @@ describe('EntryFormComponent', () => {
       first.flush(
         {
           code: 'CONFLICT',
-          message: 'first_reward_unconfirmed: rule 12 (規則乙): 30, window 2026-02-16..2026-03-15',
+          message: firstRewardMessage(),
           trace_id: 't-585-1',
         },
         { status: 409, statusText: 'Conflict' },
@@ -2243,8 +2285,8 @@ describe('EntryFormComponent', () => {
 
       const dialog = el.querySelector('.first-reward-dialog');
       expect(dialog).not.toBeNull();
-      expect(text(dialog!.querySelector('p'))).toBe(
-        '這筆消費已有 MOZE 匯入的回饋，這次修改會另外記一筆引擎回饋：rule 12 (規則乙): 30, window 2026-02-16..2026-03-15，確定要記嗎？',
+      expect(dialog!.querySelector('p')!.textContent!.trim()).toBe(
+        '這筆消費已有 MOZE 匯入的回饋，確定要記錄這次引擎回饋嗎？\n新增回饋\n記錄 #9・規則乙（#12，2026-02-16～2026-03-15）：30\n既有回饋調整\n無\n淨變動：30',
       );
       expect(left()).toBe(false);
 
@@ -2273,7 +2315,7 @@ describe('EntryFormComponent', () => {
       first.flush(
         {
           code: 'CONFLICT',
-          message: 'first_reward_unconfirmed: rule 12 (規則乙): 32, window 2026-02-16..2026-03-15',
+          message: firstRewardMessage(9, '32'),
           trace_id: 't-585-2',
         },
         { status: 409, statusText: 'Conflict' },
@@ -2301,7 +2343,7 @@ describe('EntryFormComponent', () => {
       first.flush(
         {
           code: 'CONFLICT',
-          message: 'first_reward_unconfirmed: rule 12 (規則乙): 32, window 2026-02-16..2026-03-15',
+          message: firstRewardMessage(9, '32'),
           trace_id: 't-585-3',
         },
         { status: 409, statusText: 'Conflict' },
@@ -2367,7 +2409,7 @@ describe('EntryFormComponent', () => {
       first.flush(
         {
           code: 'CONFLICT',
-          message: 'first_reward_unconfirmed: entry 7 rule 12 (規則乙): 20, window 2026-02-16..2026-03-15; total 20',
+          message: firstRewardMessage(7, '20'),
           trace_id: 't-585-split-1',
         },
         { status: 409, statusText: 'Conflict' },
@@ -2411,7 +2453,7 @@ describe('EntryFormComponent', () => {
       first.flush(
         {
           code: 'CONFLICT',
-          message: 'first_reward_unconfirmed: entry 7 rule 12 (規則乙): 20, window 2026-02-16..2026-03-15; total 20',
+          message: firstRewardMessage(7, '20'),
           trace_id: 't-585-split-2',
         },
         { status: 409, statusText: 'Conflict' },

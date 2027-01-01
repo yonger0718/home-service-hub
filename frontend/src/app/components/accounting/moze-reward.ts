@@ -55,28 +55,62 @@ export const MOZE_ADD_BESIDE_HINT = '這筆消費已有 MOZE 入帳的回饋，�
 /** The delete dialog when the server's preview could not be read: nothing to confirm. */
 export const MOZE_PREVIEW_FAILED_TEXT = '讀不到這筆回饋的刪除內容，現在不能刪除。請稍後再試。';
 
-/** A 409 `first_reward_unconfirmed: <one-line detail>` (#585) → the server's one-line detail, else null. */
-export function parseFirstRewardUnconfirmed(err: unknown): string | null {
-  const e = err as { status?: number; error?: { message?: unknown; detail?: unknown } | null } | null;
-  if (!e || e.status !== 409) {
-    return null;
-  }
-  const text = e.error?.message ?? e.error?.detail;
-  if (typeof text !== 'string') {
-    return null;
-  }
-  const prefix = `${FIRST_REWARD_UNCONFIRMED_CODE}: `;
-  if (text.startsWith(prefix)) {
-    return text.slice(prefix.length).trim();
-  }
-  return text.trim() === FIRST_REWARD_UNCONFIRMED_CODE ? '' : null;
+/** One actual source accrual, including a refund when its allocation is nonzero. */
+export interface FirstRewardItem {
+  entry_id: number;
+  rule_id: number;
+  rule_name: string;
+  window_start: string;
+  window_end: string;
+  amount: string;
 }
 
-/** The confirm dialog's line for a 409 `first_reward_unconfirmed` (#585). */
-export function firstRewardConfirmText(detail: string): string {
-  return detail
-    ? `這筆消費已有 MOZE 匯入的回饋，這次修改會另外記一筆引擎回饋：${detail}，確定要記嗎？`
-    : '這筆消費已有 MOZE 匯入的回饋，這次修改會另外記一筆引擎回饋，確定要記嗎？';
+export interface FirstRewardAdjustment extends Omit<FirstRewardItem, 'amount'> {
+  accrual_id: number;
+  before: string;
+  after: string;
+}
+
+export interface FirstRewardPreview {
+  new_items: FirstRewardItem[];
+  adjustments: FirstRewardAdjustment[];
+  total: string;
+}
+
+/** Read the JSON detail of #585; reject incomplete rows and inconsistent net totals. */
+export function parseFirstRewardUnconfirmed(err: unknown): FirstRewardPreview | null {
+  const body = codedJson(err, FIRST_REWARD_UNCONFIRMED_CODE) as Partial<FirstRewardPreview> | null;
+  if (!body || !Array.isArray(body.new_items) || !body.new_items.length ||
+      !Array.isArray(body.adjustments) || !isDecimal(body.total)) {
+    return null;
+  }
+  const validRow = (row: FirstRewardItem | FirstRewardAdjustment): boolean =>
+    !!row && isId(row.entry_id) && isId(row.rule_id) && isText(row.rule_name) &&
+    isDate(row.window_start) && isDate(row.window_end) && row.window_start <= row.window_end;
+  if (body.new_items.some(row => !validRow(row) || !isDecimal(row.amount) || sumDecimals([row.amount]) === '0.0000') ||
+      body.adjustments.some(row => !validRow(row) || !isId(row.accrual_id) ||
+        !isDecimal(row.before) || !isDecimal(row.after) || sumDecimals([row.before]) === sumDecimals([row.after]))) {
+    return null;
+  }
+  const deltas = body.adjustments.flatMap(row => [row.after, row.before.startsWith('-') ? row.before.slice(1) : `-${row.before}`]);
+  if (sumDecimals([...body.new_items.map(row => row.amount), ...deltas]) !== sumDecimals([body.total])) {
+    return null;
+  }
+  return { new_items: body.new_items, adjustments: body.adjustments, total: body.total };
+}
+
+/** Shared by entry, split, and transfer saves in the entry form's confirmation dialog. */
+export function firstRewardConfirmText(preview: FirstRewardPreview): string {
+  const rowLabel = (row: FirstRewardItem | FirstRewardAdjustment): string =>
+    `記錄 #${row.entry_id}・${row.rule_name}（#${row.rule_id}，${row.window_start}～${row.window_end}）`;
+  return [
+    '這筆消費已有 MOZE 匯入的回饋，確定要記錄這次引擎回饋嗎？',
+    '新增回饋',
+    ...preview.new_items.map(row => `${rowLabel(row)}：${row.amount}`),
+    '既有回饋調整',
+    ...(preview.adjustments.length ? preview.adjustments.map(row => `${rowLabel(row)}：${row.before} → ${row.after}`) : ['無']),
+    `淨變動：${preview.total}`,
+  ].join('\n');
 }
 
 /** `<code>: <json>` of a 409 body (shared_lib `message`, or a string `detail`) → the parsed JSON, else null. */
