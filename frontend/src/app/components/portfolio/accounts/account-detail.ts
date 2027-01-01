@@ -1,3 +1,5 @@
+import { addDays } from '../../accounting/dates';
+import { todayTaipei, todayTaipeiForPicker } from '../../../utils/taipei-date';
 import {
   ChangeDetectionStrategy,
   Component,
@@ -161,6 +163,7 @@ function isCashQueryEvent(event: CashQueryEvent | null): event is CashQueryEvent
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class PortfolioAccountDetailComponent implements OnInit {
+  readonly defaultCalendarDate = todayTaipeiForPicker();
   private portfolioService = inject(PortfolioService);
   private confirmationService = inject(ConfirmationService);
   private readonly toasts = injectToasts();
@@ -864,11 +867,11 @@ export class PortfolioAccountDetailComponent implements OnInit {
   }
 
   private balanceRange(window: BalanceWindow): { date_from: string; date_to: string } {
-    const today = new Date();
+    const today = todayTaipei();
     if (window === 'All') {
       return {
         date_from: this.account()?.opening_date ?? '1900-01-01',
-        date_to: this.toIsoDate(today),
+        date_to: today,
       };
     }
 
@@ -877,12 +880,11 @@ export class PortfolioAccountDetailComponent implements OnInit {
       '3M': 90,
       '1Y': 365,
     }[window];
-    const from = new Date(today);
-    from.setDate(from.getDate() - days);
+    const from = addDays(today, -days);
 
     return {
-      date_from: this.toIsoDate(from),
-      date_to: this.toIsoDate(today),
+      date_from: from,
+      date_to: today,
     };
   }
 
@@ -891,7 +893,7 @@ export class PortfolioAccountDetailComponent implements OnInit {
   }
 
   private todayIso(): string {
-    return this.toIsoDate(new Date());
+    return todayTaipei();
   }
 
   private toIsoDate(value: string | Date): string {

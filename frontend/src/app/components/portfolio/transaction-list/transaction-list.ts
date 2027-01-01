@@ -1,3 +1,4 @@
+import { todayTaipeiForPicker } from '../../../utils/taipei-date';
 import { Component, OnDestroy, OnInit, computed, inject, signal, ViewChild, ChangeDetectionStrategy } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { RouterLink } from '@angular/router';
@@ -68,6 +69,7 @@ const DEFAULT_CURRENCY_BY_MARKET: Record<Exclude<MarketCode, 'TW'>, string> = {
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class PortfolioTransactionListComponent implements OnInit, OnDestroy {
+  readonly defaultCalendarDate = todayTaipeiForPicker();
   private portfolioService = inject(PortfolioService);
   private confirmationService = inject(ConfirmationService);
   private readonly toasts = injectToasts();

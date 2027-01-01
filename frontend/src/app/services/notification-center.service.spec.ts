@@ -2213,7 +2213,7 @@ describe('NotificationCenterService', () => {
   });
 
   it('a round started on the next day does not re-split the previous dividends answer until its own answer lands', async () => {
-    clockNow = new Date(2026, 9, 24, 23, 0, 0);
+    clockNow = new Date('2026-10-24T23:00:00+08:00');
     const svc = service();
     svc.start();
     const rows = { items: [dividend(1, '9901', '2026-10-25')], total: 1 };
@@ -2221,7 +2221,7 @@ describe('NotificationCenterService', () => {
     expect(ids(svc)).toEqual([]);
     expect(svc.trackingRows().map(row => row.id)).toEqual(['dividends']);
 
-    clockNow = new Date(2026, 9, 25, 8, 0, 0);
+    clockNow = new Date('2026-10-25T00:30:00+08:00');
     vi.advanceTimersByTime(BADGE_REFRESH_MIN_MS + 1_000);
     svc.refresh({ reason: 'focus' });
     TestBed.tick();

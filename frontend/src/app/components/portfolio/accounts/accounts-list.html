@@ -97,7 +97,7 @@
     </label>
     <label>
       <span>期初日期</span>
-      <p-datepicker formControlName="opening_date" dateFormat="yy-mm-dd" appendTo="body"></p-datepicker>
+      <p-datepicker [defaultDate]="defaultCalendarDate" formControlName="opening_date" dateFormat="yy-mm-dd" appendTo="body"></p-datepicker>
     </label>
     <div class="dialog-actions">
       <p-button label="取消" severity="secondary" [text]="true" type="button" (onClick)="closeCreateDialog()"></p-button>
