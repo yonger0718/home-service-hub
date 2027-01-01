@@ -228,8 +228,10 @@ Database-side day computations this protects:
 The test Postgres server stays in UTC on purpose: the tests pass only because the program sets the session zone.
 
 - `shared-python-lib/tests/test_database_session_time_zone.py`: the option is added for PostgreSQL, kept with other
-  options, idempotent, and left out for other dialects.
+  options (from `connect_args` or, when that has none, from the URL's `?options=`), always placed last so an earlier
+  `TimeZone` cannot win, idempotent, and left out for other dialects; checked at the DBAPI connect call.
 - `services/accounting-service/tests/integration/test_taipei_session_date.py`: the session reports Asia/Taipei with
-  source `client`, for the test engine, for `create_db_engine` and for the connection Alembic opens.
-- `services/*/tests/unit/test_db_session_time_zone.py`: no production code calls `create_engine` or
-  `engine_from_config` directly.
+  source `client`, for the test engine, for `create_db_engine`, for a URL that carries its own options (kept) and
+  its own `TimeZone=UTC` (loses), and for the connection Alembic opens.
+- `services/*/tests/unit/test_db_session_time_zone.py`: no production code calls or imports `create_engine` /
+  `engine_from_config`, or opens a raw `psycopg2` / `psycopg` / `asyncpg` / `pg8000` connection.

@@ -8,7 +8,12 @@ from pathlib import Path
 
 SERVICE_DIR = Path(__file__).resolve().parents[2]
 PRODUCTION_DIRS = ("app", "alembic", "worker", "notify", "scripts")
-BARE_ENGINE = re.compile(r"\b(create_engine|engine_from_config|create_async_engine)\s*\(")
+# A call, an import (which would allow an alias), or a raw DBAPI connection.
+BARE_ENGINE = re.compile(
+    r"\b(create_engine|engine_from_config|create_async_engine)\b"
+    r"|\b(psycopg2?|asyncpg|pg8000)\.connect\s*\("
+    r"|^\s*from\s+(psycopg2?|asyncpg|pg8000)(\.\w+)*\s+import\s+.*\bconnect\b"
+)
 
 
 def test_every_engine_goes_through_the_taipei_session_helper():

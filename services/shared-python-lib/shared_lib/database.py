@@ -56,13 +56,25 @@ _TIME_ZONE_OPTION = f"-c TimeZone={DB_SESSION_TIME_ZONE}"
 
 
 def session_connect_args(database_url: str | URL, connect_args: dict | None = None) -> dict:
-    """Return `connect_args` with the Taipei session time zone added (PostgreSQL only; other dialects unchanged)."""
+    """Return `connect_args` with the Taipei session time zone added (PostgreSQL only; other dialects unchanged).
+
+    `connect_args["options"]` replaces the URL's `?options=` at connect time, so the URL's options are carried over
+    when `connect_args` has none. The Taipei option is always the last one: libpq applies `-c` settings in order, so
+    an earlier `TimeZone` (from the URL or the caller) cannot win. Applying this twice changes nothing.
+    """
     args = dict(connect_args or {})
-    if make_url(database_url).get_backend_name() != "postgresql":
+    url = make_url(database_url)
+    if url.get_backend_name() != "postgresql":
         return args
-    options = args.get("options", "")
-    if _TIME_ZONE_OPTION not in options:
-        args["options"] = f"{options} {_TIME_ZONE_OPTION}".strip()
+    options = args.get("options")
+    if options is None:
+        options = url.query.get("options", "")
+        if isinstance(options, tuple):  # a repeated query parameter
+            options = " ".join(options)
+    options = options.strip()
+    if not options.endswith(_TIME_ZONE_OPTION):
+        options = f"{options} {_TIME_ZONE_OPTION}".strip()
+    args["options"] = options
     return args
 
 

@@ -9,7 +9,7 @@ from alembic import command
 from sqlalchemy import event, func, select, text
 from sqlalchemy.engine import Engine
 
-from shared_lib.database import create_db_engine
+from shared_lib.database import create_db_engine, create_taipei_engine
 
 TIME_ZONE_SOURCE = "SELECT setting, source FROM pg_settings WHERE name = 'TimeZone'"
 
@@ -45,6 +45,18 @@ def test_app_engine_factory_sets_the_taipei_session(pg_engine):
         with engine.connect() as conn:
             assert conn.execute(text(TIME_ZONE_SOURCE)).one() == ("Asia/Taipei", "client")
             assert conn.scalar(text("SELECT TIMESTAMPTZ '2027-03-31 16:30:00+00'::date")).isoformat() == "2027-04-01"
+    finally:
+        engine.dispose()
+
+
+def test_url_options_are_kept_and_a_url_time_zone_cannot_win(pg_engine):
+    # A custom URL (the worker's verify URL may carry options) keeps its other settings; its own TimeZone loses.
+    url = pg_engine.url.update_query_dict({"options": "-c TimeZone=UTC -c lock_timeout=1234ms"})
+    engine = create_taipei_engine(url, hide_parameters=True)
+    try:
+        with engine.connect() as conn:
+            assert conn.execute(text(TIME_ZONE_SOURCE)).one() == ("Asia/Taipei", "client")
+            assert conn.scalar(text("SHOW lock_timeout")) == "1234ms"
     finally:
         engine.dispose()
 
