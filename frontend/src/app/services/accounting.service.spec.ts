@@ -680,7 +680,7 @@ describe('AccountingService', () => {
       ['updateEntry with dropChildren', (s: AccountingService) => s.updateEntry(9, ENTRY_INPUT, true, true), `${API}/entries/9`, ['drop_children', 'confirm_first_reward']],
       ['updateEntryRewardRules', (s: AccountingService) => s.updateEntryRewardRules(9, [11, 12], true), `${API}/entries/9/reward-rules`, ['confirm_first_reward']],
       ['updateTransfer', (s: AccountingService) => s.updateTransfer(tid, TRANSFER_INPUT, false, true), `${API}/transfers/${tid}`, ['confirm_first_reward']],
-      ['updateSplit', (s: AccountingService) => s.updateSplit(4, SPLIT_INPUT, false, true), `${API}/splits/4`, ['confirm_first_reward']],
+      ['updateSplit', (s: AccountingService) => s.updateSplit(4, SPLIT_INPUT, false, null, true), `${API}/splits/4`, ['confirm_first_reward']],
       ['convertEntryToSplit', (s: AccountingService) => s.convertEntryToSplit(7, SPLIT_INPUT, true, true), `${API}/entries/7/split`, ['drop_children', 'confirm_first_reward']],
     ])('%s sends confirm_first_reward=true when confirmed', (_label, call, url, expectedKeys) => {
       call(service).subscribe();

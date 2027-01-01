@@ -73,8 +73,8 @@ def _first_reward_detail(response) -> str:
 
 def _preview_body(response) -> dict:
     body = json.loads(_first_reward_detail(response))
-    assert set(body) == {"new_items", "adjustments", "total", "confirm_token"}
-    assert body["confirm_token"]
+    assert set(body) == {"new_items", "adjustments", "total", "first_reward_token"}
+    assert body["first_reward_token"]
     assert body["new_items"]
     net = sum((Decimal(item["amount"]) for item in body["new_items"]), Decimal("0"))
     net += sum((Decimal(item["after"]) - Decimal(item["before"]) for item in body["adjustments"]), Decimal("0"))
@@ -102,7 +102,7 @@ def _accrual_rows(db) -> dict[int, tuple]:
 
 
 def _confirm_params(preview):
-    return {"confirm_first_reward": "true", "confirm_token": _preview_body(preview)["confirm_token"]}
+    return {"confirm_first_reward": "true", "first_reward_token": _preview_body(preview)["first_reward_token"]}
 
 
 def _assert_preview_matches_rows(body, before, after, *, request_entries=None):
@@ -1158,7 +1158,7 @@ def test_part_b_new_member_key_and_preexisting_adjustment_share_cap(
         current_before = _accrual_rows(db_session)
         current_preview = client.put(url, params=_confirm_params(refused), json=payload)
         current_body = _preview_body(current_preview)
-        assert current_body["confirm_token"] != preview["confirm_token"]
+        assert current_body["first_reward_token"] != preview["first_reward_token"]
         assert current_body["adjustments"][0]["before"] == "7"
         assert _db_snapshot(db_session) == changed_snapshot
     confirmed = client.put(url, params=_confirm_params(current_preview), json=payload)

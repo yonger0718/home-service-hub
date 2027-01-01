@@ -87,13 +87,13 @@ class FirstRewardPreview(BaseModel):
     A newly created refund uses `request_key="refund"` with the same date/name fields and no ids.
     `adjustments` name only pre-request accruals by stable `accrual_id` and `entry_id`, with before/after.
     `total` is all new amounts plus adjustment deltas. Confirm sends `confirm_first_reward=true` and
-    `confirm_token`; the token binds the submitted request and final stable preview, excluding trial ids.
+    `first_reward_token`; the token binds the submitted request and final stable preview, excluding trial ids.
     """
 
     new_items: list[dict]
     adjustments: list[dict]
     total: str
-    confirm_token: str
+    first_reward_token: str
 
 
 MAX_SPLIT_MEMBERS = 50  # POST /splits and convert; PUT /splits/{id} allows max(50, the group's current member count)

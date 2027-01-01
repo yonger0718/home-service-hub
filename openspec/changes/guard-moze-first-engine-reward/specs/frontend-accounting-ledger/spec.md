@@ -10,7 +10,7 @@
 
 ### Requirement: Confirm parameter on entry update service methods
 
-`AccountingService` SHALL accept optional `confirmFirstReward` and `confirmToken` arguments on `updateEntry`, `updateEntryRewardRules`, `updateTransfer`, `updateSplit`, and `convertEntryToSplit`, sending `confirm_first_reward=true` and the supplied `confirm_token` only when confirmed.
+`AccountingService` SHALL accept optional `confirmFirstReward` and `firstRewardToken` arguments on `updateEntry`, `updateEntryRewardRules`, `updateTransfer`, `updateSplit`, and `convertEntryToSplit`, sending `confirm_first_reward=true` and the supplied `first_reward_token` only when confirmed.
 
 #### Scenario: Service sends query param only when confirmed
 - **WHEN** any of the five update methods is called with `confirmFirstReward = true`
@@ -53,3 +53,13 @@ The dialog SHALL display a new member's submitted position (one-based Chinese la
 - **THEN** it SHALL show the anchor by id and the member as 「新增第 2 項」 with date, optional name and amount 4
 - **AND** no temporary database id SHALL be shown
 - **AND** confirming SHALL resend the identical body and preview token
+
+### Requirement: Replay both split confirmations
+
+The split save flow SHALL handle member and first-reward 409s in either order, keeping the identical planned body and all tokens obtained so far. Member deletion uses `confirm_token`; rewards use `first_reward_token` with `confirm_first_reward=true`. Both tokens MAY be sent together. Cancelling either dialog SHALL send nothing further and keep the draft dirty.
+
+#### Scenario: Both confirmations needed
+- **WHEN** confirming one split preview receives the other confirmation's 409
+- **THEN** the form SHALL show that preview and wait for explicit confirmation
+- **AND** confirming SHALL resend the identical body with both tokens
+- **AND** cancelling SHALL send no further PUT

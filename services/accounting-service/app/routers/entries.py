@@ -115,13 +115,13 @@ def post_entry(payload: EntryIn, db: Session = Depends(get_db)):
 
 @router.put("/{entry_id}", response_model=EntryWriteOut)
 def put_entry(entry_id: int, payload: EntryUpdateIn, request: Request, drop_children: bool = False,
-              confirm_first_reward: bool = False, confirm_token: str | None = None,
+              confirm_first_reward: bool = False, first_reward_token: str | None = None,
               db: Session = Depends(get_db)):
     """A stored fee / discount child the payload does not carry is dropped only with `?drop_children=true`
     (409 `children_unconfirmed`, #396); the parameter needs the admin scope.
 
     `?confirm_first_reward=true` (#585; admin scope): confirms creating the first engine accrual for a linked rule
-    on a MOZE-era purchase (409 `first_reward_unconfirmed`); send the preview's `confirm_token` too.
+    on a MOZE-era purchase (409 `first_reward_unconfirmed`); send the preview's `first_reward_token` too.
 
     Optional fields omitted from the body (`name`, `merchant`, `description`, `category_id`, `project_id`,
     `counterparty_id`, `entry_time`, `posted_date`, `invoice_number`, `invoice_random`, `reward_rule_ids`, `tags`,
@@ -132,7 +132,7 @@ def put_entry(entry_id: int, payload: EntryUpdateIn, request: Request, drop_chil
     require_admin_to_confirm(request, confirm_first_reward)
     with service_errors(), reward_engine.first_reward_confirmation(
         db, path=request.url.path, payload=payload.model_dump(mode="json", exclude_unset=True),
-        confirmed=confirm_first_reward, token=confirm_token,
+        confirmed=confirm_first_reward, first_reward_token=first_reward_token,
         drop_children=drop_children,
     ):
         entry_write_service.update_entry(db, entry_id, payload, drop_children=drop_children,
@@ -171,15 +171,15 @@ def remove_entry(entry_id: int, request: Request, cascade: bool = False, moze_re
 
 @router.put("/{entry_id}/reward-rules", response_model=EntryDetailOut)
 def put_entry_reward_rules(entry_id: int, payload: RewardRulesIn, request: Request,
-                           confirm_first_reward: bool = False, confirm_token: str | None = None,
+                           confirm_first_reward: bool = False, first_reward_token: str | None = None,
                            db: Session = Depends(get_db)):
     """Replace only the entry's reward rule links: the row, its source and its fee / discount children (and their
     statement coverage) stay untouched (issue #293). `?confirm_first_reward=true` (#585; admin scope): confirms
-    creating the first engine accrual for a linked rule on a MOZE-era purchase (409 `first_reward_unconfirmed`); send the preview's `confirm_token` too."""
+    creating the first engine accrual for a linked rule on a MOZE-era purchase (409 `first_reward_unconfirmed`); send the preview's `first_reward_token` too."""
     require_admin_to_confirm(request, confirm_first_reward)
     with service_errors(), reward_engine.first_reward_confirmation(
         db, path=request.url.path, payload=payload.model_dump(mode="json", exclude_unset=True),
-        confirmed=confirm_first_reward, token=confirm_token,
+        confirmed=confirm_first_reward, first_reward_token=first_reward_token,
     ):
         entry_write_service.update_reward_rules(db, entry_id, payload.reward_rule_ids,
                                                 confirm_first_reward=confirm_first_reward)
@@ -210,7 +210,7 @@ def post_reward_reprice(entry_id: int, payload: RewardRepriceIn, db: Session = D
 
 @router.put("/{entry_id}/split", response_model=SplitOut)
 def put_entry_split(entry_id: int, payload: SplitIn, request: Request, drop_children: bool = False,
-                    confirm_first_reward: bool = False, confirm_token: str | None = None,
+                    confirm_first_reward: bool = False, first_reward_token: str | None = None,
                     db: Session = Depends(get_db)):
     """Convert a single entry into a split; the entry keeps its id (split rework §1.6). `drop_children`: as on
     PUT /entries/{entry_id} (#396). `confirm_first_reward`: as on PUT /entries/{entry_id} (#585).
@@ -221,7 +221,7 @@ def put_entry_split(entry_id: int, payload: SplitIn, request: Request, drop_chil
     require_admin_to_confirm(request, confirm_first_reward)
     with service_errors(), reward_engine.first_reward_confirmation(
         db, path=request.url.path, payload=payload.model_dump(mode="json", exclude_unset=True),
-        confirmed=confirm_first_reward, token=confirm_token,
+        confirmed=confirm_first_reward, first_reward_token=first_reward_token,
         drop_children=drop_children,
     ):
         payload, inferred = split_service.with_default_split_reward_rules(db, payload)

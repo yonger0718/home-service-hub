@@ -56,7 +56,7 @@ The first-reward trial SHALL prune each individual source row (purchase or refun
 
 ### Requirement: First reward preview body
 
-The 409 JSON SHALL contain `new_items` (each new accrual's final amount, source identity, rule and window), `adjustments` (changed pre-request accruals with stable `accrual_id`, `entry_id`, rule, window, `before`, `after`), `total` (new amounts plus adjustment deltas), and `confirm_token`. Amounts SHALL be exact decimal strings; dates ISO dates. Rows created by this request SHALL NOT be adjustments.
+The 409 JSON SHALL contain `new_items` (each new accrual's final amount, source identity, rule and window), `adjustments` (changed pre-request accruals with stable `accrual_id`, `entry_id`, rule, window, `before`, `after`), `total` (new amounts plus adjustment deltas), and `first_reward_token`. Amounts SHALL be exact decimal strings; dates ISO dates. Rows created by this request SHALL NOT be adjustments.
 
 #### Scenario: Keep cap displacement separates new allocations from existing changes
 - **GIVEN** a later existing accrual of 8 under a cap of 10 with `total_rounding` set to `keep`
@@ -77,7 +77,7 @@ Item identity and adjustment baselines SHALL precede request writes. The trial S
 
 ### Requirement: Confirmation for first engine reward
 
-When surviving candidates have nonzero effects, the write SHALL roll back with HTTP 409 `first_reward_unconfirmed: <JSON>` in the existing envelope. The five entry, transfer, split, convert and rule-update routes SHALL require `confirm_first_reward=true` (admin scope) and the preview's `confirm_token` to confirm. Missing tokens, changed requests or changed final plans SHALL be refused with 409.
+When surviving candidates have nonzero effects, the write SHALL roll back with HTTP 409 `first_reward_unconfirmed: <JSON>` in the existing envelope. The five entry, transfer, split, convert and rule-update routes SHALL require `confirm_first_reward=true` (admin scope) and the preview's `first_reward_token` to confirm. Missing tokens, changed requests or changed final plans SHALL be refused with 409.
 
 #### Scenario: Multi-member split collects all previews before raising
 - **GIVEN** a split with two MOZE-era members each gaining a different new rule (+10 and +20)
@@ -127,3 +127,13 @@ New items on pre-request entries SHALL use `entry_id`. Items on new split member
 - **WHEN** that row changes to 7 before confirmation
 - **THEN** confirmation SHALL return 409 with a fresh preview and a different token
 - **AND** confirming that fresh preview SHALL match every new item and adjustment
+
+### Requirement: Independent split confirmations
+
+Split PUT SHALL check group, schedule, count, members and protected members, then require member `confirm_token` before preparation or locks. Reward confirmation SHALL follow with distinct `first_reward_token`; both may be sent together. Each 409 SHALL write nothing. The reward digest SHALL exclude query tokens; adding a reward token SHALL preserve the member token.
+
+#### Scenario: Delete a member and create a first reward
+- **WHEN** a split PUT omits a member and needs a first engine reward
+- **THEN** it SHALL first return `members_unconfirmed` without writes
+- **AND** the identical body with `confirm_token` SHALL return `first_reward_unconfirmed` without writes
+- **AND** the same body with both tokens and `confirm_first_reward=true` SHALL write exactly the previewed accruals

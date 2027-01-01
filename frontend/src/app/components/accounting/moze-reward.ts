@@ -77,7 +77,7 @@ export interface FirstRewardAdjustment extends Omit<FirstRewardItem, 'amount' | 
 }
 
 export interface FirstRewardPreview {
-  confirm_token: string;
+  first_reward_token: string;
   new_items: FirstRewardItem[];
   adjustments: FirstRewardAdjustment[];
   total: string;
@@ -87,7 +87,7 @@ export interface FirstRewardPreview {
 export function parseFirstRewardUnconfirmed(err: unknown): FirstRewardPreview | null {
   const body = codedJson(err, FIRST_REWARD_UNCONFIRMED_CODE) as Partial<FirstRewardPreview> | null;
   if (!body || !Array.isArray(body.new_items) || !body.new_items.length ||
-      !Array.isArray(body.adjustments) || !isText(body.confirm_token) || !isDecimal(body.total)) {
+      !Array.isArray(body.adjustments) || !isText(body.first_reward_token) || !isDecimal(body.total)) {
     return null;
   }
   const validRow = (row: FirstRewardItem | FirstRewardAdjustment): boolean =>
@@ -118,7 +118,7 @@ export function parseFirstRewardUnconfirmed(err: unknown): FirstRewardPreview | 
   if (sumDecimals([...body.new_items.map(row => row.amount), ...deltas]) !== sumDecimals([body.total])) {
     return null;
   }
-  return { new_items: body.new_items, adjustments: body.adjustments, total: body.total, confirm_token: body.confirm_token };
+  return { new_items: body.new_items, adjustments: body.adjustments, total: body.total, first_reward_token: body.first_reward_token };
 }
 
 /** Shared by entry, split, and transfer saves in the entry form's confirmation dialog. */

@@ -623,16 +623,16 @@ def _plan_digest(value: object) -> str:
 
 @contextmanager
 def first_reward_confirmation(db: Session, *, path: str, payload: dict, drop_children: bool = False,
-                              confirmed: bool = False, token: str | None = None):
+                              confirmed: bool = False, first_reward_token: str | None = None):
     """Bind HTTP confirmation to the submitted request and final stable preview, never trial sequence ids.
 
     The request digest also rejects changes that leave capped reward amounts unchanged. Internal callers still
-    own their confirmation policy; the five HTTP update routes require both this token and admin confirmation.
+    own their confirmation policy; the five HTTP update routes require first_reward_token and admin confirmation.
+    Query parameters (including split-member confirm_token) are excluded. Validate against the final plan so
+    split member checks and their read-only confirmation always run first.
     """
     request_digest = _plan_digest({"path": path, "payload": payload, "drop_children": drop_children})
-    if confirmed and (not token or token.split(".")[0] != request_digest):
-        raise CodedConflictError(FIRST_REWARD_UNCONFIRMED, "confirmation plan changed; request a new preview")
-    confirmation = {"request_digest": request_digest, "token": token, "matched": False}
+    confirmation = {"request_digest": request_digest, "first_reward_token": first_reward_token, "matched": False}
     db.info[_FIRST_REWARD_CONFIRM_KEY] = confirmation
     try:
         yield
@@ -820,11 +820,11 @@ def _apply_moze_first_accruals(
     total += sum((Decimal(a["after"]) - Decimal(a["before"]) for a in adjustments), _ZERO)
     body = {"new_items": new_items, "adjustments": adjustments, "total": _format_amount(total)}
     plan_digest = _plan_digest(body)
-    body["confirm_token"] = plan_digest
+    body["first_reward_token"] = plan_digest
     confirmation = db.info.get(_FIRST_REWARD_CONFIRM_KEY)
     if confirmation is not None:
-        body["confirm_token"] = f"{confirmation['request_digest']}.{plan_digest}"
-    if not confirm_first_reward or (confirmation is not None and confirmation["token"] != body["confirm_token"]):
+        body["first_reward_token"] = f"{confirmation['request_digest']}.{plan_digest}"
+    if not confirm_first_reward or (confirmation is not None and confirmation["first_reward_token"] != body["first_reward_token"]):
         raise CodedConflictError(FIRST_REWARD_UNCONFIRMED, json.dumps(body, ensure_ascii=False))
     if confirmation is not None:
         confirmation["matched"] = True

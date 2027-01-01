@@ -27,7 +27,7 @@ const firstRewardMessage = (entryId = 9, amount = '30', newMember = false): stri
     window_start: '2026-02-16', window_end: '2026-03-15' },
     ...(newMember ? [{ request_key: 'members.1', entry_date: '2026-03-10', entry_name: '測試新增項目',
       rule_id: 12, rule_name: '規則乙', amount: '4', window_start: '2026-02-16', window_end: '2026-03-15' }] : [])],
-  adjustments: [], total: newMember ? String(Number(amount) + 4) : amount, confirm_token: '0000-plan',
+  adjustments: [], total: newMember ? String(Number(amount) + 4) : amount, first_reward_token: '0000-plan',
 })}`;
 
 /** Stands in for the timeline so the form's real `navigateByUrl('/accounting')` (leave()) has somewhere to land. */
@@ -1122,7 +1122,7 @@ describe('EntryFormComponent', () => {
       { entry_id: 7, rule_id: 13, rule_name: '規則丙', amount: '5',
         window_start: '2026-02-16', window_end: '2026-03-15' }],
       adjustments: [{ accrual_id: 41, entry_id: 19, rule_id: 12, rule_name: '規則乙',
-        window_start: '2026-02-16', window_end: '2026-03-15', before: '8', after: '4' }], total: '2', confirm_token: '0000-transfer-plan',
+        window_start: '2026-02-16', window_end: '2026-03-15', before: '8', after: '4' }], total: '2', first_reward_token: '0000-transfer-plan',
     })}` }, { status: 409, statusText: 'Conflict' });
     settle();
     const dialog = el.querySelector('.first-reward-dialog')!;
@@ -1135,7 +1135,7 @@ describe('EntryFormComponent', () => {
     const second = httpMock.expectOne(r => r.method === 'PUT' && r.url === '/api/accounting/transfers/g-7');
     expect(second.request.body).toEqual(body);
     expect(second.request.params.get('confirm_first_reward')).toBe('true');
-    expect(second.request.params.get('confirm_token')).toBe('0000-transfer-plan');
+    expect(second.request.params.get('first_reward_token')).toBe('0000-transfer-plan');
     second.flush({});
     settle();
     expect(left()).toBe(true);
@@ -2300,7 +2300,7 @@ describe('EntryFormComponent', () => {
 
       const second = httpMock.expectOne(r => r.method === 'PUT' && r.url === '/api/accounting/entries/9/reward-rules');
       expect(second.request.params.get('confirm_first_reward')).toBe('true');
-      expect(second.request.params.get('confirm_token')).toBe('0000-plan');
+      expect(second.request.params.get('first_reward_token')).toBe('0000-plan');
       expect(second.request.body).toEqual({ reward_rule_ids: [11, 12] });
       second.flush(makeEntryDetail({ id: 9, account_id: 2, rules }));
       settle();
@@ -2359,7 +2359,7 @@ describe('EntryFormComponent', () => {
 
       const second = httpMock.expectOne(r => r.method === 'PUT' && r.url === '/api/accounting/entries/9');
       expect(second.request.params.get('confirm_first_reward')).toBe('true');
-      expect(second.request.params.get('confirm_token')).toBe('0000-plan');
+      expect(second.request.params.get('first_reward_token')).toBe('0000-plan');
       second.flush({ code: 'FORBIDDEN', message: 'scope', trace_id: 't-585-4' }, { status: 403, statusText: 'Forbidden' });
       settle();
 
@@ -2437,7 +2437,7 @@ describe('EntryFormComponent', () => {
       httpMock.expectNone(r => r.method === 'POST' && r.url === '/api/accounting/counterparties');
       const second = httpMock.expectOne(r => r.method === 'PUT' && r.url === '/api/accounting/splits/4');
       expect(second.request.params.get('confirm_first_reward')).toBe('true');
-      expect(second.request.params.get('confirm_token')).toBe('0000-plan');
+      expect(second.request.params.get('first_reward_token')).toBe('0000-plan');
       expect(second.request.body).toEqual(firstBody);
       second.flush({
         group_id: 4,

@@ -389,13 +389,13 @@ export class TransferPanelComponent implements OnInit {
   }
 
   /** `POST /transfers` for a new transfer, `PUT /transfers/{groupId}` when editing; null when invalid. */
-  submit(common: TransferCommon, groupId: string | null, confirmFirstReward = false, confirmToken?: string): Observable<unknown> | null {
+  submit(common: TransferCommon, groupId: string | null, confirmFirstReward = false, firstRewardToken?: string): Observable<unknown> | null {
     const planned = this.planSubmit(common, groupId);
     if (!planned) {
       return null;
     }
     return planned.groupId
-      ? this.service.updateTransfer(planned.groupId, planned.body, planned.drops, confirmFirstReward, confirmToken)
+      ? this.service.updateTransfer(planned.groupId, planned.body, planned.drops, confirmFirstReward, firstRewardToken)
       : this.service.createTransfer(planned.body);
   }
 
