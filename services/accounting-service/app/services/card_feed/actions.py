@@ -127,6 +127,8 @@ def link(db: Session, row_id: int, entry_id: int, *, actor: str = "api") -> dict
             row = _lock_row(db, row_id)
             if row.state not in ("review", "staged"):
                 raise ConflictError(f"wrong state: row is {row.state}; only review or staged rows can be linked")
+            if row.removed_at is not None:
+                raise ConflictError("wrong state: removed row cannot be linked")
             if row.amount is None or row.currency is None or row.provider_date is None:
                 raise ConflictError("wrong state: incomplete row cannot be linked")
 

@@ -705,6 +705,59 @@ def test_link_rejects_non_first_member_of_auto_matched_split_group(db_session, c
     ) == ("matched", first_member.id, whole_matched_at, None, None, None)
 
 
+def test_link_rejects_removed_row(db_session, cipher, client):
+    conn, card, _ = make_live_card(db_session, cipher, account_name="TEST CARD REMOVED")
+    entry = make_entry(
+        db_session,
+        card,
+        "-42.00",
+        kind="expense",
+        entry_date=date(2026, 3, 5),
+        posted_date=date(2026, 3, 5),
+        merchant="TEST SHOP",
+    )
+    db_session.commit()
+
+    sync_rows(
+        db_session,
+        cipher,
+        conn,
+        page([tx("0000-tx-rm-link", 42.0, "2026-03-05", account=CARD_SRC, merchant="TEST SHOP")], cursor="0000-cur-01"),
+        today=date(2026, 3, 10),
+    )
+    assert by_provider_id(db_session)["0000-tx-rm-link"].ledger_entry_id == entry.id
+
+    # Provider removes the previously matched row -> review (removed_after_link) with removed_at set.
+    sync_rows(
+        db_session,
+        cipher,
+        conn,
+        page(removed=[{"transaction_id": "0000-tx-rm-link", "account_id": CARD_SRC}], cursor="0000-cur-02"),
+        today=date(2026, 3, 11),
+    )
+    rm_row = by_provider_id(db_session)["0000-tx-rm-link"]
+    assert rm_row.state == "review" and rm_row.review_reason == REASON_REMOVED_AFTER_LINK
+    assert rm_row.removed_at is not None and rm_row.ledger_entry_id is None and rm_row.hint_entry_id == entry.id
+
+    # Linking a removed row must return 409 and write no decision.
+    resp = client.post(f"/card-feed/review/{rm_row.id}/link", json={"entry_id": entry.id})
+    assert resp.status_code == 409 and "removed" in resp.json()["message"].lower()
+
+    db_session.expire_all()
+    rm_after = by_provider_id(db_session)["0000-tx-rm-link"]
+    assert (
+        rm_after.state,
+        rm_after.review_reason,
+        rm_after.ledger_entry_id,
+        rm_after.matched_at,
+        rm_after.decided_at,
+        rm_after.decided_by,
+        rm_after.decision_note,
+        rm_after.hint_entry_id,
+    ) == ("review", REASON_REMOVED_AFTER_LINK, None, None, None, None, None, entry.id)
+    assert rm_after.removed_at is not None
+
+
 # --- Ignore action ---
 
 
