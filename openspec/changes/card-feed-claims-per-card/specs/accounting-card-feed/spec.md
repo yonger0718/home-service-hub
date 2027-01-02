@@ -15,6 +15,37 @@ The claimed set of ledger entries SHALL be computed per `ledger_account_id` acro
 - **WHEN** a review row on connection 2 calls `POST /card-feed/review/{row_id}/link` for entry 10
 - **THEN** the response SHALL be HTTP 409 with message `entry already claimed by another feed row`
 
+### Requirement: Claim writes are serialised per ledger card account
+
+Automatic matching and manual `link` SHALL take one shared per-card transaction lock (after the per-connection lock, in ascending `ledger_account_id` order) before reading claims and hold it until commit. If an automatic match still loses a unique-index race on `ux_feed_transaction_ledger_entry`, it SHALL skip only that row (leaving it `staged`) and continue the batch.
+
+#### Scenario: Concurrent manual link and automatic match cannot claim two members of one split group
+- **GIVEN** split group G on card A has members A1 (-30.00) and A2 (-20.00)
+- **AND** connection 1 (disabled) has a review row and connection 2 (enabled) has a staged row matching whole group G (-50.00)
+- **WHEN** session 1 manually links connection 1's row to member A2 concurrently with session 2 running automatic matching on connection 2
+- **THEN** the shared per-card lock SHALL serialise claim reads and writes so at most one row claims group G
+
+#### Scenario: Losing an automatic claim race leaves the rest of the sync batch matched
+- **GIVEN** connection 2 has two staged rows matching ledger entries 10 and 11
+- **WHEN** entry 10 is claimed concurrently before connection 2's automatic match claims it
+- **THEN** the row for entry 10 SHALL stay unlinked (`staged` or `review`) for the next run or review
+- **AND** the row for entry 11 SHALL still be matched and committed
+
+### Requirement: Migration checks for duplicate active claims before tightening the index
+
+Before creating `ux_feed_transaction_ledger_entry`, the Alembic migration SHALL check for duplicate rows matching `ledger_entry_id IS NOT NULL AND state IN ('matched', 'created')`. If any exist, the upgrade SHALL stop with a `RuntimeError` listing each conflicting `ledger_entry_id` and its row ids, and instructing the operator to unlink or ignore all but one row and rerun.
+
+#### Scenario: Upgrade stops with conflict details when duplicate active claims exist
+- **GIVEN** the database is at revision `c3e8a5f1d2b7` and two connections hold active claims (`matched` or `created`) on the same `ledger_entry_id`
+- **WHEN** `alembic upgrade head` runs
+- **THEN** the upgrade SHALL fail with a `RuntimeError` listing that `ledger_entry_id` and both `feed_transaction` row ids
+- **AND** the schema SHALL remain at revision `c3e8a5f1d2b7`
+
+#### Scenario: Upgrade succeeds after duplicate active claims are resolved
+- **GIVEN** the conflicting duplicate row has been unlinked or ignored so at most one active row claims the `ledger_entry_id`
+- **WHEN** `alembic upgrade head` runs again
+- **THEN** the upgrade SHALL succeed and create `ux_feed_transaction_ledger_entry`
+
 ### Requirement: Re-mapping to a new connection requires a handover date
 
 Re-mapping a card to a different connection SHALL require the previous mapping to be disabled and SHALL store a `handover_date` on the new `feed_connection_account`. When omitted, `handover_date` SHALL default to the previous connection's last successful sync date (in `Asia/Taipei`) minus 7 days. CLI `accounts --map` SHALL accept `--handover-date YYYY-MM-DD` and SHALL print the default it used.
@@ -40,21 +71,72 @@ Rows of a new connection dated strictly before its mapping's `handover_date` SHA
 - **THEN** the row SHALL be stored in state `out_of_scope`
 - **AND** it SHALL NOT appear in `GET /card-feed/review`
 
+### Requirement: Manual link refuses provider-pending and pre-cutoff rows
+
+Manual `link` SHALL refuse with HTTP 409 both provider-pending rows (`provider_pending = true`) and rows whose known date (`provider_date`, else `authorized_date`) is strictly before `statement_live_from` or `handover_date`, even when `posted_date` is empty.
+
+#### Scenario: Manual link refuses a provider-pending review row
+- **GIVEN** a decided row on connection 2 went back to pending so it is in state `review` with `provider_pending = true` and empty `posted_date`
+- **WHEN** `POST /card-feed/review/{row_id}/link` is called
+- **THEN** the response SHALL be HTTP 409 and the row SHALL remain unlinked
+
+#### Scenario: Manual link refuses a review row whose known date is before handover_date or statement_live_from
+- **GIVEN** a review row on connection 2 has `posted_date` empty and known date (`provider_date`, else `authorized_date`) before `handover_date` or `statement_live_from`
+- **WHEN** `POST /card-feed/review/{row_id}/link` is called
+- **THEN** the response SHALL be HTTP 409 and the row SHALL remain unlinked
+
 ### Requirement: Overlap rows resent by the old connection are separated from review
 
-Within the closed overlap window from `handover_date` through the old connection's latest posted non-removed row date on the card, a new-connection row matching an old-connection posted row's date and amount (1-to-1) SHALL be marked state `resent_from_previous`, never `review` or `matched`. `CardFeedStateCountsOut` SHALL report these rows under `resent_from_previous`. Genuinely new rows in the overlap SHALL still match or enter review normally.
+Within `[handover_date, last_old_row_date]`, a new-connection row matching an old-connection genuine row's date, amount, AND currency (1-to-1) SHALL be marked `resent_from_previous`, never `review` or `matched`. Previous rows that are `resent_from_previous`, `out_of_scope`, or `provider_pending = true` SHALL be excluded from the pool and from `last_old_row_date`. Genuinely new rows SHALL match or enter review normally.
 
 #### Scenario: Resent overlap rows matching matched, ignored, and unmatched old rows stay out of review
-- **GIVEN** connection 1 synced posted rows on 2031-03-14 (matched), 2031-03-15 (ignored), and 2031-03-16 (review)
+- **GIVEN** connection 1 synced posted USD rows on 2031-03-14 (matched), 2031-03-15 (ignored), and 2031-03-16 (review)
 - **AND** connection 2 is mapped with `handover_date = 2031-03-13`
-- **WHEN** connection 2 syncs rows with those same dates and amounts
+- **WHEN** connection 2 syncs USD rows with those same dates and amounts
 - **THEN** all three new rows SHALL be marked `resent_from_previous` and SHALL NOT enter `review`
 - **AND** `CardFeedStateCountsOut.resent_from_previous` SHALL equal 3
 
 #### Scenario: Genuinely new row inside the overlap reaches matching or review
-- **GIVEN** connection 1's overlap rows end on 2031-03-16 and include no -45.00 row on 2031-03-15
-- **WHEN** connection 2 syncs a posted row of -45.00 on 2031-03-15
+- **GIVEN** connection 1's overlap rows end on 2031-03-16 and include no -45.00 USD row on 2031-03-15
+- **WHEN** connection 2 syncs a posted row of -45.00 USD on 2031-03-15
 - **THEN** the row SHALL be matched against an unclaimed ledger entry or routed to `review` after the grace period
+
+#### Scenario: Different currency inside the overlap window is not marked resent
+- **GIVEN** connection 1 synced a posted row of -88.50 USD on 2031-07-10
+- **WHEN** connection 2 syncs a posted row of -88.50 EUR on 2031-07-10 inside the overlap window
+- **THEN** the EUR row SHALL NOT be marked `resent_from_previous` and SHALL proceed to normal matching or review
+
+#### Scenario: Repeated connection changes count each real charge once
+- **GIVEN** connection A synced one posted charge of -88.50 USD on 2031-07-10
+- **AND** connection B received that resend and marked it `resent_from_previous`
+- **WHEN** connection C is mapped to the same card and syncs two posted rows of -88.50 USD on 2031-07-10 (one resend and one genuine twin)
+- **THEN** exactly one row on connection C SHALL be marked `resent_from_previous`
+- **AND** the genuine twin SHALL reach normal matching or review
+
+#### Scenario: Provider-pending row on an old connection is excluded from the overlap pool and upper bound
+- **GIVEN** connection 1 has a posted row on 2031-07-10 and a linked row on 2031-07-18 that reverted to `provider_pending = true` with `posted_date = 2031-07-18`
+- **WHEN** connection 2 syncs a posted row matching that 2031-07-18 charge
+- **THEN** `last_old_row_date` SHALL NOT be extended to 2031-07-18 and the new row SHALL NOT be marked `resent_from_previous`
+
+### Requirement: Resent overlap rows are re-evaluated on correction and excluded when removed
+
+When a provider correction changes a `resent_from_previous` row's pending flag, readability, date, amount, currency, or account (or re-adds a removed row), sync SHALL re-evaluate cutoff and resent eligibility so non-qualifying rows become visible without creating ledger entries; unchanged re-syncs SHALL stay idempotent. Removing a resent row SHALL keep `removed_at` and exclude it from `CardFeedStateCountsOut.resent_from_previous`.
+
+#### Scenario: Provider correction breaking a resent match makes the row visible
+- **GIVEN** a row on connection 2 is marked `resent_from_previous`
+- **WHEN** a subsequent sync receives a correction changing its amount, date, currency, or account so it no longer matches an unused old row
+- **THEN** the row SHALL be re-evaluated and become visible via normal matching or `review` without creating any ledger entry
+
+#### Scenario: Provider correction moving a resent row before handover_date marks it out of scope
+- **GIVEN** a row on connection 2 is marked `resent_from_previous`
+- **WHEN** a subsequent sync receives a correction moving its date before `handover_date`
+- **THEN** the row SHALL move to state `out_of_scope`
+
+#### Scenario: Removing a resent row excludes it from resent counts and re-syncing without key changes is idempotent
+- **GIVEN** two rows on connection 2 are marked `resent_from_previous`
+- **WHEN** a subsequent sync removes one row and re-sends the other with no change to date, amount, currency, or account
+- **THEN** the removed row SHALL keep `removed_at`, create no ledger entry, and NOT be counted in `CardFeedStateCountsOut.resent_from_previous`
+- **AND** the unchanged row SHALL remain `resent_from_previous` and counted once
 
 ### Requirement: Same-connection update-mode relink is unchanged
 
