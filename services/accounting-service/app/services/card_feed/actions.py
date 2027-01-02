@@ -4,6 +4,9 @@ Step 3 (first version): NO path here writes, updates, or deletes any ledger or s
 only to ``feed_transaction`` in a single transaction while holding both the per-connection advisory lock
 (``connection_sync_lock``) and a non-blocking row lock (``SELECT ... FOR UPDATE NOWAIT``) on the target feed row,
 so an action and a sync/match pass cannot interleave and a held row lock fails promptly instead of blocking.
+``link`` also acquires the shared per-card transaction advisory lock (``acquire_card_claim_lock``) before reading
+claims so concurrent claims across connections mapped to the same card (including split-group members) are
+serialised.
 """
 from __future__ import annotations
 
@@ -21,7 +24,7 @@ from app.models.ledger import Account, LedgerEntry
 from app.services.errors import ConflictError, NotFoundError, ValidationError, violates
 from app.services.statements.matching import Q, eligible_kinds
 
-from .locks import connection_sync_lock
+from .locks import acquire_card_claim_lock, connection_sync_lock
 from .matcher import (
     claimed_ledger_entry_ids,
     classify_row_kind,
@@ -129,8 +132,8 @@ def link(db: Session, row_id: int, entry_id: int, *, actor: str = "api") -> dict
                 raise ConflictError(f"wrong state: row is {row.state}; only review or staged rows can be linked")
             if row.removed_at is not None:
                 raise ConflictError("wrong state: removed row cannot be linked")
-            if row.amount is None or row.currency is None or row.provider_date is None:
-                raise ConflictError("wrong state: incomplete row cannot be linked")
+            if row.provider_pending:
+                raise ConflictError("wrong state: pending row cannot be linked")
 
             feed_account = db.scalar(
                 sa.select(FeedConnectionAccount).where(
@@ -142,19 +145,22 @@ def link(db: Session, row_id: int, entry_id: int, *, actor: str = "api") -> dict
                 raise ConflictError("wrong account: feed account is not mapped to a ledger account")
 
             ledger_account = db.get(Account, feed_account.ledger_account_id, populate_existing=True)
+            known_date = row.provider_date if row.provider_date is not None else row.authorized_date
             if (
                 ledger_account is not None
                 and ledger_account.statement_live_from is not None
-                and row.posted_date is not None
-                and row.posted_date < ledger_account.statement_live_from
+                and known_date is not None
+                and known_date < ledger_account.statement_live_from
             ):
                 raise ConflictError("wrong state: row is before statement_live_from")
             if (
                 feed_account.handover_date is not None
-                and row.posted_date is not None
-                and row.posted_date < feed_account.handover_date
+                and known_date is not None
+                and known_date < feed_account.handover_date
             ):
                 raise ConflictError("wrong state: row is before handover_date")
+            if row.amount is None or row.currency is None or row.provider_date is None:
+                raise ConflictError("wrong state: incomplete row cannot be linked")
 
             entry = db.get(LedgerEntry, entry_id, populate_existing=True)
             if entry is None:
@@ -168,6 +174,7 @@ def link(db: Session, row_id: int, entry_id: int, *, actor: str = "api") -> dict
 
             resolved_kind = _validate_link_kind(db, row, entry)
 
+            acquire_card_claim_lock(db, feed_account.ledger_account_id)
             if entry.id in claimed_ledger_entry_ids(
                 db, feed_account.ledger_account_id, exclude_row_ids=(row.id,)
             ):
