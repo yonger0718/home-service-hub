@@ -1137,6 +1137,51 @@ describe('split form integration', () => {
     http.expectOne(r => r.method === 'DELETE' && r.url.endsWith('/counterparties/4')).flush(null);
   });
 
+  it('deletes the new counterparty once when destroyed before answering member-delete confirmation', async () => {
+    seedGroup(makeEntryDetail({ id: 7 }), makeEntryDetail({ id: 8 }));
+    await open('/accounting/entries/7/edit');
+    form.selectKind('receivable');
+    settle();
+    form.onCategoryPicked(makeCategory({ id: 41, kind: 'receivable' }));
+    form.counterpartyName.set('Invented party');
+    form.selectBubble(form.children()[1].key);
+    form.removeChild();
+    settle();
+    form.save(false);
+    http.expectOne(r => r.method === 'POST' && r.url.endsWith('/counterparties'))
+      .flush({ id: 4, name: 'Invented party', open_amounts: [], moze_id: null });
+    refuseRemoval();
+    expect(form.memberDeletion()).not.toBeNull();
+    http.expectNone(r => r.method === 'DELETE');
+    harness.fixture.destroy();
+    expect(form.memberDeletion()).toBeNull();
+    http.expectOne(r => r.method === 'DELETE' && r.url.endsWith('/counterparties/4')).flush(null);
+    http.expectNone(r => r.method === 'PUT');
+    http.expectNone(r => r.method === 'DELETE');
+  });
+
+  it('does not delete the new counterparty twice when member-delete confirmation is cancelled then destroyed', async () => {
+    seedGroup(makeEntryDetail({ id: 7 }), makeEntryDetail({ id: 8 }));
+    await open('/accounting/entries/7/edit');
+    form.selectKind('receivable');
+    settle();
+    form.onCategoryPicked(makeCategory({ id: 41, kind: 'receivable' }));
+    form.counterpartyName.set('Invented party');
+    form.selectBubble(form.children()[1].key);
+    form.removeChild();
+    settle();
+    form.save(false);
+    http.expectOne(r => r.method === 'POST' && r.url.endsWith('/counterparties'))
+      .flush({ id: 4, name: 'Invented party', open_amounts: [], moze_id: null });
+    refuseRemoval();
+    form.answerMemberDeletion(false);
+    settle();
+    http.expectOne(r => r.method === 'DELETE' && r.url.endsWith('/counterparties/4')).flush(null);
+    harness.fixture.destroy();
+    http.expectNone(r => r.method === 'PUT');
+    http.expectNone(r => r.method === 'DELETE');
+  });
+
   it('⏎ on a <select> in the split form neither adds a line nor saves', async () => {
     await open();
     fill();

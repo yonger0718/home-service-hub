@@ -2393,14 +2393,20 @@ export class EntryFormComponent implements OnInit, OnDestroy, DirtyAware {
           if (members) {
             pendingConfirm = true;
             const answer = new Subject<string | null>();
+            let memberAnswered = false;
             this.memberDeletionOpener = this.host.nativeElement.ownerDocument.activeElement as HTMLElement | null;
             this.memberDeletion.set({ preview: members, answer });
             afterNextRender(() => this.host.nativeElement.querySelector<HTMLButtonElement>('.member-delete-cancel')?.focus(), {
               injector: this.injector,
             });
             answer.pipe(take(1), takeUntilDestroyed(this.destroyRef), finalize(() => {
-              if (this.memberDeletion()?.answer === answer) this.memberDeletion.set(null);
+              if (this.memberDeletion()?.answer === answer) {
+                this.memberDeletion.set(null);
+                this.memberDeletionOpener = null;
+              }
+              if (!memberAnswered) discardParties();
             })).subscribe(token => {
+              memberAnswered = true;
               if (token === null) discardParties();
               else this.sendPlannedChildren(submission, confirmFirstReward, firstRewardToken, token);
             });
