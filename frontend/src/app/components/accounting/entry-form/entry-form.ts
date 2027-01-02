@@ -77,7 +77,7 @@ import { fieldErrors, writeErrorMessage } from '../http-errors';
 import {
   FirstRewardPreview,
   MOZE_ADD_BESIDE_HINT,
-  firstRewardConfirmText,
+  firstRewardConfirmParts,
   mozeBookedText,
   mozeHeldText,
   parseFirstRewardUnconfirmed,
@@ -407,7 +407,7 @@ export class EntryFormComponent implements OnInit, OnDestroy, DirtyAware {
   /** #585: confirm dialog when a save answers 409 `first_reward_unconfirmed` on a MOZE-era purchase. */
   readonly firstRewardPrompt = signal<{ detail: FirstRewardPreview; resend: () => void; onCancel?: () => void } | null>(null);
   private firstRewardOpener: HTMLElement | null = null;
-  readonly firstRewardConfirmText = firstRewardConfirmText;
+  readonly firstRewardConfirmParts = firstRewardConfirmParts;
   readonly transferEdit = signal<TransferEdit | null>(null);
   readonly transferPanel = viewChild(TransferPanelComponent);
   readonly categoryPicker = viewChild(CategoryPickerComponent);

@@ -512,6 +512,7 @@
   }
 
   @if (firstRewardPrompt(); as prompt) {
+    @let parts = firstRewardConfirmParts(prompt.detail);
     <section
       class="first-reward-dialog"
       data-overlay
@@ -520,7 +521,26 @@
       aria-label="確認記錄引擎回饋？"
       (keydown)="onFirstRewardKey($event)"
     >
-      <p>{{ firstRewardConfirmText(prompt.detail) }}</p>
+      <p class="first-reward-heading">{{ parts.heading }}</p>
+      <div class="first-reward-rows">
+        <p class="first-reward-section">{{ parts.newHeading }}</p>
+        <ul>
+          @for (line of parts.newLines; track $index) {
+            <li>{{ line }}</li>
+          }
+        </ul>
+        <p class="first-reward-section">{{ parts.adjustmentsHeading }}</p>
+        @if (parts.adjustmentLines.length) {
+          <ul>
+            @for (line of parts.adjustmentLines; track $index) {
+              <li>{{ line }}</li>
+            }
+          </ul>
+        } @else {
+          <p class="first-reward-empty">{{ parts.emptyAdjustments }}</p>
+        }
+      </div>
+      <p class="first-reward-net">{{ parts.netLine }}</p>
       <div class="first-reward-actions">
         <button type="button" class="first-reward-cancel" [disabled]="saving()" (click)="closeFirstRewardPrompt()">取消</button>
         <button type="button" class="first-reward-confirm" [disabled]="saving()" (click)="confirmFirstReward()">確定</button>

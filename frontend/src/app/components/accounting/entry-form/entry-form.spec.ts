@@ -2288,9 +2288,18 @@ describe('EntryFormComponent', () => {
 
       const dialog = el.querySelector('.first-reward-dialog');
       expect(dialog).not.toBeNull();
-      expect(dialog!.querySelector('p')!.textContent!.trim()).toBe(
-        '這筆消費已有 MOZE 匯入的回饋，確定要記錄這次引擎回饋嗎？\n新增回饋\n記錄 #9・規則乙（#12，2026-02-16～2026-03-15）：30\n既有回饋調整\n無\n淨變動：30',
+      expect(text(dialog!.querySelector('.first-reward-heading'))).toBe(
+        '這筆消費已有 MOZE 匯入的回饋，確定要記錄這次引擎回饋嗎？',
       );
+      expect(Array.from(dialog!.querySelectorAll('.first-reward-rows .first-reward-section')).map(text)).toEqual([
+        '新增回饋',
+        '既有回饋調整',
+      ]);
+      expect(Array.from(dialog!.querySelectorAll('.first-reward-rows li')).map(text)).toEqual([
+        '記錄 #9・規則乙（#12，2026-02-16～2026-03-15）：30',
+      ]);
+      expect(text(dialog!.querySelector('.first-reward-rows .first-reward-empty'))).toBe('無');
+      expect(text(dialog!.querySelector('.first-reward-net'))).toBe('淨變動：30');
       expect(left()).toBe(false);
 
       // Confirm resends the same request with confirm_first_reward=true
@@ -2482,6 +2491,75 @@ describe('EntryFormComponent', () => {
       expect(el.querySelector('.first-reward-dialog')).toBeNull();
       expect(left()).toBe(false);
       expect(form.counterparties()).toEqual([]);
+    });
+
+    it('caps height and scrolls long first-reward previews while keeping heading, net and buttons reachable (#585)', async () => {
+      const { el, form } = await openPurchase();
+      tap(el, '.rule-chip', '規則乙');
+      form.save(false);
+      settle();
+
+      const longLabel = '測試超長拆帳項目名稱'.repeat(5);
+      const manyItems = Array.from({ length: 50 }, (_, index) =>
+        index === 0
+          ? { entry_id: 9, rule_id: 12, rule_name: '規則乙', amount: '1', window_start: '2026-02-16', window_end: '2026-03-15' }
+          : {
+              request_key: `members.${index}`,
+              entry_date: '2026-03-10',
+              entry_name: `${longLabel}${index + 1}`,
+              rule_id: 12,
+              rule_name: '規則乙',
+              amount: '1',
+              window_start: '2026-02-16',
+              window_end: '2026-03-15',
+            },
+      );
+      httpMock.expectOne(r => r.method === 'PUT' && r.url === '/api/accounting/entries/9/reward-rules').flush(
+        {
+          code: 'CONFLICT',
+          message: `first_reward_unconfirmed: ${JSON.stringify({
+            new_items: manyItems,
+            adjustments: [],
+            total: '50',
+            first_reward_token: '0000-many-rows',
+          })}`,
+          trace_id: 't-585-long',
+        },
+        { status: 409, statusText: 'Conflict' },
+      );
+      settle();
+
+      const dialog = el.querySelector<HTMLElement>('.first-reward-dialog')!;
+      const rows = dialog.querySelector<HTMLElement>('.first-reward-rows')!;
+      const heading = dialog.querySelector<HTMLElement>('.first-reward-heading')!;
+      const net = dialog.querySelector<HTMLElement>('.first-reward-net')!;
+      const cancel = dialog.querySelector<HTMLButtonElement>('.first-reward-cancel')!;
+      const confirm = dialog.querySelector<HTMLButtonElement>('.first-reward-confirm')!;
+
+      const dialogStyle = getComputedStyle(dialog);
+      expect(dialogStyle.maxHeight).toMatch(/^80d?vh$/);
+      expect(dialogStyle.top).toBe('50%');
+      expect(dialogStyle.display).toBe('flex');
+      expect(dialogStyle.flexDirection).toBe('column');
+      expect(dialogStyle.overflowY).toBe('auto');
+      expect(getComputedStyle(rows).overflowY).toBe('auto');
+
+      const renderedRows = Array.from(rows.querySelectorAll('li')).map(text);
+      expect(renderedRows).toHaveLength(50);
+      expect(renderedRows[0]).toBe('記錄 #9・規則乙（#12，2026-02-16～2026-03-15）：1');
+      expect(renderedRows[49]).toBe(`新增第 50 項（2026-03-10）「${longLabel}50」・規則乙（#12，2026-02-16～2026-03-15）：1`);
+      expect(text(heading)).toBe('這筆消費已有 MOZE 匯入的回饋，確定要記錄這次引擎回饋嗎？');
+      expect(text(net)).toBe('淨變動：50');
+      expect(text(cancel)).toBe('取消');
+      expect(text(confirm)).toBe('確定');
+      expect(rows.contains(heading)).toBe(false);
+      expect(rows.contains(net)).toBe(false);
+      expect(rows.contains(cancel)).toBe(false);
+      expect(rows.contains(confirm)).toBe(false);
+
+      cancel.click();
+      settle();
+      expect(el.querySelector('.first-reward-dialog')).toBeNull();
     });
   });
 

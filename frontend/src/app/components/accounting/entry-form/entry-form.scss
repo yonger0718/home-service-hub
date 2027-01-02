@@ -706,16 +706,50 @@
 // 當前餘額 of a valuation account (R7 §5): the amount is a market value, labelled beside it.
 .current-balance .kind-hint { color: var(--app-text-muted); font-size: var(--fs-micro); font-weight: 700; margin-left: 4px; }
 
-.first-reward-dialog p {
-  white-space: pre-line;
-}
-
-.member-delete-dialog {
+.member-delete-dialog,
+.first-reward-dialog {
+  max-height: 80vh;
   max-height: 80dvh;
   overflow-y: auto;
   top: 50%;
 
   ul {
     padding-left: var(--space-6);
+  }
+}
+
+.first-reward-dialog {
+  display: flex;
+  flex-direction: column;
+  overflow-wrap: break-word;
+  overflow-wrap: anywhere;
+
+  .first-reward-heading,
+  .first-reward-net,
+  .first-reward-actions {
+    flex-shrink: 0;
+  }
+
+  .first-reward-rows {
+    flex: 1 1 auto;
+    margin-bottom: 0.75rem;
+    min-height: 0;
+    overflow-y: auto;
+
+    p {
+      margin: 0 0 0.25rem;
+    }
+
+    ul {
+      margin: 0 0 0.5rem;
+
+      &:last-child {
+        margin-bottom: 0;
+      }
+    }
+
+    .first-reward-empty {
+      margin-bottom: 0;
+    }
   }
 }

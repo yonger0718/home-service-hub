@@ -121,8 +121,18 @@ export function parseFirstRewardUnconfirmed(err: unknown): FirstRewardPreview | 
   return { new_items: body.new_items, adjustments: body.adjustments, total: body.total, first_reward_token: body.first_reward_token };
 }
 
-/** Shared by entry, split, and transfer saves in the entry form's confirmation dialog. */
-export function firstRewardConfirmText(preview: FirstRewardPreview): string {
+export interface FirstRewardConfirmParts {
+  heading: string;
+  newHeading: string;
+  newLines: string[];
+  adjustmentsHeading: string;
+  adjustmentLines: string[];
+  emptyAdjustments: string;
+  netLine: string;
+}
+
+/** Structured lines shared by the confirmation dialog and plain-text preview formatting. */
+export function firstRewardConfirmParts(preview: FirstRewardPreview): FirstRewardConfirmParts {
   const rowLabel = (row: FirstRewardItem | FirstRewardAdjustment): string => {
     const item = row as FirstRewardItem;
     const role = item.request_key === 'refund' ? '新增退款' : `新增第 ${Number(item.request_key?.split('.')[1]) + 1} 項`;
@@ -130,13 +140,27 @@ export function firstRewardConfirmText(preview: FirstRewardPreview): string {
       `${role}（${item.entry_date}）${item.entry_name ? `「${item.entry_name}」` : ''}`;
     return `${source}・${row.rule_name}（#${row.rule_id}，${row.window_start}～${row.window_end}）`;
   };
+  return {
+    heading: '這筆消費已有 MOZE 匯入的回饋，確定要記錄這次引擎回饋嗎？',
+    newHeading: '新增回饋',
+    newLines: preview.new_items.map(row => `${rowLabel(row)}：${row.amount}`),
+    adjustmentsHeading: '既有回饋調整',
+    adjustmentLines: preview.adjustments.map(row => `${rowLabel(row)}：${row.before} → ${row.after}`),
+    emptyAdjustments: '無',
+    netLine: `淨變動：${preview.total}`,
+  };
+}
+
+/** Shared by entry, split, and transfer saves in the entry form's confirmation dialog. */
+export function firstRewardConfirmText(preview: FirstRewardPreview): string {
+  const parts = firstRewardConfirmParts(preview);
   return [
-    '這筆消費已有 MOZE 匯入的回饋，確定要記錄這次引擎回饋嗎？',
-    '新增回饋',
-    ...preview.new_items.map(row => `${rowLabel(row)}：${row.amount}`),
-    '既有回饋調整',
-    ...(preview.adjustments.length ? preview.adjustments.map(row => `${rowLabel(row)}：${row.before} → ${row.after}`) : ['無']),
-    `淨變動：${preview.total}`,
+    parts.heading,
+    parts.newHeading,
+    ...parts.newLines,
+    parts.adjustmentsHeading,
+    ...(parts.adjustmentLines.length ? parts.adjustmentLines : [parts.emptyAdjustments]),
+    parts.netLine,
   ].join('\n');
 }
 
