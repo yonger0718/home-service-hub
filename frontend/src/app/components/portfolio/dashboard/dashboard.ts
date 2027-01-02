@@ -1,3 +1,4 @@
+import { todayTaipei } from '../../../utils/taipei-date';
 import {
   ChangeDetectionStrategy,
   ChangeDetectorRef,
@@ -942,23 +943,23 @@ export class PortfolioDashboardComponent implements OnInit {
   }
 
   private rangeQuery(range: PortfolioRange): { from: string; interval: 'day' | 'week' | 'month' } {
-    const today = new Date();
+    const today = new Date(`${todayTaipei()}T00:00:00Z`);
     const from = new Date(today);
     let historyInterval: 'day' | 'week' | 'month' = 'day';
 
     if (range === '1M') {
-      from.setMonth(today.getMonth() - 1);
+      from.setUTCMonth(today.getUTCMonth() - 1);
     } else if (range === '3M') {
-      from.setMonth(today.getMonth() - 3);
+      from.setUTCMonth(today.getUTCMonth() - 3);
       historyInterval = 'week';
     } else if (range === 'YTD') {
-      from.setMonth(0, 1);
+      from.setUTCMonth(0, 1);
       historyInterval = 'week';
     } else if (range === '1Y') {
-      from.setFullYear(today.getFullYear() - 1);
+      from.setUTCFullYear(today.getUTCFullYear() - 1);
       historyInterval = 'week';
     } else {
-      from.setFullYear(today.getFullYear() - 5);
+      from.setUTCFullYear(today.getUTCFullYear() - 5);
       historyInterval = 'month';
     }
 
@@ -966,9 +967,9 @@ export class PortfolioDashboardComponent implements OnInit {
   }
 
   private formatDateOnly(date: Date): string {
-    const yyyy = date.getFullYear();
-    const mm = `${date.getMonth() + 1}`.padStart(2, '0');
-    const dd = `${date.getDate()}`.padStart(2, '0');
+    const yyyy = date.getUTCFullYear();
+    const mm = `${date.getUTCMonth() + 1}`.padStart(2, '0');
+    const dd = `${date.getUTCDate()}`.padStart(2, '0');
     return `${yyyy}-${mm}-${dd}`;
   }
 

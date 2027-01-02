@@ -1,3 +1,4 @@
+import { todayTaipei } from '../../../utils/taipei-date';
 import {
   ChangeDetectionStrategy,
   Component,
@@ -180,9 +181,9 @@ export class NetworthChartComponent implements OnInit {
       '1Y': 365,
     }[window];
 
-    const today = new Date();
+    const today = new Date(`${todayTaipei()}T00:00:00Z`);
     const from = new Date(today);
-    from.setDate(from.getDate() - days);
+    from.setUTCDate(from.getUTCDate() - days);
 
     return {
       from: this.formatDate(from),
@@ -191,9 +192,9 @@ export class NetworthChartComponent implements OnInit {
   }
 
   private formatDate(date: Date): string {
-    const year = date.getFullYear();
-    const month = String(date.getMonth() + 1).padStart(2, '0');
-    const day = String(date.getDate()).padStart(2, '0');
+    const year = date.getUTCFullYear();
+    const month = String(date.getUTCMonth() + 1).padStart(2, '0');
+    const day = String(date.getUTCDate()).padStart(2, '0');
 
     return `${year}-${month}-${day}`;
   }

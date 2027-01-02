@@ -72,3 +72,19 @@ def test_committed_file_is_exactly_what_the_generator_produces_from_this_venv(tm
     fresh = [l for l in out.read_text(encoding="utf-8").splitlines(keepends=True) if "==" in l]
     assert committed == fresh
     assert constraints.sha256_of(out) == hashlib.sha256(out.read_bytes()).hexdigest()
+
+
+def test_render_names_the_taipei_day_at_0030(monkeypatch):
+    from datetime import date, datetime, timezone
+
+    instant = datetime(2027, 3, 31, 16, 30, tzinfo=timezone.utc)
+
+    class FrozenDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            assert tz is not None
+            return instant.astimezone(tz)
+
+    monkeypatch.setattr(constraints, "datetime", FrozenDateTime)
+    assert "frozen 2027-04-01\n" in constraints.render([])
+    assert "frozen 2027-02-17\n" in constraints.render([], today=date(2027, 2, 17))

@@ -6,7 +6,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 from sqlalchemy import Column, DateTime, create_engine
-from sqlalchemy.engine import Engine
+from sqlalchemy.engine import URL, Engine, make_url
 from sqlalchemy.orm import declarative_base
 from sqlalchemy.sql import func
 
@@ -48,11 +48,47 @@ def get_database_url(
     return f"postgresql://{user}:{password}@{host}:{port}/{db_name}"
 
 
+# Calendar days are Taipei days (#653). Every PostgreSQL connection sets its own session time zone, so CURRENT_DATE,
+# now()::date and timestamptz -> date casts never depend on how the server (or a future replacement server) is
+# configured. This is the one place that opens engines: the API, the worker, Alembic and scripts all come here.
+DB_SESSION_TIME_ZONE = "Asia/Taipei"
+_TIME_ZONE_OPTION = f"-c TimeZone={DB_SESSION_TIME_ZONE}"
+
+
+def session_connect_args(database_url: str | URL, connect_args: dict | None = None) -> dict:
+    """Return `connect_args` with the Taipei session time zone added (PostgreSQL only; other dialects unchanged).
+
+    `connect_args["options"]` replaces the URL's `?options=` at connect time, so the URL's options are carried over
+    when `connect_args` has none. The Taipei option is always the last one: libpq applies `-c` settings in order, so
+    an earlier `TimeZone` (from the URL or the caller) cannot win. Applying this twice changes nothing.
+    """
+    args = dict(connect_args or {})
+    url = make_url(database_url)
+    if url.get_backend_name() != "postgresql":
+        return args
+    options = args.get("options")
+    if options is None:
+        options = url.query.get("options", "")
+        if isinstance(options, tuple):  # a repeated query parameter
+            options = " ".join(options)
+    options = options.strip()
+    if not options.endswith(_TIME_ZONE_OPTION):
+        options = f"{options} {_TIME_ZONE_OPTION}".strip()
+    args["options"] = options
+    return args
+
+
+def create_taipei_engine(database_url: str | URL, **kwargs) -> Engine:
+    """`create_engine` whose PostgreSQL sessions run in Asia/Taipei, whatever the server's TimeZone setting."""
+    kwargs["connect_args"] = session_connect_args(database_url, kwargs.get("connect_args"))
+    return create_engine(database_url, **kwargs)
+
+
 def create_db_engine(database_url: str, pool_config: dict | None = None) -> Engine:
     engine_kwargs = {"pool_pre_ping": True}
     if pool_config:
         engine_kwargs.update(pool_config)
-    return create_engine(database_url, **engine_kwargs)
+    return create_taipei_engine(database_url, **engine_kwargs)
 
 
 def get_db(SessionLocal):

@@ -3,8 +3,8 @@ import { describe, expect, it } from 'vitest';
 import { addDays, daysBetween, shortDate, slashDate, todayIso } from './dates';
 
 describe('date helpers', () => {
-  it('formats the local date as ISO', () => {
-    expect(todayIso(new Date(2026, 9, 2, 23, 59))).toBe('2026-10-02');
+  it('formats the Taipei date as ISO', () => {
+    expect(todayIso(new Date('2026-10-02T23:59:00+08:00'))).toBe('2026-10-02');
   });
 
   it('formats short and slash dates', () => {

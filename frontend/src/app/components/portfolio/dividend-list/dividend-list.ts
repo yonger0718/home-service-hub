@@ -1,3 +1,4 @@
+import { todayTaipeiForPicker } from '../../../utils/taipei-date';
 import { Component, ElementRef, Injector, OnDestroy, OnInit, afterNextRender, computed, inject, signal, ViewChild, ChangeDetectionStrategy } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { ActivatedRoute } from '@angular/router';
@@ -105,6 +106,7 @@ const SOURCE_OPTIONS = [
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class PortfolioDividendListComponent implements OnInit, OnDestroy {
+  readonly defaultCalendarDate = todayTaipeiForPicker();
   private portfolioService = inject(PortfolioService);
   /**
    * A write here that can change a dividend's receipt status or payment date (確認收款, create, update, delete) bumps no

@@ -102,7 +102,7 @@ describe('entry draft helpers', () => {
     expect(evalOrNull('3×40', 0)).toBe(120);
     expect(evalOrNull('', 0)).toBeNull();
     expect(evalOrNull('1÷0', 0)).toBeNull();
-    expect(todayIso(new Date(2026, 9, 2, 23, 59))).toBe('2026-10-02');
+    expect(todayIso(new Date('2026-10-02T23:59:00+08:00'))).toBe('2026-10-02');
   });
 
   it('checks excluded categories by id or parent_id and computes defaultRuleIds', () => {

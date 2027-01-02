@@ -1,3 +1,4 @@
+import { taipeiDateString, todayTaipeiForPicker } from '../../../utils/taipei-date';
 import { ChangeDetectionStrategy, Component, OnDestroy, OnInit, computed, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { DatePickerModule } from 'primeng/datepicker';
@@ -68,11 +69,12 @@ const SORT_OPTIONS = [
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class PortfolioRealizedPnlComponent implements OnInit, OnDestroy {
+  readonly defaultCalendarDate = todayTaipeiForPicker();
   private portfolioService = inject(PortfolioService);
   private readonly toasts = injectToasts();
   private layoutMode = inject(LayoutModeService);
   private readonly today = new Date();
-  private currentYear = this.today.getFullYear();
+  private currentYear = Number(taipeiDateString(this.today).slice(0, 4));
 
   readonly pageSizeStorageKey = PAGE_SIZE_KEY;
   readonly sortOptions = SORT_OPTIONS;

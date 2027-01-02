@@ -156,3 +156,14 @@ describe('cumulative math', () => {
     });
   });
 });
+
+describe('UTC day-number contract', () => {
+  it('keeps API calendar days as whole UTC days across the Taipei midnight boundary', () => {
+    // dayNumber consumes an API calendar date, never an instant or the current clock.
+    const day = dayNumber('2027-04-01');
+    expect(day * 86_400_000).toBe(Date.UTC(2027, 3, 1));
+    expect(dayLabel(day)).toBe('2027/04/01');
+    expect(dayLabel(day - 1)).toBe('2027/03/31');
+    expect(dayNumber('2027-04-02') - day).toBe(1);
+  });
+});
