@@ -38,6 +38,7 @@ from app.services.card_feed.connections import (
 )
 from app.services.card_feed.matcher import (
     HANDOVER_OUT_OF_SCOPE_REASON,
+    REASON_CHANGED_AFTER_LINK,
     REASON_UNRECORDED,
     RESENT_FROM_PREVIOUS_REASON,
     match_connection,
@@ -2251,4 +2252,285 @@ def test_cross_account_split_group_claim_blocks_card_member_and_children(pg_engi
     )
     assert resp.status_code == 409
     assert resp.json()["message"] == "entry already claimed by another feed row"
+    assert snapshot_ledger_tables(db_session) == snap_before
+
+
+def test_timestamped_cross_account_split_group_claim_survives_sync_revalidation(db_session, cipher, client):
+    """A timestamped (`matched_at` set) whole-group claim stored against a wallet member survives sync
+    re-validation when another member of its entry group — or a child of a member — is on the mapped card
+    account: `links_dropped == 0`, the original claim stays `matched`, a second row neither matches nor hints
+    the card member, and manual `link` to the card member still returns 409."""
+    wallet = make_account(db_session, name="0000 Stamp Wallet", currency="USD", is_credit=False)
+    card = make_account(
+        db_session,
+        name="0000 Stamp Split Card",
+        currency="USD",
+        is_credit=True,
+        statement_live_from=LIVE_FROM_2031,
+    )
+
+    # Split group 1: member A on wallet, member B on card.
+    group = EntryGroup(kind="split", name="0000 Stamp Split Shop", merchant="0000 Stamp Split Shop")
+    db_session.add(group)
+    db_session.flush()
+    member_a = make_entry(
+        db_session,
+        wallet,
+        "-30.00",
+        kind="expense",
+        entry_date=date(2031, 10, 12),
+        posted_date=date(2031, 10, 12),
+        merchant="0000 Stamp Split Shop",
+        group_id=group.id,
+    )
+    member_b = make_entry(
+        db_session,
+        card,
+        "-20.00",
+        kind="expense",
+        entry_date=date(2031, 10, 12),
+        posted_date=date(2031, 10, 12),
+        merchant="0000 Stamp Split Shop",
+        group_id=group.id,
+    )
+
+    # Split group 2: both top-level members on wallet, with a fee child on the card.
+    child_group = EntryGroup(kind="split", name="0000 Stamp Child Shop", merchant="0000 Stamp Child Shop")
+    db_session.add(child_group)
+    db_session.flush()
+    cg_member_a = make_entry(
+        db_session,
+        wallet,
+        "-40.00",
+        kind="expense",
+        entry_date=date(2031, 10, 12),
+        posted_date=date(2031, 10, 12),
+        merchant="0000 Stamp Child Shop",
+        group_id=child_group.id,
+    )
+    cg_member_b = make_entry(
+        db_session,
+        wallet,
+        "-10.00",
+        kind="expense",
+        entry_date=date(2031, 10, 12),
+        posted_date=date(2031, 10, 12),
+        merchant="0000 Stamp Child Shop",
+        group_id=child_group.id,
+    )
+    make_entry(
+        db_session,
+        card,
+        "-1.50",
+        kind="fee",
+        entry_date=date(2031, 10, 12),
+        posted_date=date(2031, 10, 12),
+        parent_entry_id=cg_member_b.id,
+    )
+    db_session.commit()
+
+    conn = _make_verified_connection(db_session, cipher, label="0000 Stamp Conn", source_account_id=OLD_SRC)
+    map_account(db_session, conn, OLD_SRC, card.id)
+    set_account_enabled(db_session, conn, OLD_SRC, True)
+
+    run = FeedSyncRun(connection_id=conn.id, result="ok")
+    db_session.add(run)
+    db_session.flush()
+    matched_ts = datetime(2031, 10, 12, 12, 0, tzinfo=timezone.utc)
+    claim_row = FeedTransaction(
+        connection_id=conn.id,
+        provider_transaction_id="0000-stamp-claim-1",
+        provider_account_id=OLD_SRC,
+        pending=False,
+        provider_pending=False,
+        provider_date=date(2031, 10, 12),
+        posted_date=date(2031, 10, 12),
+        amount=Decimal("-50.00"),
+        currency="USD",
+        merchant="0000 Stamp Split Shop",
+        first_seen_run_id=run.id,
+        last_seen_run_id=run.id,
+        state="matched",
+        kind="purchase",
+        ledger_entry_id=member_a.id,
+        matched_at=matched_ts,
+    )
+    child_claim_row = FeedTransaction(
+        connection_id=conn.id,
+        provider_transaction_id="0000-stamp-claim-child",
+        provider_account_id=OLD_SRC,
+        pending=False,
+        provider_pending=False,
+        provider_date=date(2031, 10, 12),
+        posted_date=date(2031, 10, 12),
+        amount=Decimal("-51.50"),
+        currency="USD",
+        merchant="0000 Stamp Child Shop",
+        first_seen_run_id=run.id,
+        last_seen_run_id=run.id,
+        state="matched",
+        kind="purchase",
+        ledger_entry_id=cg_member_a.id,
+        matched_at=matched_ts,
+    )
+    db_session.add_all([claim_row, child_claim_row])
+    db_session.commit()
+
+    snap_before = snapshot_ledger_tables(db_session)
+
+    res = sync_rows(
+        db_session,
+        cipher,
+        conn,
+        page(
+            [
+                tx("0000-stamp-second-b", 20.0, "2031-10-12", account=OLD_SRC, merchant="0000 Stamp Split Shop"),
+                tx("0000-stamp-second-whole", 50.0, "2031-10-12", account=OLD_SRC, merchant="0000 Stamp Split Shop"),
+            ],
+            cursor="0000-stamp-c1",
+        ),
+        today=date(2031, 10, 22),
+    )
+    assert res.result == "ok" and res.match is not None
+    assert res.match.links_dropped == 0
+    assert res.match.matched == 0
+
+    rows = by_provider_id(db_session, conn.id)
+    persisted_claim = rows["0000-stamp-claim-1"]
+    assert (
+        persisted_claim.state,
+        persisted_claim.ledger_entry_id,
+        persisted_claim.matched_at,
+        persisted_claim.review_reason,
+        persisted_claim.hint_entry_id,
+    ) == ("matched", member_a.id, matched_ts, None, None)
+
+    persisted_child_claim = rows["0000-stamp-claim-child"]
+    assert (
+        persisted_child_claim.state,
+        persisted_child_claim.ledger_entry_id,
+        persisted_child_claim.matched_at,
+        persisted_child_claim.review_reason,
+        persisted_child_claim.hint_entry_id,
+    ) == ("matched", cg_member_a.id, matched_ts, None, None)
+
+    row_second_b = rows["0000-stamp-second-b"]
+    row_second_whole = rows["0000-stamp-second-whole"]
+    assert (
+        row_second_b.state,
+        row_second_b.review_reason,
+        row_second_b.ledger_entry_id,
+        row_second_b.hint_entry_id,
+    ) == ("review", REASON_UNRECORDED, None, None)
+    assert (
+        row_second_whole.state,
+        row_second_whole.review_reason,
+        row_second_whole.ledger_entry_id,
+        row_second_whole.hint_entry_id,
+    ) == ("review", REASON_UNRECORDED, None, None)
+
+    resp = client.post(
+        f"/card-feed/review/{row_second_b.id}/link",
+        json={"entry_id": member_b.id},
+    )
+    assert resp.status_code == 409
+    assert resp.json()["message"] == "entry already claimed by another feed row"
+    assert snapshot_ledger_tables(db_session) == snap_before
+
+
+def test_timestamped_unrelated_group_claim_is_dropped_by_sync_revalidation(db_session, cipher):
+    """A timestamped (`matched_at` set) matched row whose entire entry group (all members and children) lives
+    on unrelated accounts is still dropped by sync re-validation."""
+    wallet = make_account(db_session, name="0000 Unrelated Wallet", currency="USD", is_credit=False)
+    card = make_account(
+        db_session,
+        name="0000 Unrelated Card",
+        currency="USD",
+        is_credit=True,
+        statement_live_from=LIVE_FROM_2031,
+    )
+
+    wallet_only_group = EntryGroup(kind="split", name="0000 Unrelated Shop", merchant="0000 Unrelated Shop")
+    db_session.add(wallet_only_group)
+    db_session.flush()
+    wo_member_a = make_entry(
+        db_session,
+        wallet,
+        "-25.00",
+        kind="expense",
+        entry_date=date(2031, 10, 14),
+        posted_date=date(2031, 10, 14),
+        merchant="0000 Unrelated Shop",
+        group_id=wallet_only_group.id,
+    )
+    wo_member_b = make_entry(
+        db_session,
+        wallet,
+        "-15.00",
+        kind="expense",
+        entry_date=date(2031, 10, 14),
+        posted_date=date(2031, 10, 14),
+        merchant="0000 Unrelated Shop",
+        group_id=wallet_only_group.id,
+    )
+    make_entry(
+        db_session,
+        wallet,
+        "-1.00",
+        kind="fee",
+        entry_date=date(2031, 10, 14),
+        posted_date=date(2031, 10, 14),
+        parent_entry_id=wo_member_b.id,
+    )
+    db_session.commit()
+
+    conn = _make_verified_connection(db_session, cipher, label="0000 Unrelated Conn", source_account_id=OLD_SRC)
+    map_account(db_session, conn, OLD_SRC, card.id)
+    set_account_enabled(db_session, conn, OLD_SRC, True)
+
+    run = FeedSyncRun(connection_id=conn.id, result="ok")
+    db_session.add(run)
+    db_session.flush()
+    unrelated_claim = FeedTransaction(
+        connection_id=conn.id,
+        provider_transaction_id="0000-unrelated-group-claim",
+        provider_account_id=OLD_SRC,
+        pending=False,
+        provider_pending=False,
+        provider_date=date(2031, 10, 14),
+        posted_date=date(2031, 10, 14),
+        amount=Decimal("-41.00"),
+        currency="USD",
+        merchant="0000 Unrelated Shop",
+        first_seen_run_id=run.id,
+        last_seen_run_id=run.id,
+        state="matched",
+        kind="purchase",
+        ledger_entry_id=wo_member_a.id,
+        matched_at=datetime(2031, 10, 14, 12, 0, tzinfo=timezone.utc),
+    )
+    db_session.add(unrelated_claim)
+    db_session.commit()
+
+    snap_before = snapshot_ledger_tables(db_session)
+
+    res = sync_rows(
+        db_session,
+        cipher,
+        conn,
+        page([], cursor="0000-unrelated-c1"),
+        today=date(2031, 10, 24),
+    )
+    assert res.result == "ok" and res.match is not None
+    assert res.match.links_dropped == 1
+    assert res.match.review_count(REASON_CHANGED_AFTER_LINK) == 1
+
+    dropped = by_provider_id(db_session, conn.id)["0000-unrelated-group-claim"]
+    assert (
+        dropped.state,
+        dropped.ledger_entry_id,
+        dropped.matched_at,
+        dropped.review_reason,
+        dropped.hint_entry_id,
+    ) == ("review", None, None, REASON_CHANGED_AFTER_LINK, wo_member_a.id)
     assert snapshot_ledger_tables(db_session) == snap_before

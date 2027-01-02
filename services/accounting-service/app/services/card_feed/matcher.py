@@ -486,22 +486,9 @@ def _expand_claimed_groups(db: Session, claimed: set[int]) -> set[int]:
     return claimed
 
 
-def claimed_ledger_entry_ids(
-    db: Session,
-    ledger_account_id: int,
-    *,
-    exclude_row_ids: Collection[int] = (),
-) -> set[int]:
-    """Return every ledger entry id currently claimed on ``ledger_account_id`` across any feed row, expanding
-    group claims.
-
-    Claims are derived from the claimed ledger entry's own ``account_id`` — or from any top-level member (or
-    child of a member) of its entry group being on ``ledger_account_id`` — rather than from which feed accounts
-    are currently mapped to ``ledger_account_id``, so existing claims remain visible whatever the mapping history
-    and across multi-account split groups whose stored ``ledger_entry_id`` lives on another account. When an
-    active linked feed row claims any member of an entry group, every member of that group and its children are
-    treated as claimed.
-    """
+def _entry_belongs_to_card_clause(ledger_account_id: int) -> sa.ColumnElement[bool]:
+    """SQL predicate: ``LedgerEntry`` belongs to ``ledger_account_id`` — either directly, or via any top-level
+    member (or a child of such a member) of its entry group on ``ledger_account_id``."""
     group_member = aliased(LedgerEntry)
     child_parent = aliased(LedgerEntry)
     group_child = aliased(LedgerEntry)
@@ -526,19 +513,38 @@ def claimed_ledger_entry_ids(
         .correlate(LedgerEntry)
         .exists()
     )
+    return sa.or_(
+        LedgerEntry.account_id == ledger_account_id,
+        sa.and_(
+            LedgerEntry.group_id.isnot(None),
+            sa.or_(member_on_card, child_on_card),
+        ),
+    )
+
+
+def claimed_ledger_entry_ids(
+    db: Session,
+    ledger_account_id: int,
+    *,
+    exclude_row_ids: Collection[int] = (),
+) -> set[int]:
+    """Return every ledger entry id currently claimed on ``ledger_account_id`` across any feed row, expanding
+    group claims.
+
+    Claims are derived from the claimed ledger entry's own ``account_id`` — or from any top-level member (or
+    child of a member) of its entry group being on ``ledger_account_id`` — rather than from which feed accounts
+    are currently mapped to ``ledger_account_id``, so existing claims remain visible whatever the mapping history
+    and across multi-account split groups whose stored ``ledger_entry_id`` lives on another account. When an
+    active linked feed row claims any member of an entry group, every member of that group and its children are
+    treated as claimed.
+    """
     query = (
         sa.select(FeedTransaction.ledger_entry_id)
         .join(LedgerEntry, LedgerEntry.id == FeedTransaction.ledger_entry_id)
         .where(
             FeedTransaction.ledger_entry_id.isnot(None),
             FeedTransaction.state.in_(FEED_LINKED_STATES),
-            sa.or_(
-                LedgerEntry.account_id == ledger_account_id,
-                sa.and_(
-                    LedgerEntry.group_id.isnot(None),
-                    sa.or_(member_on_card, child_on_card),
-                ),
-            ),
+            _entry_belongs_to_card_clause(ledger_account_id),
         )
     )
     if exclude_row_ids:
@@ -1048,8 +1054,9 @@ def _drop_invalidated_matches(
             review_counts[REASON_CHANGED_AFTER_LINK] += 1
 
     # Also invalidate active `matched` rows whose linked ledger entry disappeared or no longer satisfies the link
-    # invariants (wrong account/currency/kind, missing/card peer for a payment, or drifted amount/date for an
-    # auto-matched payment). Manual links (`decided_at IS NOT NULL`) are allowed to differ in amount or date.
+    # invariants (unrelated account/group, wrong currency/kind, missing/card peer for a payment, or drifted
+    # amount/date for an auto-matched payment). Manual links (`decided_at IS NOT NULL`) are allowed to differ in
+    # amount or date.
     active_matched_query = (
         db.query(FeedTransaction)
         .filter(
@@ -1077,6 +1084,21 @@ def _drop_invalidated_matches(
                 )
             ).all()
         )
+        entries_by_expected_account: dict[int, set[int]] = defaultdict(set)
+        for row in active_matched:
+            expected_account_id = mapped_ledger_by_source.get(row.provider_account_id)
+            if expected_account_id is not None and row.ledger_entry_id is not None:
+                entries_by_expected_account[expected_account_id].add(row.ledger_entry_id)
+        valid_entry_accounts: set[tuple[int, int]] = set()
+        for expected_account_id, entry_ids in entries_by_expected_account.items():
+            matched_ids = db.scalars(
+                sa.select(LedgerEntry.id).where(
+                    LedgerEntry.id.in_(sorted(entry_ids)),
+                    _entry_belongs_to_card_clause(expected_account_id),
+                )
+            ).all()
+            for entry_id in matched_ids:
+                valid_entry_accounts.add((int(entry_id), expected_account_id))
         peer_is_card = _transfer_peer_is_card_map(
             db, [e for e in entries_by_id.values() if e.kind == "transfer_in"]
         )
@@ -1094,7 +1116,7 @@ def _drop_invalidated_matches(
             invalid = False
             if entry is None or entry.parent_entry_id is not None:
                 invalid = True
-            elif expected_account_id is not None and entry.account_id != expected_account_id:
+            elif expected_account_id is not None and (entry.id, expected_account_id) not in valid_entry_accounts:
                 invalid = True
             elif row.currency is not None and entry.currency != row.currency:
                 invalid = True
