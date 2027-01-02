@@ -1,4 +1,4 @@
-"""One sync per feed connection at a time."""
+"""Advisory locks for card feed syncing and per-card ledger claim serialisation."""
 from __future__ import annotations
 
 from collections.abc import Iterator
@@ -9,6 +9,27 @@ from sqlalchemy.orm import Session
 
 # First key of the two-key advisory lock ("feed"); the second key is the connection id.
 _PG_LOCK_NAMESPACE = 0x66656564
+# First key of the per-card claim advisory lock ("fecl"); the second key is the ledger account id.
+_PG_CARD_CLAIM_LOCK_NAMESPACE = 0x6665636C
+
+
+def acquire_card_claim_lock(db: Session, ledger_account_id: int) -> None:
+    """Take a transaction-level advisory lock keyed on ``ledger_account_id``.
+
+    Serialises claim reads and writes (automatic matching and manual ``link``) across every connection mapped
+    to the same ledger card account, preventing cross-connection double claims of the same entry or of two
+    members of one split group. Held on ``db``'s current transaction and released automatically on ``commit()``
+    or ``rollback()``.
+
+    Fixed lock order (deadlock-free):
+    1. ``connection_sync_lock(db, connection_id)`` (non-blocking ``pg_try_advisory_lock``)
+    2. Target ``feed_transaction`` row lock (``FOR UPDATE NOWAIT`` in manual ``link``, non-blocking)
+    3. ``acquire_card_claim_lock(db, ledger_account_id)`` in ascending ``ledger_account_id`` order.
+    """
+    db.execute(
+        sa.text("SELECT pg_advisory_xact_lock(:k1, :k2)"),
+        {"k1": _PG_CARD_CLAIM_LOCK_NAMESPACE, "k2": int(ledger_account_id)},
+    )
 
 
 def _discard(conn) -> None:  # noqa: ANN001 - a SQLAlchemy Connection

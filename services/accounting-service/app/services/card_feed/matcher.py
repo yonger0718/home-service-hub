@@ -16,7 +16,8 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 
 import sqlalchemy as sa
-from sqlalchemy.orm import Session
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session, aliased
 
 from app.models.card_feed import (
     FEED_LINKED_STATES,
@@ -26,6 +27,7 @@ from app.models.card_feed import (
 )
 from app.models.ledger import Account, EntryGroup, LedgerEntry
 from app.models.schedule import ScheduleDefinition, ScheduleInstance
+from app.services.errors import violates
 from app.services.statements.matching import (
     Child,
     Entry,
@@ -45,9 +47,11 @@ from app.services.statements.matching import (
 from app.services.statements.merchant import normalise, tokens
 
 from .connections import ledger_today
-from .locks import connection_sync_lock
+from .locks import acquire_card_claim_lock, connection_sync_lock
 
 logger = logging.getLogger(__name__)
+
+_CLAIM_INDEX = "ux_feed_transaction_ledger_entry"
 
 EXACT_WINDOW_DAYS = 3
 NEAR_WINDOW_DAYS = 7
@@ -65,6 +69,9 @@ REASON_CHANGED_AFTER_LINK = "changed_after_link"
 REASON_REMOVED_AFTER_LINK = "removed_after_link"
 
 AUTO_OUT_OF_SCOPE_REASON = "before statement_live_from"
+HANDOVER_OUT_OF_SCOPE_REASON = "before handover_date"
+AUTO_OUT_OF_SCOPE_REASONS = frozenset({AUTO_OUT_OF_SCOPE_REASON, HANDOVER_OUT_OF_SCOPE_REASON})
+RESENT_FROM_PREVIOUS_REASON = "resent from previous connection"
 AUTO_REVIEW_REASONS = frozenset(
     {
         REASON_AMBIGUOUS,
@@ -129,6 +136,7 @@ class MatchSummary:
     staged: int = 0
     staged_payments: int = 0
     out_of_scope: int = 0
+    resent_from_previous: int = 0
     review: int = 0
     links_dropped: int = 0
     review_by_reason: tuple[tuple[str, int], ...] = field(default_factory=tuple)
@@ -478,27 +486,167 @@ def _expand_claimed_groups(db: Session, claimed: set[int]) -> set[int]:
     return claimed
 
 
+def _entry_belongs_to_card_clause(ledger_account_id: int) -> sa.ColumnElement[bool]:
+    """SQL predicate: ``LedgerEntry`` belongs to ``ledger_account_id`` — either directly, or via any top-level
+    member (or a child of such a member) of its entry group on ``ledger_account_id``."""
+    group_member = aliased(LedgerEntry)
+    child_parent = aliased(LedgerEntry)
+    group_child = aliased(LedgerEntry)
+    member_on_card = (
+        sa.select(group_member.id)
+        .where(
+            group_member.group_id == LedgerEntry.group_id,
+            group_member.parent_entry_id.is_(None),
+            group_member.account_id == ledger_account_id,
+        )
+        .correlate(LedgerEntry)
+        .exists()
+    )
+    child_on_card = (
+        sa.select(group_child.id)
+        .join(child_parent, child_parent.id == group_child.parent_entry_id)
+        .where(
+            child_parent.group_id == LedgerEntry.group_id,
+            child_parent.parent_entry_id.is_(None),
+            group_child.account_id == ledger_account_id,
+        )
+        .correlate(LedgerEntry)
+        .exists()
+    )
+    return sa.or_(
+        LedgerEntry.account_id == ledger_account_id,
+        sa.and_(
+            LedgerEntry.group_id.isnot(None),
+            sa.or_(member_on_card, child_on_card),
+        ),
+    )
+
+
 def claimed_ledger_entry_ids(
     db: Session,
-    connection_id: int,
+    ledger_account_id: int,
     *,
     exclude_row_ids: Collection[int] = (),
 ) -> set[int]:
-    """Return every ledger entry id currently claimed on ``connection_id``, expanding group claims.
+    """Return every ledger entry id currently claimed on ``ledger_account_id`` across any feed row, expanding
+    group claims.
 
-    When an active linked feed row claims any member of an entry group (for example, an auto-matched whole split
-    group whose ``ledger_entry_id`` stores only the first member), every member of that group and its children
-    are treated as claimed.
+    Claims are derived from the claimed ledger entry's own ``account_id`` — or from any top-level member (or
+    child of a member) of its entry group being on ``ledger_account_id`` — rather than from which feed accounts
+    are currently mapped to ``ledger_account_id``, so existing claims remain visible whatever the mapping history
+    and across multi-account split groups whose stored ``ledger_entry_id`` lives on another account. When an
+    active linked feed row claims any member of an entry group, every member of that group and its children are
+    treated as claimed.
     """
-    query = sa.select(FeedTransaction.ledger_entry_id).where(
-        FeedTransaction.connection_id == connection_id,
-        FeedTransaction.ledger_entry_id.isnot(None),
-        FeedTransaction.state.in_(FEED_LINKED_STATES),
+    query = (
+        sa.select(FeedTransaction.ledger_entry_id)
+        .join(LedgerEntry, LedgerEntry.id == FeedTransaction.ledger_entry_id)
+        .where(
+            FeedTransaction.ledger_entry_id.isnot(None),
+            FeedTransaction.state.in_(FEED_LINKED_STATES),
+            _entry_belongs_to_card_clause(ledger_account_id),
+        )
     )
     if exclude_row_ids:
         query = query.where(FeedTransaction.id.notin_(exclude_row_ids))
     direct = {int(entry_id) for entry_id in db.scalars(query).all()}
     return _expand_claimed_groups(db, direct)
+
+
+def _load_previous_overlap(
+    db: Session,
+    ledger_account_id: int,
+    connection_id: int,
+    source_account_id: str,
+    handover_date: date,
+) -> tuple[date | None, Counter[tuple[date, Decimal, str | None]]]:
+    """Return ``(last_old_row_date, available_counts)`` for overlap detection on a re-mapped card.
+
+    The overlap window is closed: ``[handover_date, last_old_row_date]`` where ``last_old_row_date`` is the
+    latest known date (``provider_date``, else ``authorized_date``) among non-pending (``pending=false`` and
+    ``provider_pending=false``), non-removed, genuine (not ``resent_from_previous`` or ``out_of_scope``) rows of
+    any previous connection mapped to ``ledger_account_id``. ``available_counts`` counts each such genuine
+    previous row's ``(known_date, amount, currency)`` once across generations, minus any non-removed,
+    non-pending ``resent_from_previous`` rows already recorded on the current connection in that window.
+    """
+    prev_accounts = db.execute(
+        sa.select(FeedConnectionAccount.connection_id, FeedConnectionAccount.source_account_id).where(
+            FeedConnectionAccount.ledger_account_id == ledger_account_id,
+            FeedConnectionAccount.connection_id != connection_id,
+        )
+    ).all()
+    if not prev_accounts:
+        return None, Counter()
+
+    prev_pair_filter = sa.or_(
+        *(
+            sa.and_(
+                FeedTransaction.connection_id == prev_conn_id,
+                FeedTransaction.provider_account_id == prev_source_id,
+            )
+            for prev_conn_id, prev_source_id in prev_accounts
+        )
+    )
+    known_date_col = sa.func.coalesce(
+        FeedTransaction.provider_date,
+        FeedTransaction.authorized_date,
+    )
+    prev_genuine_filters = (
+        prev_pair_filter,
+        FeedTransaction.pending.is_(False),
+        FeedTransaction.provider_pending.is_(False),
+        FeedTransaction.removed_at.is_(None),
+        FeedTransaction.state.notin_(("resent_from_previous", "out_of_scope")),
+    )
+    last_old_date = db.scalar(
+        sa.select(sa.func.max(known_date_col)).where(
+            *prev_genuine_filters,
+            known_date_col.isnot(None),
+        )
+    )
+    if last_old_date is None or last_old_date < handover_date:
+        return last_old_date, Counter()
+
+    old_rows = db.execute(
+        sa.select(
+            known_date_col,
+            FeedTransaction.amount,
+            FeedTransaction.currency,
+        ).where(
+            *prev_genuine_filters,
+            known_date_col.between(handover_date, last_old_date),
+            FeedTransaction.amount.isnot(None),
+            FeedTransaction.currency.isnot(None),
+        )
+    ).all()
+    available: Counter[tuple[date, Decimal, str | None]] = Counter(
+        (row_date, Decimal(amount).quantize(Q), currency)
+        for row_date, amount, currency in old_rows
+    )
+
+    already_resent = db.execute(
+        sa.select(
+            known_date_col,
+            FeedTransaction.amount,
+            FeedTransaction.currency,
+        ).where(
+            FeedTransaction.connection_id == connection_id,
+            FeedTransaction.provider_account_id == source_account_id,
+            FeedTransaction.state == "resent_from_previous",
+            FeedTransaction.pending.is_(False),
+            FeedTransaction.provider_pending.is_(False),
+            FeedTransaction.removed_at.is_(None),
+            known_date_col.between(handover_date, last_old_date),
+            FeedTransaction.amount.isnot(None),
+            FeedTransaction.currency.isnot(None),
+        )
+    ).all()
+    for row_date, amount, currency in already_resent:
+        key = (row_date, Decimal(amount).quantize(Q), currency)
+        if available[key] > 0:
+            available[key] -= 1
+
+    return last_old_date, available
 
 
 def _load_account_population(
@@ -778,9 +926,61 @@ def _eligible_accounts(db: Session, connection_id: int) -> list[tuple[FeedConnec
             Account.is_credit.is_(True),
             Account.statement_live_from.isnot(None),
         )
-        .order_by(FeedConnectionAccount.id)
+        .order_by(FeedConnectionAccount.ledger_account_id, FeedConnectionAccount.id)
     ).all()
     return [(feed_account, ledger_account) for feed_account, ledger_account in rows]
+
+
+def _try_claim_row(
+    db: Session,
+    row: FeedTransaction,
+    entry_id: int,
+    matched_at: datetime,
+    *,
+    dry_run: bool,
+) -> bool:
+    """Assign a match claim to ``row``, isolating claim-index races inside a savepoint.
+
+    Flushes prior dirty rows into the outer transaction first so rolling back the savepoint on a losing
+    ``ux_feed_transaction_ledger_entry`` race skips only this row (leaving it ``staged`` for the next run /
+    review) without rolling back the rest of the batch.
+    """
+    if dry_run:
+        row.state = "matched"
+        row.ledger_entry_id = entry_id
+        row.matched_at = matched_at
+        row.reason = None
+        row.review_reason = None
+        row.hint_entry_id = None
+        return True
+
+    db.flush()
+    try:
+        with db.begin_nested():
+            row.state = "matched"
+            row.ledger_entry_id = entry_id
+            row.matched_at = matched_at
+            row.reason = None
+            row.review_reason = None
+            row.hint_entry_id = None
+            db.flush()
+        return True
+    except IntegrityError as exc:
+        if violates(exc, _CLAIM_INDEX):
+            row.state = "staged"
+            row.ledger_entry_id = None
+            row.matched_at = None
+            row.reason = None
+            row.review_reason = None
+            row.hint_entry_id = None
+            logger.warning(
+                "card_feed.match_claim_race_lost connection_id=%s row_id=%s",
+                row.connection_id,
+                row.id,
+                extra={"connection_id": row.connection_id, "row_id": row.id},
+            )
+            return False
+        raise
 
 
 def _drop_invalidated_matches(
@@ -854,8 +1054,9 @@ def _drop_invalidated_matches(
             review_counts[REASON_CHANGED_AFTER_LINK] += 1
 
     # Also invalidate active `matched` rows whose linked ledger entry disappeared or no longer satisfies the link
-    # invariants (wrong account/currency/kind, missing/card peer for a payment, or drifted amount/date for an
-    # auto-matched payment). Manual links (`decided_at IS NOT NULL`) are allowed to differ in amount or date.
+    # invariants (unrelated account/group, wrong currency/kind, missing/card peer for a payment, or drifted
+    # amount/date for an auto-matched payment). Manual links (`decided_at IS NOT NULL`) are allowed to differ in
+    # amount or date.
     active_matched_query = (
         db.query(FeedTransaction)
         .filter(
@@ -883,6 +1084,21 @@ def _drop_invalidated_matches(
                 )
             ).all()
         )
+        entries_by_expected_account: dict[int, set[int]] = defaultdict(set)
+        for row in active_matched:
+            expected_account_id = mapped_ledger_by_source.get(row.provider_account_id)
+            if expected_account_id is not None and row.ledger_entry_id is not None:
+                entries_by_expected_account[expected_account_id].add(row.ledger_entry_id)
+        valid_entry_accounts: set[tuple[int, int]] = set()
+        for expected_account_id, entry_ids in entries_by_expected_account.items():
+            matched_ids = db.scalars(
+                sa.select(LedgerEntry.id).where(
+                    LedgerEntry.id.in_(sorted(entry_ids)),
+                    _entry_belongs_to_card_clause(expected_account_id),
+                )
+            ).all()
+            for entry_id in matched_ids:
+                valid_entry_accounts.add((int(entry_id), expected_account_id))
         peer_is_card = _transfer_peer_is_card_map(
             db, [e for e in entries_by_id.values() if e.kind == "transfer_in"]
         )
@@ -900,7 +1116,7 @@ def _drop_invalidated_matches(
             invalid = False
             if entry is None or entry.parent_entry_id is not None:
                 invalid = True
-            elif expected_account_id is not None and entry.account_id != expected_account_id:
+            elif expected_account_id is not None and (entry.id, expected_account_id) not in valid_entry_accounts:
                 invalid = True
             elif row.currency is not None and entry.currency != row.currency:
                 invalid = True
@@ -985,19 +1201,26 @@ def _run_match_pass(
         # Clear dropped claims before any new claims flush into the partial unique index.
         db.flush()
 
-    # Ledger entries already claimed by another active linked row on this connection.
-    claimed: set[int] = claimed_ledger_entry_ids(
-        db, connection.id, exclude_row_ids=dropped_row_ids
-    )
-
     matched_count = 0
     staged_count = 0
     staged_payment_count = 0
     out_of_scope_count = 0
+    resent_from_previous_count = 0
 
     for feed_account, ledger_account in accounts:
         live_from = ledger_account.statement_live_from
         assert live_from is not None
+        handover_date = feed_account.handover_date
+        effective_cutoff = max(live_from, handover_date) if handover_date is not None else live_from
+
+        if not dry_run:
+            # Serialise claim reads/writes per card across connections before reading claims.
+            acquire_card_claim_lock(db, ledger_account.id)
+
+        # Ledger entries already claimed by any active linked row on any connection mapped to this card.
+        claimed: set[int] = claimed_ledger_entry_ids(
+            db, ledger_account.id, exclude_row_ids=dropped_row_ids
+        )
 
         known_date_col = sa.func.coalesce(
             FeedTransaction.posted_date,
@@ -1005,29 +1228,39 @@ def _run_match_pass(
             FeedTransaction.authorized_date,
         )
 
-        # Scope any dated automatic review rows (including unreadable ones) that fall before statement_live_from.
+        # Scope any dated automatic review or resent rows that fall before statement_live_from or handover_date.
         pre_live_auto_review = (
             db.query(FeedTransaction)
             .filter(
                 FeedTransaction.connection_id == connection.id,
                 FeedTransaction.provider_account_id == feed_account.source_account_id,
-                FeedTransaction.state == "review",
-                FeedTransaction.review_reason.in_(AUTO_REVIEW_REASONS),
+                sa.or_(
+                    sa.and_(
+                        FeedTransaction.state == "review",
+                        FeedTransaction.review_reason.in_(AUTO_REVIEW_REASONS),
+                    ),
+                    FeedTransaction.state == "resent_from_previous",
+                ),
                 FeedTransaction.ledger_entry_id.is_(None),
                 FeedTransaction.removed_at.is_(None),
-                known_date_col < live_from,
+                known_date_col < effective_cutoff,
             )
             .order_by(FeedTransaction.id)
             .all()
         )
         for row in pre_live_auto_review:
+            row_known = row.posted_date or row.provider_date or row.authorized_date
             row.state = "out_of_scope"
-            row.reason = AUTO_OUT_OF_SCOPE_REASON
+            row.reason = (
+                AUTO_OUT_OF_SCOPE_REASON
+                if (row_known is not None and row_known < live_from)
+                else HANDOVER_OUT_OF_SCOPE_REASON
+            )
             row.review_reason = None
             row.hint_entry_id = None
             out_of_scope_count += 1
 
-        # Re-evaluate automatic out_of_scope rows if their known date is now on/after statement_live_from
+        # Re-evaluate automatic out_of_scope rows if their known date is now on/after the effective cutoff
         # (never overrides an owner's out_of_scope decision).
         re_scoped = (
             db.query(FeedTransaction)
@@ -1035,11 +1268,11 @@ def _run_match_pass(
                 FeedTransaction.connection_id == connection.id,
                 FeedTransaction.provider_account_id == feed_account.source_account_id,
                 FeedTransaction.state == "out_of_scope",
-                FeedTransaction.reason == AUTO_OUT_OF_SCOPE_REASON,
+                FeedTransaction.reason.in_(AUTO_OUT_OF_SCOPE_REASONS),
                 FeedTransaction.pending.is_(False),
                 FeedTransaction.provider_pending.is_(False),
                 FeedTransaction.removed_at.is_(None),
-                known_date_col >= live_from,
+                known_date_col >= effective_cutoff,
             )
             .order_by(FeedTransaction.id)
             .all()
@@ -1083,6 +1316,17 @@ def _run_match_pass(
                 seen_ids.add(extra.id)
         candidates_to_match.sort(key=lambda r: (r.posted_date, r.id))
 
+        last_old_date: date | None = None
+        overlap_available: Counter[tuple[date, Decimal, str | None]] = Counter()
+        if handover_date is not None:
+            last_old_date, overlap_available = _load_previous_overlap(
+                db,
+                ledger_account.id,
+                connection.id,
+                feed_account.source_account_id,
+                handover_date,
+            )
+
         in_scope: list[tuple[FeedTransaction, str]] = []
         for row in candidates_to_match:
             row_kind = classify_row_kind(
@@ -1094,13 +1338,34 @@ def _run_match_pass(
             )
             row.kind = row_kind
 
-            if row.posted_date < live_from:
+            if row.posted_date < effective_cutoff:
                 row.state = "out_of_scope"
-                row.reason = AUTO_OUT_OF_SCOPE_REASON
+                row.reason = (
+                    AUTO_OUT_OF_SCOPE_REASON
+                    if row.posted_date < live_from
+                    else HANDOVER_OUT_OF_SCOPE_REASON
+                )
                 row.review_reason = None
                 row.hint_entry_id = None
                 out_of_scope_count += 1
                 continue
+
+            if (
+                handover_date is not None
+                and last_old_date is not None
+                and handover_date <= row.posted_date <= last_old_date
+            ):
+                overlap_key = (row.posted_date, Decimal(row.amount).quantize(Q), row.currency)
+                if overlap_available[overlap_key] > 0:
+                    overlap_available[overlap_key] -= 1
+                    row.state = "resent_from_previous"
+                    row.reason = RESENT_FROM_PREVIOUS_REASON
+                    row.review_reason = None
+                    row.ledger_entry_id = None
+                    row.matched_at = None
+                    row.hint_entry_id = None
+                    resent_from_previous_count += 1
+                    continue
 
             if row_kind is None:
                 if row.amount > 0:
@@ -1143,14 +1408,12 @@ def _run_match_pass(
             cands = _exact_payment_candidates(row, claimable_for_row, claimed)
             if len(cands) == 1:
                 chosen = cands[0]
-                row.state = "matched"
-                row.ledger_entry_id = chosen.id
-                row.matched_at = now
-                row.reason = None
-                row.review_reason = None
-                row.hint_entry_id = None
-                claimed.add(chosen.id)
-                matched_count += 1
+                if _try_claim_row(db, row, chosen.id, now, dry_run=dry_run):
+                    claimed.add(chosen.id)
+                    matched_count += 1
+                else:
+                    claimed.add(chosen.id)
+                    staged_payment_count += 1
             elif len(cands) >= 2:
                 row.state = "review"
                 row.review_reason = REASON_AMBIGUOUS
@@ -1233,17 +1496,15 @@ def _run_match_pass(
             )
             if len(valid_reps) == 1 and not uncertain_hints and not truncated:
                 chosen = valid_reps[0]
-                row.state = "matched"
-                row.ledger_entry_id = chosen.rows[0].entry_id
-                row.matched_at = now
-                row.reason = None
-                row.review_reason = None
-                row.hint_entry_id = None
                 chosen_ids = {r.entry_id for r in chosen.rows}
-                claimed.update(chosen_ids)
-                if chosen.kind in ("group", "group_children"):
-                    phase1_group_claimed.update(chosen_ids)
-                matched_count += 1
+                if _try_claim_row(db, row, chosen.rows[0].entry_id, now, dry_run=dry_run):
+                    claimed.update(chosen_ids)
+                    if chosen.kind in ("group", "group_children"):
+                        phase1_group_claimed.update(chosen_ids)
+                    matched_count += 1
+                else:
+                    claimed.update(chosen_ids)
+                    staged_count += 1
                 continue
             remaining.append((row, row_kind, line))
 
@@ -1372,6 +1633,7 @@ def _run_match_pass(
         staged=staged_count,
         staged_payments=staged_payment_count,
         out_of_scope=out_of_scope_count,
+        resent_from_previous=resent_from_previous_count,
         review=review_total,
         links_dropped=links_dropped,
         review_by_reason=tuple(sorted(review_by_reason.items())),
@@ -1432,7 +1694,7 @@ def recompute_review_state_for_row(
     _feed_account, ledger_account = mapped
     day = today or ledger_today()
 
-    claimed = claimed_ledger_entry_ids(db, row.connection_id, exclude_row_ids=(row.id,))
+    claimed = claimed_ledger_entry_ids(db, ledger_account.id, exclude_row_ids=(row.id,))
 
     anchor_min = min(row.posted_date, row.authorized_date or row.posted_date) - timedelta(days=NEAR_WINDOW_DAYS)
     anchor_max = max(row.posted_date, row.authorized_date or row.posted_date) + timedelta(days=NEAR_WINDOW_DAYS)

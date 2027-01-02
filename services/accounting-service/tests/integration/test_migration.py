@@ -44,6 +44,7 @@ BALANCE_ALERT_HEAD = "f7b3d1a9c2e5"
 PINS_HEAD = "a1c5e9d3b7f4"
 CARD_FEED_MATCH_HEAD = "b2d7f4e9c1a6"
 CARD_FEED_ACTIONS_HEAD = "c3e8a5f1d2b7"
+CARD_FEED_HANDOVER_HEAD = "d4f9b2e6a1c8"
 
 
 def _schema(url) -> dict:
@@ -333,7 +334,7 @@ def test_downgrade_refuses_when_phase_2a_data_exists(database_factory, alembic_c
     assert "1 ledger_entry rows with source = manual" in message
     assert "1 ledger_entry rows whose posted_date differs from entry_date" in message
     assert "1 account_group rows" in message
-    assert _version(url) == CARD_FEED_ACTIONS_HEAD
+    assert _version(url) == CARD_FEED_HANDOVER_HEAD
 
 
 def test_downgrade_refusal_names_every_blocker(database_factory, alembic_config):
@@ -369,7 +370,7 @@ def test_downgrade_refusal_names_every_blocker(database_factory, alembic_config)
     assert "1 ledger_entry rows with source = moze_backup" in message
     assert "1 reward_rule rows" in message
     assert "source = manual" not in message
-    assert _version(url) == CARD_FEED_ACTIONS_HEAD
+    assert _version(url) == CARD_FEED_HANDOVER_HEAD
 
 
 def test_self_referencing_entry_links_are_indexed(pg_engine):
@@ -439,7 +440,7 @@ def test_upgrade_adds_schedule_source_and_tables_and_drops_moze_schedule(databas
     assert "moze_schedule" not in tables
     assert "schedule" in sources
     assert kinds == 0
-    assert _version(url) == CARD_FEED_ACTIONS_HEAD
+    assert _version(url) == CARD_FEED_HANDOVER_HEAD
 
 
 def test_downgrade_recreates_an_empty_moze_schedule(database_factory, alembic_config):
@@ -475,7 +476,7 @@ def test_downgrade_refuses_while_homehub_posted_data_exists(database_factory, al
     assert message.startswith("refusing to downgrade c4e8b2f1a7d3: ")
     assert "1 ledger_entry rows with source = schedule" in message
     assert "1 schedule instances posted or skipped by HomeHub (acted_by auto or owner)" in message
-    assert _version(url) == CARD_FEED_ACTIONS_HEAD
+    assert _version(url) == CARD_FEED_HANDOVER_HEAD
 
 
 def test_reconcile_downgrade_refuses_with_statement_rows(database_factory, alembic_config):
@@ -489,7 +490,7 @@ def test_reconcile_downgrade_refuses_with_statement_rows(database_factory, alemb
     engine.dispose()
     with pytest.raises(RuntimeError, match="refusing to downgrade d1f3a7c2e9b4: 1 ingest runs"):
         command.downgrade(cfg, SCHEDULES_HEAD)
-    assert _version(url) == CARD_FEED_ACTIONS_HEAD
+    assert _version(url) == CARD_FEED_HANDOVER_HEAD
 
 
 def test_reconcile_downgrade_refuses_with_a_manual_statement_and_no_run(database_factory, alembic_config):
@@ -513,7 +514,7 @@ def test_reconcile_downgrade_refuses_with_a_manual_statement_and_no_run(database
     with pytest.raises(RuntimeError) as excinfo:
         command.downgrade(cfg, SCHEDULES_HEAD)
     assert str(excinfo.value) == "refusing to downgrade d1f3a7c2e9b4: 1 statements"
-    assert _version(url) == CARD_FEED_ACTIONS_HEAD
+    assert _version(url) == CARD_FEED_HANDOVER_HEAD
 
 
 @pytest.mark.parametrize(
@@ -543,7 +544,7 @@ def test_reconcile_downgrade_refusal_names_each_guard(database_factory, alembic_
     with pytest.raises(RuntimeError) as excinfo:
         command.downgrade(cfg, SCHEDULES_HEAD)
     assert str(excinfo.value) == f"refusing to downgrade d1f3a7c2e9b4: {label}"
-    assert _version(url) == CARD_FEED_ACTIONS_HEAD
+    assert _version(url) == CARD_FEED_HANDOVER_HEAD
 
 
 def test_reconcile_downgrade_passes_a_never_saved_settings_row(database_factory, alembic_config):
@@ -633,7 +634,7 @@ def test_dirty_barrier_upgrade_adds_and_downgrade_removes_the_shared_lock(databa
     url = database_factory()
     cfg = alembic_config(url)
     command.upgrade(cfg, "head")
-    assert _version(url) == CARD_FEED_ACTIONS_HEAD
+    assert _version(url) == CARD_FEED_HANDOVER_HEAD
     defs = _function_defs(url)
     assert len(defs) == 3 and all("pg_advisory_xact_lock_shared(1145655892)" in body for body in defs.values())
 
@@ -665,7 +666,7 @@ def test_statement_event_flag_round_trip(database_factory, alembic_config):
     url = database_factory()
     cfg = alembic_config(url)
     command.upgrade(cfg, "head")
-    assert _version(url) == CARD_FEED_ACTIONS_HEAD and "flag" in _event_columns(url)
+    assert _version(url) == CARD_FEED_HANDOVER_HEAD and "flag" in _event_columns(url)
 
     command.downgrade(cfg, DIRTY_BARRIER_HEAD)
     assert _version(url) == DIRTY_BARRIER_HEAD and "flag" not in _event_columns(url)
@@ -688,7 +689,7 @@ def test_owner_rules_round_trip(database_factory, alembic_config):
     url = database_factory()
     cfg = alembic_config(url)
     command.upgrade(cfg, "head")
-    assert _version(url) == CARD_FEED_ACTIONS_HEAD
+    assert _version(url) == CARD_FEED_HANDOVER_HEAD
     present, indexes = _owner_rule_table(url)
     assert present
     key = [i for i in indexes if i["name"] == "uq_reconciliation_owner_rule_key"]
@@ -730,7 +731,7 @@ def test_reports_round_trip(database_factory, alembic_config):
     url = database_factory()
     cfg = alembic_config(url)
     command.upgrade(cfg, "head")
-    assert _version(url) == CARD_FEED_ACTIONS_HEAD
+    assert _version(url) == CARD_FEED_HANDOVER_HEAD
     assert _table_present(url, "budget") and _table_present(url, "saved_report")
     assert _column(url, "project", "exclude_from_reports")["nullable"] is False
     command.downgrade(cfg, SETTLEMENT_HEAD)
@@ -744,7 +745,7 @@ def test_account_logo_round_trip(database_factory, alembic_config):
     url = database_factory()
     cfg = alembic_config(url)
     command.upgrade(cfg, "head")
-    assert _version(url) == CARD_FEED_ACTIONS_HEAD
+    assert _version(url) == CARD_FEED_HANDOVER_HEAD
     column = _account_logo_column(url)
     assert column is not None
     assert column["type"].length == 32 and column["nullable"] is True
@@ -760,7 +761,7 @@ def test_statement_auto_pay_round_trip(database_factory, alembic_config):
     url = database_factory()
     cfg = alembic_config(url)
     command.upgrade(cfg, "head")
-    assert _version(url) == CARD_FEED_ACTIONS_HEAD
+    assert _version(url) == CARD_FEED_HANDOVER_HEAD
     schema = _schema(url)
     assert "statement_auto_pay" in schema["tables"]
     assert any(name == "ex_statement_auto_pay_card_window" for name, _, _ in schema["statement_auto_pay"]["indexes"])
@@ -835,7 +836,7 @@ def test_account_logo_image_round_trip(database_factory, alembic_config):
     url = database_factory()
     cfg = alembic_config(url)
     command.upgrade(cfg, "head")
-    assert _version(url) == CARD_FEED_ACTIONS_HEAD
+    assert _version(url) == CARD_FEED_HANDOVER_HEAD
     assert _table_present(url, "account_logo_image")
     expected = {"account_id", "png", "sha256", "source_media_type", "source_bytes", "created_at", "updated_at"}
     assert {c for c in expected if _column(url, "account_logo_image", c) is not None} == expected
@@ -860,7 +861,7 @@ def test_reward_accrual_round_trip(database_factory, alembic_config):
     url = database_factory()
     cfg = alembic_config(url)
     command.upgrade(cfg, "head")
-    assert _version(url) == CARD_FEED_ACTIONS_HEAD
+    assert _version(url) == CARD_FEED_HANDOVER_HEAD
     assert _table_present(url, "reward_accrual")
     assert _index_present(url, "ux_ledger_entry_reward_source_rule")
     command.downgrade(cfg, ACCOUNT_LOGO_IMAGE_HEAD)
@@ -941,7 +942,7 @@ def test_reward_pair_index_is_skipped_when_duplicates_exist(database_factory, al
     finally:
         engine.dispose()
     command.upgrade(cfg, "head")
-    assert _version(url) == CARD_FEED_ACTIONS_HEAD
+    assert _version(url) == CARD_FEED_HANDOVER_HEAD
     assert not _index_present(url, "ux_ledger_entry_reward_source_rule")
     assert "ux_ledger_entry_reward_source_rule skipped: 1 duplicate pairs" in capsys.readouterr().out
 
@@ -1011,7 +1012,7 @@ def test_debt_state_event_round_trip(database_factory, alembic_config):
             engine.dispose()
 
     command.upgrade(cfg, "head")
-    assert _version(url) == CARD_FEED_ACTIONS_HEAD
+    assert _version(url) == CARD_FEED_HANDOVER_HEAD
     assert look(lambda i: i.get_foreign_keys("debt_state_event")) == []
     assert look(lambda i: [c["name"] for c in i.get_check_constraints("debt_state_event")]) == [
         "ck_debt_state_event_action"]
@@ -1023,7 +1024,7 @@ def test_debt_state_event_round_trip(database_factory, alembic_config):
     assert "debt_state_event" not in look(lambda i: i.get_table_names())
 
     command.upgrade(cfg, "head")
-    assert _version(url) == CARD_FEED_ACTIONS_HEAD
+    assert _version(url) == CARD_FEED_HANDOVER_HEAD
 
 
 def test_per_unit_reward_multiplier_round_trip(database_factory, alembic_config):
@@ -1054,7 +1055,7 @@ def test_per_unit_reward_multiplier_round_trip(database_factory, alembic_config)
         engine.dispose()
 
     command.upgrade(cfg, "head")
-    assert _version(url) == CARD_FEED_ACTIONS_HEAD
+    assert _version(url) == CARD_FEED_HANDOVER_HEAD
     cols = columns()
     assert cols["unit_reward"]["nullable"] is True and cols["spend_rounding"]["nullable"] is False
     engine = create_engine(url)
@@ -1069,7 +1070,7 @@ def test_per_unit_reward_multiplier_round_trip(database_factory, alembic_config)
     assert not {"unit_reward", "spend_rounding"} & set(columns())
 
     command.upgrade(cfg, "head")
-    assert _version(url) == CARD_FEED_ACTIONS_HEAD
+    assert _version(url) == CARD_FEED_HANDOVER_HEAD
 
 
 def test_budget_identity_unique_round_trip(database_factory, alembic_config):
@@ -1082,7 +1083,7 @@ def test_budget_identity_unique_round_trip(database_factory, alembic_config):
     assert not _index_present(url, "uq_budget_identity_live")
 
     command.upgrade(cfg, "head")
-    assert _version(url) == CARD_FEED_ACTIONS_HEAD
+    assert _version(url) == CARD_FEED_HANDOVER_HEAD
     assert _index_present(url, "ix_budget_identity")
     assert _index_present(url, "uq_budget_identity_live")
     engine = create_engine(url)
@@ -1103,7 +1104,7 @@ def test_budget_identity_unique_round_trip(database_factory, alembic_config):
     assert not _index_present(url, "uq_budget_identity_live")
 
     command.upgrade(cfg, "head")
-    assert _version(url) == CARD_FEED_ACTIONS_HEAD
+    assert _version(url) == CARD_FEED_HANDOVER_HEAD
     assert _index_present(url, "uq_budget_identity_live")
 
 
@@ -1135,7 +1136,7 @@ def test_reward_rule_excluded_categories_round_trip(database_factory, alembic_co
         engine.dispose()
 
     command.upgrade(cfg, "head")
-    assert _version(url) == CARD_FEED_ACTIONS_HEAD
+    assert _version(url) == CARD_FEED_HANDOVER_HEAD
     col = columns()["excluded_category_ids"]
     assert col["nullable"] is False
     engine = create_engine(url)
@@ -1150,7 +1151,7 @@ def test_reward_rule_excluded_categories_round_trip(database_factory, alembic_co
     assert "excluded_category_ids" not in columns()
 
     command.upgrade(cfg, "head")
-    assert _version(url) == CARD_FEED_ACTIONS_HEAD
+    assert _version(url) == CARD_FEED_HANDOVER_HEAD
     assert "excluded_category_ids" in columns()
 
 
@@ -1180,7 +1181,7 @@ def test_account_balance_alert_round_trip(database_factory, alembic_config):
         engine.dispose()
 
     command.upgrade(cfg, "head")
-    assert _version(url) == CARD_FEED_ACTIONS_HEAD
+    assert _version(url) == CARD_FEED_HANDOVER_HEAD
     columns, checks = account_shape()
     column = columns["balance_alert_below"]
     assert (str(column["type"]), column["nullable"], column["default"]) == ("NUMERIC(20, 4)", True, None)
@@ -1206,7 +1207,7 @@ def test_account_balance_alert_round_trip(database_factory, alembic_config):
     assert "balance_alert_below" not in columns and "ck_account_balance_alert_nonneg" not in checks
 
     command.upgrade(cfg, "head")
-    assert _version(url) == CARD_FEED_ACTIONS_HEAD
+    assert _version(url) == CARD_FEED_HANDOVER_HEAD
     assert "balance_alert_below" in account_shape()[0]
 
 
@@ -1217,7 +1218,7 @@ def test_pinned_flags_round_trip(database_factory, alembic_config):
 
     url = database_factory()
     cfg = alembic_config(url)
-    assert ScriptDirectory.from_config(cfg).get_heads() == [CARD_FEED_ACTIONS_HEAD]
+    assert ScriptDirectory.from_config(cfg).get_heads() == [CARD_FEED_HANDOVER_HEAD]
 
     def columns(table: str) -> dict:
         engine = create_engine(url)
@@ -1237,7 +1238,7 @@ def test_pinned_flags_round_trip(database_factory, alembic_config):
         engine.dispose()
 
     command.upgrade(cfg, "head")
-    assert _version(url) == CARD_FEED_ACTIONS_HEAD
+    assert _version(url) == CARD_FEED_HANDOVER_HEAD
     for table in ("account", "category"):
         column = columns(table)["is_pinned"]
         assert (str(column["type"]), column["nullable"], str(column["default"])) == ("BOOLEAN", False, "false")
@@ -1258,7 +1259,7 @@ def test_pinned_flags_round_trip(database_factory, alembic_config):
     assert "is_pinned" not in columns("account") and "is_pinned" not in columns("category")
 
     command.upgrade(cfg, "head")
-    assert _version(url) == CARD_FEED_ACTIONS_HEAD
+    assert _version(url) == CARD_FEED_HANDOVER_HEAD
     assert "is_pinned" in columns("account") and "is_pinned" in columns("category")
 
 
@@ -1268,7 +1269,7 @@ def test_card_feed_matching_columns_round_trip(database_factory, alembic_config)
 
     url = database_factory()
     cfg = alembic_config(url)
-    assert ScriptDirectory.from_config(cfg).get_heads() == [CARD_FEED_ACTIONS_HEAD]
+    assert ScriptDirectory.from_config(cfg).get_heads() == [CARD_FEED_HANDOVER_HEAD]
 
     def feed_shape() -> tuple[dict, set[str], set[str]]:
         engine = create_engine(url)
@@ -1286,23 +1287,35 @@ def test_card_feed_matching_columns_round_trip(database_factory, alembic_config)
     cols, checks, indexes = feed_shape()
     assert not (new_cols & set(cols))
 
-    command.upgrade(cfg, "head")
-    assert _version(url) == CARD_FEED_ACTIONS_HEAD
+    command.upgrade(cfg, CARD_FEED_MATCH_HEAD)
+    assert _version(url) == CARD_FEED_MATCH_HEAD
     cols, checks, indexes = feed_shape()
     assert new_cols <= set(cols)
     assert all(cols[name]["nullable"] is True for name in new_cols)
     assert {"ck_feed_transaction_kind", "ck_feed_transaction_review_reason"} <= checks
     assert {"ix_feed_transaction_state_posted", "ux_feed_transaction_connection_ledger_entry"} <= indexes
 
+    command.upgrade(cfg, "head")
+    assert _version(url) == CARD_FEED_HANDOVER_HEAD
+    cols, checks, indexes = feed_shape()
+    assert {"ix_feed_transaction_state_posted", "ux_feed_transaction_ledger_entry"} <= indexes
+
     command.downgrade(cfg, PINS_HEAD)
     assert _version(url) == PINS_HEAD
     cols, checks, indexes = feed_shape()
     assert not (new_cols & set(cols))
     assert not ({"ck_feed_transaction_kind", "ck_feed_transaction_review_reason"} & checks)
-    assert not ({"ix_feed_transaction_state_posted", "ux_feed_transaction_connection_ledger_entry"} & indexes)
+    assert not (
+        {
+            "ix_feed_transaction_state_posted",
+            "ux_feed_transaction_connection_ledger_entry",
+            "ux_feed_transaction_ledger_entry",
+        }
+        & indexes
+    )
 
     command.upgrade(cfg, "head")
-    assert _version(url) == CARD_FEED_ACTIONS_HEAD
+    assert _version(url) == CARD_FEED_HANDOVER_HEAD
     assert new_cols <= set(feed_shape()[0])
 
 
@@ -1313,7 +1326,7 @@ def test_card_feed_action_columns_round_trip(database_factory, alembic_config):
 
     url = database_factory()
     cfg = alembic_config(url)
-    assert ScriptDirectory.from_config(cfg).get_heads() == [CARD_FEED_ACTIONS_HEAD]
+    assert ScriptDirectory.from_config(cfg).get_heads() == [CARD_FEED_HANDOVER_HEAD]
 
     def feed_columns() -> dict:
         engine = create_engine(url)
@@ -1327,7 +1340,7 @@ def test_card_feed_action_columns_round_trip(database_factory, alembic_config):
     assert not (new_cols & set(feed_columns()))
 
     command.upgrade(cfg, "head")
-    assert _version(url) == CARD_FEED_ACTIONS_HEAD
+    assert _version(url) == CARD_FEED_HANDOVER_HEAD
     cols = feed_columns()
     assert new_cols <= set(cols)
     assert all(cols[name]["nullable"] is True for name in new_cols)
@@ -1371,7 +1384,7 @@ def test_card_feed_action_columns_round_trip(database_factory, alembic_config):
     # Downgrade precondition: fails while an unpaired_payment row exists.
     with pytest.raises(IntegrityError, match="ck_feed_transaction_review_reason"):
         command.downgrade(cfg, CARD_FEED_MATCH_HEAD)
-    assert _version(url) == CARD_FEED_ACTIONS_HEAD
+    assert _version(url) == CARD_FEED_HANDOVER_HEAD
 
     # Clear the precondition row, then downgrade succeeds and restores the narrower check constraint.
     engine = create_engine(url)
@@ -1404,5 +1417,115 @@ def test_card_feed_action_columns_round_trip(database_factory, alembic_config):
         engine.dispose()
 
     command.upgrade(cfg, "head")
-    assert _version(url) == CARD_FEED_ACTIONS_HEAD
+    assert _version(url) == CARD_FEED_HANDOVER_HEAD
     assert new_cols <= set(feed_columns())
+
+
+def test_card_feed_handover_upgrade_refuses_duplicate_claims_until_resolved(database_factory, alembic_config):
+    """#650: upgrading to d4f9b2e6a1c8 checks for duplicate active claims across connections before creating
+    ux_feed_transaction_ledger_entry, fails with details listing entry and row ids, and succeeds once resolved."""
+    url = database_factory()
+    cfg = alembic_config(url)
+    command.upgrade(cfg, CARD_FEED_ACTIONS_HEAD)
+
+    engine = create_engine(url)
+    try:
+        with engine.begin() as conn:
+            c1 = conn.execute(
+                text("INSERT INTO feed_connection (label, environment) VALUES ('0000 Dup 1', 'sandbox') RETURNING id")
+            ).scalar_one()
+            c2 = conn.execute(
+                text("INSERT INTO feed_connection (label, environment) VALUES ('0000 Dup 2', 'sandbox') RETURNING id")
+            ).scalar_one()
+            r1 = conn.execute(
+                text("INSERT INTO feed_sync_run (connection_id) VALUES (:c) RETURNING id"), {"c": c1}
+            ).scalar_one()
+            r2 = conn.execute(
+                text("INSERT INTO feed_sync_run (connection_id) VALUES (:c) RETURNING id"), {"c": c2}
+            ).scalar_one()
+            # Active cross-connection duplicate on ledger_entry_id=501 (matched + created).
+            tx1 = conn.execute(
+                text(
+                    "INSERT INTO feed_transaction ("
+                    "connection_id, provider_transaction_id, provider_account_id, pending, provider_pending, "
+                    "provider_date, posted_date, amount, currency, first_seen_run_id, last_seen_run_id, "
+                    "state, ledger_entry_id"
+                    ") VALUES ("
+                    ":c, '0000-dup-claim-1', '0000-acct-1', false, false, "
+                    "'2031-03-14', '2031-03-14', -120.00, 'USD', :r, :r, 'matched', 501"
+                    ") RETURNING id"
+                ),
+                {"c": c1, "r": r1},
+            ).scalar_one()
+            tx2 = conn.execute(
+                text(
+                    "INSERT INTO feed_transaction ("
+                    "connection_id, provider_transaction_id, provider_account_id, pending, provider_pending, "
+                    "provider_date, posted_date, amount, currency, first_seen_run_id, last_seen_run_id, "
+                    "state, ledger_entry_id"
+                    ") VALUES ("
+                    ":c, '0000-dup-claim-2', '0000-acct-2', false, false, "
+                    "'2031-03-15', '2031-03-15', -120.00, 'USD', :r, :r, 'created', 501"
+                    ") RETURNING id"
+                ),
+                {"c": c2, "r": r2},
+            ).scalar_one()
+            # Non-conflicting pair on ledger_entry_id=502 (only one active row; the other is in review).
+            conn.execute(
+                text(
+                    "INSERT INTO feed_transaction ("
+                    "connection_id, provider_transaction_id, provider_account_id, pending, provider_pending, "
+                    "provider_date, posted_date, amount, currency, first_seen_run_id, last_seen_run_id, "
+                    "state, ledger_entry_id"
+                    ") VALUES ("
+                    ":c, '0000-ok-claim-1', '0000-acct-1', false, false, "
+                    "'2031-03-16', '2031-03-16', -88.50, 'USD', :r, :r, 'matched', 502"
+                    ")"
+                ),
+                {"c": c1, "r": r1},
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO feed_transaction ("
+                    "connection_id, provider_transaction_id, provider_account_id, pending, provider_pending, "
+                    "provider_date, posted_date, amount, currency, first_seen_run_id, last_seen_run_id, "
+                    "state, ledger_entry_id"
+                    ") VALUES ("
+                    ":c, '0000-ok-review-2', '0000-acct-2', false, false, "
+                    "'2031-03-16', '2031-03-16', -88.50, 'USD', :r, :r, 'review', 502"
+                    ")"
+                ),
+                {"c": c2, "r": r2},
+            )
+    finally:
+        engine.dispose()
+
+    with pytest.raises(RuntimeError) as excinfo:
+        command.upgrade(cfg, "head")
+
+    message = str(excinfo.value)
+    assert "ux_feed_transaction_ledger_entry" in message
+    assert "1 duplicate active claim(s)" in message
+    assert "ledger_entry_id=501" in message
+    assert f"id={tx1}" in message and f"id={tx2}" in message
+    assert "ledger_entry_id=502" not in message
+    assert "Unlink or ignore" in message
+    assert _version(url) == CARD_FEED_ACTIONS_HEAD
+    assert _index_present(url, "ux_feed_transaction_connection_ledger_entry")
+    assert not _index_present(url, "ux_feed_transaction_ledger_entry")
+
+    # Resolve the conflict by ignoring one of the duplicate rows, then rerun the upgrade.
+    engine = create_engine(url)
+    try:
+        with engine.begin() as conn:
+            conn.execute(
+                text("UPDATE feed_transaction SET state = 'ignored', ledger_entry_id = NULL WHERE id = :id"),
+                {"id": tx2},
+            )
+    finally:
+        engine.dispose()
+
+    command.upgrade(cfg, "head")
+    assert _version(url) == CARD_FEED_HANDOVER_HEAD
+    assert _index_present(url, "ux_feed_transaction_ledger_entry")
+    assert not _index_present(url, "ux_feed_transaction_connection_ledger_entry")

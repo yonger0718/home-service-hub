@@ -5,7 +5,7 @@
     python -m app.cli.card_feed complete --connection N
     python -m app.cli.card_feed verify --connection N
     python -m app.cli.card_feed relink --connection N [--select-accounts]
-    python -m app.cli.card_feed accounts --connection N [--map SRC=LEDGER] [--enable SRC | --disable SRC]
+    python -m app.cli.card_feed accounts --connection N [--map SRC=LEDGER] [--handover-date YYYY-MM-DD] [--enable SRC | --disable SRC]
     python -m app.cli.card_feed confirm-history --connection N
     python -m app.cli.card_feed set-automatic --connection N --on|--off
     python -m app.cli.card_feed prune-raw [--days 90]
@@ -124,6 +124,12 @@ def _build_parser() -> argparse.ArgumentParser:
         metavar="SOURCE_ID=LEDGER_ACCOUNT_ID",
         help="map a provider account id to a ledger credit card account id",
     )
+    p_accounts.add_argument(
+        "--handover-date",
+        dest="handover_date",
+        metavar="YYYY-MM-DD",
+        help="cutoff date when re-mapping a card to a new connection (default: old connection's last sync - 7 days)",
+    )
     toggle = p_accounts.add_mutually_exclusive_group()
     toggle.add_argument("--enable", dest="enable_source_id", metavar="SOURCE_ID", help="enable a credit account")
     toggle.add_argument("--disable", dest="disable_source_id", metavar="SOURCE_ID", help="disable an account")
@@ -209,10 +215,12 @@ def _cmd_status(db: Session, environ: Mapping[str, str] | None, out: TextIO) -> 
         ) or "-"
         print(f"  enabled_accounts: {enabled_summary}", file=out)
         for account in accounts:
+            handover = f" handover_date={account.handover_date.isoformat()}" if account.handover_date else ""
             print(
                 f"  account {account.id}: {account.name or '-'} (..{account.mask or '?'}) "
                 f"{account.type}/{account.subtype or '-'} enabled={_yes_no(account.enabled)} "
                 f"ledger_account={account.ledger_account_id or '-'}"
+                f"{handover}"
                 f"{' no longer shared' if account.unshared_at else ''}",
                 file=out,
             )
@@ -242,7 +250,8 @@ def _match_result_line(summary: MatchSummary) -> str:
         f"connection {summary.connection_id}: {summary.status} "
         f"matched={summary.matched} staged={summary.staged} "
         f"staged_payments={summary.staged_payments} out_of_scope={summary.out_of_scope} "
-        f"review={summary.review} links_dropped={summary.links_dropped}"
+        f"review={summary.review} links_dropped={summary.links_dropped} "
+        f"resent_from_previous={summary.resent_from_previous}"
     )
     if summary.review_by_reason:
         reasons = " ".join(f"{reason}={count}" for reason, count in summary.review_by_reason)
@@ -340,11 +349,20 @@ def _parse_map_spec(spec: str) -> tuple[str, int]:
     return source_id, ledger_id
 
 
+def _parse_handover_date(raw: str) -> date:
+    try:
+        return date.fromisoformat(raw.strip())
+    except ValueError:
+        raise AccountConfigError("--handover-date must be in YYYY-MM-DD form") from None
+
+
 def _format_account_line(account: FeedConnectionAccount) -> str:
+    handover = f" handover_date={account.handover_date.isoformat()}" if account.handover_date else ""
     return (
         f"{account.source_account_id}  {account.name or '-'} (..{account.mask or '?'}) "
         f"{account.type or '-'}/{account.subtype or '-'} enabled={_yes_no(account.enabled)} "
         f"ledger_account={account.ledger_account_id or '-'}"
+        f"{handover}"
         f"{' no longer shared' if account.unshared_at else ''}"
     )
 
@@ -354,10 +372,20 @@ def _cmd_accounts(db: Session, args: argparse.Namespace, out: TextIO) -> int:
     if connection is None:
         return EXIT_USAGE
 
+    if args.handover_date is not None and args.map_spec is None:
+        raise AccountConfigError("--handover-date requires --map")
+
     changed: list[FeedConnectionAccount] = []
     if args.map_spec is not None:
         source_id, ledger_id = _parse_map_spec(args.map_spec)
-        changed.append(map_account(db, connection, source_id, ledger_id))
+        explicit_handover = _parse_handover_date(args.handover_date) if args.handover_date is not None else None
+        mapped = map_account(db, connection, source_id, ledger_id, handover_date=explicit_handover)
+        if mapped.handover_date is not None and explicit_handover is None:
+            print(
+                f"connection {connection.id}: using default handover_date={mapped.handover_date.isoformat()}",
+                file=out,
+            )
+        changed.append(mapped)
     if args.enable_source_id is not None:
         changed.append(set_account_enabled(db, connection, args.enable_source_id, True))
     elif args.disable_source_id is not None:

@@ -36,7 +36,9 @@ from .connections import (
 from .locks import connection_sync_lock
 from .matcher import (
     AUTO_OUT_OF_SCOPE_REASON,
+    AUTO_OUT_OF_SCOPE_REASONS,
     AUTO_REVIEW_REASONS,
+    HANDOVER_OUT_OF_SCOPE_REASON,
     MatchSummary,
     _match_connection_locked,
     logger as matcher_logger,
@@ -155,17 +157,35 @@ def _known_date(row: FeedRow) -> date | None:
     return row.provider_date if row.provider_date is not None else row.authorized_date
 
 
-def _fresh_state(row: FeedRow, live_from: date | None = None) -> tuple[str, str | None, str | None]:
+def _cutoff_reason(
+    known: date,
+    live_from: date | None = None,
+    handover_date: date | None = None,
+) -> str | None:
+    if live_from is not None and known < live_from:
+        return AUTO_OUT_OF_SCOPE_REASON
+    if handover_date is not None and known < handover_date:
+        return HANDOVER_OUT_OF_SCOPE_REASON
+    return None
+
+
+def _fresh_state(
+    row: FeedRow,
+    live_from: date | None = None,
+    handover_date: date | None = None,
+) -> tuple[str, str | None, str | None]:
     """State, human reason and structured review_reason of a row nothing has been decided about yet.
 
-    ``statement_live_from`` is applied before anything reaches review for every posted row with a known date,
-    including unreadable or malformed rows.
+    ``statement_live_from`` and ``handover_date`` are applied before anything reaches review for every posted row
+    with a known date, including unreadable or malformed rows.
     """
     if row.pending:
         return "pending", None, None
     known = _known_date(row)
-    if live_from is not None and known is not None and known < live_from:
-        return "out_of_scope", AUTO_OUT_OF_SCOPE_REASON, None
+    if known is not None:
+        cutoff_reason = _cutoff_reason(known, live_from, handover_date)
+        if cutoff_reason is not None:
+            return "out_of_scope", cutoff_reason, None
     if row.bad_fields:
         return "review", UNREADABLE + ", ".join(row.bad_fields), "unreadable"
     return "staged", None, None
@@ -197,8 +217,8 @@ def _is_linked(stored: FeedTransaction) -> bool:
 
 
 def _is_auto_out_of_scope(stored: FeedTransaction) -> bool:
-    """Automatic ``statement_live_from`` cutoff decision (distinct from an owner's ``out_of_scope`` decision)."""
-    return stored.state == "out_of_scope" and stored.reason == AUTO_OUT_OF_SCOPE_REASON
+    """Automatic ``statement_live_from`` or ``handover_date`` cutoff decision (distinct from owner ``out_of_scope``)."""
+    return stored.state == "out_of_scope" and stored.reason in AUTO_OUT_OF_SCOPE_REASONS
 
 
 def _is_auto_review(stored: FeedTransaction) -> bool:
@@ -214,7 +234,12 @@ def _is_decided(stored: FeedTransaction) -> bool:
     return stored.state == "review" and not (stored.reason or "").startswith(UNREADABLE)
 
 
-def _update_row(stored: FeedTransaction, row: FeedRow, live_from: date | None = None) -> None:
+def _update_row(
+    stored: FeedTransaction,
+    row: FeedRow,
+    live_from: date | None = None,
+    handover_date: date | None = None,
+) -> None:
     if _is_linked(stored):
         # The ledger entry is never changed or deleted because the provider changed its mind: the owner looks.
         # Either date may be the one the match rests on, so a change of either counts.
@@ -239,25 +264,43 @@ def _update_row(stored: FeedTransaction, row: FeedRow, live_from: date | None = 
         return
 
     if _is_auto_out_of_scope(stored):
-        # Re-evaluate automatic out_of_scope decisions when a provider correction moves the row across live_from.
+        # Re-evaluate automatic out_of_scope decisions when a provider correction moves the row across cutoff dates.
         _write_fields(stored, row)
         stored.pending = row.pending
-        stored.state, stored.reason, stored.review_reason = _fresh_state(row, live_from)
+        stored.state, stored.reason, stored.review_reason = _fresh_state(row, live_from, handover_date)
         stored.hint_entry_id = None
         return
 
+    if stored.state == "resent_from_previous":
+        # Re-evaluate automatic resent_from_previous rows whenever any matching key changes, the row was
+        # previously removed, or its date now falls before the cutoff; an unchanged re-sync stays idempotent.
+        known = _known_date(row)
+        cutoff_reason = _cutoff_reason(known, live_from, handover_date) if known is not None else None
+        key_changed = (
+            row.pending
+            or bool(row.bad_fields)
+            or stored.removed_at is not None
+            or row.amount != stored.amount
+            or row.currency != stored.currency
+            or row.provider_date != stored.provider_date
+            or row.provider_account_id != stored.provider_account_id
+            or cutoff_reason is not None
+        )
+        _write_fields(stored, row)
+        if key_changed:
+            stored.pending = row.pending
+            stored.state, stored.reason, stored.review_reason = _fresh_state(row, live_from, handover_date)
+            stored.hint_entry_id = None
+            stored.kind = None
+        return
+
     known = _known_date(row)
-    if (
-        not row.pending
-        and live_from is not None
-        and known is not None
-        and known < live_from
-        and _is_auto_review(stored)
-    ):
-        # Automatic review item whose corrected date moved before statement_live_from moves to out_of_scope.
+    cutoff_reason = _cutoff_reason(known, live_from, handover_date) if known is not None else None
+    if not row.pending and cutoff_reason is not None and _is_auto_review(stored):
+        # Automatic review item whose corrected date moved before statement_live_from / handover_date moves out_of_scope.
         _write_fields(stored, row)
         stored.pending = False
-        stored.state, stored.reason, stored.review_reason = "out_of_scope", AUTO_OUT_OF_SCOPE_REASON, None
+        stored.state, stored.reason, stored.review_reason = "out_of_scope", cutoff_reason, None
         stored.hint_entry_id = None
         return
 
@@ -281,7 +324,7 @@ def _update_row(stored: FeedTransaction, row: FeedRow, live_from: date | None = 
     # provider says it is.
     _write_fields(stored, row)
     stored.pending = row.pending
-    stored.state, stored.reason, stored.review_reason = _fresh_state(row, live_from)
+    stored.state, stored.reason, stored.review_reason = _fresh_state(row, live_from, handover_date)
     stored.hint_entry_id = None
 
 
@@ -314,6 +357,10 @@ def _apply(
         for row in account_rows
         if row.ledger_account_id is not None
     }
+    handover_by_source_id: dict[str, date | None] = {
+        row.source_account_id: row.handover_date
+        for row in account_rows
+    }
     live_enabled = {
         row.source_account_id
         for row in account_rows
@@ -335,13 +382,14 @@ def _apply(
         key = row.provider_transaction_id
         current = stored.get(key)
         live_from = live_from_by_source_id.get(row.provider_account_id)
+        handover_date = handover_by_source_id.get(row.provider_account_id)
         if current is None:
             if row.provider_account_id not in effective_enabled:
                 if row.provider_account_id in enabled:
                     recheck_skipped[row.provider_account_id] += 1
                 counts.skipped += 1
                 continue
-            state, reason, review_reason = _fresh_state(row, live_from)
+            state, reason, review_reason = _fresh_state(row, live_from, handover_date)
             current = FeedTransaction(
                 connection_id=connection.id, provider_transaction_id=key, pending=row.pending, state=state,
                 provider_pending=row.pending,
@@ -357,7 +405,7 @@ def _apply(
                 counts.modified += 1
             if current.pending_transaction_id:
                 earlier_refs.add(current.pending_transaction_id)
-            _update_row(current, row, live_from)
+            _update_row(current, row, live_from, handover_date)
             current.removed_at = None  # the provider lists it again
             current.last_seen_run_id = run.id
         touched[key] = current

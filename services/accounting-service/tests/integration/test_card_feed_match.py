@@ -1684,10 +1684,10 @@ def test_one_to_one_claim_prevents_double_claiming_same_entry(db_session, cipher
     assert (stored["0000-tx-dup-1"].state, stored["0000-tx-dup-1"].ledger_entry_id) == ("matched", entry.id)
     assert (stored["0000-tx-dup-2"].state, stored["0000-tx-dup-2"].ledger_entry_id) == ("staged", None)
 
-    # The partial unique index also prevents a second active claim in the same connection at the DB level.
+    # The partial unique index also prevents a second active claim at the DB level.
     stored["0000-tx-dup-2"].state = "matched"
     stored["0000-tx-dup-2"].ledger_entry_id = entry.id
-    with pytest.raises(IntegrityError, match="ux_feed_transaction_connection_ledger_entry"):
+    with pytest.raises(IntegrityError, match="ux_feed_transaction_ledger_entry"):
         db_session.flush()
     db_session.rollback()
 
@@ -1708,17 +1708,19 @@ def test_new_connection_with_all_new_provider_ids_matches_by_content_and_creates
     )
     assert by_provider_id(db_session, conn1.id)["0000-tx-old-item"].ledger_entry_id == entry.id
 
-    # Replace with a new Item pointing at the same ledger card account.
+    # Replace with a new Item pointing at the same ledger card account with a handover date.
     acc1.enabled = False
     conn1.status = "disabled"
     db_session.commit()
-    conn2, _, _ = make_live_card(
+    conn2, _, acc2 = make_live_card(
         db_session,
         cipher,
         label="New Item",
         source_account_id=CARD_SRC_2,
         ledger_account=card,
     )
+    acc2.handover_date = date(2026, 3, 1)
+    db_session.commit()
     before_ledger = snapshot_ledger_tables(db_session)
 
     sync_rows(
@@ -1730,7 +1732,7 @@ def test_new_connection_with_all_new_provider_ids_matches_by_content_and_creates
     )
 
     row2 = by_provider_id(db_session, conn2.id)["0000-tx-new-item"]
-    assert (row2.state, row2.ledger_entry_id) == ("matched", entry.id)
+    assert (row2.state, row2.ledger_entry_id) == ("resent_from_previous", None)
     assert snapshot_ledger_tables(db_session) == before_ledger
 
 
