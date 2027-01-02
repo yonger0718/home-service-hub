@@ -55,7 +55,7 @@ export const MOZE_ADD_BESIDE_HINT = '這筆消費已有 MOZE 入帳的回饋，�
 /** The delete dialog when the server's preview could not be read: nothing to confirm. */
 export const MOZE_PREVIEW_FAILED_TEXT = '讀不到這筆回饋的刪除內容，現在不能刪除。請稍後再試。';
 
-/** One actual source accrual, including a refund when its allocation is nonzero. */
+/** One actual new source accrual (ordinary split members may carry "0"; MOZE candidates are always nonzero). */
 export interface FirstRewardItem {
   entry_id?: number;
   /** Zero-based submitted member position, or the new refund role; mutually exclusive with entry_id. */
@@ -104,8 +104,8 @@ export function parseFirstRewardUnconfirmed(err: unknown): FirstRewardPreview | 
       /^(members\.(0|[1-9]\d*)|refund)$/.test(row.request_key) && isDate(row.entry_date) &&
       (row.entry_name === null || typeof row.entry_name === 'string');
   };
-  if (body.new_items.some(row => !validRow(row) || !validIdentity(row) || !isDecimal(row.amount) ||
-        (row.request_key === undefined && sumDecimals([row.amount]) === '0.0000')) ||
+  if (body.new_items.some(row => !validRow(row) || !validIdentity(row) || !isDecimal(row.amount)) ||
+      body.new_items.every(row => sumDecimals([row.amount]) === '0.0000') ||
       body.adjustments.some(row => !validRow(row) || !isId(row.entry_id) || 'request_key' in row || !isId(row.accrual_id) ||
         !isDecimal(row.before) || !isDecimal(row.after) || sumDecimals([row.before]) === sumDecimals([row.after]))) {
     return null;

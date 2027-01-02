@@ -201,6 +201,17 @@ describe('parseFirstRewardUnconfirmed and firstRewardConfirmText (#585)', () => 
     const floor = { first_reward_token: '0000-plan', new_items: [{ ...row, amount: '0.5' }],
       adjustments: [{ ...adjustment, before: '0', after: '0.5' }], total: '1' };
     expect(parseFirstRewardUnconfirmed(error(floor))).toEqual(floor);
+    const mixed = {
+      first_reward_token: '0000-mixed-plan',
+      new_items: [
+        { ...row, entry_id: 9, amount: '10' },
+        { ...row, entry_id: 10, rule_id: 13, rule_name: '獨立捨去', amount: '0' },
+      ],
+      adjustments: [],
+      total: '10',
+    };
+    expect(parseFirstRewardUnconfirmed(error(mixed))).toEqual(mixed);
+    expect(firstRewardConfirmText(mixed)).toContain('記錄 #10・獨立捨去（#13，2026-02-16～2026-03-15）：0');
   });
 
   it('reads a new member once by stable submitted position at its final amount, without database ids', () => {
@@ -228,11 +239,15 @@ describe('parseFirstRewardUnconfirmed and firstRewardConfirmText (#585)', () => 
     expect(parseFirstRewardUnconfirmed(error({ ...preview, first_reward_token: undefined }))).toBeNull();
   });
 
-  it('rejects malformed rows, zero allocations and a total that omits adjustments', () => {
+  it('rejects malformed rows, all-zero allocations and a total that omits adjustments', () => {
+    const zeroMember = { request_key: 'members.1', entry_date: '2026-03-10', entry_name: '測試項目',
+      rule_id: 12, rule_name: '規則乙', window_start: row.window_start, window_end: row.window_end, amount: '0' };
     for (const body of [
       { ...preview, total: '6' }, { ...preview, adjustments: null },
       { ...preview, new_items: [] }, { ...preview, new_items: [null] },
       { ...preview, new_items: [{ ...row, amount: '0' }] },
+      { first_reward_token: '0000-plan', new_items: [{ ...row, amount: '0' }], adjustments: [], total: '0' },
+      { first_reward_token: '0000-plan', new_items: [zeroMember], adjustments: [], total: '0' },
       { ...preview, new_items: [{ ...row, window_end: 'bad' }] },
       { ...preview, adjustments: [{ ...adjustment, accrual_id: null }] },
       { ...preview, adjustments: [{ ...adjustment, after: '8.0000' }] },

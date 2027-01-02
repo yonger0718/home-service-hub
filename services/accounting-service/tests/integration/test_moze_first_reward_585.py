@@ -105,9 +105,10 @@ def _confirm_params(preview):
     return {"confirm_first_reward": "true", "first_reward_token": _preview_body(preview)["first_reward_token"]}
 
 
-def _assert_preview_matches_rows(body, before, after, *, request_entries=None):
+def _assert_preview_matches_rows(body, before, after, *, request_entries=None, allow_zero_entries=()):
     """Compare every new and changed row, resolving request-local identities by submitted member position."""
     request_entries = request_entries or {}
+    allowed_zero = set(allow_zero_entries)
 
     def identity(item):
         if "request_key" in item:
@@ -120,7 +121,8 @@ def _assert_preview_matches_rows(body, before, after, *, request_entries=None):
 
     new_rows = [row for rid, row in after.items() if rid not in before]
     expected_new = [(*identity(item), Decimal(item["amount"])) for item in body["new_items"]]
-    assert all(row[-1] != 0 for row in new_rows)
+    assert any(row[-1] != 0 for row in new_rows)
+    assert all(row[-1] != 0 for row in new_rows if row[0] not in allowed_zero)
     assert sorted(expected_new) == sorted(new_rows)
     assert set(before) <= set(after)
     changed = [(rid, *row[:-1], before[rid][-1], row[-1])
@@ -1239,3 +1241,61 @@ def test_split_member_confirmation_precedes_first_reward_and_both_tokens_replay(
     assert third.json()["member_ids"] == [target, survivor]
     _assert_preview_matches_rows(reward_preview, before_accruals, _accrual_rows(db_session))
     assert db_session.get(LedgerEntry, omitted) is None
+
+
+def test_part_b_mixed_split_existing_ordinary_zero_row_confirms_and_matches_preview(client, seed, db_session):
+    """Existing MOZE member gains +10 (with a zero-floor MOZE candidate pruned) while an existing ordinary member
+    gains an independent 1% per-txn floor accrual of 0 on spend 1: preview carries both stored rows, confirms to
+    200, and matches the stored reward accruals row by row."""
+    card = seed.account("Mixed split card", is_credit=True, closing_day=15)
+    old = seed.rule(card, "Imported reward rule", rate=Decimal("1"))
+    moze_rule = seed.rule(card, "MOZE new rule", rate=Decimal("1"))
+    moze_zero_rule = seed.rule(card, "MOZE zero floor", rate=Decimal("0.05"), txn_rounding="floor", total_rounding="keep")
+    floor_rule = seed.rule(card, "Ordinary floor rule", rate=Decimal("1"), txn_rounding="floor", total_rounding="keep")
+    card_id, old_id, moze_rule_id, moze_zero_rule_id, floor_rule_id = (
+        card.id, old.id, moze_rule.id, moze_zero_rule.id, floor_rule.id,
+    )
+    db_session.commit()
+
+    def member(amount, **fields):
+        return {"account_id": card_id, "kind": "expense", "amount": amount, **fields}
+
+    created = client.post(
+        "/splits",
+        json={"entry_date": DAY.isoformat(), "members": [member("1000"), member("1")]},
+    )
+    assert created.status_code == 201, created.text
+    group_id = created.json()["group_id"]
+    moze_id, ordinary_id = created.json()["member_ids"]
+    db_session.add(EntryRewardRule(entry_id=moze_id, rule_id=old_id))
+    _moze_reward(seed, card, db_session.get(LedgerEntry, moze_id), old, "10", "0000-MIXED-R")
+    db_session.commit()
+
+    put_body = {
+        "entry_date": DAY.isoformat(),
+        "members": [
+            member("1000", id=moze_id, reward_rule_ids=[old_id, moze_rule_id, moze_zero_rule_id]),
+            member("1", id=ordinary_id, reward_rule_ids=[floor_rule_id]),
+        ],
+    }
+    snapshot = _db_snapshot(db_session)
+    before = _accrual_rows(db_session)
+
+    refused = client.put(f"/splits/{group_id}", json=put_body)
+    preview = _preview_body(refused)
+    items, total = _parse_first_reward_preview(refused)
+    assert items == [
+        (moze_id, moze_rule_id, "MOZE new rule", Decimal("10"), WINDOW_TEXT),
+        (ordinary_id, floor_rule_id, "Ordinary floor rule", Decimal("0"), WINDOW_TEXT),
+    ]
+    assert preview["adjustments"] == []
+    assert total == Decimal("10")
+    assert all("entry_id" in item and "request_key" not in item for item in preview["new_items"])
+    assert any(Decimal(item["amount"]) != 0 for item in preview["new_items"])
+    assert _db_snapshot(db_session) == snapshot
+
+    confirmed = client.put(f"/splits/{group_id}", params=_confirm_params(refused), json=put_body)
+    assert confirmed.status_code == 200, confirmed.text
+    _assert_preview_matches_rows(preview, before, _accrual_rows(db_session), allow_zero_entries={ordinary_id})
+    assert _accruals(db_session, moze_id) == [(moze_id, moze_rule_id, "estimated", Decimal("10.0000"))]
+    assert _accruals(db_session, ordinary_id) == [(ordinary_id, floor_rule_id, "estimated", Decimal("0.0000"))]

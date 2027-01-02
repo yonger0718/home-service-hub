@@ -359,6 +359,39 @@ describe('split form integration', () => {
     expect(form.isDirty()).toBe(true);
   });
 
+  it('opens the first-reward dialog for a mixed split preview carrying an existing zero row and resends with its token', async () => {
+    seedGroup(makeEntryDetail({ id: 7 }), makeEntryDetail({ id: 8, amount: '-1.0000' }));
+    await open('/accounting/entries/7/edit');
+    form.onAmountInput('1000');
+    form.save(false);
+    const first = http.expectOne(r => r.method === 'PUT' && r.url.endsWith('/splits/4'));
+    const body = first.request.body;
+    const mixedPreview = {
+      new_items: [
+        { entry_id: 7, rule_id: 12, rule_name: 'MOZE new rule', amount: '10',
+          window_start: '2026-02-16', window_end: '2026-03-15' },
+        { entry_id: 8, rule_id: 13, rule_name: 'Ordinary floor rule', amount: '0',
+          window_start: '2026-02-16', window_end: '2026-03-15' },
+      ],
+      adjustments: [],
+      total: '10',
+      first_reward_token: '0000-mixed-plan',
+    };
+    first.flush({ message: `first_reward_unconfirmed: ${JSON.stringify(mixedPreview)}` }, { status: 409, statusText: 'Conflict' });
+    settle();
+    expect(form.firstRewardPrompt()?.detail).toEqual(mixedPreview);
+    expect(harness.routeNativeElement!.textContent).toContain('Ordinary floor rule');
+    http.expectNone(r => r.method === 'PUT');
+    form.confirmFirstReward();
+    const second = http.expectOne(r => r.method === 'PUT' && r.url.endsWith('/splits/4'));
+    expect(second.request.body).toBe(body);
+    expect(second.request.params.get('confirm_first_reward')).toBe('true');
+    expect(second.request.params.get('first_reward_token')).toBe(mixedPreview.first_reward_token);
+    second.flush(splitResult());
+    await harness.fixture.whenStable();
+    expect(form.firstRewardPrompt()).toBeNull();
+  });
+
   it('a malformed deletion preview offers no confirmation or retry', async () => {
     await saveWithRemovedMember();
     const preview = deletionPreview();

@@ -790,7 +790,9 @@ def _apply_moze_first_accruals(
     """#585: preview actual new accruals, separate existing-row adjustments, and the net window effect.
 
     Confirm recreates the surviving trial source rows in trial insertion order and recomputes under the same
-    locks. Zero-allocation source rows and zero-effect windows never create a first accrual.
+    locks. Zero-allocation MOZE candidates and zero-effect windows never create a first accrual; ordinary
+    non-MOZE rows created in the same request stay in `new_items` at their final amount (including `"0"`) so
+    the preview and `first_reward_token` bind to every newly stored row.
     """
     preview, final_rows = _evaluate_moze_first_accruals(db, candidates, pairs)
     if not preview:
