@@ -24,7 +24,16 @@ FEED_CONNECTION_STATUSES = (
 )
 FEED_HISTORY_STATUSES = ("partial", "complete")
 FEED_RUN_RESULTS = ("ok", "not_ready", "error")
-FEED_TRANSACTION_STATES = ("pending", "staged", "matched", "created", "review", "ignored", "out_of_scope")
+FEED_TRANSACTION_STATES = (
+    "pending",
+    "staged",
+    "matched",
+    "created",
+    "review",
+    "ignored",
+    "out_of_scope",
+    "resent_from_previous",
+)
 FEED_TRANSACTION_KINDS = ("purchase", "refund", "payment")
 FEED_REVIEW_REASONS = (
     "ambiguous",
@@ -158,6 +167,8 @@ class FeedConnectionAccount(Base, TimestampMixin):
     enabled = Column(Boolean, nullable=False, server_default=text("false"))
     # Set when the source stops listing the account. The row and everything staged for it stay.
     unshared_at = Column(DateTime(timezone=True), nullable=True)
+    # Set when re-mapping a card to a new connection: rows before this date are automatically out_of_scope.
+    handover_date = Column(Date, nullable=True)
 
 
 class FeedSyncRun(Base):
@@ -233,10 +244,9 @@ class FeedTransaction(Base, TimestampMixin):
         Index("ix_feed_transaction_pending_link", "connection_id", "pending_transaction_id"),
         Index("ix_feed_transaction_ledger_entry", "ledger_entry_id"),
         Index("ix_feed_transaction_state_posted", "state", "posted_date"),
-        # One-to-one claim per connection: two active linked rows in the same connection cannot claim one entry.
+        # One-to-one claim per ledger entry across all connections mapped to the card.
         Index(
-            "ux_feed_transaction_connection_ledger_entry",
-            "connection_id",
+            "ux_feed_transaction_ledger_entry",
             "ledger_entry_id",
             unique=True,
             postgresql_where=text("ledger_entry_id IS NOT NULL AND state IN ('matched', 'created')"),
@@ -269,7 +279,7 @@ class FeedTransaction(Base, TimestampMixin):
     removed_at = Column(DateTime(timezone=True), nullable=True)
     # On a pending row: the posted row that took its place.
     superseded_by = Column(Integer, ForeignKey("feed_transaction.id"), nullable=True)
-    state = Column(String(16), nullable=False)
+    state = Column(String(32), nullable=False)
     kind = Column(String(16), nullable=True)
     reason = Column(Text, nullable=True)
     review_reason = Column(String(32), nullable=True)
