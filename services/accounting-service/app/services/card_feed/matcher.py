@@ -478,6 +478,75 @@ def _expand_claimed_groups(db: Session, claimed: set[int]) -> set[int]:
     return claimed
 
 
+def claimed_ledger_entry_ids_by_connection(
+    db: Session,
+    connection_ids: Collection[int],
+    *,
+    exclude_row_ids: Collection[int] = (),
+) -> dict[int, set[int]]:
+    """Return ``{connection_id: set_of_claimed_entry_ids}`` using the single claim rule, expanding group claims."""
+    wanted = sorted({int(cid) for cid in connection_ids})
+    if not wanted:
+        return {}
+    query = sa.select(FeedTransaction.connection_id, FeedTransaction.ledger_entry_id).where(
+        FeedTransaction.connection_id.in_(wanted),
+        FeedTransaction.ledger_entry_id.isnot(None),
+        FeedTransaction.state.in_(FEED_LINKED_STATES),
+    )
+    if exclude_row_ids:
+        query = query.where(FeedTransaction.id.notin_(exclude_row_ids))
+    direct_by_conn: dict[int, set[int]] = {cid: set() for cid in wanted}
+    all_direct: set[int] = set()
+    for cid, entry_id in db.execute(query).all():
+        eid = int(entry_id)
+        direct_by_conn[int(cid)].add(eid)
+        all_direct.add(eid)
+    if not all_direct:
+        return direct_by_conn
+
+    entry_groups = db.execute(
+        sa.select(LedgerEntry.id, LedgerEntry.group_id).where(
+            LedgerEntry.id.in_(all_direct),
+            LedgerEntry.group_id.isnot(None),
+        )
+    ).all()
+    if not entry_groups:
+        return direct_by_conn
+
+    entry_to_group = {int(eid): int(gid) for eid, gid in entry_groups}
+    group_ids = sorted(set(entry_to_group.values()))
+    member_rows = db.execute(
+        sa.select(LedgerEntry.id, LedgerEntry.group_id).where(
+            LedgerEntry.group_id.in_(group_ids),
+            LedgerEntry.parent_entry_id.is_(None),
+        )
+    ).all()
+    group_members: dict[int, set[int]] = defaultdict(set)
+    all_member_ids: list[int] = []
+    for mid, gid in member_rows:
+        group_members[int(gid)].add(int(mid))
+        all_member_ids.append(int(mid))
+    member_to_group = {int(mid): int(gid) for mid, gid in member_rows}
+    if all_member_ids:
+        for child_id, parent_id in db.execute(
+            sa.select(LedgerEntry.id, LedgerEntry.parent_entry_id).where(
+                LedgerEntry.parent_entry_id.in_(all_member_ids)
+            )
+        ).all():
+            gid = member_to_group.get(int(parent_id))
+            if gid is not None:
+                group_members[gid].add(int(child_id))
+
+    for cid, direct in direct_by_conn.items():
+        extra: set[int] = set()
+        for eid in direct:
+            gid = entry_to_group.get(eid)
+            if gid is not None:
+                extra.update(group_members.get(gid, ()))
+        direct.update(extra)
+    return direct_by_conn
+
+
 def claimed_ledger_entry_ids(
     db: Session,
     connection_id: int,
@@ -490,15 +559,9 @@ def claimed_ledger_entry_ids(
     group whose ``ledger_entry_id`` stores only the first member), every member of that group and its children
     are treated as claimed.
     """
-    query = sa.select(FeedTransaction.ledger_entry_id).where(
-        FeedTransaction.connection_id == connection_id,
-        FeedTransaction.ledger_entry_id.isnot(None),
-        FeedTransaction.state.in_(FEED_LINKED_STATES),
-    )
-    if exclude_row_ids:
-        query = query.where(FeedTransaction.id.notin_(exclude_row_ids))
-    direct = {int(entry_id) for entry_id in db.scalars(query).all()}
-    return _expand_claimed_groups(db, direct)
+    return claimed_ledger_entry_ids_by_connection(
+        db, (connection_id,), exclude_row_ids=exclude_row_ids
+    ).get(int(connection_id), set())
 
 
 def _load_account_population(
@@ -922,7 +985,7 @@ def _drop_invalidated_matches(
                         > EXACT_WINDOW_DAYS
                     ):
                         invalid = True
-            elif row_kind in ("purchase", "refund"):
+            elif row_kind in ("purchase", "refund", "reward"):
                 if entry_class(entry) not in eligible_kinds("card", row_kind):
                     invalid = True
 

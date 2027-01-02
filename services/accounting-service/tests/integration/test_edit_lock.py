@@ -251,6 +251,10 @@ EXPECTED_WRITES = {
     # creates a ledger row, so none is locked_until_cutover.
     ("/card-feed/review/{row_id}/link", "POST"), ("/card-feed/review/{row_id}/ignore", "POST"),
     ("/card-feed/review/{row_id}/reopen", "POST"),
+    # Card feed review page API: bulk-link is the single link applied to several rows in one transaction (no ledger
+    # row edited or created); book-credit INSERTs a new manual reward row on the card and links the feed row to it,
+    # editing no imported row, so neither is locked_until_cutover.
+    ("/card-feed/review/bulk-link", "POST"), ("/card-feed/review/{row_id}/book-credit", "POST"),
 }
 
 
