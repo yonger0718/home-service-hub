@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import io
 import logging
+import threading
+import time
 from datetime import date, datetime, timezone
 
 import pytest
@@ -24,6 +26,7 @@ from app.models import (
     FeedTransaction,
 )
 from app.services.card_feed import actions as card_feed_actions
+from app.services.card_feed import matcher as card_feed_matcher
 from app.services.card_feed.connections import (
     AccountConfigError,
     map_account,
@@ -37,6 +40,7 @@ from app.services.card_feed.matcher import (
     RESENT_FROM_PREVIOUS_REASON,
     match_connection,
 )
+from app.services.errors import ConflictError
 from tests.card_feed_fakes import (
     ACCESS_TOKEN,
     ITEM_ID,
@@ -785,3 +789,885 @@ def test_migration_d4f9b2e6a1c8_upgrade_and_downgrade(database_factory, alembic_
     assert version == HANDOVER_HEAD
     assert "handover_date" in acc_cols
     assert "ux_feed_transaction_ledger_entry" in tx_indexes
+
+
+def test_concurrent_same_entry_claim_across_connections(pg_engine, db_session, cipher, monkeypatch):
+    """Two sessions manually linking the same ledger entry across two connections serialize on the per-card
+    claim lock: exactly one succeeds and the loser raises ConflictError."""
+    card = make_account(
+        db_session,
+        name="0000 Race Same Card",
+        currency="USD",
+        is_credit=True,
+        statement_live_from=LIVE_FROM_2031,
+    )
+    entry = make_entry(
+        db_session,
+        card,
+        "-120.00",
+        kind="expense",
+        entry_date=date(2031, 8, 10),
+        posted_date=date(2031, 8, 10),
+        merchant="0000 Race Diner",
+    )
+    db_session.commit()
+
+    conn1 = _make_verified_connection(db_session, cipher, label="0000 Race Conn 1", source_account_id=OLD_SRC)
+    map_account(db_session, conn1, OLD_SRC, card.id)
+    set_account_enabled(db_session, conn1, OLD_SRC, True)
+    sync_rows(
+        db_session,
+        cipher,
+        conn1,
+        page([tx("0000-race-old-1", 120.0, "2031-08-01", account=OLD_SRC, merchant="0000 Race Diner")], cursor="0000-rc-1"),
+        today=date(2031, 8, 25),
+    )
+    set_account_enabled(db_session, conn1, OLD_SRC, False)
+
+    conn2 = _make_verified_connection(
+        db_session, cipher, label="0000 Race Conn 2", source_account_id=NEW_SRC, mask="0002"
+    )
+    map_account(db_session, conn2, NEW_SRC, card.id, handover_date=date(2031, 8, 5))
+    set_account_enabled(db_session, conn2, NEW_SRC, True)
+    sync_rows(
+        db_session,
+        cipher,
+        conn2,
+        page([tx("0000-race-new-1", 120.0, "2031-08-18", account=NEW_SRC, merchant="0000 Race Diner")], cursor="0000-rc-2"),
+        today=date(2031, 8, 30),
+    )
+
+    row1 = by_provider_id(db_session, conn1.id)["0000-race-old-1"]
+    row2 = by_provider_id(db_session, conn2.id)["0000-race-new-1"]
+    assert row1.state == "review" and row2.state == "review"
+
+    real_claimed = card_feed_actions.claimed_ledger_entry_ids
+    t1_holds_lock = threading.Event()
+    t2_attempting = threading.Event()
+    order: list[str] = []
+
+    def gated_claimed(db, ledger_account_id, *, exclude_row_ids=()):
+        if row1.id in exclude_row_ids:
+            order.append("t1_claimed")
+            t1_holds_lock.set()
+            t2_attempting.wait(timeout=5)
+            time.sleep(0.15)
+        else:
+            order.append("t2_claimed")
+        return real_claimed(db, ledger_account_id, exclude_row_ids=exclude_row_ids)
+
+    monkeypatch.setattr(card_feed_actions, "claimed_ledger_entry_ids", gated_claimed)
+
+    SessionLocal = sessionmaker(bind=pg_engine, autoflush=False)
+    results: dict[str, object] = {}
+
+    def run_t1():
+        s = SessionLocal()
+        try:
+            results["t1"] = card_feed_actions.link(s, row1.id, entry.id, actor="api")
+            order.append("t1_committed")
+        except Exception as exc:
+            results["t1_err"] = exc
+        finally:
+            s.close()
+
+    def run_t2():
+        assert t1_holds_lock.wait(timeout=5)
+        t2_attempting.set()
+        s = SessionLocal()
+        try:
+            results["t2"] = card_feed_actions.link(s, row2.id, entry.id, actor="api")
+        except Exception as exc:
+            results["t2_err"] = exc
+        finally:
+            s.close()
+
+    th1 = threading.Thread(target=run_t1)
+    th2 = threading.Thread(target=run_t2)
+    th1.start()
+    th2.start()
+    th1.join(timeout=10)
+    th2.join(timeout=10)
+    assert not th1.is_alive() and not th2.is_alive()
+
+    assert "t1_err" not in results
+    assert isinstance(results.get("t2_err"), ConflictError)
+    assert "entry already claimed by another feed row" in str(results["t2_err"])
+    # t2 must not read claims until t1 has released the card claim lock at commit.
+    assert order.index("t1_claimed") < order.index("t2_claimed")
+
+    db_session.expire_all()
+    r1_after = db_session.get(FeedTransaction, row1.id)
+    r2_after = db_session.get(FeedTransaction, row2.id)
+    assert (r1_after.state, r1_after.ledger_entry_id) == ("matched", entry.id)
+    assert (r2_after.state, r2_after.ledger_entry_id) == ("review", None)
+
+
+def test_concurrent_split_group_different_members_across_connections(pg_engine, db_session, cipher, monkeypatch):
+    """Two sessions racing on different members of one split group (manual link on disabled old connection vs
+    automatic whole-group match on new connection) serialize on the per-card claim lock: the split group is
+    claimed at most once."""
+    card = make_account(
+        db_session,
+        name="0000 Race Split Card",
+        currency="USD",
+        is_credit=True,
+        statement_live_from=LIVE_FROM_2031,
+    )
+    group = EntryGroup(kind="split", name="0000 Split Market", merchant="0000 Split Market")
+    db_session.add(group)
+    db_session.flush()
+    member_a = make_entry(
+        db_session,
+        card,
+        "-30.00",
+        kind="expense",
+        entry_date=date(2031, 8, 12),
+        posted_date=date(2031, 8, 12),
+        merchant="0000 Split Market",
+        group_id=group.id,
+    )
+    member_b = make_entry(
+        db_session,
+        card,
+        "-20.00",
+        kind="expense",
+        entry_date=date(2031, 8, 12),
+        posted_date=date(2031, 8, 12),
+        merchant="0000 Split Market",
+        group_id=group.id,
+    )
+    db_session.commit()
+    assert member_a.id < member_b.id
+
+    conn1 = _make_verified_connection(db_session, cipher, label="0000 Split Old", source_account_id=OLD_SRC)
+    map_account(db_session, conn1, OLD_SRC, card.id)
+    set_account_enabled(db_session, conn1, OLD_SRC, True)
+    sync_rows(
+        db_session,
+        cipher,
+        conn1,
+        page([tx("0000-sp-old-row", 20.0, "2031-08-01", account=OLD_SRC, merchant="0000 Split Market")], cursor="0000-sr-1"),
+        today=date(2031, 8, 25),
+    )
+    set_account_enabled(db_session, conn1, OLD_SRC, False)
+
+    conn2 = _make_verified_connection(
+        db_session, cipher, label="0000 Split New", source_account_id=NEW_SRC, mask="0002"
+    )
+    map_account(db_session, conn2, NEW_SRC, card.id, handover_date=date(2031, 8, 5))
+    set_account_enabled(db_session, conn2, NEW_SRC, True)
+    # Seed conn2 row directly as staged (not yet matched) so match_connection races with manual link on conn1.
+    sync_rows(
+        db_session,
+        cipher,
+        conn2,
+        page([tx("0000-sp-new-whole", 50.0, "2031-08-12", account=NEW_SRC, merchant="0000 Split Market")], cursor="0000-sr-2"),
+        today=date(2031, 8, 13),
+    )
+    row_old = by_provider_id(db_session, conn1.id)["0000-sp-old-row"]
+    row_new = by_provider_id(db_session, conn2.id)["0000-sp-new-whole"]
+    # Reset row_new back to staged so both sides start with an empty claim set.
+    row_new.state = "staged"
+    row_new.ledger_entry_id = None
+    row_new.matched_at = None
+    row_new.review_reason = None
+    row_new.reason = None
+    db_session.commit()
+    assert row_old.state == "review" and row_new.state == "staged"
+
+    real_actions_claimed = card_feed_actions.claimed_ledger_entry_ids
+    t1_holds_lock = threading.Event()
+    t2_attempting = threading.Event()
+
+    def gated_actions_claimed(db, ledger_account_id, *, exclude_row_ids=()):
+        t1_holds_lock.set()
+        t2_attempting.wait(timeout=5)
+        time.sleep(0.15)
+        return real_actions_claimed(db, ledger_account_id, exclude_row_ids=exclude_row_ids)
+
+    monkeypatch.setattr(card_feed_actions, "claimed_ledger_entry_ids", gated_actions_claimed)
+
+    SessionLocal = sessionmaker(bind=pg_engine, autoflush=False)
+    results: dict[str, object] = {}
+
+    def run_manual_link():
+        s = SessionLocal()
+        try:
+            results["manual"] = card_feed_actions.link(s, row_old.id, member_b.id, actor="api")
+        except Exception as exc:
+            results["manual_err"] = exc
+        finally:
+            s.close()
+
+    def run_auto_match():
+        assert t1_holds_lock.wait(timeout=5)
+        t2_attempting.set()
+        s = SessionLocal()
+        try:
+            c2 = s.get(FeedConnection, conn2.id)
+            results["match"] = match_connection(s, c2, today=date(2031, 8, 25))
+        except Exception as exc:
+            results["match_err"] = exc
+        finally:
+            s.close()
+
+    th1 = threading.Thread(target=run_manual_link)
+    th2 = threading.Thread(target=run_auto_match)
+    th1.start()
+    th2.start()
+    th1.join(timeout=10)
+    th2.join(timeout=10)
+    assert not th1.is_alive() and not th2.is_alive()
+
+    assert "manual_err" not in results
+    assert "match_err" not in results
+    assert results["match"].status == "ok" and results["match"].matched == 0
+
+    db_session.expire_all()
+    r_old_after = db_session.get(FeedTransaction, row_old.id)
+    r_new_after = db_session.get(FeedTransaction, row_new.id)
+    assert (r_old_after.state, r_old_after.ledger_entry_id) == ("matched", member_b.id)
+    assert r_new_after.state != "matched" and r_new_after.ledger_entry_id is None
+
+
+def test_auto_vs_manual_race_leaves_other_batch_rows_matched(pg_engine, db_session, cipher, monkeypatch):
+    """In an auto-vs-manual race (both under the shared card lock and if a unique-index conflict slips into
+    the savepoint), the losing auto-match row is skipped and the batch's other rows still match and commit."""
+    card = make_account(
+        db_session,
+        name="0000 Batch Race Card",
+        currency="USD",
+        is_credit=True,
+        statement_live_from=LIVE_FROM_2031,
+    )
+    entry_contested = make_entry(
+        db_session,
+        card,
+        "-120.00",
+        kind="expense",
+        entry_date=date(2031, 8, 14),
+        posted_date=date(2031, 8, 14),
+        merchant="0000 Contested Shop",
+    )
+    entry_other = make_entry(
+        db_session,
+        card,
+        "-88.50",
+        kind="expense",
+        entry_date=date(2031, 8, 15),
+        posted_date=date(2031, 8, 15),
+        merchant="0000 Safe Shop",
+    )
+    entry_savepoint_contested = make_entry(
+        db_session,
+        card,
+        "-64.00",
+        kind="expense",
+        entry_date=date(2031, 8, 16),
+        posted_date=date(2031, 8, 16),
+        merchant="0000 Savepoint Shop",
+    )
+    entry_savepoint_other = make_entry(
+        db_session,
+        card,
+        "-45.00",
+        kind="expense",
+        entry_date=date(2031, 8, 17),
+        posted_date=date(2031, 8, 17),
+        merchant="0000 Savepoint Other",
+    )
+    db_session.commit()
+
+    conn1 = _make_verified_connection(db_session, cipher, label="0000 Batch Old", source_account_id=OLD_SRC)
+    map_account(db_session, conn1, OLD_SRC, card.id)
+    set_account_enabled(db_session, conn1, OLD_SRC, True)
+    sync_rows(
+        db_session,
+        cipher,
+        conn1,
+        page(
+            [
+                tx("0000-bo-1", 120.0, "2031-08-01", account=OLD_SRC, merchant="0000 Contested Shop"),
+                tx("0000-bo-2", 64.0, "2031-08-02", account=OLD_SRC, merchant="0000 Savepoint Shop"),
+            ],
+            cursor="0000-br-1",
+        ),
+        today=date(2031, 8, 25),
+    )
+    set_account_enabled(db_session, conn1, OLD_SRC, False)
+
+    conn2 = _make_verified_connection(
+        db_session, cipher, label="0000 Batch New", source_account_id=NEW_SRC, mask="0002"
+    )
+    map_account(db_session, conn2, NEW_SRC, card.id, handover_date=date(2031, 8, 10))
+    set_account_enabled(db_session, conn2, NEW_SRC, True)
+
+    # Part 1: locked auto-vs-manual race on entry_contested while entry_other is in the same batch.
+    sync_rows(
+        db_session,
+        cipher,
+        conn2,
+        page(
+            [
+                tx("0000-bn-contested", 120.0, "2031-08-14", account=NEW_SRC, merchant="0000 Contested Shop"),
+                tx("0000-bn-other", 88.5, "2031-08-15", account=NEW_SRC, merchant="0000 Safe Shop"),
+            ],
+            cursor="0000-br-2",
+        ),
+        today=date(2031, 8, 16),
+    )
+    row_old_1 = by_provider_id(db_session, conn1.id)["0000-bo-1"]
+    row_old_2 = by_provider_id(db_session, conn1.id)["0000-bo-2"]
+    row_bn_contested = by_provider_id(db_session, conn2.id)["0000-bn-contested"]
+    row_bn_other = by_provider_id(db_session, conn2.id)["0000-bn-other"]
+    for r in (row_bn_contested, row_bn_other):
+        r.state = "staged"
+        r.ledger_entry_id = None
+        r.matched_at = None
+    db_session.commit()
+
+    real_actions_claimed = card_feed_actions.claimed_ledger_entry_ids
+    t1_holds_lock = threading.Event()
+    t2_attempting = threading.Event()
+
+    def gated_actions_claimed(db, ledger_account_id, *, exclude_row_ids=()):
+        t1_holds_lock.set()
+        t2_attempting.wait(timeout=5)
+        time.sleep(0.15)
+        return real_actions_claimed(db, ledger_account_id, exclude_row_ids=exclude_row_ids)
+
+    monkeypatch.setattr(card_feed_actions, "claimed_ledger_entry_ids", gated_actions_claimed)
+    SessionLocal = sessionmaker(bind=pg_engine, autoflush=False)
+    results: dict[str, object] = {}
+
+    def run_manual():
+        s = SessionLocal()
+        try:
+            results["manual"] = card_feed_actions.link(s, row_old_1.id, entry_contested.id, actor="api")
+        except Exception as exc:
+            results["manual_err"] = exc
+        finally:
+            s.close()
+
+    def run_match():
+        assert t1_holds_lock.wait(timeout=5)
+        t2_attempting.set()
+        s = SessionLocal()
+        try:
+            c2 = s.get(FeedConnection, conn2.id)
+            results["match"] = match_connection(s, c2, today=date(2031, 8, 16))
+        except Exception as exc:
+            results["match_err"] = exc
+        finally:
+            s.close()
+
+    th1 = threading.Thread(target=run_manual)
+    th2 = threading.Thread(target=run_match)
+    th1.start()
+    th2.start()
+    th1.join(timeout=10)
+    th2.join(timeout=10)
+    assert not th1.is_alive() and not th2.is_alive()
+    assert "manual_err" not in results and "match_err" not in results
+    assert results["match"].status == "ok" and results["match"].matched == 1
+
+    db_session.expire_all()
+    assert db_session.get(FeedTransaction, row_old_1.id).ledger_entry_id == entry_contested.id
+    assert db_session.get(FeedTransaction, row_bn_contested.id).state == "staged"
+    assert db_session.get(FeedTransaction, row_bn_contested.id).ledger_entry_id is None
+    assert (
+        db_session.get(FeedTransaction, row_bn_other.id).state,
+        db_session.get(FeedTransaction, row_bn_other.id).ledger_entry_id,
+    ) == ("matched", entry_other.id)
+
+    # Part 2: savepoint fallback when an unlocked write inserts a competing claim after claimed_ledger_entry_ids.
+    monkeypatch.setattr(card_feed_actions, "claimed_ledger_entry_ids", real_actions_claimed)
+    sync_rows(
+        db_session,
+        cipher,
+        conn2,
+        page(
+            [
+                tx("0000-bn-sp-contested", 64.0, "2031-08-16", account=NEW_SRC, merchant="0000 Savepoint Shop"),
+                tx("0000-bn-sp-other", 45.0, "2031-08-17", account=NEW_SRC, merchant="0000 Savepoint Other"),
+            ],
+            cursor="0000-br-3",
+        ),
+        today=date(2031, 8, 18),
+    )
+    row_sp_contested = by_provider_id(db_session, conn2.id)["0000-bn-sp-contested"]
+    row_sp_other = by_provider_id(db_session, conn2.id)["0000-bn-sp-other"]
+    for r in (row_sp_contested, row_sp_other):
+        r.state = "staged"
+        r.ledger_entry_id = None
+        r.matched_at = None
+    db_session.commit()
+
+    real_matcher_claimed = card_feed_matcher.claimed_ledger_entry_ids
+    injected = {"done": False}
+
+    def inject_after_read(db, ledger_account_id, *, exclude_row_ids=()):
+        seen = real_matcher_claimed(db, ledger_account_id, exclude_row_ids=exclude_row_ids)
+        if not injected["done"]:
+            injected["done"] = True
+            s_ext = SessionLocal()
+            try:
+                ext_row = s_ext.get(FeedTransaction, row_old_2.id)
+                ext_row.state = "matched"
+                ext_row.ledger_entry_id = entry_savepoint_contested.id
+                ext_row.matched_at = datetime(2031, 8, 18, 1, 0, tzinfo=timezone.utc)
+                s_ext.commit()
+            finally:
+                s_ext.close()
+        return seen
+
+    monkeypatch.setattr(card_feed_matcher, "claimed_ledger_entry_ids", inject_after_read)
+    summary = match_connection(db_session, conn2, today=date(2031, 8, 18))
+    assert summary.status == "ok" and summary.matched == 1 and summary.staged >= 1
+
+    db_session.expire_all()
+    assert (
+        db_session.get(FeedTransaction, row_sp_contested.id).state,
+        db_session.get(FeedTransaction, row_sp_contested.id).ledger_entry_id,
+    ) == ("staged", None)
+    assert (
+        db_session.get(FeedTransaction, row_sp_other.id).state,
+        db_session.get(FeedTransaction, row_sp_other.id).ledger_entry_id,
+    ) == ("matched", entry_savepoint_other.id)
+
+
+def test_repeated_connection_changes_a_to_b_to_c_and_currency_rule(db_session, cipher):
+    """A -> B -> C with one resend in B plus one resend and one genuine twin in C: B's resent row does not
+    inflate the pool, so exactly one C row is marked resent and the genuine twin reaches matching/review.
+    A different currency on the same date and amount is never marked resent."""
+    card = make_account(
+        db_session,
+        name="0000 Multi Gen Card",
+        currency="USD",
+        is_credit=True,
+        statement_live_from=LIVE_FROM_2031,
+    )
+    entry_a_first = make_entry(
+        db_session,
+        card,
+        "-88.50",
+        kind="expense",
+        entry_date=date(2031, 7, 10),
+        posted_date=date(2031, 7, 10),
+        merchant="0000 Gen Cafe",
+    )
+    entry_c_twin = make_entry(
+        db_session,
+        card,
+        "-88.50",
+        kind="expense",
+        entry_date=date(2031, 7, 10),
+        posted_date=date(2031, 7, 10),
+        merchant="0000 Gen Cafe 2",
+    )
+    db_session.commit()
+
+    src_a, src_b, src_c = "0000-acct-gen-a", "0000-acct-gen-b", "0000-acct-gen-c"
+    conn_a = _make_verified_connection(db_session, cipher, label="0000 Gen A", source_account_id=src_a, mask="0001")
+    map_account(db_session, conn_a, src_a, card.id)
+    set_account_enabled(db_session, conn_a, src_a, True)
+    sync_rows(
+        db_session,
+        cipher,
+        conn_a,
+        page(
+            [
+                tx("0000-a-cafe", 88.5, "2031-07-10", account=src_a, merchant="0000 Gen Cafe"),
+                tx("0000-a-unrec", 42.0, "2031-07-10", account=src_a, merchant="0000 Gen Shop"),
+            ],
+            cursor="0000-ga-1",
+        ),
+        today=date(2031, 7, 25),
+    )
+    assert by_provider_id(db_session, conn_a.id)["0000-a-cafe"].state == "review"
+    # Link A's first cafe row so only entry_c_twin remains unclaimed.
+    card_feed_actions.link(db_session, by_provider_id(db_session, conn_a.id)["0000-a-cafe"].id, entry_a_first.id)
+    set_account_enabled(db_session, conn_a, src_a, False)
+
+    # Connection B receives the resends from A (both marked resent_from_previous).
+    conn_b = _make_verified_connection(db_session, cipher, label="0000 Gen B", source_account_id=src_b, mask="0002")
+    map_account(db_session, conn_b, src_b, card.id, handover_date=date(2031, 7, 5))
+    set_account_enabled(db_session, conn_b, src_b, True)
+    sync_rows(
+        db_session,
+        cipher,
+        conn_b,
+        page(
+            [
+                tx("0000-b-cafe-resent", 88.5, "2031-07-10", account=src_b, merchant="0000 Gen Cafe"),
+                tx("0000-b-unrec-resent", 42.0, "2031-07-10", account=src_b, merchant="0000 Gen Shop"),
+            ],
+            cursor="0000-gb-1",
+        ),
+        today=date(2031, 7, 25),
+    )
+    b_rows = by_provider_id(db_session, conn_b.id)
+    assert b_rows["0000-b-cafe-resent"].state == "resent_from_previous"
+    assert b_rows["0000-b-unrec-resent"].state == "resent_from_previous"
+    set_account_enabled(db_session, conn_b, src_b, False)
+
+    # Connection C receives resends PLUS genuine twins on the same date & amount, plus a different-currency charge.
+    conn_c = _make_verified_connection(db_session, cipher, label="0000 Gen C", source_account_id=src_c, mask="0003")
+    map_account(db_session, conn_c, src_c, card.id, handover_date=date(2031, 7, 5))
+    set_account_enabled(db_session, conn_c, src_c, True)
+    res_c = sync_rows(
+        db_session,
+        cipher,
+        conn_c,
+        page(
+            [
+                tx("0000-c-cafe-1", 88.5, "2031-07-10", account=src_c, merchant="0000 Gen Cafe"),
+                tx("0000-c-cafe-2", 88.5, "2031-07-10", account=src_c, merchant="0000 Gen Cafe 2"),
+                tx("0000-c-unrec-1", 42.0, "2031-07-10", account=src_c, merchant="0000 Gen Shop"),
+                tx("0000-c-unrec-2", 42.0, "2031-07-10", account=src_c, merchant="0000 Gen Shop 2"),
+                tx("0000-c-diff-ccy", 88.5, "2031-07-10", account=src_c, currency="EUR", merchant="0000 Euro Shop"),
+            ],
+            cursor="0000-gc-1",
+        ),
+        today=date(2031, 7, 25),
+    )
+    assert res_c.match is not None
+    assert (res_c.match.resent_from_previous, res_c.match.matched, res_c.match.review) == (2, 1, 2)
+
+    c_rows = by_provider_id(db_session, conn_c.id)
+    assert c_rows["0000-c-cafe-1"].state == "resent_from_previous"
+    assert (c_rows["0000-c-cafe-2"].state, c_rows["0000-c-cafe-2"].ledger_entry_id) == ("matched", entry_c_twin.id)
+    assert c_rows["0000-c-unrec-1"].state == "resent_from_previous"
+    assert (c_rows["0000-c-unrec-2"].state, c_rows["0000-c-unrec-2"].review_reason) == ("review", REASON_UNRECORDED)
+    assert (c_rows["0000-c-diff-ccy"].state, c_rows["0000-c-diff-ccy"].review_reason) == ("review", REASON_UNRECORDED)
+
+
+def test_previous_provider_pending_rows_excluded_from_overlap_pool_and_upper_bound(db_session, cipher):
+    """Provider-pending rows on an old connection (both ordinary pending rows and linked rows that reverted to
+    pending with posted_date still set) are excluded from the overlap pool and from last_old_row_date."""
+    card = make_account(
+        db_session,
+        name="0000 Pending Overlap Card",
+        currency="USD",
+        is_credit=True,
+        statement_live_from=LIVE_FROM_2031,
+    )
+    entry_linked = make_entry(
+        db_session,
+        card,
+        "-120.00",
+        kind="expense",
+        entry_date=date(2031, 7, 18),
+        posted_date=date(2031, 7, 18),
+        merchant="0000 Revert Shop",
+    )
+    db_session.commit()
+
+    conn1 = _make_verified_connection(db_session, cipher, label="0000 Pend Old", source_account_id=OLD_SRC)
+    map_account(db_session, conn1, OLD_SRC, card.id)
+    set_account_enabled(db_session, conn1, OLD_SRC, True)
+    sync_rows(
+        db_session,
+        cipher,
+        conn1,
+        page(
+            [
+                tx("0000-po-posted", 60.0, "2031-07-10", account=OLD_SRC, merchant="0000 Posted Shop"),
+                tx("0000-po-pend", 35.0, "2031-07-15", account=OLD_SRC, pending=True, merchant="0000 Pend Shop"),
+                tx("0000-po-revert", 120.0, "2031-07-18", account=OLD_SRC, merchant="0000 Revert Shop"),
+            ],
+            cursor="0000-po-1",
+        ),
+        today=date(2031, 7, 25),
+    )
+    assert by_provider_id(db_session, conn1.id)["0000-po-revert"].ledger_entry_id == entry_linked.id
+
+    # Provider turns the linked row back to pending: sync keeps pending=False and posted_date set, but sets
+    # provider_pending=True (sync.py:243-264).
+    sync_rows(
+        db_session,
+        cipher,
+        conn1,
+        page(
+            modified=[
+                tx("0000-po-revert", 120.0, "2031-07-18", account=OLD_SRC, pending=True, merchant="0000 Revert Shop"),
+            ],
+            cursor="0000-po-2",
+        ),
+        today=date(2031, 7, 25),
+    )
+    reverted = by_provider_id(db_session, conn1.id)["0000-po-revert"]
+    assert reverted.pending is False and reverted.provider_pending is True
+    assert reverted.posted_date == date(2031, 7, 18) and reverted.ledger_entry_id is None
+    set_account_enabled(db_session, conn1, OLD_SRC, False)
+
+    conn2 = _make_verified_connection(
+        db_session, cipher, label="0000 Pend New", source_account_id=NEW_SRC, mask="0002"
+    )
+    map_account(db_session, conn2, NEW_SRC, card.id, handover_date=date(2031, 7, 8))
+    set_account_enabled(db_session, conn2, NEW_SRC, True)
+    res = sync_rows(
+        db_session,
+        cipher,
+        conn2,
+        page(
+            [
+                tx("0000-pn-resent", 60.0, "2031-07-10", account=NEW_SRC, merchant="0000 Posted Shop"),
+                tx("0000-pn-from-pend", 35.0, "2031-07-15", account=NEW_SRC, merchant="0000 Pend Shop"),
+                tx("0000-pn-from-revert", 120.0, "2031-07-18", account=NEW_SRC, merchant="0000 Revert Shop"),
+            ],
+            cursor="0000-pn-1",
+        ),
+        today=date(2031, 7, 30),
+    )
+    assert res.match is not None
+    assert (res.match.resent_from_previous, res.match.matched, res.match.review) == (1, 1, 1)
+
+    new_rows = by_provider_id(db_session, conn2.id)
+    assert new_rows["0000-pn-resent"].state == "resent_from_previous"
+    assert (new_rows["0000-pn-from-pend"].state, new_rows["0000-pn-from-pend"].review_reason) == (
+        "review",
+        REASON_UNRECORDED,
+    )
+    assert (new_rows["0000-pn-from-revert"].state, new_rows["0000-pn-from-revert"].ledger_entry_id) == (
+        "matched",
+        entry_linked.id,
+    )
+
+
+def test_resent_row_reevaluated_on_correction_removal_and_idempotent_resync(db_session, cipher, client):
+    """Provider corrections to a resent_from_previous row re-evaluate cutoff and resent eligibility;
+    removal keeps removed_at and stops counting it as resent; an unchanged re-sync is idempotent."""
+    card = make_account(
+        db_session,
+        name="0000 Correct Resent Card",
+        currency="USD",
+        is_credit=True,
+        statement_live_from=LIVE_FROM_2031,
+    )
+    entry_corrected = make_entry(
+        db_session,
+        card,
+        "-135.00",
+        kind="expense",
+        entry_date=date(2031, 8, 14),
+        posted_date=date(2031, 8, 14),
+        merchant="0000 Corrected Match",
+    )
+    db_session.commit()
+
+    conn1 = _make_verified_connection(db_session, cipher, label="0000 Corr Old", source_account_id=OLD_SRC)
+    map_account(db_session, conn1, OLD_SRC, card.id)
+    set_account_enabled(db_session, conn1, OLD_SRC, True)
+    sync_rows(
+        db_session,
+        cipher,
+        conn1,
+        page(
+            [
+                tx("0000-co-1", 120.0, "2031-08-14", account=OLD_SRC),
+                tx("0000-co-2", 88.5, "2031-08-14", account=OLD_SRC),
+                tx("0000-co-3", 55.0, "2031-08-14", account=OLD_SRC),
+                tx("0000-co-4", 44.0, "2031-08-14", account=OLD_SRC),
+                tx("0000-co-5", 33.0, "2031-08-14", account=OLD_SRC),
+            ],
+            cursor="0000-co-c1",
+        ),
+        today=date(2031, 8, 25),
+    )
+    set_account_enabled(db_session, conn1, OLD_SRC, False)
+
+    conn2 = _make_verified_connection(
+        db_session, cipher, label="0000 Corr New", source_account_id=NEW_SRC, mask="0002"
+    )
+    map_account(db_session, conn2, NEW_SRC, card.id, handover_date=date(2031, 8, 12))
+    set_account_enabled(db_session, conn2, NEW_SRC, True)
+    sync_rows(
+        db_session,
+        cipher,
+        conn2,
+        page(
+            [
+                tx("0000-cn-break-rev", 120.0, "2031-08-14", account=NEW_SRC, merchant="0000 Break Rev"),
+                tx("0000-cn-break-match", 88.5, "2031-08-14", account=NEW_SRC, merchant="0000 Corrected Match"),
+                tx("0000-cn-pre-handover", 55.0, "2031-08-14", account=NEW_SRC, merchant="0000 Pre Move"),
+                tx("0000-cn-remove", 44.0, "2031-08-14", account=NEW_SRC, merchant="0000 Remove Me"),
+                tx("0000-cn-same", 33.0, "2031-08-14", account=NEW_SRC, merchant="0000 Stay Same"),
+            ],
+            cursor="0000-cn-c1",
+        ),
+        today=date(2031, 8, 25),
+    )
+    resp_before = client.get("/card-feed/review", params={"connection_id": conn2.id, "include_all": "true"})
+    assert resp_before.status_code == 200 and resp_before.json()["counts"]["resent_from_previous"] == 5
+
+    snap_before = snapshot_ledger_tables(db_session)
+
+    # Sync 2: corrections (break match -> review; break match -> matched; move before handover -> out_of_scope;
+    # unchanged keys -> idempotent resent) plus one removal.
+    res2 = sync_rows(
+        db_session,
+        cipher,
+        conn2,
+        page(
+            modified=[
+                tx("0000-cn-break-rev", 125.0, "2031-08-14", account=NEW_SRC, merchant="0000 Break Rev"),
+                tx("0000-cn-break-match", 135.0, "2031-08-14", account=NEW_SRC, merchant="0000 Corrected Match"),
+                tx("0000-cn-pre-handover", 55.0, "2031-08-10", account=NEW_SRC, merchant="0000 Pre Move"),
+                tx("0000-cn-same", 33.0, "2031-08-14", account=NEW_SRC, merchant="0000 Stay Same Renamed"),
+            ],
+            removed=[{"transaction_id": "0000-cn-remove", "account_id": NEW_SRC}],
+            cursor="0000-cn-c2",
+        ),
+        today=date(2031, 8, 25),
+    )
+    assert res2.result == "ok" and res2.match is not None
+    assert (res2.match.matched, res2.match.review, res2.match.resent_from_previous) == (1, 1, 0)
+
+    rows = by_provider_id(db_session, conn2.id)
+    assert (rows["0000-cn-break-rev"].state, rows["0000-cn-break-rev"].review_reason) == ("review", REASON_UNRECORDED)
+    assert (rows["0000-cn-break-match"].state, rows["0000-cn-break-match"].ledger_entry_id) == (
+        "matched",
+        entry_corrected.id,
+    )
+    assert (rows["0000-cn-pre-handover"].state, rows["0000-cn-pre-handover"].reason) == (
+        "out_of_scope",
+        HANDOVER_OUT_OF_SCOPE_REASON,
+    )
+    assert rows["0000-cn-remove"].removed_at is not None and rows["0000-cn-remove"].ledger_entry_id is None
+    assert (rows["0000-cn-same"].state, rows["0000-cn-same"].reason) == (
+        "resent_from_previous",
+        RESENT_FROM_PREVIOUS_REASON,
+    )
+
+    resp_after = client.get("/card-feed/review", params={"connection_id": conn2.id, "include_all": "true"})
+    assert resp_after.status_code == 200
+    body_after = resp_after.json()
+    assert body_after["total"] == 1
+    assert [item["id"] for item in body_after["items"]] == [rows["0000-cn-break-rev"].id]
+    # Removed resent row is NOT counted; only 0000-cn-same remains counted as resent_from_previous.
+    assert body_after["counts"]["resent_from_previous"] == 1
+    assert body_after["counts"]["out_of_scope"] == 1
+    assert body_after["counts"]["matched"] == 1
+    assert body_after["counts"]["review"] == 1
+    assert snapshot_ledger_tables(db_session) == snap_before
+
+    # Currency change also breaks resent eligibility and makes the row visible.
+    sync_rows(
+        db_session,
+        cipher,
+        conn2,
+        page(
+            modified=[tx("0000-cn-same", 33.0, "2031-08-14", account=NEW_SRC, currency="EUR")],
+            cursor="0000-cn-c3",
+        ),
+        today=date(2031, 8, 25),
+    )
+    rows_c3 = by_provider_id(db_session, conn2.id)
+    assert (rows_c3["0000-cn-same"].state, rows_c3["0000-cn-same"].review_reason) == ("review", REASON_UNRECORDED)
+    resp_c3 = client.get("/card-feed/review", params={"connection_id": conn2.id, "include_all": "true"})
+    assert resp_c3.json()["counts"]["resent_from_previous"] == 0
+    assert snapshot_ledger_tables(db_session) == snap_before
+
+
+def test_manual_link_refuses_provider_pending_and_pre_cutoff_known_date(db_session, cipher, client):
+    """Manual link returns HTTP 409 for provider-pending review rows and for rows whose known date
+    (provider_date, else authorized_date) is before handover_date or statement_live_from, even when posted_date
+    is empty."""
+    card = make_account(
+        db_session,
+        name="0000 Link Guard Card",
+        currency="USD",
+        is_credit=True,
+        statement_live_from=date(2031, 3, 1),
+    )
+    entry = make_entry(
+        db_session,
+        card,
+        "-120.00",
+        kind="expense",
+        entry_date=date(2031, 3, 16),
+        posted_date=date(2031, 3, 16),
+        merchant="0000 Guard Shop",
+    )
+    db_session.commit()
+
+    conn1 = _make_verified_connection(db_session, cipher, label="0000 Guard Old", source_account_id=OLD_SRC)
+    map_account(db_session, conn1, OLD_SRC, card.id)
+
+    conn2 = _make_verified_connection(
+        db_session, cipher, label="0000 Guard New", source_account_id=NEW_SRC, mask="0002"
+    )
+    map_account(db_session, conn2, NEW_SRC, card.id, handover_date=date(2031, 3, 13))
+    set_account_enabled(db_session, conn2, NEW_SRC, True)
+
+    sync_rows(
+        db_session,
+        cipher,
+        conn2,
+        page(
+            [
+                tx("0000-lg-pend", 88.5, "2031-03-16", account=NEW_SRC, merchant="0000 Back To Pend"),
+                tx("0000-lg-pre-ho", 88.5, "2031-03-16", account=NEW_SRC, merchant="0000 Pre Handover"),
+                tx("0000-lg-pre-live", 88.5, "2031-03-16", account=NEW_SRC, merchant="0000 Pre Live"),
+                tx("0000-lg-pre-auth", 88.5, "2031-03-16", account=NEW_SRC, merchant="0000 Pre Auth"),
+            ],
+            cursor="0000-lg-1",
+        ),
+        today=date(2031, 3, 28),
+    )
+
+    rows = by_provider_id(db_session, conn2.id)
+    # 1. Decided (ignored) row turns pending again -> enters review with provider_pending=True, posted_date=None.
+    card_feed_actions.ignore(db_session, rows["0000-lg-pend"].id, "0000 test ignore", actor="api")
+    sync_rows(
+        db_session,
+        cipher,
+        conn2,
+        page(
+            modified=[tx("0000-lg-pend", 88.5, "2031-03-16", account=NEW_SRC, pending=True, merchant="0000 Back To Pend")],
+            cursor="0000-lg-2",
+        ),
+        today=date(2031, 3, 28),
+    )
+    rows = by_provider_id(db_session, conn2.id)
+    pend_row = rows["0000-lg-pend"]
+    assert pend_row.state == "review" and pend_row.provider_pending is True and pend_row.posted_date is None
+
+    resp_pend = client.post(f"/card-feed/review/{pend_row.id}/link", json={"entry_id": entry.id})
+    assert resp_pend.status_code == 409
+    assert "pending" in resp_pend.json()["message"].lower()
+
+    # 2. Review rows with posted_date empty whose known date (provider_date, else authorized_date) is before
+    # handover_date or statement_live_from.
+    pre_ho = db_session.get(FeedTransaction, rows["0000-lg-pre-ho"].id)
+    pre_ho.posted_date = None
+    pre_ho.provider_date = date(2031, 3, 10)  # before handover_date=2031-03-13
+    pre_ho.provider_pending = False
+
+    pre_live = db_session.get(FeedTransaction, rows["0000-lg-pre-live"].id)
+    pre_live.posted_date = None
+    pre_live.provider_date = date(2031, 2, 20)  # before statement_live_from=2031-03-01
+    pre_live.provider_pending = False
+
+    pre_auth = db_session.get(FeedTransaction, rows["0000-lg-pre-auth"].id)
+    pre_auth.posted_date = None
+    pre_auth.provider_date = None
+    pre_auth.authorized_date = date(2031, 3, 10)  # fallback known date before handover_date=2031-03-13
+    pre_auth.provider_pending = False
+    db_session.commit()
+
+    resp_ho = client.post(f"/card-feed/review/{pre_ho.id}/link", json={"entry_id": entry.id})
+    assert resp_ho.status_code == 409 and "handover_date" in resp_ho.json()["message"].lower()
+
+    resp_live = client.post(f"/card-feed/review/{pre_live.id}/link", json={"entry_id": entry.id})
+    assert resp_live.status_code == 409 and "statement_live_from" in resp_live.json()["message"].lower()
+
+    resp_auth = client.post(f"/card-feed/review/{pre_auth.id}/link", json={"entry_id": entry.id})
+    assert resp_auth.status_code == 409 and "handover_date" in resp_auth.json()["message"].lower()
+
+    db_session.expire_all()
+    for row_id in (pend_row.id, pre_ho.id, pre_live.id, pre_auth.id):
+        stored = db_session.get(FeedTransaction, row_id)
+        assert stored.state == "review" and stored.ledger_entry_id is None
