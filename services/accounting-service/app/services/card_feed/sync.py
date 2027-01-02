@@ -231,11 +231,19 @@ def _update_row(stored: FeedTransaction, row: FeedRow, live_from: date | None = 
         was = f"{stored.amount} {stored.currency} on {stored.provider_date}"
         if stored.authorized_date is not None:
             was += f", authorized {stored.authorized_date}"
+        before_posted = stored.posted_date or stored.provider_date
+        before_snapshot = {
+            "amount": None if stored.amount is None else str(stored.amount),
+            "currency": stored.currency,
+            "posted_date": None if before_posted is None else before_posted.isoformat(),
+            "authorized_date": None if stored.authorized_date is None else stored.authorized_date.isoformat(),
+        }
         _write_fields(stored, row)
         stored.posted_date = stored.provider_date  # a linked row stays a posted row, whatever the provider now says
         if changed and stored.state != "review":
             stored.state, stored.reason = "review", f"{CHANGED_AFTER_LINK} (was {was})"
             stored.review_reason = "changed_after_link"
+            stored.change_before = before_snapshot
         return
 
     if _is_auto_out_of_scope(stored):

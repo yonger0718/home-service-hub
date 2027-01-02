@@ -8,6 +8,7 @@ from sqlalchemy import (
     Boolean, CheckConstraint, Column, DDL, Date, DateTime, ForeignKey, Index, Integer, Numeric, String, Text,
     UniqueConstraint, event, func, text,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import attributes, validates
 
 from app.database import Base, TimestampMixin
@@ -25,7 +26,7 @@ FEED_CONNECTION_STATUSES = (
 FEED_HISTORY_STATUSES = ("partial", "complete")
 FEED_RUN_RESULTS = ("ok", "not_ready", "error")
 FEED_TRANSACTION_STATES = ("pending", "staged", "matched", "created", "review", "ignored", "out_of_scope")
-FEED_TRANSACTION_KINDS = ("purchase", "refund", "payment")
+FEED_TRANSACTION_KINDS = ("purchase", "refund", "payment", "reward")
 FEED_REVIEW_REASONS = (
     "ambiguous",
     "near",
@@ -241,6 +242,12 @@ class FeedTransaction(Base, TimestampMixin):
             unique=True,
             postgresql_where=text("ledger_entry_id IS NOT NULL AND state IN ('matched', 'created')"),
         ),
+        Index(
+            "ux_feed_transaction_book_credit_token",
+            "book_credit_token",
+            unique=True,
+            postgresql_where=text("book_credit_token IS NOT NULL"),
+        ),
     )
 
     id = Column(Integer, primary_key=True)
@@ -282,3 +289,5 @@ class FeedTransaction(Base, TimestampMixin):
     decided_at = Column(DateTime(timezone=True), nullable=True)
     decided_by = Column(String(64), nullable=True)
     decision_note = Column(Text, nullable=True)
+    change_before = Column(JSONB, nullable=True)
+    book_credit_token = Column(String(64), nullable=True)
