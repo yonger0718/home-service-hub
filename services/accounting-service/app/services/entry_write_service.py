@@ -390,8 +390,8 @@ KEEPABLE_FIELDS = frozenset({
     "invoice_number", "invoice_random",
 })
 
-# Split members inherit entry_date, entry_time, posted_date and project_id from the group when omitted.
-SPLIT_MEMBER_KEEPABLE_FIELDS = KEEPABLE_FIELDS - {"entry_time", "posted_date", "project_id"}
+# Existing full split members keep every optional field including entry_date, entry_time, posted_date and project_id.
+SPLIT_MEMBER_KEEPABLE_FIELDS = KEEPABLE_FIELDS | {"entry_date"}
 
 # Transfers keep out_amount required and in_amount with its existing meaning (not keepable).
 TRANSFER_KEEPABLE_FIELDS = frozenset({
@@ -451,9 +451,9 @@ def omitted_keepable(payload: BaseModel) -> frozenset[str]:
 
     - Entry (`EntryUpdateIn`): `KEEPABLE_FIELDS`, plus all four of `AMOUNT_GROUP_FIELDS` when none of the four
       was sent (if any one was sent, none of the four is kept).
-    - Existing split member (`SplitMemberIn`): `SPLIT_MEMBER_KEEPABLE_FIELDS` (`entry_date`, `entry_time`,
-      `posted_date` and `project_id` still default to the group), plus `AMOUNT_GROUP_FIELDS` when none of the four
-      was sent.
+    - Existing split member (`SplitMemberIn`): `SPLIT_MEMBER_KEEPABLE_FIELDS` (`KEEPABLE_FIELDS` plus `entry_date`;
+      omitted `entry_date`, `entry_time`, `posted_date` and `project_id` keep the member's stored values instead of
+      inheriting from the group), plus `AMOUNT_GROUP_FIELDS` when none of the four was sent.
     - Transfer (`TransferIn`): `TRANSFER_KEEPABLE_FIELDS` (`out_amount` stays required; `in_amount` is not kept).
 
     Called at the HTTP boundary only. A payload built in code has set only what its constructor was given, and for

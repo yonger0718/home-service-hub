@@ -102,8 +102,9 @@ ClientKey = Annotated[str, Field(min_length=1, max_length=64)]
 
 class SplitMemberIn(EntryIn):
     """A full split member. `id` names an existing member (PUT /splits/{id} upsert, the convert anchor); without
-    it the member is new. `client_key` is echoed in the response and never stored. entry_date, entry_time,
-    posted_date, project_id and tags default to the group's when omitted (split_service.member_payload)."""
+    it the member is new. `client_key` is echoed in the response and never stored. For new members (and direct
+    Python calls), entry_date, entry_time, posted_date, project_id and tags default to the group's when omitted
+    (split_service.member_payload); on HTTP updates existing full members keep their own stored values."""
 
     id: Int32 | None = None
     client_key: ClientKey | None = None

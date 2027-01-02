@@ -145,11 +145,14 @@ def put_split(group_id: int, payload: SplitIn, request: Request, drop_children: 
     Member deletion confirmation comes first, before preparation or locks; its `confirm_token` remains valid
     when adding `first_reward_token`. A reward 409 writes nothing; the final resend carries both tokens.
 
-    An existing member sent in the full form keeps omitted optional fields (`name`, `merchant`, `description`,
-    `category_id`, `counterparty_id`, `invoice_number`, `invoice_random`, `reward_rule_ids`, `tags`, and the amount
-    group when none of the four amount/FX fields is sent); `null` (and `[]` for lists) clears. `entry_date`,
-    `entry_time`, `posted_date` and `project_id` still default to the group. A new member is as on POST: the
-    group's tags, the card's basic rule. A kept value a member no longer fits answers 422 `members.{i}.{field}`
+    An existing member sent in the full form keeps every omitted optional field (`entry_date`, `entry_time`,
+    `posted_date`, `project_id`, `name`, `merchant`, `description`, `category_id`, `counterparty_id`,
+    `invoice_number`, `invoice_random`, `reward_rule_ids`, `tags`, and the amount group when none of the four
+    amount/FX fields is sent) from its stored row regardless of group-level values; `null` (and `[]` for lists)
+    clears where allowed (`posted_date: null` resets to `entry_date`). Group-level `entry_date`, `entry_time`,
+    `posted_date`, `project_id` and `tags` are defaults for new members only (a new member also gets the card's
+    basic rule). Group `name`, `merchant` and `description` keep their stored group values when omitted, clear on
+    `null` and replace on a sent value. A kept value a member no longer fits answers 422 `members.{i}.{field}`
     and nothing is written."""
     require_admin_to_confirm(request, drop_children or confirm_token is not None)
     require_admin_to_confirm(request, confirm_first_reward)

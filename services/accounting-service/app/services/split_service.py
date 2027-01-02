@@ -65,6 +65,7 @@ from .split_protection import protected_reason, protected_reasons
 
 SHARED_FIELDS = ("entry_date", "entry_time", "posted_date", "project_id", "tags")
 KEEP_FIELDS = ("name", "project_id", "tags", "description")  # what SplitKeepIn may change
+GROUP_KEEPABLE_FIELDS = ("name", "merchant", "description")  # group fields kept when omitted on HTTP PUT /splits
 
 
 def with_default_split_reward_rules(db: Session, payload: SplitIn) -> tuple[SplitIn, InferredRules]:
@@ -102,8 +103,9 @@ def with_default_split_reward_rules(db: Session, payload: SplitIn) -> tuple[Spli
 
 def member_payload(payload: SplitIn, member: SplitMemberIn) -> EntryIn:
     """One full member as an EntryIn; fields the member did not send come from the group, except posted_date,
-    which defaults to the member's own entry_date when the member sent one. The rework's client sends every
-    per-member field; this inheritance stays for callers that omit them (§1.3)."""
+    which defaults to the member's own entry_date when the member sent one. Used for new members (POST /splits,
+    new members on PUT /splits and convert) and direct Python callers (`keep_omitted=False`); on HTTP updates
+    existing full members keep omitted stored fields instead of inheriting from the group (`_full_member`)."""
     data = member.model_dump(exclude={"id", "client_key"})
     own_date = data["entry_date"]  # captured before the loop fills entry_date from the group
     for field in SHARED_FIELDS:
@@ -151,15 +153,17 @@ class _Member:
     prepared: PreparedEntry | None = None
     kept: frozenset[str] = frozenset()  # "full" only: the fields the body left out, filled from the stored row
     kept_fx: StoredFxSnapshot | None = None  # "full" only: stored amount + FX triple when all 4 amount fields omitted
+    null_entry_date: bool = False  # "full" HTTP only: body explicitly sent `entry_date: null` (refused in _prepare)
 
 
 def _full_member(db: Session, payload: SplitIn, index: int, item: SplitMemberIn, entry: LedgerEntry,
                  keep_omitted: bool, **fields) -> _Member:
     """An existing member sent in the full form. With `keep_omitted` (the HTTP routes) every omitted keepable
-    field (`SPLIT_MEMBER_KEEPABLE_FIELDS`, plus `AMOUNT_GROUP_FIELDS` when none of the four was sent) keeps the
-    stored row's value; `entry_date`, `entry_time`, `posted_date` and `project_id` still default to the group
-    when omitted (`member_payload`). Kept values are read here, before the locks; `_assert_kept` answers 409
-    retry when any of them moved before the locks (`_revalidate` for PUT /splits, the anchor's lock for a
+    field (`SPLIT_MEMBER_KEEPABLE_FIELDS` — `KEEPABLE_FIELDS` plus `entry_date`, so `entry_date`, `entry_time`,
+    `posted_date` and `project_id` always keep the member's stored values rather than inheriting from the group —
+    plus `AMOUNT_GROUP_FIELDS` when none of the four was sent) keeps the stored row's value; sent values (including
+    `null` / `[]` where allowed) replace it. Kept values are read here, before the locks; `_assert_kept` answers
+    409 retry when any of them moved before the locks (`_revalidate` for PUT /splits, the anchor's lock for a
     convert). The kept links are also what `_prepare` checks the rewrite against as "already attached"
     (`_attached`): one read."""
     entry_payload = member_payload(payload, item)
@@ -177,7 +181,9 @@ def _full_member(db: Session, payload: SplitIn, index: int, item: SplitMemberIn,
     if stored:
         entry_payload = entry_payload.model_copy(update=stored)
     kept_fx = entry_fx_snapshot(entry) if AMOUNT_GROUP_FIELDS <= kept else None
-    return _Member(index, item, item.id, "full", payload=entry_payload, kept=kept, kept_fx=kept_fx, **fields)
+    null_entry_date = keep_omitted and "entry_date" in item.model_fields_set and item.entry_date is None
+    return _Member(index, item, item.id, "full", payload=entry_payload, kept=kept, kept_fx=kept_fx,
+                   null_entry_date=null_entry_date, **fields)
 
 
 def _attached(db: Session, member: _Member) -> Collection[int]:
@@ -200,6 +206,8 @@ def _prepare(db: Session, members: list[_Member], http_get) -> None:
     the session. Errors are renamed members.{i}.{field}."""
     for member in members:
         try:
+            if member.null_entry_date:
+                raise ValidationError("entry_date", "entry_date cannot be null")
             if member.action == "new" or member.change == "financial":
                 with kept_fields_checked(member.kept):  # kept value the rewrite does not fit: 422, nothing written
                     member.prepared = prepare_entry(
@@ -531,10 +539,12 @@ def update_split(db: Session, group_id: int, payload: SplitIn, *, http_get=None,
     out of the payload needs the token of exactly its deletion preview (`members_unconfirmed` otherwise).
 
     `keep_omitted` (the HTTP route): an existing full member keeps every omitted keepable field
-    (`SPLIT_MEMBER_KEEPABLE_FIELDS`, and `AMOUNT_GROUP_FIELDS` when none of the four is sent) from its stored row
-    (`_full_member`); `entry_date`, `entry_time`, `posted_date` and `project_id` still default to the group; a new
-    member is as before (the group's tags, the card's basic rule). A kept value a rewrite does not fit answers 422
-    `members.{i}.{field}` in phase 2, before any lock or write."""
+    (`SPLIT_MEMBER_KEEPABLE_FIELDS` — `KEEPABLE_FIELDS` plus `entry_date` — and `AMOUNT_GROUP_FIELDS` when none of
+    the four is sent) from its stored row (`_full_member`), regardless of group-level values; group `name`,
+    `merchant` and `description` keep their stored group values when omitted (`payload.model_fields_set`), clear on
+    explicit `null` and replace on a sent value; a new member is as before (group defaults for dates, project and
+    tags, plus the card's basic rule). A kept value a rewrite does not fit answers 422 `members.{i}.{field}` in
+    phase 2, before any lock or write."""
     # 1. preliminary read and classification: no lock, no FX
     _readable_split(db, group_id)
     current = _current_members(db, group_id)
@@ -580,14 +590,21 @@ def update_split(db: Session, group_id: int, payload: SplitIn, *, http_get=None,
                 _apply_meta(db, db.get(LedgerEntry, member.entry_id), member.payload)
     db.flush()
     result = [(member.entry_id, member.item.client_key) for member in members]
+    group = db.get(EntryGroup, group_id)
+    group_fields = {
+        field: getattr(payload, field)
+        if not keep_omitted or field in payload.model_fields_set
+        else getattr(group, field)
+        for field in GROUP_KEEPABLE_FIELDS
+    }
     if len(members) == 1:
-        # Dissolve (§1.6): the payload's parent values fill the survivor's blank fields, then the group goes.
+        # Dissolve (§1.6): the effective group values fill the survivor's blank fields, then the group goes.
         survivor = db.get(LedgerEntry, members[0].entry_id)
-        dissolve_group(db, group_id, survivor, name=payload.name, merchant=payload.merchant, description=payload.description)
+        dissolve_group(db, group_id, survivor, **group_fields)
         group_out = None
     else:
-        group = db.get(EntryGroup, group_id)
-        group.name, group.merchant, group.description = payload.name, payload.merchant, payload.description
+        for field, value in group_fields.items():
+            setattr(group, field, value)
         db.flush()
         group_out = group_id
     remember_all_defaults(db, [member.prepared for member in members if member.prepared is not None])
@@ -636,8 +653,9 @@ def convert_to_split(db: Session, entry_id: int, payload: SplitIn, *, http_get=N
     row is invisible to other transactions until commit). A concurrent convert of the same entry waits on that lock
     and then answers already_grouped. `drop_children` (#396): as on `update_entry`, for the anchor's stored fee /
     discount child. `keep_omitted` (the HTTP route; the reconciliation action sends what it means): the anchor keeps
-    its omitted keepable fields (`SPLIT_MEMBER_KEEPABLE_FIELDS`, and `AMOUNT_GROUP_FIELDS` when none of the four
-    is sent), as on `update_split`."""
+    its omitted keepable fields (`SPLIT_MEMBER_KEEPABLE_FIELDS` — `KEEPABLE_FIELDS` plus `entry_date` — and
+    `AMOUNT_GROUP_FIELDS` when none of the four is sent), as on `update_split`; new members still inherit group
+    defaults, and the new group's `name`, `merchant` and `description` come from the body."""
     # 1. cardinality, 404, refusals on the unlocked read
     _check_convert_cardinality(entry_id, payload)
     unlocked = get_entry(db, entry_id)

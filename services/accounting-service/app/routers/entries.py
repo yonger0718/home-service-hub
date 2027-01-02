@@ -214,9 +214,11 @@ def put_entry_split(entry_id: int, payload: SplitIn, request: Request, drop_chil
                     db: Session = Depends(get_db)):
     """Convert a single entry into a split; the entry keeps its id (split rework §1.6). `drop_children`: as on
     PUT /entries/{entry_id} (#396). `confirm_first_reward`: as on PUT /entries/{entry_id} (#585).
-    The converted entry keeps its omitted optional fields (except `entry_date`,
-    `entry_time`, `posted_date`, `project_id`, which default to the group), and its amount group when none of the
-    four amount/FX fields is sent, as on PUT /splits/{group_id}."""
+    The converted entry (the anchor) keeps all omitted optional fields (`entry_date`, `entry_time`, `posted_date`,
+    `project_id`, `name`, `merchant`, `description`, `category_id`, `counterparty_id`, `invoice_number`,
+    `invoice_random`, `reward_rule_ids`, `tags`, and its amount group when none of the four amount/FX fields is
+    sent), as on PUT /splits/{group_id}; group-level dates, project and tags default new members only, and the new
+    group's `name`, `merchant` and `description` come from the body."""
     require_admin_to_confirm(request, drop_children)
     require_admin_to_confirm(request, confirm_first_reward)
     with service_errors(), reward_engine.first_reward_confirmation(
