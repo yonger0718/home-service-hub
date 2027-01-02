@@ -940,20 +940,23 @@ def map_account(
                     predecessor = _direct_predecessor_mapping(existing_mappings)
                     if predecessor is None:
                         raise AccountConfigError(
-                            f"cannot determine the direct predecessor mapping for ledger account {ledger_account_id}; "
+                            f"ledger account {ledger_account_id} is already mapped to another connection "
+                            "(cannot determine the direct predecessor mapping); "
                             "pass --handover-date to re-map"
                         )
                     prev_conn = db.get(FeedConnection, predecessor.connection_id)
                     if prev_conn is None:
                         raise AccountConfigError(
-                            f"previous connection {predecessor.connection_id} for ledger account {ledger_account_id} "
-                            "was not found; pass --handover-date to re-map"
+                            f"ledger account {ledger_account_id} is already mapped to another connection "
+                            f"(previous connection {predecessor.connection_id} was not found); "
+                            "pass --handover-date to re-map"
                         )
                     sync_date = _last_successful_sync_date(db, prev_conn)
                     if sync_date is None:
                         raise AccountConfigError(
-                            f"previous connection {prev_conn.id} for ledger account {ledger_account_id} "
-                            "has no successful sync; pass --handover-date to re-map"
+                            f"ledger account {ledger_account_id} is already mapped to another connection "
+                            f"(previous connection {prev_conn.id} has no successful sync); "
+                            "pass --handover-date to re-map"
                         )
                     resolved_handover = sync_date - timedelta(days=HANDOVER_OVERLAP_DAYS)
 

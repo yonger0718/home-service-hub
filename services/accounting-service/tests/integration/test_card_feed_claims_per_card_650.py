@@ -9,12 +9,13 @@ import logging
 import threading
 import time
 from datetime import date, datetime, timezone
+from decimal import Decimal
 
 import pytest
 from alembic import command
 from alembic.script import ScriptDirectory
 from shared_lib.plaid_link.cipher import TokenCipher, generate_key_file
-from sqlalchemy import create_engine, inspect, text
+from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
 
@@ -23,6 +24,7 @@ from app.models import (
     EntryGroup,
     FeedConnection,
     FeedConnectionAccount,
+    FeedSyncRun,
     FeedTransaction,
 )
 from app.services.card_feed import actions as card_feed_actions
@@ -1970,11 +1972,11 @@ def test_default_handover_refuses_unsynced_or_ambiguous_predecessor_and_explicit
     map_account(db_session, conn_b, src_b, card.id, handover_date=date(2031, 7, 1))
 
     conn_c = _make_verified_connection(db_session, cipher, label="0000 UP C", source_account_id=src_c, mask="0003")
-    with pytest.raises(AccountConfigError, match="no successful sync"):
+    with pytest.raises(AccountConfigError, match="already mapped.*no successful sync"):
         map_account(db_session, conn_c, src_c, card.id)
 
     code_refused, out_refused = run_cli("accounts", "--connection", str(conn_c.id), "--map", f"{src_c}={card.id}")
-    assert code_refused == 2 and "--handover-date" in out_refused
+    assert code_refused == 2 and "already mapped" in out_refused and "--handover-date" in out_refused
 
     # Explicit --handover-date still wins.
     code_exp, out_exp = run_cli(
@@ -2018,8 +2020,235 @@ def test_default_handover_refuses_unsynced_or_ambiguous_predecessor_and_explicit
     conn_1.last_sync_at = datetime(2031, 7, 10, 4, 0, tzinfo=timezone.utc)
     db_session.commit()
 
-    with pytest.raises(AccountConfigError, match="direct predecessor"):
+    with pytest.raises(AccountConfigError, match="already mapped.*direct predecessor"):
         map_account(db_session, conn_3, src_3, card_amb.id)
 
     mapped_exp = map_account(db_session, conn_3, src_3, card_amb.id, handover_date=date(2031, 7, 3))
     assert mapped_exp.handover_date == date(2031, 7, 3)
+
+
+def test_cross_account_split_group_claim_blocks_card_member_and_children(pg_engine, db_session, cipher, client):
+    """A split group whose stored ``ledger_entry_id`` is a member on another account (e.g. a wallet) still counts
+    as claimed on the card when another member (or a member's child) is on the card account: ``claimed_ledger_entry_ids``
+    reports the card member in a fixed number of queries, a second row cannot auto-match (nor hint) it, and manual
+    ``link`` returns 409."""
+    wallet = make_account(db_session, name="0000 Cross Wallet", currency="USD", is_credit=False)
+    card = make_account(
+        db_session,
+        name="0000 Cross Split Card",
+        currency="USD",
+        is_credit=True,
+        statement_live_from=LIVE_FROM_2031,
+    )
+
+    # Split group 1: member A on wallet, member B on card.
+    group = EntryGroup(kind="split", name="0000 Cross Split Shop", merchant="0000 Cross Split Shop")
+    db_session.add(group)
+    db_session.flush()
+    member_a = make_entry(
+        db_session,
+        wallet,
+        "-30.00",
+        kind="expense",
+        entry_date=date(2031, 10, 10),
+        posted_date=date(2031, 10, 10),
+        merchant="0000 Cross Split Shop",
+        group_id=group.id,
+    )
+    member_b = make_entry(
+        db_session,
+        card,
+        "-20.00",
+        kind="expense",
+        entry_date=date(2031, 10, 10),
+        posted_date=date(2031, 10, 10),
+        merchant="0000 Cross Split Shop",
+        group_id=group.id,
+    )
+
+    # Split group 2: both top-level members on wallet, with a fee child on the card.
+    child_group = EntryGroup(kind="split", name="0000 Cross Child Shop", merchant="0000 Cross Child Shop")
+    db_session.add(child_group)
+    db_session.flush()
+    cg_member_a = make_entry(
+        db_session,
+        wallet,
+        "-40.00",
+        kind="expense",
+        entry_date=date(2031, 10, 10),
+        posted_date=date(2031, 10, 10),
+        merchant="0000 Cross Child Shop",
+        group_id=child_group.id,
+    )
+    cg_member_b = make_entry(
+        db_session,
+        wallet,
+        "-10.00",
+        kind="expense",
+        entry_date=date(2031, 10, 10),
+        posted_date=date(2031, 10, 10),
+        merchant="0000 Cross Child Shop",
+        group_id=child_group.id,
+    )
+    cg_card_child = make_entry(
+        db_session,
+        card,
+        "-1.50",
+        kind="fee",
+        entry_date=date(2031, 10, 10),
+        posted_date=date(2031, 10, 10),
+        parent_entry_id=cg_member_b.id,
+    )
+
+    # Unrelated split group entirely on wallet: must NOT appear in card's claimed set.
+    wallet_only_group = EntryGroup(kind="split", name="0000 Wallet Only Shop", merchant="0000 Wallet Only Shop")
+    db_session.add(wallet_only_group)
+    db_session.flush()
+    wo_member_a = make_entry(
+        db_session,
+        wallet,
+        "-25.00",
+        kind="expense",
+        entry_date=date(2031, 10, 10),
+        posted_date=date(2031, 10, 10),
+        group_id=wallet_only_group.id,
+    )
+    wo_member_b = make_entry(
+        db_session,
+        wallet,
+        "-15.00",
+        kind="expense",
+        entry_date=date(2031, 10, 10),
+        posted_date=date(2031, 10, 10),
+        group_id=wallet_only_group.id,
+    )
+    db_session.commit()
+
+    conn = _make_verified_connection(db_session, cipher, label="0000 Cross Conn", source_account_id=OLD_SRC)
+    map_account(db_session, conn, OLD_SRC, card.id)
+    set_account_enabled(db_session, conn, OLD_SRC, True)
+
+    run = FeedSyncRun(connection_id=conn.id, result="ok")
+    db_session.add(run)
+    db_session.flush()
+    # Feed row on the card claiming split group 1 via ledger_entry_id = member_a.id (on wallet).
+    claim_row = FeedTransaction(
+        connection_id=conn.id,
+        provider_transaction_id="0000-cross-claim-1",
+        provider_account_id=OLD_SRC,
+        pending=False,
+        provider_pending=False,
+        provider_date=date(2031, 10, 10),
+        posted_date=date(2031, 10, 10),
+        amount=Decimal("-50.00"),
+        currency="USD",
+        merchant="0000 Cross Split Shop",
+        first_seen_run_id=run.id,
+        last_seen_run_id=run.id,
+        state="matched",
+        kind="purchase",
+        ledger_entry_id=member_a.id,
+    )
+    child_claim_row = FeedTransaction(
+        connection_id=conn.id,
+        provider_transaction_id="0000-cross-claim-child",
+        provider_account_id=OLD_SRC,
+        pending=False,
+        provider_pending=False,
+        provider_date=date(2031, 10, 10),
+        posted_date=date(2031, 10, 10),
+        amount=Decimal("-51.50"),
+        currency="USD",
+        merchant="0000 Cross Child Shop",
+        first_seen_run_id=run.id,
+        last_seen_run_id=run.id,
+        state="created",
+        kind="purchase",
+        ledger_entry_id=cg_member_a.id,
+    )
+    wallet_only_claim = FeedTransaction(
+        connection_id=conn.id,
+        provider_transaction_id="0000-cross-claim-wallet-only",
+        provider_account_id=OLD_SRC,
+        pending=False,
+        provider_pending=False,
+        provider_date=date(2031, 10, 10),
+        posted_date=date(2031, 10, 10),
+        amount=Decimal("-40.00"),
+        currency="USD",
+        merchant="0000 Wallet Only Shop",
+        first_seen_run_id=run.id,
+        last_seen_run_id=run.id,
+        state="matched",
+        kind="purchase",
+        ledger_entry_id=wo_member_a.id,
+    )
+    db_session.add_all([claim_row, child_claim_row, wallet_only_claim])
+    db_session.commit()
+
+    card_id = card.id
+    select_queries: list[str] = []
+
+    def _count_select(_conn, _cursor, statement, _parameters, _context, _executemany):
+        if statement.lstrip().upper().startswith("SELECT"):
+            select_queries.append(statement)
+
+    event.listen(pg_engine, "before_cursor_execute", _count_select)
+    try:
+        claimed = card_feed_matcher.claimed_ledger_entry_ids(db_session, card_id)
+    finally:
+        event.remove(pg_engine, "before_cursor_execute", _count_select)
+
+    assert len(select_queries) <= 4
+    assert {member_a.id, member_b.id} <= claimed
+    assert {cg_member_a.id, cg_member_b.id, cg_card_child.id} <= claimed
+    assert wo_member_a.id not in claimed and wo_member_b.id not in claimed
+
+    claimed_without = card_feed_matcher.claimed_ledger_entry_ids(
+        db_session, card.id, exclude_row_ids=(claim_row.id,)
+    )
+    assert member_a.id not in claimed_without and member_b.id not in claimed_without
+    assert cg_card_child.id in claimed_without
+
+    snap_before = snapshot_ledger_tables(db_session)
+
+    # A second feed row on the card matching B's amount (or the group total) cannot auto-match or hint B.
+    res = sync_rows(
+        db_session,
+        cipher,
+        conn,
+        page(
+            [
+                tx("0000-cross-second-b", 20.0, "2031-10-10", account=OLD_SRC, merchant="0000 Cross Split Shop"),
+                tx("0000-cross-second-whole", 50.0, "2031-10-10", account=OLD_SRC, merchant="0000 Cross Split Shop"),
+            ],
+            cursor="0000-cross-c1",
+        ),
+        today=date(2031, 10, 20),
+    )
+    assert res.result == "ok" and res.match is not None and res.match.matched == 0
+
+    rows = by_provider_id(db_session, conn.id)
+    row_second_b = rows["0000-cross-second-b"]
+    row_second_whole = rows["0000-cross-second-whole"]
+    assert (
+        row_second_b.state,
+        row_second_b.review_reason,
+        row_second_b.ledger_entry_id,
+        row_second_b.hint_entry_id,
+    ) == ("review", REASON_UNRECORDED, None, None)
+    assert (
+        row_second_whole.state,
+        row_second_whole.review_reason,
+        row_second_whole.ledger_entry_id,
+        row_second_whole.hint_entry_id,
+    ) == ("review", REASON_UNRECORDED, None, None)
+
+    # Manual link of the second row to B must return 409.
+    resp = client.post(
+        f"/card-feed/review/{row_second_b.id}/link",
+        json={"entry_id": member_b.id},
+    )
+    assert resp.status_code == 409
+    assert resp.json()["message"] == "entry already claimed by another feed row"
+    assert snapshot_ledger_tables(db_session) == snap_before

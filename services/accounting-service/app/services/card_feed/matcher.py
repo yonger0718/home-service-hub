@@ -17,7 +17,7 @@ from decimal import Decimal
 
 import sqlalchemy as sa
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
 from app.models.card_feed import (
     FEED_LINKED_STATES,
@@ -495,19 +495,50 @@ def claimed_ledger_entry_ids(
     """Return every ledger entry id currently claimed on ``ledger_account_id`` across any feed row, expanding
     group claims.
 
-    Claims are derived from the claimed ledger entry's own ``account_id`` (not from which feed accounts are
-    currently mapped to ``ledger_account_id``), so existing claims remain visible whatever the mapping history.
-    When an active linked feed row claims any member of an entry group (for example, an auto-matched whole split
-    group whose ``ledger_entry_id`` stores only the first member), every member of that group and its children
-    are treated as claimed.
+    Claims are derived from the claimed ledger entry's own ``account_id`` — or from any top-level member (or
+    child of a member) of its entry group being on ``ledger_account_id`` — rather than from which feed accounts
+    are currently mapped to ``ledger_account_id``, so existing claims remain visible whatever the mapping history
+    and across multi-account split groups whose stored ``ledger_entry_id`` lives on another account. When an
+    active linked feed row claims any member of an entry group, every member of that group and its children are
+    treated as claimed.
     """
+    group_member = aliased(LedgerEntry)
+    child_parent = aliased(LedgerEntry)
+    group_child = aliased(LedgerEntry)
+    member_on_card = (
+        sa.select(group_member.id)
+        .where(
+            group_member.group_id == LedgerEntry.group_id,
+            group_member.parent_entry_id.is_(None),
+            group_member.account_id == ledger_account_id,
+        )
+        .correlate(LedgerEntry)
+        .exists()
+    )
+    child_on_card = (
+        sa.select(group_child.id)
+        .join(child_parent, child_parent.id == group_child.parent_entry_id)
+        .where(
+            child_parent.group_id == LedgerEntry.group_id,
+            child_parent.parent_entry_id.is_(None),
+            group_child.account_id == ledger_account_id,
+        )
+        .correlate(LedgerEntry)
+        .exists()
+    )
     query = (
         sa.select(FeedTransaction.ledger_entry_id)
         .join(LedgerEntry, LedgerEntry.id == FeedTransaction.ledger_entry_id)
         .where(
-            LedgerEntry.account_id == ledger_account_id,
             FeedTransaction.ledger_entry_id.isnot(None),
             FeedTransaction.state.in_(FEED_LINKED_STATES),
+            sa.or_(
+                LedgerEntry.account_id == ledger_account_id,
+                sa.and_(
+                    LedgerEntry.group_id.isnot(None),
+                    sa.or_(member_on_card, child_on_card),
+                ),
+            ),
         )
     )
     if exclude_row_ids:
