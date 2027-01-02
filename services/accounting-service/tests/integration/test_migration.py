@@ -1419,3 +1419,113 @@ def test_card_feed_action_columns_round_trip(database_factory, alembic_config):
     command.upgrade(cfg, "head")
     assert _version(url) == CARD_FEED_HANDOVER_HEAD
     assert new_cols <= set(feed_columns())
+
+
+def test_card_feed_handover_upgrade_refuses_duplicate_claims_until_resolved(database_factory, alembic_config):
+    """#650: upgrading to d4f9b2e6a1c8 checks for duplicate active claims across connections before creating
+    ux_feed_transaction_ledger_entry, fails with details listing entry and row ids, and succeeds once resolved."""
+    url = database_factory()
+    cfg = alembic_config(url)
+    command.upgrade(cfg, CARD_FEED_ACTIONS_HEAD)
+
+    engine = create_engine(url)
+    try:
+        with engine.begin() as conn:
+            c1 = conn.execute(
+                text("INSERT INTO feed_connection (label, environment) VALUES ('0000 Dup 1', 'sandbox') RETURNING id")
+            ).scalar_one()
+            c2 = conn.execute(
+                text("INSERT INTO feed_connection (label, environment) VALUES ('0000 Dup 2', 'sandbox') RETURNING id")
+            ).scalar_one()
+            r1 = conn.execute(
+                text("INSERT INTO feed_sync_run (connection_id) VALUES (:c) RETURNING id"), {"c": c1}
+            ).scalar_one()
+            r2 = conn.execute(
+                text("INSERT INTO feed_sync_run (connection_id) VALUES (:c) RETURNING id"), {"c": c2}
+            ).scalar_one()
+            # Active cross-connection duplicate on ledger_entry_id=501 (matched + created).
+            tx1 = conn.execute(
+                text(
+                    "INSERT INTO feed_transaction ("
+                    "connection_id, provider_transaction_id, provider_account_id, pending, provider_pending, "
+                    "provider_date, posted_date, amount, currency, first_seen_run_id, last_seen_run_id, "
+                    "state, ledger_entry_id"
+                    ") VALUES ("
+                    ":c, '0000-dup-claim-1', '0000-acct-1', false, false, "
+                    "'2031-03-14', '2031-03-14', -120.00, 'USD', :r, :r, 'matched', 501"
+                    ") RETURNING id"
+                ),
+                {"c": c1, "r": r1},
+            ).scalar_one()
+            tx2 = conn.execute(
+                text(
+                    "INSERT INTO feed_transaction ("
+                    "connection_id, provider_transaction_id, provider_account_id, pending, provider_pending, "
+                    "provider_date, posted_date, amount, currency, first_seen_run_id, last_seen_run_id, "
+                    "state, ledger_entry_id"
+                    ") VALUES ("
+                    ":c, '0000-dup-claim-2', '0000-acct-2', false, false, "
+                    "'2031-03-15', '2031-03-15', -120.00, 'USD', :r, :r, 'created', 501"
+                    ") RETURNING id"
+                ),
+                {"c": c2, "r": r2},
+            ).scalar_one()
+            # Non-conflicting pair on ledger_entry_id=502 (only one active row; the other is in review).
+            conn.execute(
+                text(
+                    "INSERT INTO feed_transaction ("
+                    "connection_id, provider_transaction_id, provider_account_id, pending, provider_pending, "
+                    "provider_date, posted_date, amount, currency, first_seen_run_id, last_seen_run_id, "
+                    "state, ledger_entry_id"
+                    ") VALUES ("
+                    ":c, '0000-ok-claim-1', '0000-acct-1', false, false, "
+                    "'2031-03-16', '2031-03-16', -88.50, 'USD', :r, :r, 'matched', 502"
+                    ")"
+                ),
+                {"c": c1, "r": r1},
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO feed_transaction ("
+                    "connection_id, provider_transaction_id, provider_account_id, pending, provider_pending, "
+                    "provider_date, posted_date, amount, currency, first_seen_run_id, last_seen_run_id, "
+                    "state, ledger_entry_id"
+                    ") VALUES ("
+                    ":c, '0000-ok-review-2', '0000-acct-2', false, false, "
+                    "'2031-03-16', '2031-03-16', -88.50, 'USD', :r, :r, 'review', 502"
+                    ")"
+                ),
+                {"c": c2, "r": r2},
+            )
+    finally:
+        engine.dispose()
+
+    with pytest.raises(RuntimeError) as excinfo:
+        command.upgrade(cfg, "head")
+
+    message = str(excinfo.value)
+    assert "ux_feed_transaction_ledger_entry" in message
+    assert "1 duplicate active claim(s)" in message
+    assert "ledger_entry_id=501" in message
+    assert f"id={tx1}" in message and f"id={tx2}" in message
+    assert "ledger_entry_id=502" not in message
+    assert "Unlink or ignore" in message
+    assert _version(url) == CARD_FEED_ACTIONS_HEAD
+    assert _index_present(url, "ux_feed_transaction_connection_ledger_entry")
+    assert not _index_present(url, "ux_feed_transaction_ledger_entry")
+
+    # Resolve the conflict by ignoring one of the duplicate rows, then rerun the upgrade.
+    engine = create_engine(url)
+    try:
+        with engine.begin() as conn:
+            conn.execute(
+                text("UPDATE feed_transaction SET state = 'ignored', ledger_entry_id = NULL WHERE id = :id"),
+                {"id": tx2},
+            )
+    finally:
+        engine.dispose()
+
+    command.upgrade(cfg, "head")
+    assert _version(url) == CARD_FEED_HANDOVER_HEAD
+    assert _index_present(url, "ux_feed_transaction_ledger_entry")
+    assert not _index_present(url, "ux_feed_transaction_connection_ledger_entry")
