@@ -1671,3 +1671,355 @@ def test_manual_link_refuses_provider_pending_and_pre_cutoff_known_date(db_sessi
     for row_id in (pend_row.id, pre_ho.id, pre_live.id, pre_auth.id):
         stored = db_session.get(FeedTransaction, row_id)
         assert stored.state == "review" and stored.ledger_entry_id is None
+
+
+def test_remap_provider_account_refused_while_holding_active_claims(db_session, cipher, run_cli):
+    """map_account refuses to move a provider account to a different ledger account while any of its rows holds
+    an active claim (matched or created), and succeeds once those rows are reopened or ignored."""
+    card_x = make_account(
+        db_session,
+        name="0000 Active Claim Card X",
+        currency="USD",
+        is_credit=True,
+        statement_live_from=LIVE_FROM_2031,
+    )
+    card_y = make_account(
+        db_session,
+        name="0000 Empty Card Y",
+        currency="USD",
+        is_credit=True,
+        statement_live_from=LIVE_FROM_2031,
+    )
+    entry = make_entry(
+        db_session,
+        card_x,
+        "-120.00",
+        kind="expense",
+        entry_date=date(2031, 9, 10),
+        posted_date=date(2031, 9, 10),
+        merchant="0000 Claim Lock Shop",
+    )
+    db_session.commit()
+
+    conn = _make_verified_connection(db_session, cipher, label="0000 Claim Lock Conn", source_account_id=OLD_SRC)
+    map_account(db_session, conn, OLD_SRC, card_x.id)
+    set_account_enabled(db_session, conn, OLD_SRC, True)
+    sync_rows(
+        db_session,
+        cipher,
+        conn,
+        page(
+            [tx("0000-cl-row-1", 120.0, "2031-09-10", account=OLD_SRC, merchant="0000 Claim Lock Shop")],
+            cursor="0000-cl-1",
+        ),
+        today=date(2031, 9, 12),
+    )
+    matched_row = by_provider_id(db_session, conn.id)["0000-cl-row-1"]
+    assert (matched_row.state, matched_row.ledger_entry_id) == ("matched", entry.id)
+
+    set_account_enabled(db_session, conn, OLD_SRC, False)
+
+    # Active matched claim refuses moving OLD_SRC to card_y via service and CLI.
+    with pytest.raises(AccountConfigError, match="reopen or ignore"):
+        map_account(db_session, conn, OLD_SRC, card_y.id)
+
+    code_cli, out_cli = run_cli("accounts", "--connection", str(conn.id), "--map", f"{OLD_SRC}={card_y.id}")
+    assert code_cli == 2 and "reopen or ignore" in out_cli
+
+    acc = db_session.query(FeedConnectionAccount).filter_by(connection_id=conn.id, source_account_id=OLD_SRC).one()
+    assert acc.ledger_account_id == card_x.id
+
+    # Active created claim is also refused.
+    row_orm = db_session.get(FeedTransaction, matched_row.id)
+    row_orm.state = "created"
+    db_session.commit()
+    with pytest.raises(AccountConfigError, match="reopen or ignore"):
+        map_account(db_session, conn, OLD_SRC, card_y.id)
+
+    # Reopening the active claim releases the block so re-mapping to card_y succeeds.
+    row_orm = db_session.get(FeedTransaction, matched_row.id)
+    row_orm.state = "matched"
+    db_session.commit()
+    card_feed_actions.reopen(db_session, matched_row.id, actor="api", today=date(2031, 9, 12))
+
+    moved = map_account(db_session, conn, OLD_SRC, card_y.id)
+    assert moved.ledger_account_id == card_y.id
+
+
+def test_claims_survive_changed_mapping_history_for_split_group(db_session, cipher, client):
+    """Even if an old provider account's mapping was later moved or cleared in the database, its active claim on
+    one member of a split group on card X still blocks auto-matching and manual linking of another member of that
+    split group from card X's new connection."""
+    card_x = make_account(
+        db_session,
+        name="0000 History Card X",
+        currency="USD",
+        is_credit=True,
+        statement_live_from=LIVE_FROM_2031,
+    )
+    card_y = make_account(
+        db_session,
+        name="0000 History Card Y",
+        currency="USD",
+        is_credit=True,
+        statement_live_from=LIVE_FROM_2031,
+    )
+    group = EntryGroup(kind="split", name="0000 History Split", merchant="0000 History Split")
+    db_session.add(group)
+    db_session.flush()
+    member_a = make_entry(
+        db_session,
+        card_x,
+        "-30.00",
+        kind="expense",
+        entry_date=date(2031, 9, 10),
+        posted_date=date(2031, 9, 10),
+        merchant="0000 History Split",
+        group_id=group.id,
+    )
+    member_b = make_entry(
+        db_session,
+        card_x,
+        "-20.00",
+        kind="expense",
+        entry_date=date(2031, 9, 10),
+        posted_date=date(2031, 9, 10),
+        merchant="0000 History Split",
+        group_id=group.id,
+    )
+    db_session.commit()
+
+    conn1 = _make_verified_connection(db_session, cipher, label="0000 Hist Old", source_account_id=OLD_SRC)
+    map_account(db_session, conn1, OLD_SRC, card_x.id)
+    set_account_enabled(db_session, conn1, OLD_SRC, True)
+    sync_rows(
+        db_session,
+        cipher,
+        conn1,
+        page(
+            [tx("0000-mh-old-split", 50.0, "2031-09-10", account=OLD_SRC, merchant="0000 History Split")],
+            cursor="0000-mh-1",
+        ),
+        today=date(2031, 9, 12),
+    )
+    old_row = by_provider_id(db_session, conn1.id)["0000-mh-old-split"]
+    assert (old_row.state, old_row.ledger_entry_id) == ("matched", member_a.id)
+    set_account_enabled(db_session, conn1, OLD_SRC, False)
+
+    # Set up changed mapping history directly (map_account now refuses moving an account with active claims).
+    acc1 = (
+        db_session.query(FeedConnectionAccount)
+        .filter_by(connection_id=conn1.id, source_account_id=OLD_SRC)
+        .one()
+    )
+    acc1.ledger_account_id = card_y.id
+    db_session.commit()
+
+    conn2 = _make_verified_connection(
+        db_session, cipher, label="0000 Hist New", source_account_id=NEW_SRC, mask="0002"
+    )
+    map_account(db_session, conn2, NEW_SRC, card_x.id)
+    set_account_enabled(db_session, conn2, NEW_SRC, True)
+
+    snap_before = snapshot_ledger_tables(db_session)
+    res = sync_rows(
+        db_session,
+        cipher,
+        conn2,
+        page(
+            [
+                tx("0000-mh-new-whole", 50.0, "2031-09-10", account=NEW_SRC, merchant="0000 History Split"),
+                tx("0000-mh-new-member-b", 20.0, "2031-09-12", account=NEW_SRC, merchant="0000 Other Shop"),
+            ],
+            cursor="0000-mh-2",
+        ),
+        today=date(2031, 9, 20),
+    )
+    assert res.result == "ok" and res.match is not None and res.match.matched == 0
+
+    new_rows = by_provider_id(db_session, conn2.id)
+    row_whole = new_rows["0000-mh-new-whole"]
+    row_member_b = new_rows["0000-mh-new-member-b"]
+    assert (row_whole.state, row_whole.ledger_entry_id) == ("review", None)
+    assert (row_member_b.state, row_member_b.ledger_entry_id) == ("review", None)
+
+    # Manual link to the other member of the same split group is blocked with 409.
+    resp_b = client.post(f"/card-feed/review/{row_member_b.id}/link", json={"entry_id": member_b.id})
+    assert resp_b.status_code == 409
+    assert resp_b.json()["message"] == "entry already claimed by another feed row"
+
+    resp_a = client.post(f"/card-feed/review/{row_whole.id}/link", json={"entry_id": member_a.id})
+    assert resp_a.status_code == 409
+    assert resp_a.json()["message"] == "entry already claimed by another feed row"
+
+    # Even if the old mapping is cleared completely (ledger_account_id = None), the claim still blocks member_b.
+    acc1 = (
+        db_session.query(FeedConnectionAccount)
+        .filter_by(connection_id=conn1.id, source_account_id=OLD_SRC)
+        .one()
+    )
+    acc1.ledger_account_id = None
+    db_session.commit()
+
+    resp_b_unmapped = client.post(f"/card-feed/review/{row_member_b.id}/link", json={"entry_id": member_b.id})
+    assert resp_b_unmapped.status_code == 409
+    assert resp_b_unmapped.json()["message"] == "entry already claimed by another feed row"
+    assert snapshot_ledger_tables(db_session) == snap_before
+
+
+def test_default_handover_date_uses_direct_predecessor_across_three_generations(db_session, cipher, run_cli):
+    """Across A -> B -> C, if A keeps syncing other cards after B's last sync, C's default handover date comes
+    from its direct predecessor B (highest feed_connection_account.id), so real charges after B are kept in scope."""
+    card = make_account(
+        db_session,
+        name="0000 Three Gen Card",
+        currency="USD",
+        is_credit=True,
+        statement_live_from=LIVE_FROM_2031,
+    )
+    entry_july_11 = make_entry(
+        db_session,
+        card,
+        "-88.50",
+        kind="expense",
+        entry_date=date(2031, 7, 11),
+        posted_date=date(2031, 7, 11),
+        merchant="0000 July Eleven Cafe",
+    )
+    db_session.commit()
+
+    src_a, src_b, src_c = "0000-acct-3g-a", "0000-acct-3g-b", "0000-acct-3g-c"
+    conn_a = _make_verified_connection(db_session, cipher, label="0000 3G A", source_account_id=src_a, mask="0001")
+    map_account(db_session, conn_a, src_a, card.id)
+    conn_a = db_session.get(FeedConnection, conn_a.id)
+    conn_a.last_sync_at = datetime(2031, 7, 5, 4, 0, tzinfo=timezone.utc)
+    db_session.commit()
+
+    conn_b = _make_verified_connection(db_session, cipher, label="0000 3G B", source_account_id=src_b, mask="0002")
+    map_account(db_session, conn_b, src_b, card.id)
+    conn_b = db_session.get(FeedConnection, conn_b.id)
+    # B last synced on 2031-07-10 (Taipei date) -> direct predecessor default for C is 2031-07-03.
+    conn_b.last_sync_at = datetime(2031, 7, 10, 4, 0, tzinfo=timezone.utc)
+    # A kept syncing other cards until 2031-07-30 (Taipei date); max across all earlier connections would wrongly
+    # yield 2031-07-23 and drop the 2031-07-11 charge.
+    conn_a = db_session.get(FeedConnection, conn_a.id)
+    conn_a.last_sync_at = datetime(2031, 7, 30, 4, 0, tzinfo=timezone.utc)
+    db_session.commit()
+
+    conn_c = _make_verified_connection(db_session, cipher, label="0000 3G C", source_account_id=src_c, mask="0003")
+    code_c, out_c = run_cli(
+        "accounts",
+        "--connection",
+        str(conn_c.id),
+        "--map",
+        f"{src_c}={card.id}",
+        "--enable",
+        src_c,
+    )
+    assert code_c == 0
+    assert "using default handover_date=2031-07-03" in out_c
+    acc_c = db_session.query(FeedConnectionAccount).filter_by(connection_id=conn_c.id, source_account_id=src_c).one()
+    assert acc_c.handover_date == date(2031, 7, 3)
+
+    res = sync_rows(
+        db_session,
+        cipher,
+        conn_c,
+        page(
+            [
+                tx("0000-3g-pre", 25.0, "2031-07-02", account=src_c, merchant="0000 Pre Handover"),
+                tx("0000-3g-real", 88.5, "2031-07-11", account=src_c, merchant="0000 July Eleven Cafe"),
+            ],
+            cursor="0000-3g-c1",
+        ),
+        today=date(2031, 7, 25),
+    )
+    assert res.result == "ok" and res.match is not None and res.match.matched == 1
+
+    c_rows = by_provider_id(db_session, conn_c.id)
+    assert (c_rows["0000-3g-pre"].state, c_rows["0000-3g-pre"].reason) == (
+        "out_of_scope",
+        HANDOVER_OUT_OF_SCOPE_REASON,
+    )
+    assert (c_rows["0000-3g-real"].state, c_rows["0000-3g-real"].ledger_entry_id) == ("matched", entry_july_11.id)
+
+
+def test_default_handover_refuses_unsynced_or_ambiguous_predecessor_and_explicit_date_wins(
+    db_session, cipher, run_cli
+):
+    """If the direct predecessor never synced successfully (even if an older generation did) or cannot be
+    determined unambiguously, mapping without --handover-date is refused; an explicit --handover-date wins."""
+    card = make_account(
+        db_session,
+        name="0000 Unsynced Pred Card",
+        currency="USD",
+        is_credit=True,
+        statement_live_from=LIVE_FROM_2031,
+    )
+    db_session.commit()
+
+    src_a, src_b, src_c = "0000-acct-up-a", "0000-acct-up-b", "0000-acct-up-c"
+    conn_a = _make_verified_connection(db_session, cipher, label="0000 UP A", source_account_id=src_a, mask="0001")
+    map_account(db_session, conn_a, src_a, card.id)
+    conn_a = db_session.get(FeedConnection, conn_a.id)
+    conn_a.last_sync_at = datetime(2031, 7, 5, 4, 0, tzinfo=timezone.utc)
+    db_session.commit()
+
+    # B is the direct predecessor (higher FeedConnectionAccount.id) and has never synced successfully.
+    conn_b = _make_verified_connection(db_session, cipher, label="0000 UP B", source_account_id=src_b, mask="0002")
+    map_account(db_session, conn_b, src_b, card.id, handover_date=date(2031, 7, 1))
+
+    conn_c = _make_verified_connection(db_session, cipher, label="0000 UP C", source_account_id=src_c, mask="0003")
+    with pytest.raises(AccountConfigError, match="no successful sync"):
+        map_account(db_session, conn_c, src_c, card.id)
+
+    code_refused, out_refused = run_cli("accounts", "--connection", str(conn_c.id), "--map", f"{src_c}={card.id}")
+    assert code_refused == 2 and "--handover-date" in out_refused
+
+    # Explicit --handover-date still wins.
+    code_exp, out_exp = run_cli(
+        "accounts",
+        "--connection",
+        str(conn_c.id),
+        "--map",
+        f"{src_c}={card.id}",
+        "--handover-date",
+        "2031-07-02",
+    )
+    assert code_exp == 0
+    assert "using default handover_date" not in out_exp
+    acc_c = db_session.query(FeedConnectionAccount).filter_by(connection_id=conn_c.id, source_account_id=src_c).one()
+    assert acc_c.handover_date == date(2031, 7, 2)
+
+    # Ambiguous predecessor: an earlier-created provider account was mapped second (has handover_date) while a
+    # later-created provider account was mapped first (handover_date is None).
+    card_amb = make_account(
+        db_session,
+        name="0000 Ambiguous Pred Card",
+        currency="USD",
+        is_credit=True,
+        statement_live_from=LIVE_FROM_2031,
+    )
+    db_session.commit()
+
+    src_1, src_2, src_3 = "0000-acct-amb-1", "0000-acct-amb-2", "0000-acct-amb-3"
+    conn_1 = _make_verified_connection(db_session, cipher, label="0000 Amb 1", source_account_id=src_1, mask="0001")
+    conn_2 = _make_verified_connection(db_session, cipher, label="0000 Amb 2", source_account_id=src_2, mask="0002")
+    conn_3 = _make_verified_connection(db_session, cipher, label="0000 Amb 3", source_account_id=src_3, mask="0003")
+
+    # Map conn_2 (higher FeedConnectionAccount.id) first, then conn_1 (lower id) second.
+    map_account(db_session, conn_2, src_2, card_amb.id)
+    conn_2 = db_session.get(FeedConnection, conn_2.id)
+    conn_2.last_sync_at = datetime(2031, 7, 5, 4, 0, tzinfo=timezone.utc)
+    db_session.commit()
+
+    map_account(db_session, conn_1, src_1, card_amb.id)
+    conn_1 = db_session.get(FeedConnection, conn_1.id)
+    conn_1.last_sync_at = datetime(2031, 7, 10, 4, 0, tzinfo=timezone.utc)
+    db_session.commit()
+
+    with pytest.raises(AccountConfigError, match="direct predecessor"):
+        map_account(db_session, conn_3, src_3, card_amb.id)
+
+    mapped_exp = map_account(db_session, conn_3, src_3, card_amb.id, handover_date=date(2031, 7, 3))
+    assert mapped_exp.handover_date == date(2031, 7, 3)
