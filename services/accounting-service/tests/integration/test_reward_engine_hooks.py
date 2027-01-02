@@ -1252,11 +1252,13 @@ def test_new_rule_on_a_child_card_during_parent_closing_day_change(pg_engine, db
     _assert_card_tier_held(seen)
 
 
-def _held_purchase(pg_engine, card_id, rule_id, spend_id):
-    """A purchase PUT on the card (100 -> 200) that holds its locks (not committed): the session, to commit."""
+def _held_purchase(pg_engine, card_id, rule_id, spend_id, amount="200"):
+    """A purchase PUT on the card (stored amount -> `amount`) that holds its locks (not committed): the session, to
+    commit. The amount must differ from the stored one: an update that changes no reward-relevant field does not
+    reprice (#585) and so takes none of the engine locks."""
     factory = sessionmaker(bind=pg_engine, autoflush=False)
     purchase = factory()
-    ews.update_entry(purchase, spend_id, EntryUpdateIn(account_id=card_id, kind="expense", amount=Decimal("200"),
+    ews.update_entry(purchase, spend_id, EntryUpdateIn(account_id=card_id, kind="expense", amount=Decimal(amount),
                                                        entry_date=DAY, posted_date=DAY, reward_rule_ids=[rule_id]))
     return purchase
 
@@ -1358,7 +1360,7 @@ def test_ordinary_account_writes_beside_a_purchase_in_flight(pg_engine, db_sessi
     assert noted["done"] and noted["out"] == "committed", noted["out"]
     assert rename_waited and renamed["out"] == "committed", renamed["out"]
 
-    purchase = _held_purchase(pg_engine, card_id, rule_id, spend_id)
+    purchase = _held_purchase(pg_engine, card_id, rule_id, spend_id, amount="300")  # stored: 200 since the first hold
     try:
         adjusted = _attempt(pg_engine, lambda db: ews.create_balance_adjustment(db, BalanceAdjustmentIn(
             account_id=card_id, target_balance=Decimal("-500"), entry_date=DAY)), wait=0.5)
@@ -1368,7 +1370,7 @@ def test_ordinary_account_writes_beside_a_purchase_in_flight(pg_engine, db_sessi
         purchase.close()
     adjusted["thread"].join(10)
     assert adjust_waited and adjusted["out"] == "committed", adjusted["out"]
-    assert _one(db_session).estimate == Decimal("2.0000")
+    assert _one(db_session).estimate == Decimal("3.0000")  # 1 % of the second hold's 300
 
 
 def test_card_and_card_writer_lock_orders(db_session):

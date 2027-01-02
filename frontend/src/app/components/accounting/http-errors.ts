@@ -60,6 +60,8 @@ const CONFLICT_MESSAGES: Record<string, string> = {
   // #509: a reward row tied to another row (same transfer, or a child of it); neither is deleted through the other
   reward_not_alone: '這筆記錄和一筆回饋記錄綁在一起（同一組轉帳，或是它的子項），一起刪除會跳過回饋的檢查，所以不能刪除',
   not_moze_reward: '這筆不是 MOZE 匯入的回饋記錄；請重新載入這一頁再試',
+  // #585: a reward-relevant edit of a MOZE-era purchase would create the first engine accrual for a linked rule
+  first_reward_unconfirmed: '這筆消費已有 MOZE 匯入的回饋，這次修改會另外記一筆引擎回饋，請確認後再儲存',
 };
 
 /** The owner's wording of a 409 conflict code, or `null` when the code is not one the app maps. */

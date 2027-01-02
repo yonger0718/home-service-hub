@@ -22,6 +22,14 @@ import { DirtyFormRegistry } from '../dirty-form.service';
 import { EntryFormComponent, NO_RELATED, RelatedLoad } from './entry-form';
 import { todayIso } from './entry-draft';
 
+const firstRewardMessage = (entryId = 9, amount = '30', newMember = false): string => `first_reward_unconfirmed: ${JSON.stringify({
+  new_items: [{ entry_id: entryId, rule_id: 12, rule_name: '規則乙', amount,
+    window_start: '2026-02-16', window_end: '2026-03-15' },
+    ...(newMember ? [{ request_key: 'members.1', entry_date: '2026-03-10', entry_name: '測試新增項目',
+      rule_id: 12, rule_name: '規則乙', amount: '4', window_start: '2026-02-16', window_end: '2026-03-15' }] : [])],
+  adjustments: [], total: newMember ? String(Number(amount) + 4) : amount, first_reward_token: '0000-plan',
+})}`;
+
 /** Stands in for the timeline so the form's real `navigateByUrl('/accounting')` (leave()) has somewhere to land. */
 @Component({ template: '' })
 class AccountingStubComponent {}
@@ -1095,6 +1103,109 @@ describe('EntryFormComponent', () => {
     settle();
     expect(left()).toBe(true);
   });
+
+  it('shows new rewards, existing adjustments and net for a transfer and confirms the same plan (#585)', async () => {
+    const { el, left } = await open('/accounting/entries/8/edit');
+    const inLeg = makeEntryDetail({ id: 8, kind: 'transfer_in', account_id: 2, amount: '1000.0000',
+      category_id: 40, transfer_group_id: 'g-7',
+      transfer_counterpart: makeEntry({ id: 7, kind: 'transfer_out', account_id: 1 }) });
+    respond('/api/accounting/entries/8', inLeg);
+    respond('/api/accounting/entries/7', { ...inLeg, id: 7, kind: 'transfer_out', account_id: 1, amount: '-1000.0000' });
+    respondTransferCategories();
+    (el.querySelector('button.save') as HTMLButtonElement).click();
+    settle();
+    const first = httpMock.expectOne(r => r.method === 'PUT' && r.url === '/api/accounting/transfers/g-7');
+    const body = structuredClone(first.request.body);
+    first.flush({ message: `first_reward_unconfirmed: ${JSON.stringify({
+      new_items: [{ entry_id: 7, rule_id: 12, rule_name: '規則乙', amount: '1',
+        window_start: '2026-02-16', window_end: '2026-03-15' },
+      { entry_id: 7, rule_id: 13, rule_name: '規則丙', amount: '5',
+        window_start: '2026-02-16', window_end: '2026-03-15' }],
+      adjustments: [{ accrual_id: 41, entry_id: 19, rule_id: 12, rule_name: '規則乙',
+        window_start: '2026-02-16', window_end: '2026-03-15', before: '8', after: '4' }], total: '2', first_reward_token: '0000-transfer-plan',
+    })}` }, { status: 409, statusText: 'Conflict' });
+    settle();
+    const dialog = el.querySelector('.first-reward-dialog')!;
+    expect(dialog.textContent).toContain('新增回饋');
+    expect(dialog.textContent).toContain('既有回饋調整');
+    expect(dialog.textContent).toContain('記錄 #19・規則乙（#12，2026-02-16～2026-03-15）：8 → 4');
+    expect(dialog.textContent).toContain('淨變動：2');
+    (dialog.querySelector('.first-reward-confirm') as HTMLButtonElement).click();
+    settle();
+    const second = httpMock.expectOne(r => r.method === 'PUT' && r.url === '/api/accounting/transfers/g-7');
+    expect(second.request.body).toEqual(body);
+    expect(second.request.params.get('confirm_first_reward')).toBe('true');
+    expect(second.request.params.get('first_reward_token')).toBe('0000-transfer-plan');
+    second.flush({});
+    settle();
+    expect(left()).toBe(true);
+  });
+
+  for (const action of ['cancel', 'confirm'] as const) {
+    it(`reopens a transfer first-reward dialog on an updated preview and ${action === 'cancel' ? 'sends nothing on cancel' : 'resends only the new token on confirm'} (#585)`, async () => {
+      const { el, left } = await open('/accounting/entries/8/edit');
+      const inLeg = makeEntryDetail({ id: 8, kind: 'transfer_in', account_id: 2, amount: '1000.0000',
+        category_id: 40, transfer_group_id: 'g-7',
+        transfer_counterpart: makeEntry({ id: 7, kind: 'transfer_out', account_id: 1 }) });
+      respond('/api/accounting/entries/8', inLeg);
+      respond('/api/accounting/entries/7', { ...inLeg, id: 7, kind: 'transfer_out', account_id: 1, amount: '-1000.0000' });
+      respondTransferCategories();
+      const preview = (before: string, total: string, token: string) => ({
+        message: `first_reward_unconfirmed: ${JSON.stringify({
+          new_items: [
+            { entry_id: 7, rule_id: 12, rule_name: '規則乙', amount: '1', window_start: '2026-02-16', window_end: '2026-03-15' },
+            { entry_id: 7, rule_id: 13, rule_name: '規則丙', amount: '5', window_start: '2026-02-16', window_end: '2026-03-15' },
+          ],
+          adjustments: [{ accrual_id: 41, entry_id: 19, rule_id: 12, rule_name: '規則乙',
+            window_start: '2026-02-16', window_end: '2026-03-15', before, after: '4' }],
+          total,
+          first_reward_token: token,
+        })}`,
+      });
+
+      (el.querySelector('button.save') as HTMLButtonElement).click();
+      settle();
+      const first = httpMock.expectOne(r => r.method === 'PUT' && r.url === '/api/accounting/transfers/g-7');
+      const body = structuredClone(first.request.body);
+      first.flush(preview('8', '2', '0000-transfer-a'), { status: 409, statusText: 'Conflict' });
+      settle();
+
+      (el.querySelector('.first-reward-confirm') as HTMLButtonElement).click();
+      settle();
+      const second = httpMock.expectOne(r => r.method === 'PUT' && r.url === '/api/accounting/transfers/g-7');
+      expect(second.request.body).toEqual(body);
+      expect(second.request.params.get('confirm_first_reward')).toBe('true');
+      expect(second.request.params.getAll('first_reward_token')).toEqual(['0000-transfer-a']);
+      second.flush(preview('7', '3', '0000-transfer-b'), { status: 409, statusText: 'Conflict' });
+      settle();
+
+      expect(el.querySelector('.form-error')).toBeNull();
+      const reopened = el.querySelector('.first-reward-dialog')!;
+      expect(reopened).not.toBeNull();
+      expect(reopened.textContent).toContain('記錄 #19・規則乙（#12，2026-02-16～2026-03-15）：7 → 4');
+      expect(reopened.textContent).toContain('淨變動：3');
+
+      if (action === 'cancel') {
+        (reopened.querySelector('.first-reward-cancel') as HTMLButtonElement).click();
+        settle();
+        expect(el.querySelector('.first-reward-dialog')).toBeNull();
+        httpMock.expectNone(r => r.url === '/api/accounting/transfers/g-7');
+        expect(left()).toBe(false);
+        return;
+      }
+
+      (reopened.querySelector('.first-reward-confirm') as HTMLButtonElement).click();
+      settle();
+      expect(el.querySelector('.first-reward-dialog')).toBeNull();
+      const third = httpMock.expectOne(r => r.method === 'PUT' && r.url === '/api/accounting/transfers/g-7');
+      expect(third.request.body).toEqual(body);
+      expect(third.request.params.get('confirm_first_reward')).toBe('true');
+      expect(third.request.params.getAll('first_reward_token')).toEqual(['0000-transfer-b']);
+      third.flush({});
+      settle();
+      expect(left()).toBe(true);
+    });
+  }
 
   it('saves a transfer with a stored fee and discount again after a failed save, with the same fields, and clears the error', async () => {
     const { el, left } = await open('/accounting/entries/8/edit');
@@ -2220,6 +2331,301 @@ describe('EntryFormComponent', () => {
       expect(notice(el)).toBeNull();
       tap(el, '.rule-chip', '規則甲');
       expect(notice(el)).toBeNull();
+    });
+
+    it('opens the confirm dialog on 409 first_reward_unconfirmed and resends with confirm_first_reward=true (#585)', async () => {
+      const { el, form, left } = await openPurchase();
+      tap(el, '.rule-chip', '規則乙');
+      form.save(false);
+      settle();
+
+      const first = httpMock.expectOne(r => r.method === 'PUT' && r.url === '/api/accounting/entries/9/reward-rules');
+      expect(first.request.params.has('confirm_first_reward')).toBe(false);
+      expect(first.request.body).toEqual({ reward_rule_ids: [11, 12] });
+      first.flush(
+        {
+          code: 'CONFLICT',
+          message: firstRewardMessage(),
+          trace_id: 't-585-1',
+        },
+        { status: 409, statusText: 'Conflict' },
+      );
+      settle();
+
+      const dialog = el.querySelector('.first-reward-dialog');
+      expect(dialog).not.toBeNull();
+      expect(text(dialog!.querySelector('.first-reward-heading'))).toBe(
+        '這筆消費已有 MOZE 匯入的回饋，確定要記錄這次引擎回饋嗎？',
+      );
+      expect(Array.from(dialog!.querySelectorAll('.first-reward-rows .first-reward-section')).map(text)).toEqual([
+        '新增回饋',
+        '既有回饋調整',
+      ]);
+      expect(Array.from(dialog!.querySelectorAll('.first-reward-rows li')).map(text)).toEqual([
+        '記錄 #9・規則乙（#12，2026-02-16～2026-03-15）：30',
+      ]);
+      expect(text(dialog!.querySelector('.first-reward-rows .first-reward-empty'))).toBe('無');
+      expect(text(dialog!.querySelector('.first-reward-net'))).toBe('淨變動：30');
+      expect(left()).toBe(false);
+
+      // Confirm resends the same request with confirm_first_reward=true
+      (dialog!.querySelector('.first-reward-confirm') as HTMLButtonElement).click();
+      settle();
+      expect(el.querySelector('.first-reward-dialog')).toBeNull();
+
+      const second = httpMock.expectOne(r => r.method === 'PUT' && r.url === '/api/accounting/entries/9/reward-rules');
+      expect(second.request.params.get('confirm_first_reward')).toBe('true');
+      expect(second.request.params.get('first_reward_token')).toBe('0000-plan');
+      expect(second.request.body).toEqual({ reward_rule_ids: [11, 12] });
+      second.flush(makeEntryDetail({ id: 9, account_id: 2, rules }));
+      settle();
+      expect(left()).toBe(true);
+    });
+
+    it('cancelling the first_reward_unconfirmed dialog sends no second request and keeps the form open (#585)', async () => {
+      const { el, form, left } = await openPurchase();
+      form.amountExpr.set('3200');
+      settle();
+      form.save(false);
+      settle();
+
+      const first = httpMock.expectOne(r => r.method === 'PUT' && r.url === '/api/accounting/entries/9');
+      expect(first.request.params.has('confirm_first_reward')).toBe(false);
+      first.flush(
+        {
+          code: 'CONFLICT',
+          message: firstRewardMessage(9, '32'),
+          trace_id: 't-585-2',
+        },
+        { status: 409, statusText: 'Conflict' },
+      );
+      settle();
+
+      const dialog = el.querySelector('.first-reward-dialog');
+      expect(dialog).not.toBeNull();
+      (dialog!.querySelector('.first-reward-cancel') as HTMLButtonElement).click();
+      settle();
+
+      expect(el.querySelector('.first-reward-dialog')).toBeNull();
+      expect(left()).toBe(false);
+      httpMock.expectNone(r => r.url === '/api/accounting/entries/9');
+    });
+
+    it('shows the error if the confirmed resend is refused (#585)', async () => {
+      const { el, form, left } = await openPurchase();
+      form.amountExpr.set('3200');
+      settle();
+      form.save(false);
+      settle();
+
+      const first = httpMock.expectOne(r => r.method === 'PUT' && r.url === '/api/accounting/entries/9');
+      first.flush(
+        {
+          code: 'CONFLICT',
+          message: firstRewardMessage(9, '32'),
+          trace_id: 't-585-3',
+        },
+        { status: 409, statusText: 'Conflict' },
+      );
+      settle();
+
+      (el.querySelector('.first-reward-confirm') as HTMLButtonElement).click();
+      settle();
+
+      const second = httpMock.expectOne(r => r.method === 'PUT' && r.url === '/api/accounting/entries/9');
+      expect(second.request.params.get('confirm_first_reward')).toBe('true');
+      expect(second.request.params.get('first_reward_token')).toBe('0000-plan');
+      second.flush({ code: 'FORBIDDEN', message: 'scope', trace_id: 't-585-4' }, { status: 403, statusText: 'Forbidden' });
+      settle();
+
+      expect(el.querySelector('.first-reward-dialog')).toBeNull();
+      expect(text(el.querySelector('.form-error'))).toBe('scope');
+      expect(left()).toBe(false);
+    });
+
+    async function openSplitWithNewCounterparty() {
+      const opened = await open('/accounting/entries/7/edit', 'phone', [...ACCOUNTS, POINTS]);
+      respond('/api/accounting/entries/7', {
+        ...SPLIT_SEVEN,
+        rules: [rules[0]],
+        rewards: [reward],
+        moze_rewards: [{ entry_id: 71, rule_id: 11 }],
+      });
+      respond('/api/accounting/entries/8', SPLIT_EIGHT);
+      respond('/api/accounting/categories', [FOOD]);
+      respond('/api/accounting/accounts/2', makeAccountDetail({ id: 2, reward_rules: rules }));
+      const form = harness.routeDebugElement!.componentInstance as EntryFormComponent;
+
+      // Add a second rule on the MOZE-era member and switch the other member to receivable with a new counterparty.
+      tap(opened.el, '.rule-chip', '規則乙');
+      form.selectBubble(form.children()[1].key);
+      settle();
+      form.kind.set('receivable');
+      settle();
+      httpMock
+        .expectOne(r => r.method === 'GET' && r.url === '/api/accounting/categories' && r.params.get('kind') === 'receivable')
+        .flush([]);
+      settle();
+      form.counterpartyName.set('測試新對象');
+      settle();
+      return { ...opened, form };
+    }
+
+    it('replays the identical split PUT without recreating a new counterparty on 409 confirm (#585)', async () => {
+      const { el, form } = await openSplitWithNewCounterparty();
+      // Replace the second member with a new request-local row.
+      form.children.update(rows => rows.map((row, index) => index === 1 ? { ...row, id: null } : row));
+      form.save(false);
+      settle();
+
+      // Exactly one counterparty creation call across the whole flow.
+      const createParty = httpMock.expectOne(r => r.method === 'POST' && r.url === '/api/accounting/counterparties');
+      expect(createParty.request.body).toEqual({ name: '測試新對象' });
+      createParty.flush({ id: 55, name: '測試新對象', open_amounts: [], moze_id: null });
+      settle();
+
+      const first = httpMock.expectOne(r => r.method === 'PUT' && r.url === '/api/accounting/splits/4');
+      expect(first.request.params.has('confirm_first_reward')).toBe(false);
+      const firstBody = structuredClone(first.request.body);
+      expect(firstBody.members[1].counterparty_id).toBe(55);
+      expect(firstBody.members[1].id).toBeUndefined();
+      first.flush(
+        {
+          code: 'CONFLICT',
+          message: firstRewardMessage(7, '20', true),
+          trace_id: 't-585-split-1',
+        },
+        { status: 409, statusText: 'Conflict' },
+      );
+      settle();
+
+      expect(el.querySelector('.first-reward-dialog')!.textContent).toContain('新增第 2 項（2026-03-10）「測試新增項目」');
+      // Counterparty stays alive while the confirmation dialog is open; nothing deleted or recreated.
+      httpMock.expectNone(r => r.url.startsWith('/api/accounting/counterparties'));
+      const dialog = el.querySelector('.first-reward-dialog');
+      expect(dialog).not.toBeNull();
+
+      (dialog!.querySelector('.first-reward-confirm') as HTMLButtonElement).click();
+      settle();
+
+      // No second counterparty create; the second PUT carries the identical body with confirm_first_reward=true.
+      httpMock.expectNone(r => r.method === 'POST' && r.url === '/api/accounting/counterparties');
+      const second = httpMock.expectOne(r => r.method === 'PUT' && r.url === '/api/accounting/splits/4');
+      expect(second.request.params.get('confirm_first_reward')).toBe('true');
+      expect(second.request.params.get('first_reward_token')).toBe('0000-plan');
+      expect(second.request.body).toEqual(firstBody);
+      second.flush({
+        group_id: 4,
+        member_ids: [7, 18],
+        members: [
+          { id: 7, client_key: firstBody.members[0].client_key },
+          { id: 18, client_key: firstBody.members[1].client_key },
+        ],
+      });
+      settle();
+    });
+
+    it('cancelling a split 409 dialog discards the created counterparty and sends no second PUT or create (#585)', async () => {
+      const { el, form, left } = await openSplitWithNewCounterparty();
+      form.save(false);
+      settle();
+
+      const createParty = httpMock.expectOne(r => r.method === 'POST' && r.url === '/api/accounting/counterparties');
+      createParty.flush({ id: 55, name: '測試新對象', open_amounts: [], moze_id: null });
+      settle();
+
+      const first = httpMock.expectOne(r => r.method === 'PUT' && r.url === '/api/accounting/splits/4');
+      first.flush(
+        {
+          code: 'CONFLICT',
+          message: firstRewardMessage(7, '20'),
+          trace_id: 't-585-split-2',
+        },
+        { status: 409, statusText: 'Conflict' },
+      );
+      settle();
+
+      (el.querySelector('.first-reward-cancel') as HTMLButtonElement).click();
+      settle();
+
+      // Cancelling discards the created counterparty and sends neither a second PUT nor a second create.
+      const cleanup = httpMock.expectOne(r => r.method === 'DELETE' && r.url === '/api/accounting/counterparties/55');
+      cleanup.flush(null);
+      settle();
+      httpMock.expectNone(r => r.method === 'POST' && r.url === '/api/accounting/counterparties');
+      httpMock.expectNone(r => r.method === 'PUT' && r.url === '/api/accounting/splits/4');
+      expect(el.querySelector('.first-reward-dialog')).toBeNull();
+      expect(left()).toBe(false);
+      expect(form.counterparties()).toEqual([]);
+    });
+
+    it('caps height and scrolls long first-reward previews while keeping heading, net and buttons reachable (#585)', async () => {
+      const { el, form } = await openPurchase();
+      tap(el, '.rule-chip', '規則乙');
+      form.save(false);
+      settle();
+
+      const longLabel = '測試超長拆帳項目名稱'.repeat(5);
+      const manyItems = Array.from({ length: 50 }, (_, index) =>
+        index === 0
+          ? { entry_id: 9, rule_id: 12, rule_name: '規則乙', amount: '1', window_start: '2026-02-16', window_end: '2026-03-15' }
+          : {
+              request_key: `members.${index}`,
+              entry_date: '2026-03-10',
+              entry_name: `${longLabel}${index + 1}`,
+              rule_id: 12,
+              rule_name: '規則乙',
+              amount: '1',
+              window_start: '2026-02-16',
+              window_end: '2026-03-15',
+            },
+      );
+      httpMock.expectOne(r => r.method === 'PUT' && r.url === '/api/accounting/entries/9/reward-rules').flush(
+        {
+          code: 'CONFLICT',
+          message: `first_reward_unconfirmed: ${JSON.stringify({
+            new_items: manyItems,
+            adjustments: [],
+            total: '50',
+            first_reward_token: '0000-many-rows',
+          })}`,
+          trace_id: 't-585-long',
+        },
+        { status: 409, statusText: 'Conflict' },
+      );
+      settle();
+
+      const dialog = el.querySelector<HTMLElement>('.first-reward-dialog')!;
+      const rows = dialog.querySelector<HTMLElement>('.first-reward-rows')!;
+      const heading = dialog.querySelector<HTMLElement>('.first-reward-heading')!;
+      const net = dialog.querySelector<HTMLElement>('.first-reward-net')!;
+      const cancel = dialog.querySelector<HTMLButtonElement>('.first-reward-cancel')!;
+      const confirm = dialog.querySelector<HTMLButtonElement>('.first-reward-confirm')!;
+
+      const dialogStyle = getComputedStyle(dialog);
+      expect(dialogStyle.maxHeight).toMatch(/^80d?vh$/);
+      expect(dialogStyle.top).toBe('50%');
+      expect(dialogStyle.display).toBe('flex');
+      expect(dialogStyle.flexDirection).toBe('column');
+      expect(dialogStyle.overflowY).toBe('auto');
+      expect(getComputedStyle(rows).overflowY).toBe('auto');
+
+      const renderedRows = Array.from(rows.querySelectorAll('li')).map(text);
+      expect(renderedRows).toHaveLength(50);
+      expect(renderedRows[0]).toBe('記錄 #9・規則乙（#12，2026-02-16～2026-03-15）：1');
+      expect(renderedRows[49]).toBe(`新增第 50 項（2026-03-10）「${longLabel}50」・規則乙（#12，2026-02-16～2026-03-15）：1`);
+      expect(text(heading)).toBe('這筆消費已有 MOZE 匯入的回饋，確定要記錄這次引擎回饋嗎？');
+      expect(text(net)).toBe('淨變動：50');
+      expect(text(cancel)).toBe('取消');
+      expect(text(confirm)).toBe('確定');
+      expect(rows.contains(heading)).toBe(false);
+      expect(rows.contains(net)).toBe(false);
+      expect(rows.contains(cancel)).toBe(false);
+      expect(rows.contains(confirm)).toBe(false);
+
+      cancel.click();
+      settle();
+      expect(el.querySelector('.first-reward-dialog')).toBeNull();
     });
   });
 

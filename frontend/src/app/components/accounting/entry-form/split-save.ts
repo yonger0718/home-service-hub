@@ -255,20 +255,24 @@ function onlyRulesChanged(input: EntryInput, saved: SavedDraft | null, accounts:
 }
 
 export function executeEntrySave(
-  service: AccountingService, plan: EntrySavePlan, confirmToken: string | null = null,
+  service: AccountingService,
+  plan: EntrySavePlan,
+  confirmFirstReward = false,
+  firstRewardToken?: string,
+  confirmToken: string | null = null,
 ): Observable<EntryDetail | SplitResult> {
   switch (plan.kind) {
     case 'create':
       return service.createEntry(plan.input);
     case 'update':
-      return service.updateEntry(plan.id, plan.input, plan.dropChildren);
+      return service.updateEntry(plan.id, plan.input, plan.dropChildren, confirmFirstReward, firstRewardToken);
     case 'rules':
-      return service.updateEntryRewardRules(plan.id, plan.input.reward_rule_ids);
+      return service.updateEntryRewardRules(plan.id, plan.input.reward_rule_ids, confirmFirstReward, firstRewardToken);
     case 'create-split':
       return service.createSplit(plan.input);
     case 'update-split':
-      return service.updateSplit(plan.groupId, plan.input, plan.dropChildren, confirmToken);
+      return service.updateSplit(plan.groupId, plan.input, plan.dropChildren, confirmToken, confirmFirstReward, firstRewardToken);
     case 'convert-split':
-      return service.convertEntryToSplit(plan.id, plan.input, plan.dropChildren);
+      return service.convertEntryToSplit(plan.id, plan.input, plan.dropChildren, confirmFirstReward, firstRewardToken);
   }
 }

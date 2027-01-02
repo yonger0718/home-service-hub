@@ -76,6 +76,7 @@ describe('http error helpers', () => {
     [409, 'locked_until_cutover: entry 7', 'MOZE 匯入資料，切換後可編輯'],
     [409, 'cascade_unconfirmed: deleting entry 7 also deletes children on another account: entry 8 (fee, account 2); the owner confirms this delete in the app', '附帶的手續費或折扣記在別的帳戶；請重新載入後再刪，或先刪那筆附帶記錄'],
     [409, 'children_unconfirmed: updating entry 7 would delete entry 8 (fee) of entry 7; send the fee / discount back, or the owner confirms the drop in the app', '這筆記錄的手續費或折扣是在你開啟後才加上的；請重新載入後再編輯'],
+    [409, 'first_reward_unconfirmed: rule 12 (規則乙): 30, window 2026-02-16..2026-03-15', '這筆消費已有 MOZE 匯入的回饋，這次修改會另外記一筆引擎回饋，請確認後再儲存'],
     [404, 'member_not_found: member 7', '找不到群組中的子項，請重新載入'],
   ] as const)('reads message prefix for HTTP %i: %s', (status, message, expected) => {
     expect(writeErrorMessage(httpError(status, {

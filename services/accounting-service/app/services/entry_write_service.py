@@ -861,7 +861,7 @@ def _stored_snapshot(entry: LedgerEntry) -> dict:
 
 
 def apply_prepared_update(db: Session, entry: LedgerEntry, prepared: PreparedEntry, *,
-                          drop_children: bool = False) -> None:
+                          drop_children: bool = False, confirm_first_reward: bool = False) -> None:
     """Rewrite an editable entry the caller holds FOR UPDATE: columns, fee / discount children (`sync_children`:
     unchanged children keep their row and statement claim, #313) and rule links.
     Reward ledger rows point at the entry through reward_source_entry_id, not parent_entry_id, so they stay. A
@@ -886,7 +886,7 @@ def apply_prepared_update(db: Session, entry: LedgerEntry, prepared: PreparedEnt
     sync_children(db, entry, payload.fee, payload.discount, source=source, drop_children=drop_children)
     write_rule_links(db, entry.id, payload.reward_rule_ids)
     reward_engine.after_write(db, entry, before_key=before_key, before_project_id=before_project_id,
-                              before_flag=before_flag)
+                              before_flag=before_flag, confirm_first_reward=confirm_first_reward)
 
 
 def create_entry(db: Session, payload: EntryIn, *, http_get=None) -> int:
@@ -1028,7 +1028,7 @@ def _assert_form_kind(entry: LedgerEntry) -> None:
 
 
 def update_entry(db: Session, entry_id: int, payload: EntryUpdateIn, *, http_get=None,
-                 drop_children: bool = False, keep: Collection[str] = ()) -> None:
+                 drop_children: bool = False, confirm_first_reward: bool = False, keep: Collection[str] = ()) -> None:
     """Settlement entries (`is_settlement`, with or without a settles_entry_id: the link is NULL after the
     original was deleted and imported collections may never have had one) and refund entries are never re-signed
     here: `signed(kind, amount)` would flip a +200 collection to −200. They are edited by deleting and
@@ -1073,11 +1073,13 @@ def update_entry(db: Session, entry_id: int, payload: EntryUpdateIn, *, http_get
     _assert_form_kind(entry)
     account = _require(db, Account, payload.account_id, "account_id", "account")
     prepared = with_kept_fields(db, entry, payload, account, fx, keep_set)
-    apply_prepared_update(db, entry, prepared, drop_children=drop_children)
+    apply_prepared_update(db, entry, prepared, drop_children=drop_children,
+                          confirm_first_reward=confirm_first_reward)
     remember_defaults(db, prepared.payload.category_id, prepared.account.id, prepared.payload.project_id)
 
 
-def update_reward_rules(db: Session, entry_id: int, rule_ids: Iterable[int]) -> None:
+def update_reward_rules(db: Session, entry_id: int, rule_ids: Iterable[int], *,
+                        confirm_first_reward: bool = False) -> None:
     """Replace the entry's reward rule links and nothing else (issue #293). Unlike `update_entry` the row, its
     `source` and its fee / discount children stay as they are, so the children's statement coverage survives. Same
     edit lock, kind guards and rule checks as `update_entry`; the reward engine then re-syncs the entry's accruals
@@ -1088,7 +1090,7 @@ def update_reward_rules(db: Session, entry_id: int, rule_ids: Iterable[int]) -> 
     unique = check_rules(db, rule_ids, entry.account_id, entry.entry_date, attached_rule_ids(db, entry.id))
     before = reward_engine.capture(db, entry)
     write_rule_links(db, entry.id, unique)
-    reward_engine.after_write_captured(db, entry, before)
+    reward_engine.after_write_captured(db, entry, before, confirm_first_reward=confirm_first_reward)
 
 
 def lock_cascade_nowait(db: Session, entry_ids: Iterable[int]) -> None:

@@ -48,11 +48,121 @@ export interface MozeDeletePreview {
 export type RewardFigure = (value: string, accountId: number, accountName: string, currency: string) => string;
 
 export const MOZE_BOOKED_CODE = 'moze_reward_booked';
+export const FIRST_REWARD_UNCONFIRMED_CODE = 'first_reward_unconfirmed';
 
 /** The rules area's line once a rule is added beside a rule MOZE already booked (the add is allowed). */
 export const MOZE_ADD_BESIDE_HINT = '這筆消費已有 MOZE 入帳的回饋，新加的規則會另外再算一筆。';
 /** The delete dialog when the server's preview could not be read: nothing to confirm. */
 export const MOZE_PREVIEW_FAILED_TEXT = '讀不到這筆回饋的刪除內容，現在不能刪除。請稍後再試。';
+
+/** One actual new source accrual (ordinary split members may carry "0"; MOZE candidates are always nonzero). */
+export interface FirstRewardItem {
+  entry_id?: number;
+  /** Zero-based submitted member position, or the new refund role; mutually exclusive with entry_id. */
+  request_key?: string;
+  entry_date?: string;
+  entry_name?: string | null;
+  rule_id: number;
+  rule_name: string;
+  window_start: string;
+  window_end: string;
+  amount: string;
+}
+
+export interface FirstRewardAdjustment extends Omit<FirstRewardItem, 'amount' | 'request_key' | 'entry_date' | 'entry_name'> {
+  entry_id: number;
+  accrual_id: number;
+  before: string;
+  after: string;
+}
+
+export interface FirstRewardPreview {
+  first_reward_token: string;
+  new_items: FirstRewardItem[];
+  adjustments: FirstRewardAdjustment[];
+  total: string;
+}
+
+/** Read the JSON detail of #585; reject incomplete rows and inconsistent net totals. */
+export function parseFirstRewardUnconfirmed(err: unknown): FirstRewardPreview | null {
+  const body = codedJson(err, FIRST_REWARD_UNCONFIRMED_CODE) as Partial<FirstRewardPreview> | null;
+  if (!body || !Array.isArray(body.new_items) || !body.new_items.length ||
+      !Array.isArray(body.adjustments) || !isText(body.first_reward_token) || !isDecimal(body.total)) {
+    return null;
+  }
+  const validRow = (row: FirstRewardItem | FirstRewardAdjustment): boolean =>
+    !!row && isId(row.rule_id) && isText(row.rule_name) &&
+    isDate(row.window_start) && isDate(row.window_end) && row.window_start <= row.window_end;
+  const validIdentity = (row: FirstRewardItem): boolean => {
+    if ('accrual_id' in row) {
+      return false;
+    }
+    if (isId(row.entry_id)) {
+      return row.request_key === undefined;
+    }
+    return row.entry_id === undefined && typeof row.request_key === 'string' &&
+      /^(members\.(0|[1-9]\d*)|refund)$/.test(row.request_key) && isDate(row.entry_date) &&
+      (row.entry_name === null || typeof row.entry_name === 'string');
+  };
+  if (body.new_items.some(row => !validRow(row) || !validIdentity(row) || !isDecimal(row.amount)) ||
+      body.new_items.every(row => sumDecimals([row.amount]) === '0.0000') ||
+      body.adjustments.some(row => !validRow(row) || !isId(row.entry_id) || 'request_key' in row || !isId(row.accrual_id) ||
+        !isDecimal(row.before) || !isDecimal(row.after) || sumDecimals([row.before]) === sumDecimals([row.after]))) {
+    return null;
+  }
+  const identities = body.new_items.map(row => `${row.entry_id ?? row.request_key}/${row.rule_id}/${row.window_start}`);
+  if (new Set(identities).size !== identities.length) {
+    return null;
+  }
+  const deltas = body.adjustments.flatMap(row => [row.after, row.before.startsWith('-') ? row.before.slice(1) : `-${row.before}`]);
+  if (sumDecimals([...body.new_items.map(row => row.amount), ...deltas]) !== sumDecimals([body.total])) {
+    return null;
+  }
+  return { new_items: body.new_items, adjustments: body.adjustments, total: body.total, first_reward_token: body.first_reward_token };
+}
+
+export interface FirstRewardConfirmParts {
+  heading: string;
+  newHeading: string;
+  newLines: string[];
+  adjustmentsHeading: string;
+  adjustmentLines: string[];
+  emptyAdjustments: string;
+  netLine: string;
+}
+
+/** Structured lines shared by the confirmation dialog and plain-text preview formatting. */
+export function firstRewardConfirmParts(preview: FirstRewardPreview): FirstRewardConfirmParts {
+  const rowLabel = (row: FirstRewardItem | FirstRewardAdjustment): string => {
+    const item = row as FirstRewardItem;
+    const role = item.request_key === 'refund' ? '新增退款' : `新增第 ${Number(item.request_key?.split('.')[1]) + 1} 項`;
+    const source = row.entry_id !== undefined ? `記錄 #${row.entry_id}` :
+      `${role}（${item.entry_date}）${item.entry_name ? `「${item.entry_name}」` : ''}`;
+    return `${source}・${row.rule_name}（#${row.rule_id}，${row.window_start}～${row.window_end}）`;
+  };
+  return {
+    heading: '這筆消費已有 MOZE 匯入的回饋，確定要記錄這次引擎回饋嗎？',
+    newHeading: '新增回饋',
+    newLines: preview.new_items.map(row => `${rowLabel(row)}：${row.amount}`),
+    adjustmentsHeading: '既有回饋調整',
+    adjustmentLines: preview.adjustments.map(row => `${rowLabel(row)}：${row.before} → ${row.after}`),
+    emptyAdjustments: '無',
+    netLine: `淨變動：${preview.total}`,
+  };
+}
+
+/** Shared by entry, split, and transfer saves in the entry form's confirmation dialog. */
+export function firstRewardConfirmText(preview: FirstRewardPreview): string {
+  const parts = firstRewardConfirmParts(preview);
+  return [
+    parts.heading,
+    parts.newHeading,
+    ...parts.newLines,
+    parts.adjustmentsHeading,
+    ...(parts.adjustmentLines.length ? parts.adjustmentLines : [parts.emptyAdjustments]),
+    parts.netLine,
+  ].join('\n');
+}
 
 /** `<code>: <json>` of a 409 body (shared_lib `message`, or a string `detail`) → the parsed JSON, else null. */
 export function codedJson(err: unknown, code: string): unknown {

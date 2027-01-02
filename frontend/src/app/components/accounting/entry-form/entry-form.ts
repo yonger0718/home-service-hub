@@ -40,7 +40,6 @@ import {
   Subscription,
   takeLast,
   take,
-  throwError,
   tap,
 } from 'rxjs';
 
@@ -75,7 +74,16 @@ import { weekdayLabel } from '../dates';
 import { currencyDecimals, formatMoney, formatNumber } from '../format';
 import { FxSheetComponent, FxValue } from '../fx-sheet/fx-sheet';
 import { fieldErrors, writeErrorMessage } from '../http-errors';
-import { MOZE_ADD_BESIDE_HINT, mozeBookedText, mozeHeldText, parseMozeBooked, rewardFigure } from '../moze-reward';
+import {
+  FirstRewardPreview,
+  MOZE_ADD_BESIDE_HINT,
+  firstRewardConfirmParts,
+  mozeBookedText,
+  mozeHeldText,
+  parseFirstRewardUnconfirmed,
+  parseMozeBooked,
+  rewardFigure,
+} from '../moze-reward';
 import { AccountingShortcutsService } from '../keyboard-shortcuts';
 import { LockBannerComponent } from '../lock-banner/lock-banner';
 import { IMPORT_RUNNING_TOAST, isImportRunning } from '../schedule-math';
@@ -396,6 +404,10 @@ export class EntryFormComponent implements OnInit, OnDestroy, DirtyAware {
   /** A split write answered without a usable key mapping: the server may have committed, so no retry is offered. */
   readonly saveResponseInvalid = signal(false);
   readonly deleteGroupPrompt = signal(false);
+  /** #585: confirm dialog when a save answers 409 `first_reward_unconfirmed` on a MOZE-era purchase. */
+  readonly firstRewardPrompt = signal<{ detail: FirstRewardPreview; resend: () => void; onCancel?: () => void } | null>(null);
+  private firstRewardOpener: HTMLElement | null = null;
+  readonly firstRewardConfirmParts = firstRewardConfirmParts;
   readonly transferEdit = signal<TransferEdit | null>(null);
   readonly transferPanel = viewChild(TransferPanelComponent);
   readonly categoryPicker = viewChild(CategoryPickerComponent);
@@ -881,6 +893,11 @@ export class EntryFormComponent implements OnInit, OnDestroy, DirtyAware {
       if (this.flashTimer) {
         clearTimeout(this.flashTimer);
       }
+      const pending = this.firstRewardPrompt();
+      if (pending) {
+        this.firstRewardPrompt.set(null);
+        pending.onCancel?.();
+      }
     });
   }
 
@@ -1048,6 +1065,10 @@ export class EntryFormComponent implements OnInit, OnDestroy, DirtyAware {
     this.saveResponseInvalid.set(false);
     this.deleteGroupPrompt.set(false);
     this.deleteGroupOpener = null;
+    const pendingFirstReward = this.firstRewardPrompt();
+    this.firstRewardPrompt.set(null);
+    pendingFirstReward?.onCancel?.();
+    this.firstRewardOpener = null;
     this.draftLoadErrors.set({});
     this.accountDetail.set(null);
     this.categories.set(this.categoryLists().get(child.kind) ?? []);
@@ -1914,25 +1935,43 @@ export class EntryFormComponent implements OnInit, OnDestroy, DirtyAware {
     }
   }
 
-  /** Keep the captured plan and body across every confirmation, including a refreshed stale-token preview. */
-  private saveWithMemberConfirmation(plan: EntrySavePlan, token: string | null = null): Observable<EntryDetail | SplitResult> {
-    return executeEntrySave(this.accounting, plan, token).pipe(catchError(error => {
-      const preview = plan.kind === 'update-split' ? memberDeletionPreview(error) : null;
-      if (!preview) return throwError(() => error);
-      const answer = new Subject<string | null>();
-      this.memberDeletionOpener = this.host.nativeElement.ownerDocument.activeElement as HTMLElement | null;
-      this.memberDeletion.set({ preview, answer });
-      afterNextRender(() => this.host.nativeElement.querySelector<HTMLButtonElement>('.member-delete-cancel')?.focus(), {
-        injector: this.injector,
-      });
-      return answer.pipe(
-        take(1),
-        switchMap(confirmed => confirmed === null ? EMPTY : this.saveWithMemberConfirmation(plan, confirmed)),
-        finalize(() => {
-          if (this.memberDeletion()?.answer === answer) this.memberDeletion.set(null);
-        }),
-      );
-    }));
+  /** #585: open confirm dialog with the server's new rows, adjustments, and net total; confirm resends the planned request with `confirm_first_reward=true`. */
+  private openFirstRewardPrompt(detail: FirstRewardPreview, resend: () => void, onCancel?: () => void): void {
+    this.firstRewardOpener = this.host.nativeElement.ownerDocument.activeElement as HTMLElement | null;
+    this.firstRewardPrompt.set({ detail, resend, onCancel });
+    afterNextRender(() => this.host.nativeElement.querySelector<HTMLButtonElement>('.first-reward-cancel')?.focus(), {
+      injector: this.injector,
+    });
+  }
+
+  closeFirstRewardPrompt(): void {
+    const prompt = this.firstRewardPrompt();
+    this.firstRewardPrompt.set(null);
+    prompt?.onCancel?.();
+    restoreOverlayFocus(this.firstRewardOpener, this.host.nativeElement);
+    this.firstRewardOpener = null;
+  }
+
+  confirmFirstReward(): void {
+    const prompt = this.firstRewardPrompt();
+    if (!prompt || this.saving()) {
+      return;
+    }
+    this.firstRewardPrompt.set(null);
+    this.firstRewardOpener = null;
+    prompt.resend();
+  }
+
+  onFirstRewardKey(event: KeyboardEvent): void {
+    if (isHandledKey(event)) {
+      return;
+    }
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      this.closeFirstRewardPrompt();
+    } else if (event.key === 'Tab') {
+      trapFocus(event.currentTarget as HTMLElement, event);
+    }
   }
 
   // ---- save ---------------------------------------------------------------
@@ -1981,7 +2020,7 @@ export class EntryFormComponent implements OnInit, OnDestroy, DirtyAware {
       }
       return;
     }
-    if (event.key !== 'Enter' || this.sheet() || this.deleteGroupPrompt()) {
+    if (event.key !== 'Enter' || this.sheet() || this.deleteGroupPrompt() || this.firstRewardPrompt()) {
       return;
     }
     const target = event.target as HTMLElement | null;
@@ -2051,7 +2090,7 @@ export class EntryFormComponent implements OnInit, OnDestroy, DirtyAware {
       return;
     }
     // No save until the record of the current navigation has arrived (a stale form must never be written).
-    if (this.loading() || this.saving() || this.feeProposal() || this.deleteGroupPrompt()) {
+    if (this.loading() || this.saving() || this.feeProposal() || this.deleteGroupPrompt() || this.firstRewardPrompt()) {
       return;
     }
     // Edit whose record never arrived (failed load): never fall through to a create.
@@ -2098,16 +2137,30 @@ export class EntryFormComponent implements OnInit, OnDestroy, DirtyAware {
     const targetId = this.entryId();
     const keepGoing = continuous && targetId === null;
     if (this.kind() === 'transfer') {
-      this.saving.set(true);
       const groupId = targetId === null ? null : (this.transferEdit()?.groupId ?? null);
-      // null: the panel shows its own validation message.
       const panel = this.transferPanel();
       const submittedIds = [panel?.fromId(), panel?.toId()];
-      const request = panel?.submit(transferCommonFrom(this.sharedFields()), groupId) ?? null;
-      this.write(request, () => {
-        rememberRecentAccounts(submittedIds);
-        this.finish(keepGoing);
-      });
+      // Plan once so a `confirm_first_reward` resend replays the identical body and drop flags (#585).
+      const planned = panel?.planSubmit(transferCommonFrom(this.sharedFields()), groupId) ?? null;
+      if (!planned) {
+        return;
+      }
+      const sendTransfer = (confirmFirstReward: boolean, firstRewardToken?: string): void => {
+        const request = planned.groupId
+          ? this.accounting.updateTransfer(planned.groupId, planned.body, planned.drops, confirmFirstReward, firstRewardToken)
+          : this.accounting.createTransfer(planned.body);
+        this.write(
+          request,
+          () => {
+            rememberRecentAccounts(submittedIds);
+            this.finish(keepGoing);
+          },
+          planned.groupId
+            ? detail => this.openFirstRewardPrompt(detail, () => sendTransfer(true, detail.first_reward_token))
+            : undefined,
+        );
+      };
+      sendTransfer(false);
       return;
     }
     if (this.isSystem()) {
@@ -2131,8 +2184,11 @@ export class EntryFormComponent implements OnInit, OnDestroy, DirtyAware {
   /**
    * The single-entry and split write (spec §2.7): the submitted children, parent, selection and load are captured
    * first; every editable child is validated (the first invalid one is selected); each typed counterparty is
-   * resolved once per name; then the planner picks one of the five routes. A split answer maps ids by client key.
-   * Errors keep the draft and its dirty state; nothing is retried automatically.
+   * resolved once per name; then the planner picks one of the five routes. The planned request (and any inline
+   * created counterparties) is kept intact across a 409 `first_reward_unconfirmed` prompt so confirming resends the
+   * identical body with `confirm_first_reward=true`, and cancelling discards the pending plan and created
+   * counterparties without sending another write (#585). A split answer maps ids by client key. Errors keep the
+   * draft and its dirty state; nothing is retried automatically.
    */
   private saveChildren(continuous: boolean): void {
     if (this.resourcesBlocking()) {
@@ -2175,12 +2231,10 @@ export class EntryFormComponent implements OnInit, OnDestroy, DirtyAware {
       owners.every(other => this.children().some(child => child.key === other.key && child.generation === other.generation));
     // One request per typed name in this submission (two children naming a new counterparty create it once).
     const partyRequests = new Map<string, Observable<number>>();
-    // Created by this submission: removed again when the write does not happen or fails (no orphan 對象).
+    // Created by this submission: removed again when the write does not happen, fails, or a confirm prompt is cancelled.
     const createdParties: Counterparty[] = [];
     const discardParties = () =>
       discardCreatedCounterparties(this.accounting, createdParties, this.forgetCounterparty, this.restoreCounterparty);
-    // Whether the write answered (either way): a save cut off by leaving the page answers neither.
-    let answered = false;
     const resolveName = (typed: string): Observable<number> => {
       const name = typed.trim();
       let request = partyRequests.get(name);
@@ -2200,21 +2254,68 @@ export class EntryFormComponent implements OnInit, OnDestroy, DirtyAware {
         ? of([child.key, null] as const)
         : resolveName(child.counterpartyName).pipe(map(id => [child.key, id] as const)),
     );
+    let handedOff = false;
     forkJoin(resolutions)
       .pipe(
         map(pairs => new Map(pairs.filter((pair): pair is readonly [string, number] => pair[1] !== null))),
-        switchMap(parties => {
-          if (!ownersCurrent()) {
+        takeUntilDestroyed(this.destroyRef),
+        finalize(() => {
+          if (!handedOff) {
             discardParties();
-            return EMPTY;
+            if (this.loadId === loadId) {
+              this.saving.set(false);
+            }
           }
-          const plan = planEntrySave(submitted, parent, this.accounts(), parties, context);
-          return this.saveWithMemberConfirmation(plan).pipe(map(result => ({ plan, result })));
         }),
+      )
+      .subscribe({
+        next: parties => {
+          if (!ownersCurrent()) {
+            return;
+          }
+          let plan: EntrySavePlan;
+          try {
+            plan = planEntrySave(submitted, parent, this.accounts(), parties, context);
+          } catch (error) {
+            this.error.set(error instanceof Error ? error.message : this.saveErrorText(error));
+            return;
+          }
+          handedOff = true;
+          this.sendPlannedChildren({ plan, submitted, selected, loadId, keepGoing, discardParties }, false);
+        },
+        error: (error: unknown) => {
+          if (this.loadId !== loadId) {
+            return;
+          }
+          this.error.set(error instanceof Error ? error.message : this.saveErrorText(error));
+        },
+      });
+  }
+
+  /** Executes a planned entry/split write; on 409 `first_reward_unconfirmed` keeps the exact plan for confirm. */
+  private sendPlannedChildren(
+    submission: {
+      plan: EntrySavePlan;
+      submitted: ChildDraft[];
+      selected: string;
+      loadId: number;
+      keepGoing: boolean;
+      discardParties: () => void;
+    },
+    confirmFirstReward: boolean,
+    firstRewardToken?: string,
+    confirmToken: string | null = null,
+  ): void {
+    const { plan, submitted, selected, loadId, keepGoing, discardParties } = submission;
+    this.saving.set(true);
+    let answered = false;
+    let pendingConfirm = false;
+    executeEntrySave(this.accounting, plan, confirmFirstReward, firstRewardToken, confirmToken)
+      .pipe(
         takeUntilDestroyed(this.destroyRef),
         finalize(() => {
           // Destroyed mid-save: the write was cancelled unanswered. If it did commit, the server's 409 keeps the party.
-          if (!answered) {
+          if (!answered && !pendingConfirm) {
             discardParties();
           }
           if (this.loadId === loadId) {
@@ -2223,7 +2324,7 @@ export class EntryFormComponent implements OnInit, OnDestroy, DirtyAware {
         }),
       )
       .subscribe({
-        next: ({ plan, result }) => {
+        next: result => {
           answered = true;
           if (this.loadId !== loadId) {
             return;
@@ -2282,11 +2383,46 @@ export class EntryFormComponent implements OnInit, OnDestroy, DirtyAware {
         },
         error: (error: unknown) => {
           answered = true;
-          discardParties();
           if (this.loadId !== loadId) {
+            discardParties();
             return;
           }
           this.saving.set(false);
+          // Keep the captured plan and every token across either confirmation and stale previews.
+          const members = plan.kind === 'update-split' ? memberDeletionPreview(error) : null;
+          if (members) {
+            pendingConfirm = true;
+            const answer = new Subject<string | null>();
+            let memberAnswered = false;
+            this.memberDeletionOpener = this.host.nativeElement.ownerDocument.activeElement as HTMLElement | null;
+            this.memberDeletion.set({ preview: members, answer });
+            afterNextRender(() => this.host.nativeElement.querySelector<HTMLButtonElement>('.member-delete-cancel')?.focus(), {
+              injector: this.injector,
+            });
+            answer.pipe(take(1), takeUntilDestroyed(this.destroyRef), finalize(() => {
+              if (this.memberDeletion()?.answer === answer) {
+                this.memberDeletion.set(null);
+                this.memberDeletionOpener = null;
+              }
+              if (!memberAnswered) discardParties();
+            })).subscribe(token => {
+              memberAnswered = true;
+              if (token === null) discardParties();
+              else this.sendPlannedChildren(submission, confirmFirstReward, firstRewardToken, token);
+            });
+            return;
+          }
+          const detail = parseFirstRewardUnconfirmed(error);
+          if (detail !== null) {
+            pendingConfirm = true;
+            this.openFirstRewardPrompt(
+              detail,
+              () => this.sendPlannedChildren(submission, true, detail.first_reward_token, confirmToken),
+              discardParties,
+            );
+            return;
+          }
+          discardParties();
           // 404 / 409 / 422 / network: the draft and its dirty state stay; nothing is resubmitted.
           const routed = memberError(error, submitted.map(child => child.key));
           if (routed) {
@@ -2521,7 +2657,11 @@ export class EntryFormComponent implements OnInit, OnDestroy, DirtyAware {
   }
 
   /** Runs one write (null: refused before sending): `saving` until it answers, then `done` or the error line. */
-  private write<T>(request: Observable<T> | null, done: (result: T) => void): void {
+  private write<T>(
+    request: Observable<T> | null,
+    done: (result: T) => void,
+    onFirstReward?: (detail: FirstRewardPreview) => void,
+  ): void {
     if (!request) {
       this.saving.set(false);
       return;
@@ -2535,6 +2675,13 @@ export class EntryFormComponent implements OnInit, OnDestroy, DirtyAware {
       },
       error: (error: unknown) => {
         this.saving.set(false);
+        if (onFirstReward) {
+          const detail = parseFirstRewardUnconfirmed(error);
+          if (detail !== null) {
+            onFirstReward(detail);
+            return;
+          }
+        }
         this.error.set(this.saveErrorText(error));
       },
     });

@@ -481,7 +481,8 @@ class Seed:
     def rule(self, account, name="回饋", *, enabled=True, starts_on=date(2026, 1, 1), ends_on=date(2026, 12, 31), **extra) -> RewardRule:
         return self._add(
             RewardRule(
-                account_id=account.id, name=name, method="percent", rate=Decimal("1"), posting="after_window",
+                account_id=account.id, name=name, method="percent", rate=extra.pop("rate", Decimal("1")),
+                posting="after_window",
                 reward_account_id=account.id, is_enabled=enabled, starts_on=starts_on, ends_on=ends_on, **extra,
             )
         )

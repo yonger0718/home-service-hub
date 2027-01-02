@@ -79,9 +79,19 @@ export function toParams(query: object): HttpParams {
   return params;
 }
 
-/** The query of an update that confirms dropping a stored fee / discount (#396); none when not asked. */
-function dropOptions(dropChildren: boolean): { params?: Record<string, string> } {
-  return dropChildren ? { params: { drop_children: 'true' } } : {};
+/** Query params of an update confirming a child drop (#396) and/or first engine reward on a MOZE purchase (#585). */
+function updateOptions(dropChildren: boolean, confirmFirstReward: boolean, firstRewardToken?: string): { params?: Record<string, string> } {
+  const params: Record<string, string> = {};
+  if (dropChildren) {
+    params['drop_children'] = 'true';
+  }
+  if (confirmFirstReward) {
+    params['confirm_first_reward'] = 'true';
+    if (firstRewardToken) {
+      params['first_reward_token'] = firstRewardToken;
+    }
+  }
+  return Object.keys(params).length ? { params } : {};
 }
 
 /**
@@ -293,16 +303,25 @@ export class AccountingService {
 
   /**
    * `dropChildren` (here and on the transfer / split updates): confirm that the update deletes a stored fee /
-   * discount the body no longer carries (`?drop_children=true`, #396). Without it the API refuses such an update
-   * with 409 `children_unconfirmed`; with it the API needs the admin scope.
+   * discount the body no longer carries (`?drop_children=true`, #396). `confirmFirstReward`: confirm creating the
+   * first engine accrual for a linked rule on a MOZE-era purchase (`?confirm_first_reward=true`, #585). Both
+   * confirming parameters need the admin scope.
    */
-  updateEntry(id: number, input: EntryInput, dropChildren = false): Observable<EntryDetail> {
-    return this.bump(this.http.put<EntryDetail>(`${this.apiUrl}/entries/${id}`, input, dropOptions(dropChildren)));
+  updateEntry(id: number, input: EntryInput, dropChildren = false, confirmFirstReward = false, firstRewardToken?: string): Observable<EntryDetail> {
+    return this.bump(
+      this.http.put<EntryDetail>(`${this.apiUrl}/entries/${id}`, input, updateOptions(dropChildren, confirmFirstReward, firstRewardToken)),
+    );
   }
 
   /** Replace only the entry's reward rule links; the row and its fee / discount children stay as they are (#293). */
-  updateEntryRewardRules(id: number, ruleIds: number[]): Observable<EntryDetail> {
-    return this.bump(this.http.put<EntryDetail>(`${this.apiUrl}/entries/${id}/reward-rules`, { reward_rule_ids: ruleIds }));
+  updateEntryRewardRules(id: number, ruleIds: number[], confirmFirstReward = false, firstRewardToken?: string): Observable<EntryDetail> {
+    return this.bump(
+      this.http.put<EntryDetail>(
+        `${this.apiUrl}/entries/${id}/reward-rules`,
+        { reward_rule_ids: ruleIds },
+        updateOptions(false, confirmFirstReward, firstRewardToken),
+      ),
+    );
   }
 
   /** A purchase's posted rewards: booked vs repriced on its current figures (#306). */
@@ -387,23 +406,31 @@ export class AccountingService {
     );
   }
 
-  updateTransfer(groupId: string, input: TransferInput, dropChildren = false): Observable<unknown> {
-    return this.bump(this.http.put<unknown>(`${this.apiUrl}/transfers/${groupId}`, input, dropOptions(dropChildren)));
+  updateTransfer(groupId: string, input: TransferInput, dropChildren = false, confirmFirstReward = false, firstRewardToken?: string): Observable<unknown> {
+    return this.bump(
+      this.http.put<unknown>(`${this.apiUrl}/transfers/${groupId}`, input, updateOptions(dropChildren, confirmFirstReward, firstRewardToken)),
+    );
   }
 
   createSplit(input: SplitInput): Observable<SplitResult> {
     return this.bump(this.http.post<SplitResult>(`${this.apiUrl}/splits`, input));
   }
 
-  /** Upserts by id; omitted members require the token of the server's deletion preview. One member dissolves. */
-  updateSplit(groupId: number, input: SplitInput, dropChildren = false, confirmToken: string | null = null): Observable<SplitResult> {
-    const params = { ...dropOptions(dropChildren).params, ...(confirmToken === null ? {} : { confirm_token: confirmToken }) };
-    return this.bump(this.http.put<SplitResult>(`${this.apiUrl}/splits/${groupId}`, input, { params }));
+  /** Upserts by id; omitted members need confirmToken. Both confirmations can accompany the identical body. */
+  updateSplit(groupId: number, input: SplitInput, dropChildren = false, confirmToken: string | null = null, confirmFirstReward = false, firstRewardToken?: string): Observable<SplitResult> {
+    return this.bump(
+      this.http.put<SplitResult>(`${this.apiUrl}/splits/${groupId}`, input, { params: {
+        ...updateOptions(dropChildren, confirmFirstReward, firstRewardToken).params,
+        ...(confirmToken === null ? {} : { confirm_token: confirmToken }),
+      } }),
+    );
   }
 
   /** Converts an ungrouped entry into a split; the entry is the anchor and keeps its id. */
-  convertEntryToSplit(entryId: number, input: SplitInput, dropChildren = false): Observable<SplitResult> {
-    return this.bump(this.http.put<SplitResult>(`${this.apiUrl}/entries/${entryId}/split`, input, dropOptions(dropChildren)));
+  convertEntryToSplit(entryId: number, input: SplitInput, dropChildren = false, confirmFirstReward = false, firstRewardToken?: string): Observable<SplitResult> {
+    return this.bump(
+      this.http.put<SplitResult>(`${this.apiUrl}/entries/${entryId}/split`, input, updateOptions(dropChildren, confirmFirstReward, firstRewardToken)),
+    );
   }
 
   deleteSplit(groupId: number): Observable<void> {

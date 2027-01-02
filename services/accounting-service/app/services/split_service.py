@@ -516,8 +516,8 @@ def _apply_keep(db: Session, entry: LedgerEntry, item: SplitKeepIn) -> None:
 
 
 def update_split(db: Session, group_id: int, payload: SplitIn, *, http_get=None,
-                 drop_children: bool = False, keep_omitted: bool = False,
-                 confirm_token: str | None = None) -> SplitResult:
+                 drop_children: bool = False, confirm_first_reward: bool = False,
+                 keep_omitted: bool = False, confirm_token: str | None = None) -> SplitResult:
     """PUT /splits/{group_id}: upsert by member id (§1.5). keep_full members are rewritten in place (financially
     changed), get a metadata-only update (financially unchanged) or are skipped (fully unchanged); keep_meta
     members get the sent metadata; new members are inserted; absent current members need `confirm_token`
@@ -544,6 +544,7 @@ def update_split(db: Session, group_id: int, payload: SplitIn, *, http_get=None,
     drop_ids = sorted(entry.id for entry in current if entry.id not in kept)
     protected = protected_reasons(db, current)
     _refuse_locked(members, drop_ids, protected)
+    # Members confirmation precedes preparation, locks and the first-reward batch.
     _confirm_member_deletion(db, group_id, current, kept, confirm_token)
     _classify_full(db, members, {entry.id: entry for entry in current})
     before_ids = sorted(entry.id for entry in current)
@@ -564,17 +565,19 @@ def update_split(db: Session, group_id: int, payload: SplitIn, *, http_get=None,
     for entry_id in drop_ids:  # §1.5: the same refusal as a single delete; not kind-gated like SCHEDULED_LOAN
         schedule_entry_hooks.assert_not_referenced(db, loan_entry_id=entry_id)
     _lock_reward_windows(db, members, before_ids, drop_ids)
-    delete_entries_cascade(db, drop_ids)  # expires the session; rows are re-read below under the held locks
-    for member in members:
-        if member.action == "new":
-            member.entry_id = insert_prepared(db, member.prepared, group_id=group_id, remember=False)
-        elif member.action == "keep":
-            _apply_keep(db, db.get(LedgerEntry, member.entry_id), member.item)
-        elif member.change == "financial":
-            apply_prepared_update(db, db.get(LedgerEntry, member.entry_id), member.prepared,
-                                  drop_children=drop_children)  # #396
-        elif member.change == "meta":
-            _apply_meta(db, db.get(LedgerEntry, member.entry_id), member.payload)
+    with reward_engine.first_reward_batch(db, confirm_first_reward=confirm_first_reward):
+        delete_entries_cascade(db, drop_ids)  # expires the session; re-read under the held locks
+        for member in members:
+            if member.action == "new":
+                member.entry_id = insert_prepared(db, member.prepared, group_id=group_id, remember=False)
+                reward_engine.first_reward_member(db, member.entry_id, member.index)
+            elif member.action == "keep":
+                _apply_keep(db, db.get(LedgerEntry, member.entry_id), member.item)
+            elif member.change == "financial":
+                apply_prepared_update(db, db.get(LedgerEntry, member.entry_id), member.prepared,
+                                      drop_children=drop_children, confirm_first_reward=confirm_first_reward)  # #396, #585
+            elif member.change == "meta":
+                _apply_meta(db, db.get(LedgerEntry, member.entry_id), member.payload)
     db.flush()
     result = [(member.entry_id, member.item.client_key) for member in members]
     if len(members) == 1:
@@ -626,7 +629,7 @@ def _refuse_anchor(db: Session, anchor: LedgerEntry) -> None:
 
 def convert_to_split(db: Session, entry_id: int, payload: SplitIn, *, http_get=None,
                      source: str = "manual", drop_children: bool = False,
-                     keep_omitted: bool = False) -> SplitResult:
+                     confirm_first_reward: bool = False, keep_omitted: bool = False) -> SplitResult:
     """PUT /entries/{entry_id}/split (§1.6): the anchor joins a new split group and is rewritten in place (its id
     is stable); the other members are inserted with `source` (the reconciliation `split_entry` action passes
     'statement'). Phases as update_split; the only row lock is the anchor (it belongs to no group, and the new group
@@ -662,12 +665,15 @@ def convert_to_split(db: Session, entry_id: int, payload: SplitIn, *, http_get=N
     db.add(group)
     db.flush()
     anchor.group_id = group.id
-    for member in members:
-        if member.action == "full":
-            apply_prepared_update(db, anchor, member.prepared, drop_children=drop_children)  # #396
-        else:
-            member.entry_id = insert_prepared(db, member.prepared, group_id=group.id, remember=False,
-                                              source=source)
+    with reward_engine.first_reward_batch(db, confirm_first_reward=confirm_first_reward):
+        for member in members:
+            if member.action == "full":
+                apply_prepared_update(db, anchor, member.prepared, drop_children=drop_children,
+                                      confirm_first_reward=confirm_first_reward)  # #396, #585
+            else:
+                member.entry_id = insert_prepared(db, member.prepared, group_id=group.id, remember=False,
+                                                  source=source)
+                reward_engine.first_reward_member(db, member.entry_id, member.index)
     db.flush()
     remember_all_defaults(db, [member.prepared for member in members])
     return SplitResult(group.id, [(member.entry_id, member.item.client_key) for member in members])
