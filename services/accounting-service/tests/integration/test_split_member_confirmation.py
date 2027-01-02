@@ -11,6 +11,7 @@ from app import auth
 from app.models import Account, EntryGroup, EntryRewardRule, LedgerEntry
 from app.services import split_service as ss
 from tests.helpers import make_protected_member
+from tests.split_confirmation import all_rows
 
 DAY = date(2026, 8, 17)
 HEADERS = {scope: {"Authorization": f"Bearer 0000-test-{scope}"} for scope in ("admin", "legacy", "write")}
@@ -54,6 +55,13 @@ def _put(client, url, body, scope="admin", token=None):
                       params={} if token is None else {"confirm_token": token})
 
 
+def _preview_token(client, url, body, scope="admin"):
+    before = all_rows(client)
+    preview = _preview(_put(client, url, body, scope))
+    assert all_rows(client) == before, "the unconfirmed preview PUT must write nothing"
+    return preview["confirm_token"]
+
+
 @pytest.mark.parametrize("scope", ["admin", "legacy", "write"])
 def test_omission_lists_the_member_and_children_before_any_preparation_or_lock(client, db_session, seed, scoped, monkeypatch, scope):
     url, body, ids = _case(db_session, seed)
@@ -81,7 +89,7 @@ def test_omission_lists_the_member_and_children_before_any_preparation_or_lock(c
 @pytest.mark.parametrize("scope", ["admin", "legacy"])
 def test_owner_confirmation_deletes_the_member_and_both_children(client, db_session, seed, scoped, scope):
     url, body, ids = _case(db_session, seed)
-    token = _preview(_put(client, url, body, scope))["confirm_token"]
+    token = _preview_token(client, url, body, scope)
     response = _put(client, url, body, scope, token)
     assert response.status_code == 200, response.text
     assert response.json()["group_id"] is None
@@ -103,7 +111,7 @@ def test_wrong_tokens_write_nothing_and_return_the_current_preview(client, db_se
 @pytest.mark.parametrize("change", ["member", "child", "added_child", "removed_child", "empty_set", "extra_member", "different_set"])
 def test_stale_tokens_require_the_current_list(client, db_session, seed, scoped, change):
     url, body, ids = _case(db_session, seed)
-    token = _preview(_put(client, url, body))["confirm_token"]
+    token = _preview_token(client, url, body)
     dropped = db_session.get(LedgerEntry, ids[0])
     if change in ("member", "child"):
         db_session.get(LedgerEntry, ids[0] if change == "member" else ids[1]).name = "Changed since preview"
@@ -128,7 +136,7 @@ def test_stale_tokens_require_the_current_list(client, db_session, seed, scoped,
 
 def test_write_scope_cannot_confirm_even_with_the_correct_token(client, db_session, seed, scoped):
     url, body, _ = _case(db_session, seed)
-    token = _preview(_put(client, url, body, "write"))["confirm_token"]
+    token = _preview_token(client, url, body, "write")
     before = _snapshot(db_session)
     for confirmed in (token, "wrong", ""):
         response = _put(client, url, body, "write", confirmed)
@@ -150,7 +158,7 @@ def test_member_locked_precedes_the_preview_even_with_a_token(client, db_session
 
 def test_changed_child_between_preview_and_lock_cannot_be_deleted(client, pg_engine, db_session, seed, scoped, monkeypatch):
     url, body, ids = _case(db_session, seed)
-    token = _preview(_put(client, url, body))["confirm_token"]
+    token = _preview_token(client, url, body)
     original = ss._prepare
 
     def change_child(db, members, http_get):
@@ -175,7 +183,7 @@ def test_changed_child_between_preview_and_lock_cannot_be_deleted(client, pg_eng
 def test_a_token_cannot_confirm_another_group(client, db_session, seed, scoped):
     first_url, first_body, _ = _case(db_session, seed)
     second_url, second_body, ids = _case(db_session, seed, tag=" 2")
-    token = _preview(_put(client, first_url, first_body))["confirm_token"]
+    token = _preview_token(client, first_url, first_body)
     before = _snapshot(db_session)
     preview = _preview(_put(client, second_url, second_body, token=token))
     assert [row["id"] for row in preview["members"]] == [ids[0]]
