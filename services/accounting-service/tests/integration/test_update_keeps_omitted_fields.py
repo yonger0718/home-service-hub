@@ -1,11 +1,12 @@
-"""#588: `PUT` updates keep the stored value of omitted optional fields; sent values replace, `null`/`[]` clear.
+"""#588 / #652: `PUT` updates keep the stored value of omitted optional fields; sent values replace, `null`/`[]` clear.
 
-Applies to PUT /entries/{id}, PUT /transfers/{group_id}, existing full members (with `id`) of PUT /splits/{group_id},
-and the converted entry of PUT /entries/{id}/split. Amount group (`amount`, `original_amount`, `original_currency`,
-`fx_rate`) is all-or-nothing: kept together when none of the four is sent; taken from the body as today when any one
-is sent. Split members' `entry_date`, `entry_time`, `posted_date` and `project_id` still default to the group when
-omitted. New split members, split group fields, POST routes, fee/discount children and payloads built in Python keep
-their existing semantics. Fixtures are fictional."""
+Applies to PUT /entries/{id}, PUT /transfers/{group_id}, existing full members (with `id`) and group metadata of
+PUT /splits/{group_id}, and the converted entry of PUT /entries/{id}/split. Amount group (`amount`,
+`original_amount`, `original_currency`, `fx_rate`) is all-or-nothing: kept together when none of the four is sent;
+taken from the body as today when any one is sent. Existing split members also keep omitted `entry_date`,
+`entry_time`, `posted_date` and `project_id` regardless of group-level values (#652 part 2). New split members,
+POST routes, fee/discount children and payloads built in Python keep their existing semantics. Fixtures are
+fictional."""
 
 import uuid
 from datetime import date, time
@@ -15,7 +16,7 @@ import pytest
 from sqlalchemy import select, text
 from sqlalchemy.orm import sessionmaker
 
-from app.models import Category, EntryRewardRule, LedgerEntry
+from app.models import Category, EntryGroup, EntryRewardRule, LedgerEntry
 from app.schemas.writes import EntryUpdateIn, SplitIn, TransferIn
 from app.services import entry_write_service, split_service, transfer_service
 
@@ -715,10 +716,11 @@ def _split_fixture(client, w: World) -> tuple[int, int, int]:
     return out["group_id"], first, second
 
 
-def test_put_split_existing_members_keep_omitted_fields_and_inherit_group_dates_project(client, db_session, world):
+def test_put_split_existing_members_keep_omitted_fields_including_dates_and_project(client, db_session, world):
     group_id, first, second = _split_fixture(client, world)
 
-    # Omit every member-keepable field (and all 4 amount fields), while changing group dates and project.
+    # Omit every member-keepable field (including dates/project and all 4 amount fields), while sending different
+    # group dates/project and omitting group merchant/description.
     ok(client.put(f"/splits/{group_id}", json={
         "entry_date": NEXT.isoformat(),
         "entry_time": "19:15",
@@ -741,13 +743,15 @@ def test_put_split_existing_members_keep_omitted_fields_and_inherit_group_dates_
         world.cat_food_id, INV_A, "0001", ["成員甲"],
     )
     assert links(db_session, first) == {world.rule_id}
-    # Group-inherited fields (entry_date, entry_time, posted_date, project_id) keep defaulting to the group.
-    assert (m0.entry_date, m0.entry_time, m0.posted_date, m0.project_id) == (NEXT, TIME_B, POSTED_ALT, world.proj_b_id)
-    # Member 1 kept its counterparty, category, name, amount and tags, and inherited the group's dates/project.
+    # Existing members keep their own stored dates and project regardless of the group body (#652 part 2).
+    assert (m0.entry_date, m0.entry_time, m0.posted_date, m0.project_id) == (DAY, TIME_A, POSTED, world.proj_a_id)
+    # Member 1 kept its counterparty, category, name, amount, tags and stored dates/project.
     assert (m1.amount, m1.counterparty_id, m1.category_id, m1.name, m1.tags) == (
         Decimal("-300"), world.party_a_id, world.cat_recv_id, "測試成員乙", ["成員乙"],
     )
-    assert (m1.entry_date, m1.entry_time, m1.posted_date, m1.project_id) == (NEXT, TIME_B, POSTED_ALT, world.proj_b_id)
+    assert (m1.entry_date, m1.entry_time, m1.posted_date, m1.project_id) == (DAY, TIME_A, POSTED, world.proj_a_id)
+    group = db_session.get(EntryGroup, group_id)
+    assert (group.name, group.merchant, group.description) == ("測試群組", "測試群組店", "測試群組備註")
 
 
 def test_put_split_existing_member_null_clears_and_partial_amount_clears_fx(client, db_session, world):
@@ -897,7 +901,13 @@ def test_convert_to_split_keeps_omitted_fields_and_refuses_mismatch(client, db_s
     )
     assert (anchor.invoice_number, anchor.invoice_random, anchor.tags) == (INV_A, "0001", ["旅行", "報帳"])
     assert links(db_session, anchor_id) == {world.rule_id}
-    assert (anchor.entry_time, anchor.posted_date, anchor.project_id) == (TIME_B, POSTED_ALT, world.proj_b_id)
+    assert (anchor.entry_date, anchor.entry_time, anchor.posted_date, anchor.project_id) == (
+        DAY, TIME_A, POSTED, world.proj_a_id,
+    )
+    new_member = row(db_session, converted["member_ids"][1])
+    assert (new_member.entry_date, new_member.entry_time, new_member.posted_date, new_member.project_id) == (
+        DAY, TIME_B, POSTED_ALT, world.proj_b_id,
+    )
 
 
 # --- payloads built in Python keep their defaults --------------------------------------------------------------
