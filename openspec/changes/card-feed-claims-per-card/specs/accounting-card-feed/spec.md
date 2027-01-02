@@ -2,7 +2,7 @@
 
 ### Requirement: Claims are scoped per ledger card account
 
-The claimed set of ledger entries SHALL be computed per `ledger_account_id` across every active linked (`matched` or `created`) feed row of any connection mapped to that card, expanding split-group claims. A ledger entry already claimed by an old connection SHALL NOT be auto-matched or manually linked by a new connection; manual link SHALL fail with HTTP 409 and the same double-claim error.
+The claimed set for a `ledger_account_id` SHALL be derived from active linked (`matched` or `created`) rows whose claimed `ledger_entry.account_id` equals `ledger_account_id` (plus split-group siblings and children), independent of current feed-account mappings. An already-claimed entry SHALL NOT be auto-matched or manually linked by another connection; manual link SHALL return HTTP 409 with the double-claim error.
 
 #### Scenario: New connection cannot auto-match an entry claimed by the old connection
 - **GIVEN** card A was mapped to connection 1 and row 1 matched ledger entry 10 of -120.00 on 2031-03-10
@@ -14,6 +14,23 @@ The claimed set of ledger entries SHALL be computed per `ledger_account_id` acro
 - **GIVEN** ledger entry 10 on card A is claimed by a matched row on connection 1
 - **WHEN** a review row on connection 2 calls `POST /card-feed/review/{row_id}/link` for entry 10
 - **THEN** the response SHALL be HTTP 409 with message `entry already claimed by another feed row`
+
+#### Scenario: Split-group claim remains visible even if the old provider account's mapping history changed
+- **GIVEN** split group G on card A has members A1 (-30.00) and A2 (-20.00)
+- **AND** connection 1 holds a `matched` row claiming member A1, and its provider account mapping is later moved to card B or cleared
+- **WHEN** connection 2 (mapped to card A) syncs a row matching group G (-50.00) or calls `POST /card-feed/review/{row_id}/link` for member A2
+- **THEN** automatic matching SHALL NOT claim group G
+- **AND** manual link for member A2 SHALL return HTTP 409 with message `entry already claimed by another feed row`
+
+### Requirement: Provider account cannot be re-mapped to a different card while holding active claims
+
+`map_account` SHALL refuse to move a provider account to a different ledger account while any of its `feed_transaction` rows holds an active claim (`state` in `matched` or `created` with `ledger_entry_id IS NOT NULL`), returning a clear error telling the owner to reopen or ignore those rows first.
+
+#### Scenario: Re-mapping a provider account with active claims to another card is refused
+- **GIVEN** provider account `0000-src-old` on connection 1 is mapped to card A and has a `matched` or `created` row
+- **WHEN** `map_account` attempts to map `0000-src-old` to card B
+- **THEN** the operation SHALL be refused with an error telling the owner to reopen or ignore those rows first
+- **AND** `0000-src-old` SHALL remain mapped to card A
 
 ### Requirement: Claim writes are serialised per ledger card account
 
@@ -48,13 +65,26 @@ Before creating `ux_feed_transaction_ledger_entry`, the Alembic migration SHALL 
 
 ### Requirement: Re-mapping to a new connection requires a handover date
 
-Re-mapping a card to a different connection SHALL require the previous mapping to be disabled and SHALL store a `handover_date` on the new `feed_connection_account`. When omitted, `handover_date` SHALL default to the previous connection's last successful sync date (in `Asia/Taipei`) minus 7 days. CLI `accounts --map` SHALL accept `--handover-date YYYY-MM-DD` and SHALL print the default it used.
+Re-mapping a card to another connection SHALL require prior mappings to be disabled and store a `handover_date`. When omitted, it SHALL default to the direct predecessor's (highest disabled `feed_connection_account.id` for that card, excluding the account being mapped) last successful `Asia/Taipei` sync date minus 7 days; if ambiguous or never synced, `--handover-date` SHALL be required. CLI `accounts --map` SHALL accept `--handover-date` and print the default used.
 
 #### Scenario: Default handover date uses last successful sync minus seven days
 - **GIVEN** connection 1 last synced successfully on 2031-03-20 (Taipei date) and its mapping for card A is disabled
 - **WHEN** CLI `accounts --connection 2 --map 0000-src-new=A` runs without `--handover-date`
 - **THEN** the new mapping SHALL store `handover_date = 2031-03-13`
 - **AND** the CLI output SHALL print the default handover date `2031-03-13`
+
+#### Scenario: Default handover date uses the direct predecessor across three generations
+- **GIVEN** card A moved from connection A to connection B and both mappings are disabled, with connection B's mapping created after connection A's
+- **AND** connection B last synced successfully on 2031-07-10 (Taipei date) while connection A kept syncing other cards until 2031-07-30
+- **WHEN** CLI `accounts --connection C --map 0000-src-c=A` runs without `--handover-date`
+- **THEN** the new mapping SHALL store `handover_date = 2031-07-03` (from connection B, not connection A)
+- **AND** a charge dated 2031-07-11 on connection C SHALL remain in scope
+
+#### Scenario: Re-mapping without an explicit handover date is refused when the direct predecessor never synced
+- **GIVEN** card A's direct predecessor mapping is on connection B, which has never completed a successful sync (even if an earlier connection A synced)
+- **WHEN** connection C is mapped to card A without `--handover-date`
+- **THEN** the mapping SHALL be refused and SHALL require `--handover-date`
+- **AND** mapping connection C with an explicit `--handover-date` SHALL succeed
 
 #### Scenario: Explicit handover date overrides the default
 - **GIVEN** connection 1 is disabled for card A

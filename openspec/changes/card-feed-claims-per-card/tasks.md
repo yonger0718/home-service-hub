@@ -5,8 +5,8 @@
 
 ## 2. Per-Card Claims, Handover Date, and Overlap Detection
 
-- [x] Compute `claimed_ledger_entry_ids` per `ledger_account_id` across all connections mapped to the card, serialize auto-match and manual `link` with a shared per-card transaction advisory lock (`acquire_card_claim_lock`), isolate losing auto-match claim races in a savepoint, and update matcher, reopen, and manual link actions
-- [x] Update `map_account` and CLI `accounts --map` to allow re-mapping a disabled card to a new connection with explicit `--handover-date` or default `last_successful_sync_date - 7 days` (Taipei date), printing the default used
+- [x] Compute `claimed_ledger_entry_ids` per `ledger_account_id` from the claimed ledger entries' own `account_id` (and their split-group siblings) so claims survive any mapping history, refuse moving a provider account with active claims to a different ledger account, serialize auto-match and manual `link` with a shared per-card transaction advisory lock (`acquire_card_claim_lock`), isolate losing auto-match claim races in a savepoint, and update matcher, reopen, and manual link actions
+- [x] Update `map_account` and CLI `accounts --map` to allow re-mapping a disabled card to a new connection with explicit `--handover-date` or default `direct_predecessor_last_successful_sync_date - 7 days` (Taipei date, refusing without `--handover-date` if the direct predecessor is ambiguous or never synced), printing the default used
 - [x] Apply `handover_date` as an automatic `out_of_scope` cutoff in sync, matcher, review listing, and manual link (refusing provider-pending rows and pre-cutoff known dates with HTTP 409) alongside `statement_live_from`
 - [x] Mark overlap rows (`handover_date <= known_date <= old_last_synced_row_date`) matching a genuine, non-provider-pending old-connection row's date, amount, and currency (de-duplicated across generations) as `resent_from_previous` instead of matching or reviewing, re-evaluate resent rows on matching-key corrections, exclude removed resent rows from `CardFeedStateCountsOut`, and expose `resent_from_previous` in match summaries
 - [x] Keep update-mode `relink` on the same connection unchanged
