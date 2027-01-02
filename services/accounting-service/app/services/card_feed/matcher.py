@@ -492,24 +492,20 @@ def claimed_ledger_entry_ids(
     *,
     exclude_row_ids: Collection[int] = (),
 ) -> set[int]:
-    """Return every ledger entry id currently claimed on ``ledger_account_id`` across any connection mapped to
-    that card, expanding group claims.
+    """Return every ledger entry id currently claimed on ``ledger_account_id`` across any feed row, expanding
+    group claims.
 
+    Claims are derived from the claimed ledger entry's own ``account_id`` (not from which feed accounts are
+    currently mapped to ``ledger_account_id``), so existing claims remain visible whatever the mapping history.
     When an active linked feed row claims any member of an entry group (for example, an auto-matched whole split
     group whose ``ledger_entry_id`` stores only the first member), every member of that group and its children
     are treated as claimed.
     """
     query = (
         sa.select(FeedTransaction.ledger_entry_id)
-        .join(
-            FeedConnectionAccount,
-            sa.and_(
-                FeedConnectionAccount.connection_id == FeedTransaction.connection_id,
-                FeedConnectionAccount.source_account_id == FeedTransaction.provider_account_id,
-            ),
-        )
+        .join(LedgerEntry, LedgerEntry.id == FeedTransaction.ledger_entry_id)
         .where(
-            FeedConnectionAccount.ledger_account_id == ledger_account_id,
+            LedgerEntry.account_id == ledger_account_id,
             FeedTransaction.ledger_entry_id.isnot(None),
             FeedTransaction.state.in_(FEED_LINKED_STATES),
         )
