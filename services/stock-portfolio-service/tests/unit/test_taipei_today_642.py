@@ -70,7 +70,17 @@ def test_get_portfolio_summary_uses_taipei_date_for_windowed_xirr(
         def today(cls) -> date:
             return host_today
 
-    monkeypatch.setattr(portfolio_snapshot_service, "_today_tw", lambda: taipei_today)
+    # 00:30 Taipei: the summary windows must advance even while the UTC host is yesterday.
+    instant = datetime(2027, 1, 1, 16, 30, tzinfo=timezone.utc)
+
+    class _BoundaryDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            assert tz is not None
+            return instant.astimezone(tz)
+
+    monkeypatch.setattr(portfolio_snapshot_service, "datetime", _BoundaryDateTime)
+    assert portfolio_snapshot_service._today_tw() == taipei_today
     monkeypatch.setattr(portfolio_service, "date_type", _HostDate)
 
     db_session.add(

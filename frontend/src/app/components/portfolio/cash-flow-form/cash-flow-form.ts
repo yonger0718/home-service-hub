@@ -1,3 +1,4 @@
+import { todayTaipeiForPicker } from '../../../utils/taipei-date';
 import { ChangeDetectionStrategy, Component, EventEmitter, Input, Output, inject, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormBuilder, ReactiveFormsModule, Validators } from '@angular/forms';
@@ -98,7 +99,7 @@ const BROKER_CURRENCY_DEFAULT: Record<Broker, string> = {
           </div>
           <div class="field">
             <label>日期</label>
-            <p-datepicker formControlName="date" dateFormat="yy-mm-dd" appendTo="body" styleClass="w-full"></p-datepicker>
+            <p-datepicker [defaultDate]="defaultCalendarDate" formControlName="date" dateFormat="yy-mm-dd" appendTo="body" styleClass="w-full"></p-datepicker>
           </div>
         </div>
         <div class="field">
@@ -121,6 +122,7 @@ const BROKER_CURRENCY_DEFAULT: Record<Broker, string> = {
   `],
 })
 export class CashFlowFormComponent {
+  readonly defaultCalendarDate = todayTaipeiForPicker();
   private shown = false;
   /** Bumped each time the dialog opens or closes; a late answer resets and closes it only if it is still the one it was sent from. */
   private session = 0;
@@ -152,7 +154,7 @@ export class CashFlowFormComponent {
     type: this.fb.nonNullable.control<BrokerCashFlow['type']>('deposit', Validators.required),
     currency: this.fb.nonNullable.control<string>('TWD', Validators.required),
     amount: this.fb.nonNullable.control<string>('', Validators.required),
-    date: this.fb.nonNullable.control<Date>(new Date(), Validators.required),
+    date: this.fb.nonNullable.control<Date>(todayTaipeiForPicker(), Validators.required),
     note: this.fb.control<string | null>(null),
   });
 
@@ -208,7 +210,7 @@ export class CashFlowFormComponent {
             type: 'deposit',
             currency: payload.currency,
             amount: '',
-            date: new Date(),
+            date: todayTaipeiForPicker(),
             note: null,
           });
           this.onVisibleChange(false);

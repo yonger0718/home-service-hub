@@ -1,8 +1,10 @@
+import { taipeiDateString } from '../../utils/taipei-date';
+
 import { pad } from './accounting-ui';
 
-/** The local calendar date as `YYYY-MM-DD`. */
+/** The Taipei calendar date as `YYYY-MM-DD`. */
 export function todayIso(now: Date = new Date()): string {
-  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+  return taipeiDateString(now);
 }
 
 const WEEKDAYS = ['週日', '週一', '週二', '週三', '週四', '週五', '週六'];
@@ -45,9 +47,9 @@ export function daysBetween(from: string, to: string): number {
   return Math.round((utc(to) - utc(from)) / 86_400_000);
 }
 
-/** The local calendar month as `YYYY-MM`. */
+/** The Taipei calendar month as `YYYY-MM`. */
 export function currentMonth(today = new Date()): string {
-  return `${today.getFullYear()}-${pad(today.getMonth() + 1)}`;
+  return taipeiDateString(today).slice(0, 7);
 }
 
 /** `2026-10` → `2026 年 10 月`. */

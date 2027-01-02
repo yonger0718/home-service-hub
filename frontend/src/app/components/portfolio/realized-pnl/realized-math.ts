@@ -1,3 +1,4 @@
+import { taipeiDateString } from '../../../utils/taipei-date';
 import { RealizedPnlEvent, RealizedPnlQuery } from '../../../models/portfolio.model';
 import { isForeign } from '../market';
 import { displayedSign, formatMoney } from '../../ui/format';
@@ -33,7 +34,7 @@ function amount(value: string | number | null | undefined): number {
 }
 
 function yearMonth(d: Date): string {
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+  return taipeiDateString(d).slice(0, 7);
 }
 
 export function realizedTotals(rows: readonly RealizedPnlEvent[], today: Date): RealizedTotals {
@@ -79,8 +80,8 @@ export function monthlyBars(rows: readonly RealizedPnlEvent[], year: number, tod
     bar.count++;
   }
   const max = Math.max(...bars.map(bar => Math.abs(bar.total)));
-  const isCurrentYear = year === today.getFullYear();
-  const currentMonth = today.getMonth() + 1;
+  const isCurrentYear = year === Number(taipeiDateString(today).slice(0, 4));
+  const currentMonth = Number(taipeiDateString(today).slice(5, 7));
   for (const bar of bars) {
     bar.ratio = max > 0 ? Math.abs(bar.total) / max : 0;
     bar.future = isCurrentYear && bar.month > currentMonth;
@@ -92,7 +93,7 @@ export function monthlyBars(rows: readonly RealizedPnlEvent[], year: number, tod
 export function barsYear(q: RealizedPnlQuery, today: Date): number {
   if (q.year != null) return q.year;
   const toYear = q.date_to ? Number(q.date_to.slice(0, 4)) : NaN;
-  return Number.isFinite(toYear) ? toYear : today.getFullYear();
+  return Number.isFinite(toYear) ? toYear : Number(taipeiDateString(today).slice(0, 4));
 }
 
 /** Screen-reader text of the bars: the months whose whole-TWD total is non-zero, in order, signed (`−` U+2212). */
@@ -143,7 +144,7 @@ export function realizedCards(totals: RealizedTotals | null, headline: number | 
   const costs = (value: number) => formatMoney(value);
   return [
     card(`${range}已實現`, headline, totals ? `${totals.count} 筆 · ${totals.gains} 筆獲利、${totals.losses} 筆虧損` : ''),
-    card(`本月（${today.getMonth() + 1} 月）`, totals?.month ?? null, totals ? `${totals.monthCount} 筆` : ''),
+    card(`本月（${Number(taipeiDateString(today).slice(5, 7))} 月）`, totals?.month ?? null, totals ? `${totals.monthCount} 筆` : ''),
     card('當沖', totals?.dayTrade ?? null, totals ? `${totals.dayTradeCount} 筆 · 交易稅減半` : ''),
     card('賣出成本費用', totals?.costs ?? null, '賣出手續費＋交易稅', costs, false),
   ];

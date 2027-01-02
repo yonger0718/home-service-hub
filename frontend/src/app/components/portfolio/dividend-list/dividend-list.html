@@ -75,7 +75,7 @@
   <div filterBarSecondary class="filter-fields">
     <div class="hub-filter-field">
       <span class="field-label">日期範圍</span>
-      <p-datepicker ariaLabel="日期範圍" [(ngModel)]="dateRange" selectionMode="range"
+      <p-datepicker [defaultDate]="defaultCalendarDate" ariaLabel="日期範圍" [(ngModel)]="dateRange" selectionMode="range"
         [readonlyInput]="true" [showClear]="true" placeholder="日期範圍" appendTo="body" [baseZIndex]="1200"
         dateFormat="yy-mm-dd" (ngModelChange)="onDateRangeChange($event)"></p-datepicker>
     </div>
@@ -380,7 +380,7 @@
     </div>
     <div class="col-6">
       <label class="d-block mb-1 small fw-bold">除息日期</label>
-      <p-datepicker [(ngModel)]="newDividend.ex_dividend_date" [fluid]="true" appendTo="body" dateFormat="yy-mm-dd"></p-datepicker>
+      <p-datepicker [defaultDate]="defaultCalendarDate" [(ngModel)]="newDividend.ex_dividend_date" [fluid]="true" appendTo="body" dateFormat="yy-mm-dd"></p-datepicker>
     </div>
     <div class="col-6">
       <label class="d-block mb-1 small fw-bold">匯費</label>

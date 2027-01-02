@@ -24,6 +24,22 @@ describe('CashFlowFormComponent save feedback', () => {
     return fixture;
   }
 
+  it('submits and resets to the Taipei day at 00:30', () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2027-03-31T16:30:00Z'));
+    try {
+      service.createBrokerCashFlow.mockReturnValueOnce(of(result));
+      const component = open().componentInstance;
+      component.form.patchValue({ amount: '23' });
+      component.submit();
+      expect(service.createBrokerCashFlow).toHaveBeenCalledWith(expect.objectContaining({ date: '2027-04-01' }));
+      const reset = component.form.getRawValue().date;
+      expect([reset.getFullYear(), reset.getMonth() + 1, reset.getDate()]).toEqual([2027, 4, 1]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('a 重試 that succeeds after the dialog was closed and reopened leaves what the user typed alone', () => {
     service.createBrokerCashFlow.mockReturnValueOnce(throwError(() => new HttpErrorResponse({ status: 500 })));
     const fixture = open();

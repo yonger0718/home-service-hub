@@ -41,6 +41,13 @@ How to work with that:
 - The check looks at shapes only. A push that passes can still carry a real amount, date or name; the rules above
   stay yours to keep.
 
+## Calendar days
+
+- Calendar days are Taipei days (Asia/Taipei); never take one from the host clock, `date.today()` or `toISOString()`.
+- Open database engines only through `shared_lib.database` (`create_db_engine` / `create_taipei_engine`): every
+  PostgreSQL session then runs in Asia/Taipei whatever the server's setting. Never call `create_engine` directly in
+  service code.
+
 ## Branches
 
 - After a pull request is merged, delete its branch: the remote branch and the local one. Check first that the

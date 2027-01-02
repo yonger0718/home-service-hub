@@ -1,3 +1,4 @@
+import { todayTaipei, todayTaipeiForPicker } from '../../../utils/taipei-date';
 import { ChangeDetectionStrategy, Component, OnDestroy, OnInit, computed, inject, input, output, signal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormBuilder, ReactiveFormsModule, Validators } from '@angular/forms';
@@ -92,6 +93,7 @@ const BROKER_LABELS: Record<BrokerEnum, string> = {
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class PortfolioAccountsListComponent implements OnInit, OnDestroy {
+  readonly defaultCalendarDate = todayTaipeiForPicker();
   private portfolioService = inject(PortfolioService);
   private readonly toasts = injectToasts();
   private router = inject(Router);
@@ -263,7 +265,7 @@ export class PortfolioAccountsListComponent implements OnInit, OnDestroy {
   }
 
   private todayIso(): string {
-    return this.toIsoDate(new Date());
+    return todayTaipei();
   }
 
   private toIsoDate(value: string | Date): string {

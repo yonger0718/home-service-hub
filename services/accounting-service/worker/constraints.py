@@ -15,8 +15,9 @@ import json
 import re
 import subprocess
 import sys
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 EXEMPT_NAME = "home-service-shared"           # the repository's own shared library (distribution name)
 EXEMPT_PATH = "services/shared-python-lib"    # … and its checkout, as `uv pip freeze` reports the editable install
@@ -76,7 +77,8 @@ def build(freeze_lines: list[str], installed: list[str]) -> list[str]:
 
 
 def render(pins: list[str], *, today: date | None = None) -> str:
-    header = [f"# R5: every non-editable distribution of the worker venv on aarch64 / CPython 3.13, frozen {today or date.today()}",
+    day = today or datetime.now(ZoneInfo("Asia/Taipei")).date()
+    header = [f"# R5: every non-editable distribution of the worker venv on aarch64 / CPython 3.13, frozen {day}",
               "# with: python -m worker.constraints --python .venv/bin/python   (fail-closed: exact pins only, one per",
               "# installed distribution; the local editable home-service-shared is the only exemption).",
               "# Deploy installs the worker and verify venvs with -c this file."]
