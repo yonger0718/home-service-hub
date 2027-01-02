@@ -403,6 +403,36 @@ def test_put_split_dissolve_keeps_omitted_group_fields_and_clears_explicit_null(
     assert group_row(db_session, group_id) is None
 
 
+def test_dissolve_with_explicit_null_description_leaves_survivor_description_blank(client, db_session, world):
+    out = created(client.post("/splits", json={
+        "name": "Stored group title",
+        "merchant": "Stored group shop",
+        "description": "Stored group note",
+        "entry_date": DAY_GROUP.isoformat(),
+        "members": [
+            {"account_id": world.card_id, "kind": "expense", "amount": "110"},
+            {"account_id": world.wallet_id, "kind": "expense", "amount": "220"},
+        ],
+    }))
+    group_id = out["group_id"]
+    first, _ = out["member_ids"]
+
+    # Explicit null clears description; omitted name and merchant keep the stored group values.
+    res = confirmed_split_put(client, f"/splits/{group_id}", {
+        "entry_date": DAY_GROUP.isoformat(),
+        "description": None,
+        "members": [{"id": first, "keep": True}],
+    })
+    assert res.status_code == 200, res.text
+    assert res.json()["group_id"] is None
+
+    survivor = row(db_session, first)
+    assert (survivor.name, survivor.merchant, survivor.description, survivor.group_id) == (
+        "Stored group title", "Stored group shop", None, None,
+    )
+    assert group_row(db_session, group_id) is None
+
+
 # --- Rule 4: PUT /entries/{id}/split anchor follows rule 1, new member rule 2, new group from body -------------
 
 
