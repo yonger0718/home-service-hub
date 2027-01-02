@@ -70,7 +70,7 @@ def test_dissolve_with_a_keep_member(client, db_session, seed):
     assert response.status_code == 200, response.text
     assert response.json()["members"] == [{"id": survivor_id, "client_key": "s"}]
     row = _row(db_session, survivor_id)
-    assert (row.name, row.merchant, row.description, row.group_id, row.amount) == ("自取", "新店", None, None, Decimal("-50"))
+    assert (row.name, row.merchant, row.description, row.group_id, row.amount) == ("自取", "新店", "生日", None, Decimal("-50"))
 
 
 def test_dissolve_onto_a_protected_survivor_keeps_its_dates(client, db_session, seed):
