@@ -111,7 +111,12 @@ def _state_counts(
     connection_id: int | None = None,
     ledger_account_id: int | None = None,
 ) -> dict[str, int]:
-    stmt = sa.select(FeedTransaction.state, FeedTransaction.kind, sa.func.count(FeedTransaction.id))
+    stmt = sa.select(FeedTransaction.state, FeedTransaction.kind, sa.func.count(FeedTransaction.id)).where(
+        sa.or_(
+            FeedTransaction.state != "resent_from_previous",
+            FeedTransaction.removed_at.is_(None),
+        )
+    )
     if ledger_account_id is not None:
         stmt = stmt.join(
             FeedConnectionAccount,

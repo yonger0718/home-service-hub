@@ -55,7 +55,7 @@ REMOVED_AFTER_LINK = "the provider removed this row after it was linked"
 CHANGED_AFTER_DECISION = "the provider changed this row after a decision"
 AMBIGUOUS_SUCCESSOR = "two posted rows name the same pending row"
 ABANDONED = "abandoned"  # error code of a run whose process stopped before it could say how it ended
-DECIDED_STATES = ("ignored", "out_of_scope", "resent_from_previous")
+DECIDED_STATES = ("ignored", "out_of_scope")
 _ID_CHUNK = 500
 
 
@@ -269,6 +269,29 @@ def _update_row(
         stored.pending = row.pending
         stored.state, stored.reason, stored.review_reason = _fresh_state(row, live_from, handover_date)
         stored.hint_entry_id = None
+        return
+
+    if stored.state == "resent_from_previous":
+        # Re-evaluate automatic resent_from_previous rows whenever any matching key changes, the row was
+        # previously removed, or its date now falls before the cutoff; an unchanged re-sync stays idempotent.
+        known = _known_date(row)
+        cutoff_reason = _cutoff_reason(known, live_from, handover_date) if known is not None else None
+        key_changed = (
+            row.pending
+            or bool(row.bad_fields)
+            or stored.removed_at is not None
+            or row.amount != stored.amount
+            or row.currency != stored.currency
+            or row.provider_date != stored.provider_date
+            or row.provider_account_id != stored.provider_account_id
+            or cutoff_reason is not None
+        )
+        _write_fields(stored, row)
+        if key_changed:
+            stored.pending = row.pending
+            stored.state, stored.reason, stored.review_reason = _fresh_state(row, live_from, handover_date)
+            stored.hint_entry_id = None
+            stored.kind = None
         return
 
     known = _known_date(row)
