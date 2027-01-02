@@ -2155,9 +2155,9 @@ export class EntryFormComponent implements OnInit, OnDestroy, DirtyAware {
             rememberRecentAccounts(submittedIds);
             this.finish(keepGoing);
           },
-          confirmFirstReward
-            ? undefined
-            : detail => this.openFirstRewardPrompt(detail, () => sendTransfer(true, detail.first_reward_token)),
+          planned.groupId
+            ? detail => this.openFirstRewardPrompt(detail, () => sendTransfer(true, detail.first_reward_token))
+            : undefined,
         );
       };
       sendTransfer(false);

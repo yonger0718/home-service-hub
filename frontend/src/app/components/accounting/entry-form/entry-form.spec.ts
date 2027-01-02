@@ -1141,6 +1141,72 @@ describe('EntryFormComponent', () => {
     expect(left()).toBe(true);
   });
 
+  for (const action of ['cancel', 'confirm'] as const) {
+    it(`reopens a transfer first-reward dialog on an updated preview and ${action === 'cancel' ? 'sends nothing on cancel' : 'resends only the new token on confirm'} (#585)`, async () => {
+      const { el, left } = await open('/accounting/entries/8/edit');
+      const inLeg = makeEntryDetail({ id: 8, kind: 'transfer_in', account_id: 2, amount: '1000.0000',
+        category_id: 40, transfer_group_id: 'g-7',
+        transfer_counterpart: makeEntry({ id: 7, kind: 'transfer_out', account_id: 1 }) });
+      respond('/api/accounting/entries/8', inLeg);
+      respond('/api/accounting/entries/7', { ...inLeg, id: 7, kind: 'transfer_out', account_id: 1, amount: '-1000.0000' });
+      respondTransferCategories();
+      const preview = (before: string, total: string, token: string) => ({
+        message: `first_reward_unconfirmed: ${JSON.stringify({
+          new_items: [
+            { entry_id: 7, rule_id: 12, rule_name: '規則乙', amount: '1', window_start: '2026-02-16', window_end: '2026-03-15' },
+            { entry_id: 7, rule_id: 13, rule_name: '規則丙', amount: '5', window_start: '2026-02-16', window_end: '2026-03-15' },
+          ],
+          adjustments: [{ accrual_id: 41, entry_id: 19, rule_id: 12, rule_name: '規則乙',
+            window_start: '2026-02-16', window_end: '2026-03-15', before, after: '4' }],
+          total,
+          first_reward_token: token,
+        })}`,
+      });
+
+      (el.querySelector('button.save') as HTMLButtonElement).click();
+      settle();
+      const first = httpMock.expectOne(r => r.method === 'PUT' && r.url === '/api/accounting/transfers/g-7');
+      const body = structuredClone(first.request.body);
+      first.flush(preview('8', '2', '0000-transfer-a'), { status: 409, statusText: 'Conflict' });
+      settle();
+
+      (el.querySelector('.first-reward-confirm') as HTMLButtonElement).click();
+      settle();
+      const second = httpMock.expectOne(r => r.method === 'PUT' && r.url === '/api/accounting/transfers/g-7');
+      expect(second.request.body).toEqual(body);
+      expect(second.request.params.get('confirm_first_reward')).toBe('true');
+      expect(second.request.params.getAll('first_reward_token')).toEqual(['0000-transfer-a']);
+      second.flush(preview('7', '3', '0000-transfer-b'), { status: 409, statusText: 'Conflict' });
+      settle();
+
+      expect(el.querySelector('.form-error')).toBeNull();
+      const reopened = el.querySelector('.first-reward-dialog')!;
+      expect(reopened).not.toBeNull();
+      expect(reopened.textContent).toContain('記錄 #19・規則乙（#12，2026-02-16～2026-03-15）：7 → 4');
+      expect(reopened.textContent).toContain('淨變動：3');
+
+      if (action === 'cancel') {
+        (reopened.querySelector('.first-reward-cancel') as HTMLButtonElement).click();
+        settle();
+        expect(el.querySelector('.first-reward-dialog')).toBeNull();
+        httpMock.expectNone(r => r.url === '/api/accounting/transfers/g-7');
+        expect(left()).toBe(false);
+        return;
+      }
+
+      (reopened.querySelector('.first-reward-confirm') as HTMLButtonElement).click();
+      settle();
+      expect(el.querySelector('.first-reward-dialog')).toBeNull();
+      const third = httpMock.expectOne(r => r.method === 'PUT' && r.url === '/api/accounting/transfers/g-7');
+      expect(third.request.body).toEqual(body);
+      expect(third.request.params.get('confirm_first_reward')).toBe('true');
+      expect(third.request.params.getAll('first_reward_token')).toEqual(['0000-transfer-b']);
+      third.flush({});
+      settle();
+      expect(left()).toBe(true);
+    });
+  }
+
   it('saves a transfer with a stored fee and discount again after a failed save, with the same fields, and clears the error', async () => {
     const { el, left } = await open('/accounting/entries/8/edit');
     const inLeg = makeEntryDetail({
