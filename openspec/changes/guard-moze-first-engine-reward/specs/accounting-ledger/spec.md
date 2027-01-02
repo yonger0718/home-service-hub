@@ -45,7 +45,7 @@ A MOZE-era purchase has at least one no-accrual reward row under some rule. When
 
 ### Requirement: Zero-allocation source rows are pruned
 
-The first-reward trial SHALL prune each individual source row (purchase or refund) whose own allocation is 0 and rerun without it until stable. Each round SHALL exit or strictly shrink the active source-row set. No zero-allocation source accrual SHALL be previewed or created.
+The first-reward trial SHALL prune each MOZE candidate source row (purchase or refund) whose own allocation is 0 and rerun without it until stable. Each round SHALL exit or strictly shrink the active candidate set. No zero-allocation MOZE candidate accrual SHALL be previewed or created; ordinary non-candidate rows MAY still appear at "0".
 
 #### Scenario: A zero-allocation refund is pruned independently of its purchase
 - **GIVEN** a MOZE-era purchase of 1000 with a refund of 1 and a newly attached 1% rule with `txn_rounding` set to `floor`
