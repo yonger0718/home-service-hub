@@ -2,7 +2,7 @@
 
 ### Requirement: Claims are scoped per ledger card account
 
-The claimed set for a `ledger_account_id` SHALL be derived from active linked (`matched` or `created`) rows whose claimed `ledger_entry` is on `ledger_account_id`, or belongs to an entry group with a top-level member (or child of a member) on `ledger_account_id`, expanding to every member and child of that group, independent of current feed-account mappings. Sync re-validation of active `matched` rows (with `matched_at` set) SHALL apply the same card-membership rule, preserving links whose stored entry or any member (or child of a member) of its entry group is on the mapped card account while dropping links whose entire group is on unrelated accounts. An already-claimed entry SHALL NOT be auto-matched or manually linked by another connection; manual link SHALL return HTTP 409 with the double-claim error.
+A card's claimed set SHALL come from active linked (`matched` or `created`) rows whose claimed entry, or any member or member's child of its entry group, is on that card, expanded to the whole group and independent of current feed-account mappings. A claimed entry SHALL NOT be auto-matched or linked by another connection; manual link SHALL answer HTTP 409 with the double-claim error.
 
 #### Scenario: New connection cannot auto-match an entry claimed by the old connection
 - **GIVEN** card A was mapped to connection 1 and row 1 matched ledger entry 10 of -120.00 on 2031-03-10
@@ -21,6 +21,10 @@ The claimed set for a `ledger_account_id` SHALL be derived from active linked (`
 - **WHEN** connection 2 (mapped to card A) syncs a row matching group G (-50.00) or calls `POST /card-feed/review/{row_id}/link` for member A2
 - **THEN** automatic matching SHALL NOT claim group G
 - **AND** manual link for member A2 SHALL return HTTP 409 with message `entry already claimed by another feed row`
+
+### Requirement: Sync re-validation uses the same card-membership rule
+
+Sync re-validation of active `matched` rows with `matched_at` set SHALL keep a link when its stored entry, or any member (or child of a member) of its entry group, is on the mapped card account, and SHALL drop links whose entire group is on unrelated accounts.
 
 #### Scenario: Timestamped cross-account split-group claim survives sync re-validation and keeps blocking card members
 - **GIVEN** split group G has member A (-30.00) on wallet W and member B (-20.00) on card A (or top-level members on wallet W with a child fee on card A)
