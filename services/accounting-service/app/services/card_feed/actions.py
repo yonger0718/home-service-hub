@@ -34,7 +34,7 @@ from .review import load_review_item
 logger = logging.getLogger(__name__)
 
 MAX_DECISION_NOTE_LEN = 500
-_CLAIM_INDEX = "ux_feed_transaction_connection_ledger_entry"
+_CLAIM_INDEX = "ux_feed_transaction_ledger_entry"
 
 
 def _utcnow() -> datetime:
@@ -149,6 +149,12 @@ def link(db: Session, row_id: int, entry_id: int, *, actor: str = "api") -> dict
                 and row.posted_date < ledger_account.statement_live_from
             ):
                 raise ConflictError("wrong state: row is before statement_live_from")
+            if (
+                feed_account.handover_date is not None
+                and row.posted_date is not None
+                and row.posted_date < feed_account.handover_date
+            ):
+                raise ConflictError("wrong state: row is before handover_date")
 
             entry = db.get(LedgerEntry, entry_id, populate_existing=True)
             if entry is None:
@@ -162,7 +168,9 @@ def link(db: Session, row_id: int, entry_id: int, *, actor: str = "api") -> dict
 
             resolved_kind = _validate_link_kind(db, row, entry)
 
-            if entry.id in claimed_ledger_entry_ids(db, row.connection_id, exclude_row_ids=(row.id,)):
+            if entry.id in claimed_ledger_entry_ids(
+                db, feed_account.ledger_account_id, exclude_row_ids=(row.id,)
+            ):
                 raise ConflictError("entry already claimed by another feed row")
 
             amount_differs = Decimal(entry.amount).quantize(Q) != Decimal(row.amount).quantize(Q)

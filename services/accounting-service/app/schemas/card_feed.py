@@ -5,7 +5,16 @@ from typing import Literal
 from pydantic import BaseModel, Field, field_validator
 
 CardFeedRowKind = Literal["purchase", "refund", "payment"]
-CardFeedTransactionState = Literal["pending", "staged", "matched", "created", "review", "ignored", "out_of_scope"]
+CardFeedTransactionState = Literal[
+    "pending",
+    "staged",
+    "matched",
+    "created",
+    "review",
+    "ignored",
+    "out_of_scope",
+    "resent_from_previous",
+]
 CardFeedListState = Literal["review", "ignored", "matched"]
 CardFeedReviewReason = Literal[
     "ambiguous",
@@ -76,6 +85,7 @@ class CardFeedStateCountsOut(BaseModel):
     review: int = 0
     ignored: int = 0
     out_of_scope: int = 0
+    resent_from_previous: int = 0
 
 
 class CardFeedReviewPage(BaseModel):

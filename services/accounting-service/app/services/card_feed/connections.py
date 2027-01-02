@@ -20,7 +20,7 @@ from shared_lib.plaid_link.link import ExchangedItem, ItemStatus
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from app.models.card_feed import FEED_ENVIRONMENTS, FeedConnection, FeedConnectionAccount, FeedSyncRaw
+from app.models.card_feed import FEED_ENVIRONMENTS, FeedConnection, FeedConnectionAccount, FeedSyncRaw, FeedSyncRun
 from app.models.ledger import Account
 
 from . import settings
@@ -35,6 +35,7 @@ _MAX_LABEL = 32
 EXPECTED_PRODUCTS = frozenset({"transactions"})
 HISTORY_COMPLETE = "HISTORICAL_UPDATE_COMPLETE"
 DEFAULT_PRUNE_DAYS = 90
+HANDOVER_OVERLAP_DAYS = 7
 CONSENT_REMINDER_DAYS = (30, 7, 1)
 LEDGER_TZ = ZoneInfo("Asia/Taipei")
 
@@ -465,6 +466,26 @@ def ledger_today() -> date:
     return datetime.now(LEDGER_TZ).date()
 
 
+def _to_ledger_date(value: datetime) -> date:
+    aware = _as_utc(value)
+    assert aware is not None
+    return aware.astimezone(LEDGER_TZ).date()
+
+
+def _last_successful_sync_date(db: Session, connection: FeedConnection) -> date | None:
+    """Return the connection's last successful sync date in Asia/Taipei, or None if it never succeeded."""
+    if connection.last_sync_at is not None:
+        return _to_ledger_date(connection.last_sync_at)
+    finished = db.scalar(
+        sa.select(sa.func.max(FeedSyncRun.finished_at)).where(
+            FeedSyncRun.connection_id == connection.id,
+            FeedSyncRun.result == "ok",
+            FeedSyncRun.finished_at.isnot(None),
+        )
+    )
+    return _to_ledger_date(finished) if finished is not None else None
+
+
 def consent_reminder_due(connection: FeedConnection, today: date) -> tuple[int, int] | None:
     """(threshold, days left) when a reminder is due today, else None.
 
@@ -798,12 +819,16 @@ def map_account(
     connection: FeedConnection,
     source_account_id: str,
     ledger_account_id: int,
+    *,
+    handover_date: date | None = None,
 ) -> FeedConnectionAccount:
     """Map one provider account on `connection` to one ledger credit card account.
 
     Refuses if the ledger account does not exist, is not a credit card account, or is already mapped to another
-    provider account. Serialises the check-and-write per ledger account with a row lock on the ledger row.
-    Never writes to ledger tables.
+    provider account on the same connection or to an enabled provider account on another connection. Re-mapping a
+    card from a disabled mapping on another connection records a ``handover_date`` (explicit, or defaulting to the
+    previous connection's last successful sync date in ``Asia/Taipei`` minus 7 days). Serialises the check-and-write
+    per ledger account with a row lock on the ledger row. Never writes to ledger tables.
     """
     with connection_sync_lock(db, connection.id) as acquired:
         if not acquired:
@@ -837,20 +862,55 @@ def map_account(
             if not ledger_account.is_credit:
                 raise AccountConfigError(f"ledger account {ledger_account_id} is not a credit card account")
 
-            conflict = (
+            existing_mappings = (
                 db.query(FeedConnectionAccount)
                 .filter(
                     FeedConnectionAccount.ledger_account_id == ledger_account_id,
                     FeedConnectionAccount.id != account.id,
                 )
-                .first()
+                .order_by(FeedConnectionAccount.id)
+                .all()
             )
-            if conflict is not None:
-                raise AccountConfigError(
-                    f"ledger account {ledger_account_id} is already mapped to another provider account"
-                )
+            if not existing_mappings:
+                if handover_date is not None:
+                    raise AccountConfigError(
+                        "--handover-date is only allowed when re-mapping a card to a new connection"
+                    )
+                account.ledger_account_id = ledger_account_id
+                account.handover_date = None
+            else:
+                if any(m.connection_id == connection.id for m in existing_mappings):
+                    raise AccountConfigError(
+                        f"ledger account {ledger_account_id} is already mapped to another provider account"
+                    )
+                if any(m.enabled for m in existing_mappings):
+                    raise AccountConfigError(
+                        f"ledger account {ledger_account_id} is already mapped to an enabled provider account; "
+                        "disable it first"
+                    )
+                if handover_date is not None:
+                    resolved_handover = handover_date
+                else:
+                    prev_conn_ids = sorted({m.connection_id for m in existing_mappings})
+                    prev_conns = (
+                        db.query(FeedConnection)
+                        .filter(FeedConnection.id.in_(prev_conn_ids))
+                        .order_by(FeedConnection.id)
+                        .all()
+                    )
+                    sync_dates = [
+                        d for prev in prev_conns if (d := _last_successful_sync_date(db, prev)) is not None
+                    ]
+                    if not sync_dates:
+                        raise AccountConfigError(
+                            f"ledger account {ledger_account_id} is already mapped to another connection "
+                            "with no successful sync; pass --handover-date to re-map"
+                        )
+                    resolved_handover = max(sync_dates) - timedelta(days=HANDOVER_OVERLAP_DAYS)
 
-            account.ledger_account_id = ledger_account_id
+                account.ledger_account_id = ledger_account_id
+                account.handover_date = resolved_handover
+
             db.commit()
             return account
         except Exception:

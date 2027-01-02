@@ -133,6 +133,7 @@ def _state_counts(
         "review": 0,
         "ignored": 0,
         "out_of_scope": 0,
+        "resent_from_previous": 0,
     }
     for state, kind, count in db.execute(stmt).all():
         n = int(count)
@@ -171,11 +172,16 @@ def list_review_items(
 
     filters = [
         FeedTransaction.state == state,
-        # Apply statement_live_from to every dated row, including include_all=True.
+        # Apply statement_live_from and handover_date to every dated row, including include_all=True.
         sa.or_(
             Account.statement_live_from.is_(None),
             known_date.is_(None),
             known_date >= Account.statement_live_from,
+        ),
+        sa.or_(
+            FeedConnectionAccount.handover_date.is_(None),
+            known_date.is_(None),
+            known_date >= FeedConnectionAccount.handover_date,
         ),
     ]
     if state == "matched":
