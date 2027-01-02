@@ -520,15 +520,25 @@ def test_link_success_keeps_hint_flags_amount_diff_and_touches_no_ledger_or_dirt
     assert snapshot_ledger_tables(db_session) == snap_before
     assert int(db_session.scalar(select(func.count()).select_from(CoverageDirty))) == dirty_before
 
-    # List route with state=matched returns ONLY manually-linked rows (excludes auto-matched 0000-tx-link-staged).
+    # List route with state=matched returns both auto- and manually-matched rows; match_source filters them.
     resp_matched = client.get("/card-feed/review", params={"state": "matched"})
     assert resp_matched.status_code == 200
     m_body = resp_matched.json()
-    assert m_body["total"] == 2
+    assert m_body["total"] == 3
     by_id = {item["id"]: item for item in m_body["items"]}
-    assert set(by_id) == {near_row.id, staged_row.id}
-    assert by_id[near_row.id]["amount_differs"] is True
-    assert by_id[staged_row.id]["amount_differs"] is False
+    auto_row = stored["0000-tx-link-staged"]
+    assert set(by_id) == {near_row.id, staged_row.id, auto_row.id}
+    assert by_id[near_row.id]["amount_differs"] is True and by_id[near_row.id]["match_source"] == "manual"
+    assert by_id[staged_row.id]["amount_differs"] is False and by_id[staged_row.id]["match_source"] == "manual"
+    assert by_id[auto_row.id]["match_source"] == "auto"
+
+    resp_manual = client.get("/card-feed/review", params={"state": "matched", "match_source": "manual"})
+    assert resp_manual.status_code == 200
+    assert {item["id"] for item in resp_manual.json()["items"]} == {near_row.id, staged_row.id}
+
+    resp_auto = client.get("/card-feed/review", params={"state": "matched", "match_source": "auto"})
+    assert resp_auto.status_code == 200
+    assert {item["id"] for item in resp_auto.json()["items"]} == {auto_row.id}
 
 
 def test_link_conflict_and_not_found_rules(db_session, cipher, client):
